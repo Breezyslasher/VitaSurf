@@ -1,0 +1,105 @@
+<!DOCTYPE html>
+<!-- painted:
+45,53=#6c69cc 28,65=#6c6ace 76,34=#6d65c7 26,23=#6877e0
+172,52=#fdfd01 151,40=#fffc00 165,46=#f9f907 176,52=#f5f509
+335,75=#ff0000 353,55=#0000ff 304,42=#0000ff 334,49=#0000ff
+412,65=#00ff00 432,24=#00ff00 374,65=#ff0000 448,31=#0000ff
+585,49=#660099 488,47=#5a00a6 549,47=#dc0022 587,54=#5c00a4
+656,27=#b3004c 658,71=#9f0060 671,46=#c70039 657,52=#ea0016
+768,44=#8dc600 821,38=#329900 803,15=#5bae00 809,21=#4fa700
+919,55=#000000 910,74=#000000 941,54=#000000 905,71=#000000
+93,149=#ffffff 65,111=#ffffff 47,139=#ff0000 99,136=#ffffff
+150,148=#0000ff 143,111=#0000ff 219,104=#0000ff 142,144=#0000ff
+351,154=#00ff06 252,154=#0001ff 257,99=#fc00ff 255,97=#ff00fe
+392,112=#eeeeee 414,121=#ff0000 406,123=#ff0000 415,117=#ff0000
+566,137=#465298 531,116=#606dbc 492,132=#606dbc 510,123=#606dbc
+657,125=#eeeeee 816,149=#ffffff 823,101=#000000 784,146=#ffffff
+782,153=#ffffff 912,155=#ffffff 927,114=#ffffff 909,146=#ffffff
+888,106=#ffffff 42,224=#940038 48,202=#6e0036 89,228=#3f0096
+30,194=#7d0019 147,180=#ffffdd 226,232=#ffffdd 205,183=#ffffdd
+162,200=#ffffdd 323,192=#a3cda6 346,192=#dfee66 285,187=#3c8bdc
+278,209=#277de4 394,202=#009200 471,203=#009300 417,203=#009300
+407,203=#009300 524,198=#b535a2 563,177=#a343b2 567,198=#8956c7
+559,199=#9051c1 693,176=#ffffff 692,193=#ffffff 701,214=#ffffff
+692,207=#ffffff 749,201=#ffffff 788,193=#ffffff 785,175=#ffffff
+747,179=#ffffff 865,176=#e4001c 902,172=#5c00a2 881,222=#aa0056
+876,223=#bc0043 78,252=#123e59 70,297=#1f5426 108,256=#13425f
+52,273=#957d24 230,265=#3995cc 149,297=#c7e1f1 196,258=#74b5db
+199,304=#6f9e76 328,308=#ddeeff 269,304=#ddeeff 318,280=#ddeeff
+276,284=#ddeeff 379,295=#ffffff 468,265=#ffffff 381,295=#ffffff
+416,289=#286e32 553,271=#288cc8 571,286=#288cc8 567,282=#288cc8
+519,281=#fad23c 691,276=#288cc8 679,282=#286e32 658,271=#288cc8
+692,276=#288cc8 756,296=#eeeeee 795,264=#eeeeee 813,260=#eeeeee
+745,272=#dc1e1e 871,295=#eeeeee 901,298=#eeeeee 902,264=#eeeeee
+915,277=#ffffff 68,378=#ffffff 66,331=#ffffff 83,346=#ffffff
+37,388=#ffffff 152,360=#db0023 236,327=#a5000d 150,343=#e1001e
+197,366=#5c00a3 290,344=#ffffff 292,347=#ffffff 307,350=#ffffff
+323,354=#ffffff 371,335=#ffffff 438,328=#ffffff 411,380=#ffffff
+433,377=#ffffff 807,360=#288cc8 777,344=#fad23c 799,360=#288cc8
+795,327=#288cc8 933,369=#ffffff 877,331=#ffffff 926,333=#ffffff
+850,360=#ffffff 31,444=#65009b 41,455=#3c00c3 60,464=#1b00e3
+34,425=#a90056 148,412=#ccddee 236,427=#ccddee 232,410=#ccddee
+154,423=#ccddee 274,433=#288cc8 304,465=#286e32 270,444=#286e32
+286,456=#288cc8 373,453=#ffffff 372,445=#ffffff 380,451=#ffffff
+374,410=#dc1e1e 579,428=#288cc8 494,430=#288cc8 519,431=#fad23c
+559,411=#288cc8 660,409=#ffffff 661,448=#ffffff 665,424=#ffffff
+606,468=#ffffff
+-->
+<title>Backgrounds: gradients, and every layer</title>
+<!-- What each box shows at a few places, within 8 of Chrome's colours, painted
+     by the framebuffer's own code. The first boxes are gradients of every
+     shape, the others layers of pictures and gradients: the kept photograph
+     under a shade, a border made of a gradient, tiles, lists in each of
+     background's properties, and values that are not taken. -->
+<style>body{margin:0;padding:8px;background:#fff}div{float:left;width:110px;height:70px;margin:4px}</style>
+<script>
+/* the two pictures, 120 by 80 and 16 by 16 */
+var PH = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAHgAAABQCAIAAABd+SbeAAACgUlEQVR4nO2bMU7DQBBFN1EqDkFNlWNwEqrUHCM1FSfhBNQ5Qg5BTbFiZcX24vXO/Jmx/+tCJJh9+nxmkXN4uX4nos/ReoC9QNEgKBoERYOgaBAUDYKiQVA0CIoGcTL82bfX97m3zl9X5CQADuAreEXuHNuQjhO9QvGQ6LoRojsVD4mrW1e0oOIhEXUrbh1KllW/sx5aorVdhHOtIhpjIZZredHI8wdyLSwaf/IoriVFW505hGsx0ban9e+a/1QCISPaQ6A8zFCBiQYhINpPlPxMMoaJBtEr2luIvM1TYKJBUDQIigbRJdpnIfqciokGQdEgKBpESNHnzx/rEZqJJzpbDufa8pGwVh7k5pe3tyejcdoIk+i5CEeJdgzRdZshXPc+qaR9O2iSmGvE53NMrhPdGlXP0fYrep01t649bh29su6XlFJ6/hAZRoreRIsXolgks243+KoO4V98T65lno/u3z10u9VBjbhItPpfMAfRlhHd09SgPcHateXWgV7FTLcRsepoDbXZwmsUbcmOXu7a+Fph4Vr+U1n1DcTXzQ1YI/JbRyXXviwnaLRV1rtJ1+4sZ1CuFT/QWTrEqeIHlGtE8cKScx3DclKPtu7NMIzljKZrtQuL9U1sJWqXGp1EB7VcUJhfQXR0yxnpU4hWxzYUF0RrRC7RG7NcEDqXkOitWs5InK67OratuNBdI32J3onlQsd5O0TvzXJm7alXVcc+FRdW1Uh7onduudDooVE0LQ9psbG4Oqh4ksU1sizRtFxngZ8Foml5Cf9ZqlYHFTdRrZH5RNPyOma8zYim5R6m7I2qg4pFGNXIceJtIsXA53Hyq0SMP6un4Quiwv2SUvoFpETXNMdjPzMAAAAASUVORK5CYII=';
+var DOT = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAATUlEQVR4nGNgGGjAiEvijpzcf2S+yqNHWNViCKJrRAfoBjGRohmbGiZcCokFcAOIsR2bWuq5YOANwBXP2ACyWup6gRhXoKuhOCkPPAAAF6ocFjM+bMQAAAAASUVORK5CYII=';
+</script>
+<body><script>document.body.innerHTML = `<div style="background:linear-gradient(135deg,#667eea,#764ba2)"></div>
+<div style="background:linear-gradient(to top right,red,yellow 40%,blue)"></div>
+<div style="background:linear-gradient(30deg,red 50%,blue 50%)"></div>
+<div style="background:linear-gradient(90deg,red 33%,#0f0 33%,#0f0 66%,blue 66%)"></div>
+<div style="background:radial-gradient(red,blue)"></div>
+<div style="background:radial-gradient(circle,red,blue)"></div>
+<div style="background:radial-gradient(circle at top left,yellow,green)"></div>
+<div style="background:radial-gradient(closest-side at 30% 40%,#fff,#000)"></div>
+<div style="background:radial-gradient(circle 30px at 40px 50px,red 50%,transparent 51%)"></div>
+<div style="background:radial-gradient(50px 20px at center,red,blue)"></div>
+<div style="background:conic-gradient(red,yellow,lime,aqua,blue,magenta,red)"></div>
+<div style="background:conic-gradient(from 45deg at 25% 50%,red 90deg,blue 90deg 180deg,#eee 0)"></div>
+<div style="background:repeating-linear-gradient(45deg,#606dbc 0 10px,#465298 10px 20px)"></div>
+<div style="background:repeating-radial-gradient(circle,#eee 0 5px,#333 5px 10px)"></div>
+<div style="background:repeating-conic-gradient(#000 0 25%,#fff 0 50%)"></div>
+<div style="background:linear-gradient(#ccc 1px,transparent 1px) 0 0/10px 10px"></div>
+<div style="background:linear-gradient(rgba(0,0,0,.6),rgba(0,0,0,.1)),linear-gradient(90deg,red,blue)"></div>
+<div style="background:radial-gradient(#444 1px,transparent 2px) 0 0/16px 16px,#ffd"></div>
+<div style="background:linear-gradient(to right in oklab,blue,yellow)"></div>
+<div style="background:linear-gradient(in oklch longer hue,red,blue)"></div>
+<div style="background:linear-gradient(135deg,#f06,#48f);border-radius:30px"></div>
+<div style="background:linear-gradient(red,blue) no-repeat 20px 10px/50% 40px"></div>
+<div style="background:linear-gradient(45deg,#ccc 25%,transparent 25%,transparent 75%,#ccc 75%) 0 0/20px 20px"></div>
+<div style="background-image:linear-gradient(to right,rgba(255,0,0,0),red 20px,blue calc(100% - 20px),transparent)"></div>
+<div style="background:linear-gradient(rgba(0,0,0,.6),rgba(0,0,0,.1)),url(ph.png) center/cover"></div>
+<div style="background-image:linear-gradient(90deg,rgba(255,255,255,.9),transparent),url(ph.png);background-size:cover"></div>
+<div style="background:url(dot.png) no-repeat 10px 10px,url(dot.png) no-repeat right 10px bottom 10px,#def"></div>
+<div style="background-image:url(dot.png),url(ph.png);background-repeat:repeat-x,no-repeat;background-position:0 0,center;background-size:auto,60px 40px"></div>
+<div style="background-image:url(dot.png),url(ph.png),linear-gradient(red,blue);background-repeat:no-repeat;background-position:5px 5px,50% 50%"></div>
+<div style="background:url(ph.png) 0 0/30px 20px,linear-gradient(red,blue)"></div>
+<div style="background:url(dot.png) space,#eee"></div>
+<div style="background:linear-gradient(45deg,#eee 25%,transparent 25%,transparent 75%,#eee 75%),linear-gradient(45deg,#eee 25%,transparent 25%,transparent 75%,#eee 75%),#fff;background-size:20px 20px;background-position:0 0,10px 10px"></div>
+<div style="background:linear-gradient(#0003 1px,transparent 1px),linear-gradient(90deg,#0003 1px,transparent 1px);background-size:15px 15px"></div>
+<div style="box-sizing:border-box;border:10px solid rgba(0,0,0,.3);background:linear-gradient(90deg,red,blue)"></div>
+<div style="box-sizing:border-box;border:10px solid transparent;border-radius:20px;background:linear-gradient(#fff,#fff) padding-box,linear-gradient(90deg,red,blue) border-box"></div>
+<div style="background:linear-gradient(90deg,red,blue) 10px 20px/50px 30px repeat-x"></div>
+<div style="background-size:10px 20px!important;background-image:url(dot.png)"></div>
+<div style="background-image:url(dot.png),linear-gradient(red,blue);background-size:10px 20px,40px 40px!important;background-repeat:repeat,no-repeat!important;background-position:0 0,20px 20px!important"></div>
+<div style="background:none,url(ph.png)"></div>
+<div style="background:url(ph.png),red,blue"></div>
+<div style="background:red;background:linear-gradient(red,blue) , url(ph.png) , green"></div>
+<div style="background:linear-gradient(transparent 60%,yellow 60%),url(missing.png),#cde"></div>
+<div style="background:url(ph.png) round 0 0/40px,#ccc"></div>
+<div style="background:url(dot.png) 0 0,url(ph.png);height:30px"><div style="background:inherit;height:50px;width:100px;margin:20px"></div></div>
+<div style="background:url(ph.png) center/contain no-repeat,radial-gradient(circle at 0 0,#fff,#888)"></div>
+<div style="background-image:linear-gradient(red,blue),linear-gradient(lime,cyan);background-position-x:0,75px;background-position-y:10px,0;background-size:50% 50%;background-repeat:no-repeat"></div>`.replace(/ph\.png/g, PH).replace(/dot\.png/g, DOT);</script>

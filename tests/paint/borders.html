@@ -1,0 +1,76 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Borders, outlines and rules in every style</title>
+<!-- painted: 6,50=#cc0000 84,18=#cc0000 194,49=#cc0000 311,44=#cc0000 355,8=#cc0000 400,27=#cc0000
+  706,6=#cc0000 172,6=#cf2123 178,49=#daccdb 181,6=#d14348 187,6=#d7aab6 190,6=#d3656c
+  196,6=#d58892 199,49=#d68791 205,49=#d3666d 208,6=#d8a9b5 214,49=#d04449 217,49=#dbcbda
+  223,49=#ce2224 254,49=#d35e65 262,6=#d68f99 266,7=#dabdcb 274,6=#cf3033 279,6=#d02f32
+  287,7=#d9becc 291,6=#d68e98 299,6=#d25f66 742,6=#cc0000 862,25=#cc0000 883,44=#cc0000
+  310,38=#d8b2bf 310,25=#d03b3f 59,101=#cc0000 96,103=#cc0000 228,86=#cc0000 244,81=#cc0000
+  322,84=#cc0000 412,95=#cc0000 516,59=#545454 597,63=#ababab 652,62=#2c2c2c 720,70=#780000
+  798,98=#2c5884 895,66=#9a9a9a 542,73=#a8a8a8 646,101=#d4d4d4 778,83=#ff0000 828,102=#4890d8
+  896,100=#eeeeee 72,111=#545454 127,151=#ababab 163,141=#2c2c2c 305,124=#780000 323,149=#2c5884
+  465,137=#9a9a9a 548,147=#cc0000 621,152=#ff0000 670,120=#ff0000 766,156=#cc0000 825,154=#cc0000
+  887,112=#cc0000 9,155=#a8a8a8 231,144=#d4d4d4 306,155=#ff0000 390,137=#4890d8 453,153=#eeeeee
+  627,133=#780000 675,151=#780000 784,127=#d03b3f 802,171=#cc0000 901,163=#cc0000 8,195=#780000
+  148,184=#780000 216,164=#ff0000 269,168=#ff0000 331,205=#ff0000 581,202=#ea8f99 638,202=#ea8f99
+  727,203=#ea8e98 166,197=#ffa500 229,169=#00d400 261,165=#f44f54 273,166=#e89eaa 280,208=#e89ea9
+  292,207=#f44f55 227,166=#002c00 306,172=#0000ff 321,186=#0000ff 407,190=#ff0000 717,168=#848eff
+  90,180=#ff0000 41,207=#ff0000 492,181=#ff0000 876,200=#cb0000 226,209=#0000ff 175,207=#585eff
+  183,208=#848fff 187,207=#b0bdff 195,207=#2c30ff 200,208=#2c2fff 208,208=#b0beff 212,208=#848eff
+  220,207=#585fff 37,218=#ff0000 852,214=#cc0000 938,213=#cc0000 12,216=#0000ff 432,218=#cc0000
+  16,7=#ddeeff 96,51=#ffffff 190,51=#ffffff 249,51=#ffffff 326,4=#ffffff 451,18=#ddeeff
+  538,49=#ddeeff 593,3=#ffffff 635,30=#ffffff 758,52=#ffffff 828,51=#ffffff 874,51=#ffffff
+  36,56=#ffffff 105,60=#ddeeff 204,64=#ddeeff 297,99=#ddeeff 353,69=#ddeeff 463,86=#ddeeff
+  537,74=#ddeeff 581,56=#ffffff 688,93=#ddeeff 731,104=#ffffff 806,71=#ddeeff 945,90=#ffffff
+  42,158=#ffffff 82,119=#ffffff 194,158=#ffffff 298,146=#ddeeff 372,158=#ffffff 430,110=#ffffff
+  486,109=#ffffff 566,147=#ddeeff 649,109=#ffffff 762,116=#ddeeff 846,157=#ffffff 945,134=#ffffff
+  856,192=#ddeeff 946,170=#ffffff 46,162=#ffffff 110,201=#ddeeff 230,211=#ffffff 304,174=#ddeeff
+  375,166=#ddeeff 398,197=#ffffff 612,174=#ddeeff 635,205=#ffffff 751,175=#ddeeff 948,180=#ffffff
+  495,185=#ffffff 49,216=#ffffff 845,215=#ffffff 908,212=#ffffff 129,217=#ddeeff 213,216=#ffffff
+  286,215=#ffffff 334,217=#ddeeff 432,215=#ffffff -->
+<style>
+body { margin: 0; background: #fff }
+div { position: absolute; box-sizing: border-box; width: 70px; height: 46px; background: #def }
+</style>
+<body>
+<script>
+var n = 0;
+function add(css) {
+	var d = document.createElement('div');
+	d.style.cssText = css + ';left:' + (5 + n % 12 * 79) + 'px;top:' +
+			(5 + (n / 12 | 0) * 53) + 'px';
+	document.body.appendChild(d);
+	n++;
+}
+[1, 2, 3, 4, 8, 12].forEach(function (w) { add('border:' + w + 'px dashed #c00'); });
+[1, 2, 3, 4, 8, 12].forEach(function (w) { add('border:' + w + 'px dotted #c00'); });
+[3, 4, 5, 8, 11, 12].forEach(function (w) { add('border:' + w + 'px double #c00'); });
+['#000', '#fff', '#808080', '#c00', '#102030', '#eee'].forEach(function (c) { add('border:10px inset ' + c); });
+['#000', '#fff', '#808080', '#c00', '#102030', '#eee'].forEach(function (c) { add('border:9px groove ' + c); });
+add('border:1px groove #c00');
+add('border:7px ridge #c00');
+add('border:10px outset #c00');
+add('border:4px dashed #c00;border-radius:12px');
+add('border:5px dotted #c00;border-radius:20px');
+add('border:8px double #c00;border-radius:12px');
+add('border:8px inset #c00;border-radius:12px');
+add('border:8px groove #c00;border-radius:12px');
+add('border-width:2px 8px 4px 12px;border-style:double groove dashed solid;border-color:red green blue orange');
+add('border-width:6px;border-style:dashed solid;border-color:red blue');
+add('border-width:6px;border-style:double;border-color:red blue');
+add('border-left:8px solid red;border-radius:12px');
+add('border:10px solid transparent;border-bottom-color:red;width:0;height:0;background:none');
+add('border:10px solid rgba(255,0,0,.4)');
+add('border:6px double rgba(255,0,0,.4)');
+add('border:10px solid;border-color:rgba(255,0,0,.4) rgba(0,0,255,.4)');
+add('border:6px double #c00;transform:rotate(12deg)');
+add('border:6px dashed #c00;transform:rotate(12deg)');
+add('border:6px solid;border-color:red blue;transform:rotate(12deg)');
+add('outline:4px double #c00;outline-offset:-10px');
+add('outline:6px dashed #c00;outline-offset:-10px');
+add('outline:6px groove #c00;outline-offset:-10px');
+add('outline:4px dashed #c00;outline-offset:-6px;border-radius:12px');
+add('columns:2;column-gap:20px;column-rule:6px double #c00;background:none');
+document.body.lastChild.innerHTML = '<p style="height:46px;margin:0"></p><p style="height:46px;margin:0"></p>';
+</script>

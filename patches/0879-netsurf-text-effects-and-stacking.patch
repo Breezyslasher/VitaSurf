@@ -1,0 +1,1871 @@
+diff --git a/content/handlers/html/box_construct.c b/content/handlers/html/box_construct.c
+index 58a7021..a356eb5 100644
+--- a/content/handlers/html/box_construct.c
++++ b/content/handlers/html/box_construct.c
+@@ -3388,6 +3388,27 @@ static bool box_construct_text(struct box_construct_ctx *ctx)
+ 			text_len = at;
+ 			dom_string_unref(content);
+ 		}
++		/* its spaces are as they are in other text, and go from the
++		 * ends of its lines (VitaSurf) */
++		if (white_space == CSS_WHITE_SPACE_PRE_LINE) {
++			size_t at = 0;
++
++			for (i = 0; i < text_len; i++) {
++				bool start = at > 0 ? text[at - 1] == '\n' ||
++						text[at - 1] == '\r' :
++						props.inline_container == NULL;
++
++				if (text[i] == ' ' && (start || (at > 0 &&
++						text[at - 1] == ' ')))
++					continue;
++				if ((text[i] == '\n' || text[i] == '\r') &&
++						at > 0 && text[at - 1] == ' ')
++					at--;
++				text[at++] = text[i];
++			}
++			text[at] = '\0';
++			text_len = at;
++		}
+ 
+ 		if (css_computed_text_transform(props.parent_style) !=
+ 				CSS_TEXT_TRANSFORM_NONE)
+diff --git a/content/handlers/html/box_inspect.c b/content/handlers/html/box_inspect.c
+index 8015581..de993f2 100644
+--- a/content/handlers/html/box_inspect.c
++++ b/content/handlers/html/box_inspect.c
+@@ -25,6 +25,7 @@
+ #include <math.h>
+ #include <stdio.h>
+ #include <string.h>
++#include <strings.h>
+ #include <dom/dom.h>
+ 
+ #include "utils/utils.h"
+@@ -1334,6 +1335,63 @@ static bool box_transform_deep(const css_unit_ctx *unit_len_ctx,
+ 	return false;
+ }
+ 
++/* Exported function documented in html/box_inspect.h */
++void box_vertical_edges(struct box *box, uint8_t mode, bool back)
++{
++	bool rl = mode == CSS_WRITING_MODE_VERTICAL_RL;
++	/* which side of the page each side of the lines is */
++	const int page[4] = {
++		[LEFT] = TOP, [RIGHT] = BOTTOM,
++		[TOP] = rl ? RIGHT : LEFT, [BOTTOM] = rl ? LEFT : RIGHT
++	};
++	struct box_border border[4];
++	int padding[4], i;
++
++	memcpy(border, box->border, sizeof(border));
++	memcpy(padding, box->padding, sizeof(padding));
++	for (i = 0; i < 4; i++) {
++		int to = back ? page[i] : i, from = back ? i : page[i];
++
++		box->border[to] = border[from];
++		box->padding[to] = padding[from];
++	}
++}
++
++/**
++ * A vertical box's own transform after the one that turns it (VitaSurf):
++ * rotate(180deg) has a label along a side read upwards.
++ *
++ * \param m       the turn about ox, oy, updated
++ */
++static void box_vertical_own(const css_unit_ctx *unit_len_ctx,
++		const struct box *box, float m[8], int ox, int oy)
++{
++	css_fixed fa, fb, fc, fd;
++	float a, b, c, d, dx, dy, v[4];
++	int x, y;
++
++	if (css_computed_transform_matrix(box->style, &fa, &fb, &fc, &fd) !=
++			CSS_TRANSFORM_SET || (fa == INTTOFIX(1) && fb == 0 &&
++				fc == 0 && fd == INTTOFIX(1)))
++		return;
++	box_transform_origin(unit_len_ctx, box, &x, &y);
++	a = FIXTOFLT(fa);
++	b = FIXTOFLT(fb);
++	c = FIXTOFLT(fc);
++	d = FIXTOFLT(fd);
++	dx = ox - x;
++	dy = oy - y;
++	dx += m[4];
++	dy += m[5];
++	m[4] = a * dx + c * dy - (ox - x);
++	m[5] = b * dx + d * dy - (oy - y);
++	memcpy(v, m, sizeof(v));
++	m[0] = a * v[0] + c * v[1];
++	m[1] = b * v[0] + d * v[1];
++	m[2] = a * v[2] + c * v[3];
++	m[3] = b * v[2] + d * v[3];
++}
++
+ /* Exported function documented in html/box_inspect.h */
+ bool box_transform(const css_unit_ctx *unit_len_ctx, const struct box *box,
+ 		float m[8], int *ox, int *oy)
+@@ -1350,17 +1408,18 @@ bool box_transform(const css_unit_ctx *unit_len_ctx, const struct box *box,
+ 	 * out as horizontal lines as long as the box is tall, and painted
+ 	 * turned. vertical-rl turns it a quarter clockwise, so the first
+ 	 * line is at the right, about the point that keeps it in the box;
+-	 * vertical-lr transposes it, first line at the left. Either way
+-	 * text reads downwards. Its box's own transform is not applied.
++	 * vertical-lr transposes it, first line at the left, and its
++	 * letters are turned back in html_transform_text. Either way text
++	 * reads downwards.
+ 	 */
+ 	vertical = box_vertical(box);
+ 	if (vertical != 0) {
+ 		if (vertical == CSS_WRITING_MODE_VERTICAL_RL) {
+ 			/* the layout's height is the box's width */
+-			int hb = box->border[TOP].width +
+-					box->padding[TOP] + box->width +
+-					box->padding[BOTTOM] +
+-					box->border[BOTTOM].width;
++			int hb = box->border[LEFT].width +
++					box->padding[LEFT] + box->width +
++					box->padding[RIGHT] +
++					box->border[RIGHT].width;
+ 
+ 			m[0] = 0; m[1] = 1; m[2] = -1; m[3] = 0;
+ 			*ox = *oy = hb / 2;
+@@ -1368,6 +1427,19 @@ bool box_transform(const css_unit_ctx *unit_len_ctx, const struct box *box,
+ 			m[0] = 0; m[1] = 1; m[2] = 1; m[3] = 0;
+ 			*ox = *oy = 0;
+ 		}
++		/* its lines are placed from inside its borders, the page's
++		 * left and top one here and the lines' own there */
++		{
++			int dx = box->border[TOP].width -
++					box->border[LEFT].width;
++			int dy = box->border[vertical ==
++					CSS_WRITING_MODE_VERTICAL_RL ? RIGHT :
++					LEFT].width - box->border[TOP].width;
++
++			m[4] = m[0] * dx + m[2] * dy;
++			m[5] = m[1] * dx + m[3] * dy;
++		}
++		box_vertical_own(unit_len_ctx, box, m, *ox, *oy);
+ 		return true;
+ 	}
+ 
+@@ -1927,3 +1999,21 @@ struct box *box_float_group(const css_unit_ctx *unit_len_ctx,
+ 	}
+ 	return NULL;
+ }
++
++
++/* exported interface documented in html/box_inspect.h */
++const char *box_kept_inherited(const struct box *box, const char *name)
++{
++	size_t len = strlen(name);
++
++	for (; box != NULL; box = box->parent) {
++		lwc_string *v;
++
++		if (box->style == NULL || !css_computed_has_kept(box->style))
++			continue;
++		v = css_computed_kept(box->style, name, len);
++		if (v != NULL && strcasecmp(lwc_string_data(v), "inherit") != 0)
++			return lwc_string_data(v);
++	}
++	return NULL;
++}
+diff --git a/content/handlers/html/box_inspect.h b/content/handlers/html/box_inspect.h
+index 67a1e72..d9e2ecd 100644
+--- a/content/handlers/html/box_inspect.h
++++ b/content/handlers/html/box_inspect.h
+@@ -312,6 +312,21 @@ bool box_painted_rect(const css_unit_ctx *unit_len_ctx, const struct box *box,
+  */
+ uint8_t box_vertical(const struct box *box);
+ 
++/**
++ * Take a vertical box's padding and borders as its lines have them, its top
++ * at their start and so on, or back as the page does (VitaSurf).
++ *
++ * \param mode  what box_vertical gave for it
++ */
++void box_vertical_edges(struct box *box, uint8_t mode, bool back);
++
++/**
++ * The value of an inherited property a style keeps only the text of
++ * (VitaSurf): the nearest one declared, the box's own or that of a box round
++ * it, or NULL.
++ */
++const char *box_kept_inherited(const struct box *box, const char *name);
++
+ /**
+  * Whether a box is painted as one with the floats in it (VitaSurf), though
+  * it does not hold them itself: opacity, a filter, a blend mode, a clip-path,
+diff --git a/content/handlers/html/font.c b/content/handlers/html/font.c
+index c16c140..68d517e 100644
+--- a/content/handlers/html/font.c
++++ b/content/handlers/html/font.c
+@@ -195,6 +195,7 @@ void font_plot_style_from_css(
+ 	fstyle->word_space = font_text_space(css_computed_text_spacing(css,
+ 			unit_len_ctx, true));
+ 	fstyle->justify_space = 0;
++	fstyle->stroke = 0;
+ 
+ 	fstyle->weight = plot_font_weight(css_computed_font_weight(css));
+ 	fstyle->flags = plot_font_flags(css_computed_font_style(css),
+diff --git a/content/handlers/html/layout.c b/content/handlers/html/layout.c
+index 7a19bf0..9db95b1 100644
+--- a/content/handlers/html/layout.c
++++ b/content/handlers/html/layout.c
+@@ -5261,7 +5261,7 @@ static int layout_justify_places(const struct box *b, bool end)
+  */
+ static void layout_line_justify(struct box *first, struct box *b, int extra)
+ {
+-	struct box *d, *end = b->prev;
++	struct box *d, *end = b != NULL ? b->prev : first->parent->last;
+ 	int places = 0, done = 0, shift = 0, each;
+ 
+ 	while (end != first && !layout_line_content(end))
+@@ -6121,6 +6121,30 @@ static bool layout_static_block(const struct box *box)
+  * \param  content  memory pool for any new boxes
+  * \return  true on success, false on memory exhaustion
+  */
++/** How much narrower than its box a line is broken, for a block whose lines
++ * are balanced (VitaSurf), and how many lines the last block had. */
++static int layout_line_less;
++static int layout_lines_made;
++
++/**
++ * text-align-last (VitaSurf): how the last line of a block, and one a break
++ * ends, is set, where that is not as the lines before it are.
++ */
++static enum css_text_align_e layout_align_last(const struct box *block,
++		enum css_text_align_e align)
++{
++	const char *v = box_kept_inherited(block, "text-align-last");
++
++	if (v == NULL)
++		return align;
++	return strcasecmp(v, "left") == 0 ? CSS_TEXT_ALIGN_LEFT :
++			strcasecmp(v, "right") == 0 ? CSS_TEXT_ALIGN_RIGHT :
++			strcasecmp(v, "center") == 0 ? CSS_TEXT_ALIGN_CENTER :
++			strcasecmp(v, "justify") == 0 ? CSS_TEXT_ALIGN_JUSTIFY :
++			strcasecmp(v, "start") == 0 ? CSS_TEXT_ALIGN_DEFAULT :
++			strcasecmp(v, "end") == 0 ? CSS_TEXT_ALIGN_END : align;
++}
++
+ static bool
+ layout_line(struct box *first,
+ 	    int *width,
+@@ -6135,7 +6159,8 @@ layout_line(struct box *first,
+ {
+ 	int height, used_height;
+ 	int x0 = 0;
+-	int x1 = *width;
++	int x1 = *width - layout_line_less;
++	enum css_text_align_e align;
+ 	int x, h, x_previous;
+ 	int fy = cy;
+ 	int dent = 0;	/* what text-indent moves the line by */
+@@ -6413,7 +6438,7 @@ layout_line(struct box *first,
+ 
+ 	/* find new sides using this height */
+ 	x0 = cx;
+-	x1 = cx + *width;
++	x1 = cx + *width - layout_line_less;
+ 	find_sides_shaped(cont->float_children, cy, cy + height, &x0, &x1,
+ 			&left, &right, true);
+ 	x0 -= cx;
+@@ -6700,11 +6725,19 @@ layout_line(struct box *first,
+ 	 * overflows at its end, as CSS Text 3 has it, whatever the
+ 	 * text-align (VitaSurf): centred or right-aligned, it had run off
+ 	 * the box's start, where nothing can scroll to it */
++	x1 += layout_line_less;
++	align = (enum css_text_align_e) css_computed_text_align(
++			first->parent->parent->style);
++	if ((b == NULL || br_box != NULL) && !below_floats)
++		align = layout_align_last(first->parent->parent, align);
++	else if (b == first || below_floats)
++		align = align == CSS_TEXT_ALIGN_JUSTIFY ?
++				CSS_TEXT_ALIGN_DEFAULT : align;
+ 	if (x > x1 - x0) {
+ 		if (css_computed_direction(first->parent->parent->style) ==
+ 				CSS_DIRECTION_RTL)
+ 			x0 = x1 - x;
+-	} else switch (css_computed_text_align(first->parent->parent->style)) {
++	} else switch ((int) align) {
+ 	case CSS_TEXT_ALIGN_RIGHT:
+ 	case CSS_TEXT_ALIGN_LIBCSS_RIGHT:
+ 		x0 = x1 - x;
+@@ -6718,11 +6751,14 @@ layout_line(struct box *first,
+ 		/* leave on left */
+ 		break;
+ 	case CSS_TEXT_ALIGN_JUSTIFY:
+-		/* but for the last line, and one that a br ends */
+-		if (b != NULL && b != first && br_box == NULL &&
+-				!below_floats && x < x1 - x0) {
++		/* but for the last line, and one that a br ends, unless
++		 * text-align-last has them so */
++		if (x < x1 - x0 && ((b != NULL && br_box == NULL) ||
++				box_kept_inherited(first->parent->parent,
++					"text-align-last") != NULL)) {
+ 			layout_line_justify(first, b, x1 - x0 - x);
+-			x = layout_line_end(b->prev);
++			x = layout_line_end(b != NULL ? b->prev :
++					first->parent->last);
+ 		}
+ 		if (css_computed_direction(first->parent->parent->style) ==
+ 				CSS_DIRECTION_RTL)
+@@ -7144,6 +7180,7 @@ static bool layout_inline_container(struct box *inline_container, int width,
+ 		first_line = false;
+ 	}
+ 
++	layout_lines_made = lines;
+ 	if (clamp > 0 && lines > clamp && clamp_y >= 0) {
+ 		y = clamp_y;
+ 		if (clamp_last != NULL)
+@@ -7205,7 +7242,9 @@ static bool layout_vertical(struct box *box, int viewport_height,
+ 
+ 	box->width = inline_size;
+ 	box->height = AUTO;
++	box_vertical_edges(box, box_vertical(box), false);
+ 	ok = layout_block_context_single(box, viewport_height, content);
++	box_vertical_edges(box, box_vertical(box), true);
+ 	stack = box->height == AUTO ? 0 : box->height;
+ 
+ 	box->height = inline_size;
+@@ -7420,6 +7459,48 @@ static bool layout_beside_floats(struct box *box, struct box *block, int cx,
+ 	return true;
+ }
+ 
++/** The most lines a block's text is balanced over, as Chrome has it. */
++#define LAYOUT_BALANCE_LINES 6
++
++/**
++ * text-wrap: balance (VitaSurf): lay a few lines out again as narrow as they
++ * can be without there being more of them, so that they are about as long as
++ * each other and not one word alone at the end of a heading.
++ */
++static bool layout_inline_balance(struct box *box, struct box *block, int cx,
++		int cy, html_content *content)
++{
++	int lines = layout_lines_made, lo, hi = box->width;
++	const char *v;
++	bool ok = true;
++
++	if (lines < 2 || lines > LAYOUT_BALANCE_LINES || hi < 2 ||
++			block->float_children != NULL ||
++			box->parent == NULL)
++		return true;
++	v = box_kept_inherited(box->parent, "text-wrap-style");
++	if (v == NULL || strcasecmp(v, "balance") != 0)
++		return true;
++	/* all of it on so many lines takes at least its share of the width */
++	lo = hi * (lines - 1) / lines / 2;
++	while (ok && hi - lo > 1) {
++		int mid = (lo + hi) / 2;
++
++		layout_line_less = box->width - mid;
++		ok = layout_inline_container(box, box->width, block, cx, cy,
++				content);
++		if (layout_lines_made > lines)
++			lo = mid;
++		else
++			hi = mid;
++	}
++	layout_line_less = box->width - hi;
++	ok = ok && layout_inline_container(box, box->width, block, cx, cy,
++			content);
++	layout_line_less = 0;
++	return ok;
++}
++
+ /**
+  * Lay out a run of lines, unless its last layout stands (VitaSurf): with
+  * no float in the block it is in before it or in it, its lines depend on
+@@ -7440,7 +7521,8 @@ static bool layout_inline_kept(struct box *box, struct box *block, int cx,
+ 			layout_memo_hit(box, in))
+ 		return true;
+ 	box->memo_pass = 0;
+-	if (!layout_inline_container(box, box->width, block, cx, cy, content))
++	if (!layout_inline_container(box, box->width, block, cx, cy, content) ||
++			!layout_inline_balance(box, block, cx, cy, content))
+ 		return false;
+ 	if (alone && block->float_children == NULL)
+ 		layout_item_memo_note(box, in);
+@@ -10071,6 +10153,35 @@ layout_get_box_bbox(
+ 		}
+ 	}
+ 
++	/* and its shadow, which a blur spreads by three of its standard
++	 * deviations, half its radius each */
++	if (box->type == BOX_TEXT && box->style != NULL) {
++		css_fixed len[3] = { 0, 0, 0 };
++		css_unit unit[3] = { CSS_UNIT_PX, CSS_UNIT_PX, CSS_UNIT_PX };
++		css_color colour = 0;
++
++		if (css_computed_text_shadow(box->style, &len[0], &unit[0],
++				&len[1], &unit[1], &len[2], &unit[2],
++				&colour) == CSS_TEXT_SHADOW_SET) {
++			int x = FIXTOINT(css_unit_len2device_px(box->style,
++					unit_len_ctx, len[0], unit[0]));
++			int y = FIXTOINT(css_unit_len2device_px(box->style,
++					unit_len_ctx, len[1], unit[1]));
++			int reach = (3 * FIXTOINT(css_unit_len2device_px(
++					box->style, unit_len_ctx, len[2],
++					unit[2])) + 1) / 2 + 1;
++
++			if (reach > x)
++				*desc_x0 -= reach - x;
++			if (reach > -x)
++				*desc_x1 += reach + x;
++			if (reach > y)
++				*desc_y0 -= reach - y;
++			if (reach > -y)
++				*desc_y1 += reach + y;
++		}
++	}
++
+ 	/* A shadow lies outside the border box, and a redraw of the region
+ 	 * a box covers has to include it or a scroll leaves it behind
+ 	 * (VitaSurf). */
+diff --git a/content/handlers/html/redraw.c b/content/handlers/html/redraw.c
+index 33dc4d7..0758d53 100644
+--- a/content/handlers/html/redraw.c
++++ b/content/handlers/html/redraw.c
+@@ -188,6 +188,29 @@ static struct box *html_redraw_find_bg_box(struct box *box)
+  * \return true iff successful and redraw should proceed
+  */
+ 
++/** a hit test is looking for what is under a point, and nothing is drawn */
++static bool html_probe_active;
++
++/*
++ * A background seen through text (VitaSurf): background-clip: text is the
++ * background painted aside, cut to the letters of the box and all in it
++ * painted aside too. These have only the one or the other painted.
++ */
++/** the box to paint no more of than its background */
++static const struct box *html_bg_only;
++/** paint text alone, solid */
++static bool html_text_only;
++/** it could not be painted aside: its text takes one of its colours */
++static bool html_text_fallback;
++
++/** Pixels of blurred text shadows this redraw may still make. */
++#define HTML_TEXT_BLUR_PIXELS (512 * 1024)
++static int html_text_blur_left;
++
++/** The middle of the line of text being drawn, which vertical-lr turns its
++ * letters over about (VitaSurf). */
++static int html_text_middle;
++
+ /**
+  * Whether the text being drawn is in a right-to-left block (VitaSurf),
+  * set by html_redraw_text_box around its calls to text_redraw.
+@@ -240,6 +263,7 @@ text_redraw(const char *utf8_text,
+ 
+ 	/* Need scaled text size to pass to plotters */
+ 	plot_fstyle.size *= scale;
++	plot_fstyle.stroke *= scale;
+ 	html_text_space_scale(&plot_fstyle, scale);
+ 
+ 	/* is this box part of a selection? */
+@@ -2412,6 +2436,11 @@ static bool html_redraw_inline_background(int x, int y, struct box *box,
+ 	bool rounded;
+ 	int i, n_layers = html_bg_layers(box, layers, images);
+ 
++	/* painted through its text (VitaSurf) */
++	if (html_bg_only != box && css_computed_background_clip(box->style) ==
++			CSS_BACKGROUND_CLIP_TEXT)
++		return true;
++
+ 	/* a picture is the first layer's, or there is none here */
+ 	for (i = 0; i < n_layers; i++) {
+ 		if (images[i] != NULL && images[i] == box->background)
+@@ -2800,6 +2829,8 @@ static bool html_redraw_text_decoration(const html_content *html,
+ 	if (css_computed_text_decoration_color(box->style, &d.colour) !=
+ 			CSS_TEXT_DECORATION_COLOR_COLOR)
+ 		css_computed_color(box->style, &d.colour);
++	if (html_text_only)
++		d.colour = 0xff000000;
+ 	if (nscss_color_is_transparent(d.colour))
+ 		return true;
+ 
+@@ -2975,6 +3006,50 @@ static bool html_redraw_emphasis(const html_content *html,
+ 		const plot_font_style_t *text_style, int x, int y,
+ 		float scale, const struct redraw_context *ctx);
+ 
++/**
++ * -webkit-text-stroke (VitaSurf): whether a text box's letters are outlined.
++ *
++ * \param fstyle  its style, updated to draw the outlines
++ */
++static bool html_text_stroke(const html_content *html, const struct box *box,
++		plot_font_style_t *fstyle)
++{
++	const char *w = box_kept_inherited(box, "-webkit-text-stroke-width");
++	const char *c;
++	css_color colour = 0;
++	float width;
++	bool ok = false;
++	char *end;
++
++	if (w == NULL || box->length == 0)
++		return false;
++	width = strtof(w, &end);
++	if (end == w)
++		width = strcasecmp(w, "thin") == 0 ? 1 :
++				strcasecmp(w, "medium") == 0 ? 3 :
++				strcasecmp(w, "thick") == 0 ? 5 : 0;
++	else if (strcasecmp(end, "em") == 0)
++		width *= (float) fstyle->size / PLOT_STYLE_SCALE *
++				FIXTOFLT(nscss_screen_dpi) / 72.0f;
++	else if (strcasecmp(end, "rem") == 0)
++		width *= 16;
++	else if (strcasecmp(end, "pt") == 0)
++		width *= 4 / 3.0f;
++	if (!(width > 0.05f))
++		return false;
++	if (width > 64)
++		width = 64;
++	c = box_kept_inherited(box, "-webkit-text-stroke-color");
++	if (c == NULL || css_parse_colour(c, strlen(c), &colour, &ok) !=
++			CSS_OK || !ok)
++		css_computed_color(box_text_style(box), &colour);
++	if (nscss_color_is_transparent(colour))
++		return false;
++	fstyle->foreground = html_text_only ? 0 : nscss_color_to_ns(colour);
++	fstyle->stroke = (int) (width * PLOT_STYLE_SCALE);
++	return true;
++}
++
+ static bool html_redraw_text_box(const html_content *html, struct box *box,
+ 		int x, int y, const struct rect *clip, float scale,
+ 		colour current_background_color,
+@@ -2986,20 +3061,18 @@ static bool html_redraw_text_box(const html_content *html, struct box *box,
+ 
+ 	html_text_box_style(&html->unit_len_ctx, box, &fstyle);
+ 	fstyle.background = current_background_color;
++	html_text_middle = y + (int) (box->height * scale / 2);
+ 
+ 	/*
+ 	 * -webkit-text-fill-color (VitaSurf): the glyphs are filled with
+-	 * it in place of the colour. A transparent one is left to the
+-	 * colour: with background-clip: text it is replaced below, and
+-	 * otherwise it goes with -webkit-text-stroke, which is not drawn
+-	 * here, so the text would vanish.
++	 * it in place of the colour. A transparent one goes with
++	 * background-clip: text or -webkit-text-stroke, or hides the text.
+ 	 */
+ 	if (box_text_style(box) != NULL) {
+ 		css_color fill = 0;
+ 
+ 		if (css_computed_webkit_text_fill_color(box_text_style(box),
+-				&fill) == CSS_WEBKIT_TEXT_FILL_COLOR_COLOR &&
+-				!nscss_color_is_transparent(fill))
++				&fill) == CSS_WEBKIT_TEXT_FILL_COLOR_COLOR)
+ 			fstyle.foreground = nscss_color_to_ns(fill);
+ 	}
+ 
+@@ -3017,6 +3090,11 @@ static bool html_redraw_text_box(const html_content *html, struct box *box,
+ 					CSS_UNICODE_BIDI_BIDI_OVERRIDE;
+ 	ok = html_redraw_text_box_runs(html, box, x, y, clip, scale,
+ 			current_background_color, ctx, excluded, &fstyle);
++	if (ok && html_text_stroke(html, box, &fstyle))
++		ok = text_redraw(box->text, box->length, box->byte_offset,
++				box->space, &fstyle, x, y, clip, box->height,
++				scale, true, (struct content *) html,
++				html->sel, ctx);
+ 	text_redraw_rtl = false;
+ 	text_redraw_override = false;
+ 	if (ok && box_text_style(box) != NULL)
+@@ -3115,6 +3193,70 @@ static bool html_redraw_emphasis(const html_content *html,
+ 	return true;
+ }
+ 
++/** A run of text drawn aside for its shadow (VitaSurf). */
++struct html_soft_run {
++	const html_content *html;
++	struct box *box;
++	int x, y;
++	float scale;
++	const plot_font_style_t *fstyle;
++};
++
++static bool html_soft_run_draw(const struct redraw_context *ctx, void *pw,
++		int dx, int dy, int ox, int oy, const struct rect *clip)
++{
++	struct html_soft_run *r = pw;
++
++	(void) dx;
++	(void) dy;
++	return text_redraw(r->box->text, r->box->length, r->box->byte_offset,
++			r->box->space, r->fstyle, r->x - ox, r->y - oy, clip,
++			r->box->height, r->scale, true,
++			(struct content *) r->html, r->html->sel, ctx);
++}
++
++static bool html_blur_area(const struct redraw_context *ctx,
++		const struct rect *ink, const struct rect *clip, float scale,
++		float sigma,
++		bool (*draw)(const struct redraw_context *ctx, void *pw,
++			int dx, int dy, int ox, int oy,
++			const struct rect *clip),
++		void *pw, bool *ok);
++
++/** Draw a run blurred, in a colour; false if it was not. */
++static bool html_redraw_soft_text(const html_content *html, struct box *box,
++		int x, int y, const struct rect *clip, float scale,
++		float sigma, colour c, const plot_font_style_t *fstyle,
++		const struct redraw_context *ctx)
++{
++	plot_font_style_t st = *fstyle;
++	struct html_soft_run run = { html, box, x, y, scale, &st };
++	int reach = (int) (3 * sigma) + 2, around, pixels;
++	struct rect ink;
++	bool ok = true;
++
++	if (html_probe_active || vitasurf_raster == NULL)
++		return false;
++	st.foreground = c;
++	around = (int) (box->height * scale / 2) + 1;
++	ink.x0 = x - 4;
++	ink.y0 = y - around;
++	ink.x1 = x + (int) (box->width * scale) + 4;
++	ink.y1 = y + (int) (box->height * scale) + around;
++	if (ink.x0 < clip->x0 - reach) ink.x0 = clip->x0 - reach;
++	if (ink.y0 < clip->y0 - reach) ink.y0 = clip->y0 - reach;
++	if (ink.x1 > clip->x1 + reach) ink.x1 = clip->x1 + reach;
++	if (ink.y1 > clip->y1 + reach) ink.y1 = clip->y1 + reach;
++	if (ink.x0 >= ink.x1 || ink.y0 >= ink.y1)
++		return true;
++	pixels = (ink.x1 - ink.x0 + 2 * reach) * (ink.y1 - ink.y0 + 2 * reach);
++	if (pixels > html_text_blur_left)
++		return false;
++	html_text_blur_left -= pixels;
++	return html_blur_area(ctx, &ink, clip, scale, sigma, html_soft_run_draw,
++			&run, &ok) && ok;
++}
++
+ /** The text box's runs, drawn by html_redraw_text_box. */
+ static bool html_redraw_text_box_runs(const html_content *html,
+ 		struct box *box, int x, int y, const struct rect *clip,
+@@ -3124,15 +3266,17 @@ static bool html_redraw_text_box_runs(const html_content *html,
+ {
+ 	plot_font_style_t fstyle = *fstyle_in;
+ 
++	if (html_text_only)
++		fstyle.foreground = 0;
++
+ 	/*
+ 	 * text-shadow (VitaSurf): the run is painted once more, first,
+-	 * offset by the shadow and in its colour. The text plotter has
+-	 * no alpha and no blur, so a translucent colour is mixed towards
+-	 * the background by its alpha, and a blurred one is faded the
+-	 * same way the filter level fades text, by radius / (radius + 4).
+-	 * Only the first shadow of a list is kept.
++	 * offset by the shadow and in its colour, blurred where it is.
++	 * Past what a redraw blurs, a blurred one is faded the same way the
++	 * filter level fades text, by radius / (radius + 4). Only the first
++	 * shadow of a list is kept.
+ 	 */
+-	if (box->style != NULL && box->length > 0) {
++	if (box->style != NULL && box->length > 0 && !html_text_only) {
+ 		css_fixed sl[3] = { 0, 0, 0 };
+ 		css_unit su[3] = { CSS_UNIT_PX, CSS_UNIT_PX, CSS_UNIT_PX };
+ 		css_color scol = 0;
+@@ -3165,6 +3309,11 @@ static bool html_redraw_text_box_runs(const html_content *html,
+ 				c = nscss_color_to_ns(scol) & 0x00ffffff;
+ 				a = scol >> 24;
+ 			}
++			if (a > 0 && px[2] > 1 && html_redraw_soft_text(html,
++					box, x + px[0], y + px[1], clip, scale,
++					px[2] / 2.0f, c | ((0xffu - a) << 24),
++					&fstyle, ctx))
++				a = 0;
+ 			fade = px[2] > 0 ? 256 * px[2] / (px[2] + 4) : 0;
+ 			a = a * (256 - fade) / 256;
+ 			if (a > 0) {
+@@ -3192,13 +3341,12 @@ static bool html_redraw_text_box_runs(const html_content *html,
+ 	/*
+ 	 * Text cut out of its background (VitaSurf): the usual recipe is
+ 	 * a gradient background, background-clip: text and a transparent
+-	 * colour, which paints the gradient through the glyphs. There is
+-	 * no gradient-through-glyphs here, so a transparent colour would
+-	 * paint nothing. Use the background colour when there is one, and
+-	 * otherwise whichever of black and white stands out against what
+-	 * the text sits on.
++	 * colour, which paints the gradient through the glyphs
++	 * (html_redraw_through_text). Where that could not be done, use the
++	 * background colour when there is one, and otherwise whichever of
++	 * black and white stands out against what the text sits on.
+ 	 */
+-	if (box->style != NULL &&
++	if (box->style != NULL && !html_text_only &&
+ 			css_computed_background_clip(box->style) ==
+ 					CSS_BACKGROUND_CLIP_TEXT) {
+ 		css_color col = 0;
+@@ -3209,6 +3357,9 @@ static bool html_redraw_text_box_runs(const html_content *html,
+ 		if (css_computed_webkit_text_fill_color(box->style, &col) !=
+ 				CSS_WEBKIT_TEXT_FILL_COLOR_COLOR)
+ 			css_computed_color(box->style, &col);
++		/* its background has been painted through it */
++		if (nscss_color_is_transparent(col) && !html_text_fallback)
++			return true;
+ 		if (nscss_color_is_transparent(col)) {
+ 			css_color bgcol = 0;
+ 
+@@ -3288,6 +3439,16 @@ static bool html_redraw_text_box_runs(const html_content *html,
+ 							box->text, box->length,
+ 							available - ell_width,
+ 							&fit, &fit_x);
++					/* it is to the nearest letter's edge,
++					 * which may be past what there is */
++					while (fit > 0 && fit_x > available -
++							ell_width) {
++						fit = utf8_prev(box->text,
++								fit);
++						guit->layout->width(&measure,
++							box->text, fit,
++							&fit_x);
++					}
+ 				}
+ 
+ 				if (fit > 0 && !text_redraw(box->text, fit,
+@@ -3811,7 +3972,6 @@ static bool html_z_paint_negatives(const html_content *html,
+ 		const struct rect *clip, float scale,
+ 		colour bg, const struct redraw_context *ctx);
+ 
+-static bool html_probe_active;
+ 
+ /** The styles of the inline elements being faded as one (VitaSurf), which
+  * the text in each has too. */
+@@ -6129,6 +6289,7 @@ struct html_transform_level {
+ 	int span;		/**< how many levels this one stands for */
+ 	struct rect outer;	/**< the clip in force outside the level */
+ 	bool axis;		/**< true when rectangles stay rectangles */
++	uint8_t vertical;	/**< the writing mode text is set in, 0 across */
+ 	float sy;		/**< what a text size is multiplied by */
+ };
+ 
+@@ -6501,6 +6662,76 @@ static nserror html_transform_path(const struct redraw_context *ctx,
+  * picture is drawn unturned in the box it would cover. */
+ #define HTML_TRANSFORM_BITMAP_MAX (512 * 512)
+ 
++/**
++ * The colour of a picture at a place among its pixels (VitaSurf), mixed from
++ * the four round it by how near each is, and by how solid; there is nothing
++ * outside it, so an edge that is turned is smooth.
++ *
++ * \param u, v  from the middle of its first pixel, in 65536ths
++ */
++static inline void html_transform_sample(const uint8_t *src, size_t stride,
++		int w, int h, int32_t u, int32_t v, bool opaque, uint8_t *out)
++{
++	int x = u >> 16, y = v >> 16;
++	uint32_t fu = (u >> 8) & 255, fv = (v >> 8) & 255;
++	const uint8_t *p, *q;
++	uint32_t weight[4], a[4], alpha = 0;
++	int i, k, at = bitmap_layout.a;
++
++	if (x < -1 || y < -1 || x >= w || y >= h) {
++		memset(out, 0, 4);
++		return;
++	}
++	weight[0] = (256 - fu) * (256 - fv);
++	weight[1] = fu * (256 - fv);
++	weight[2] = (256 - fu) * fv;
++	weight[3] = fu * fv;
++	p = src + (y < 0 ? 0 : y) * stride + (x < 0 ? 0 : x) * 4;
++	if (x >= 0 && y >= 0 && x + 1 < w && y + 1 < h) {
++		q = p + stride;
++		if (opaque) {
++			for (i = 0; i < 4; i++)
++				out[i] = (uint8_t) ((p[i] * weight[0] +
++						p[i + 4] * weight[1] +
++						q[i] * weight[2] +
++						q[i + 4] * weight[3] +
++						32768) >> 16);
++			out[at] = 0xff;
++			return;
++		}
++		a[0] = p[at];
++		a[1] = p[at + 4];
++		a[2] = q[at];
++		a[3] = q[at + 4];
++	} else {
++		/* along an edge */
++		bool l = x >= 0, r = x + 1 < w, t = y >= 0, b = y + 1 < h;
++
++		q = t && b ? p + stride : p;
++		a[0] = l && t ? (opaque ? 255 : p[at]) : 0;
++		a[1] = r && t ? (opaque ? 255 : p[at + (l ? 4 : 0)]) : 0;
++		a[2] = l && b ? (opaque ? 255 : q[at]) : 0;
++		a[3] = r && b ? (opaque ? 255 : q[at + (l ? 4 : 0)]) : 0;
++	}
++	for (k = 0; k < 4; k++) {
++		weight[k] = weight[k] * a[k] >> 8;
++		alpha += weight[k];
++	}
++	if (alpha < 128) {
++		memset(out, 0, 4);
++		return;
++	}
++	for (i = 0; i < 4; i++) {
++		/* a neighbour that is not there has no weight */
++		int next = x >= 0 && x + 1 < w ? i + 4 : i;
++
++		out[i] = (uint8_t) ((p[i] * weight[0] + p[next] * weight[1] +
++				q[i] * weight[2] + q[next] * weight[3] +
++				alpha / 2) / alpha);
++	}
++	out[at] = (uint8_t) ((alpha + 128) >> 8);
++}
++
+ /**
+  * Resample a bitmap through the level's matrix into a copy that covers
+  * the box around where the picture lands.
+@@ -6519,9 +6750,15 @@ static struct bitmap *html_transform_resample(
+ 	uint8_t *dst;
+ 	size_t ss, ds;
+ 	struct bitmap *copy;
+-	bool opaque;
++	bool opaque, flat = lv->inv[6] == 0 && lv->inv[7] == 0;
++	uint8_t *small_copy = NULL;
++	float kx, ky;
+ 	int px, py;
+ 
++	/* where a step across it is counted in 65536ths, it has to be small
++	 * enough to be */
++	if (bw > 16384 || bh > 16384)
++		return NULL;
+ 	if (bw <= 0 || bh <= 0 || width <= 0 || height <= 0 ||
+ 			dw <= 0 || dh <= 0 || dw * dh > HTML_TRANSFORM_BITMAP_MAX)
+ 		return NULL;
+@@ -6540,36 +6777,62 @@ static struct bitmap *html_transform_resample(
+ 	}
+ 	opaque = guit->bitmap->get_opaque(bitmap);
+ 
++	/* one drawn at less than half its size is averaged down to it first,
++	 * or most of it would be passed over (VitaSurf) */
++	if (bw >= 2 * width && bh >= 2 * height) {
++		small_copy = malloc((size_t) width * height * 4);
++		if (small_copy != NULL) {
++			html_filter_shrink(src, bw, bh, ss, small_copy, width,
++					height);
++			src = small_copy;
++			ss = (size_t) width * 4;
++			bw = width;
++			bh = height;
++		}
++	}
++
++	kx = (float) bw / width;
++	ky = (float) bh / height;
+ 	for (py = 0; py < dh; py++) {
+ 		uint8_t *dp = dst + py * ds;
++		int32_t u = 0, v = 0, du = 0, dv = 0;
+ 
+-		for (px = 0; px < dw; px++, dp += 4) {
++		/* where this device row's pixels' centres came from, in
++		 * 256ths of a pixel from the middle of one; a row steps
++		 * evenly but in perspective */
++		if (flat) {
+ 			float ux, uy;
+-			int sx, sy;
+ 
+-			/* where this device pixel's centre came from */
+-			html_transform_unpoint(lv, dest->x0 + px + 0.5f,
++			html_transform_unpoint(lv, dest->x0 + 0.5f,
+ 					dest->y0 + py + 0.5f, &ux, &uy);
+-			sx = (int) ((ux - x) * bw / width);
+-			sy = (int) ((uy - y) * bh / height);
+-			if (ux < x || uy < y || sx < 0 || sy < 0 ||
+-					sx >= bw || sy >= bh) {
+-				dp[bitmap_layout.r] = 0;
+-				dp[bitmap_layout.g] = 0;
+-				dp[bitmap_layout.b] = 0;
+-				dp[bitmap_layout.a] = 0;
+-			} else {
+-				const uint8_t *sp = src + sy * ss + sx * 4;
+-
+-				dp[0] = sp[0];
+-				dp[1] = sp[1];
+-				dp[2] = sp[2];
+-				dp[3] = sp[3];
+-				if (opaque)
+-					dp[bitmap_layout.a] = 0xff;
++			u = (int32_t) floorf((ux - x) * kx * 65536.0f) - 32768;
++			v = (int32_t) floorf((uy - y) * ky * 65536.0f) - 32768;
++			du = (int32_t) (lv->inv[0] * kx * 65536.0f);
++			dv = (int32_t) (lv->inv[1] * ky * 65536.0f);
++		}
++		for (px = 0; px < dw; px++, dp += 4, u += du, v += dv) {
++			if (!flat) {
++				float ux, uy;
++
++				html_transform_unpoint(lv,
++						dest->x0 + px + 0.5f,
++						dest->y0 + py + 0.5f,
++						&ux, &uy);
++				ux = (ux - x) * kx - 0.5f;
++				uy = (uy - y) * ky - 0.5f;
++				if (!(ux > -2 && uy > -2 && ux < bw + 1 &&
++						uy < bh + 1)) {
++					memset(dp, 0, 4);
++					continue;
++				}
++				u = (int32_t) floorf(ux * 65536.0f);
++				v = (int32_t) floorf(uy * 65536.0f);
+ 			}
++			html_transform_sample(src, ss, bw, bh, u, v, opaque,
++					dp);
+ 		}
+ 	}
++	free(small_copy);
+ 
+ 	guit->bitmap->set_opaque(copy, false);
+ 	guit->bitmap->modified(copy);
+@@ -6646,6 +6909,155 @@ static bool html_transform_run_draw(const struct redraw_context *ctx,
+ 			run->text, run->length) == NSERROR_OK;
+ }
+ 
++/**
++ * How a character stands in vertical text (VitaSurf), after Unicode's
++ * vertical orientation: on its side, upright, or upright in the corner of its
++ * cell its small mark belongs in.
++ */
++enum html_upright { HTML_SIDEWAYS, HTML_UPRIGHT, HTML_UPRIGHT_CORNER };
++
++static enum html_upright html_vertical_orientation(uint32_t c)
++{
++	if (c < 0x1100)
++		return HTML_SIDEWAYS;
++	/* the ideographic comma and full stop, wide and small kana */
++	if (c == 0x3001 || c == 0x3002 || c == 0xff0c || c == 0xff0e)
++		return HTML_UPRIGHT_CORNER;
++	/* brackets, dashes and the long vowel mark lie along the line */
++	if ((c >= 0x3008 && c <= 0x3011) || (c >= 0x3014 && c <= 0x301f) ||
++			c == 0x3030 || c == 0x30a0 || c == 0x30fc ||
++			c == 0xff08 || c == 0xff09 || c == 0xff0d ||
++			c == 0xff1a || c == 0xff1b || c == 0xff3b ||
++			c == 0xff3d || c == 0xff3f ||
++			(c >= 0xff5b && c <= 0xff60) || c == 0xffe3)
++		return HTML_SIDEWAYS;
++	return (c >= 0x1100 && c <= 0x11ff) || (c >= 0x2e80 && c <= 0xa4cf) ||
++			(c >= 0xa960 && c <= 0xa97f) ||
++			(c >= 0xac00 && c <= 0xd7ff) ||
++			(c >= 0xf900 && c <= 0xfaff) ||
++			(c >= 0xfe30 && c <= 0xfe6f) ||
++			(c >= 0xff00 && c <= 0xff60) ||
++			(c >= 0xffe0 && c <= 0xffe6) ||
++			(c >= 0x1f000 && c <= 0x1faff) ||
++			(c >= 0x20000 && c <= 0x3ffff) ?
++			HTML_UPRIGHT : HTML_SIDEWAYS;
++}
++
++/** A square picture turned a quarter back, or transposed; one of any shape
++ * turned over top to bottom (VitaSurf). */
++static bool html_bitmap_turn(struct bitmap *bm, bool over, bool transposed)
++{
++	uint32_t *px, *was;
++	uint8_t *buf = guit->bitmap->get_buffer(bm);
++	size_t stride = guit->bitmap->get_rowstride(bm);
++	int w = guit->bitmap->get_width(bm), h = guit->bitmap->get_height(bm);
++	int x, y;
++
++	was = buf != NULL ? malloc((size_t) w * h * 4) : NULL;
++	if (was == NULL)
++		return false;
++	for (y = 0; y < h; y++)
++		memcpy(was + (size_t) y * w, buf + y * stride, (size_t) w * 4);
++	for (y = 0; y < h; y++) {
++		px = (uint32_t *) (void *) (buf + y * stride);
++		for (x = 0; x < w; x++)
++			px[x] = over ? was[(size_t) (h - 1 - y) * w + x] :
++				transposed ? was[(size_t) x * w + y] :
++				was[(size_t) x * w + w - 1 - y];
++	}
++	free(was);
++	guit->bitmap->modified(bm);
++	return true;
++}
++
++/** Draw a run aside, turned as it has to be, and put it through a level. */
++static nserror html_transform_run_plot(const struct redraw_context *ctx,
++		const struct html_transform_level *lv,
++		const struct html_transform_run *run, int x, int y, int w,
++		int h, enum html_upright upright)
++{
++	bool over = lv->vertical == CSS_WRITING_MODE_VERTICAL_LR;
++	struct html_transform_run r = *run;
++	struct bitmap *bm = NULL;
++	nserror res;
++
++	if (vitasurf_raster(w, h, html_transform_run_draw, &r, &bm) !=
++			NSERROR_OK || bm == NULL)
++		return NSERROR_NOMEM;
++	if (upright != HTML_SIDEWAYS) {
++		html_bitmap_turn(bm, false, over);
++		/* its mark is in the lower left, and goes to the top right */
++		if (upright == HTML_UPRIGHT_CORNER) {
++			x -= w / 2;
++			y -= h / 2;
++		}
++	} else if (over) {
++		html_bitmap_turn(bm, true, false);
++	}
++	if (over)
++		y = 2 * html_text_middle - y - h;
++	res = html_transform_bitmap(ctx, bm, x, y, w, h,
++			run->fstyle->background, BITMAPF_NONE);
++	if (lv->real->flush != NULL) {
++		nserror keep = res;
++
++		HTML_TRANSFORM_FORWARD(lv, ctx, rctx_.plot->flush(&rctx_));
++		if (keep != NSERROR_OK)
++			res = keep;
++	}
++	guit->bitmap->destroy(bm);
++	return res;
++}
++
++/** Text through a level in a vertical writing mode (VitaSurf): what stands
++ * upright in it a character at a time, and the runs between as they are. */
++static nserror html_transform_vertical(const struct redraw_context *ctx,
++		const struct html_transform_level *lv,
++		const plot_font_style_t *fstyle, int x, int y,
++		const char *text, size_t length, int px)
++{
++	size_t at = 0;
++	nserror res = NSERROR_OK;
++
++	while (at < length && res == NSERROR_OK) {
++		size_t end = utf8_next(text, length, at);
++		enum html_upright up = html_vertical_orientation(
++				utf8_to_ucs4(text + at, end - at));
++		int w = 0;
++
++		while (up == HTML_SIDEWAYS && end < length) {
++			size_t next = utf8_next(text, length, end);
++
++			if (html_vertical_orientation(utf8_to_ucs4(text + end,
++					next - end)) != HTML_SIDEWAYS)
++				break;
++			end = next;
++		}
++		if (guit->layout->width(fstyle, text + at, end - at, &w) !=
++				NSERROR_OK)
++			return NSERROR_NOMEM;
++		if (w > 0 && up == HTML_SIDEWAYS) {
++			struct html_transform_run run = { fstyle, text + at,
++					end - at, px };
++			int h = px + px / 2 + 1;
++
++			if (w * h > HTML_TRANSFORM_BITMAP_MAX)
++				return NSERROR_NOMEM;
++			res = html_transform_run_plot(ctx, lv, &run, x,
++					y - px, w, h, up);
++		} else if (w > 0) {
++			struct html_transform_run run = { fstyle, text + at,
++					end - at, px * 88 / 100 };
++
++			res = html_transform_run_plot(ctx, lv, &run, x,
++					y - px * 88 / 100, px, px, up);
++		}
++		x += w;
++		at = end;
++	}
++	return res;
++}
++
+ static nserror html_transform_text(const struct redraw_context *ctx,
+ 		const plot_font_style_t *fstyle, int x, int y,
+ 		const char *text, size_t length)
+@@ -6656,6 +7068,15 @@ static nserror html_transform_text(const struct redraw_context *ctx,
+ 	float tx, ty;
+ 	nserror res = NSERROR_OK;
+ 
++	if (lv->vertical != 0 && vitasurf_raster != NULL && length > 0) {
++		int px = (int) (plot_style_fixed_to_float(fstyle->size) *
++				FIXTOFLT(nscss_screen_dpi) / 72.0f + 0.5f);
++
++		if (px > 0 && html_transform_vertical(ctx, lv, fstyle, x, y,
++				text, length, px) == NSERROR_OK)
++			return NSERROR_OK;
++	}
++
+ 	/*
+ 	 * Through a turn the plotters cannot turn glyphs (VitaSurf): where
+ 	 * the frontend can draw into a bitmap the run is drawn upright into
+@@ -6793,6 +7214,7 @@ nserror html_redraw_turned_text(const struct redraw_context *ctx,
+ 	lv->inv[3] = c;
+ 	lv->ox = x;
+ 	lv->oy = y;
++	lv->vertical = 0;
+ 	lv->outer.x0 = lv->outer.y0 = 0;
+ 	lv->outer.x1 = lv->outer.y1 = 0;
+ 	lv->axis = false;
+@@ -6952,6 +7374,11 @@ static int html_transform_push(const html_content *html, struct box *box,
+ 		lv->span = 1;
+ 		lv->outer = *clip;
+ 	}
++	lv->vertical = box_vertical(box);
++	if (lv->vertical == 0 && html_transform_depth > 0 &&
++			(*ctx)->plot == &html_transform_plotters)
++		lv->vertical = html_transform_stack[html_transform_depth -
++				1].vertical;
+ 	html_transform_depth++;
+ 	lv->axis = (lv->m[1] > -0.0001f && lv->m[1] < 0.0001f &&
+ 			lv->m[2] > -0.0001f && lv->m[2] < 0.0001f &&
+@@ -7112,12 +7539,103 @@ static struct html_z_entry *html_z_painting_entry;
+ static uint32_t html_probe_gen;
+ static uint32_t html_probe_count;
+ 
++/** Whether a word is one of a list between commas, as a style keeps it. */
++static bool html_kept_names(const css_computed_style *style, const char *prop,
++		const char *const *names)
++{
++	lwc_string *kept = css_computed_kept(style, prop, strlen(prop));
++	const char *p;
++	int i;
++
++	if (kept == NULL)
++		return false;
++	for (p = lwc_string_data(kept); *p != '\0'; ) {
++		size_t n;
++
++		p += strspn(p, " ,\t\n");
++		n = strcspn(p, " ,\t\n");
++		for (i = 0; n > 0 && names[i] != NULL; i++) {
++			if (strlen(names[i]) == n &&
++					strncasecmp(names[i], p, n) == 0)
++				return true;
++		}
++		p += n;
++	}
++	return false;
++}
++
++/** Whether z-index applies to a box (VitaSurf): a positioned one, and an item
++ * of a flex container or a grid. */
++static bool html_z_applies(const struct box *box)
++{
++	return css_computed_position(box->style) != CSS_POSITION_STATIC ||
++			(box->parent != NULL &&
++			 (box->parent->type == BOX_FLEX ||
++			  box->parent->type == BOX_INLINE_FLEX));
++}
++
++/**
++ * Whether a box starts a stacking context for what it is and not for where it
++ * is (VitaSurf): it is painted as a positioned box with a z-index of 0 is,
++ * over the content in flow after it. A card that grows under the pointer had
++ * been covered by the ones beside it.
++ */
++static bool html_box_isolates(const struct box *box)
++{
++	static const char *const changes[] = { "opacity", "transform",
++			"translate", "rotate", "scale", "filter",
++			"backdrop-filter", "perspective", "clip-path", "mask",
++			"mask-image", "mix-blend-mode", "isolation", "position",
++			"z-index", "-webkit-transform", "-webkit-filter", NULL };
++	static const char *const isolate[] = { "isolate", NULL };
++	const css_computed_style *style = box->style;
++	css_fixed op = INTTOFIX(1), v[4];
++	css_unit u[4];
++	lwc_string *str = NULL;
++	uint8_t t;
++
++	if (style == NULL)
++		return false;
++	if (box->filter != NULL || (css_computed_opacity(style, &op) ==
++			CSS_OPACITY_SET && op < INTTOFIX(1)))
++		return true;
++	t = css_computed_transform(style, &v[0], &u[0], &v[1], &u[1]);
++	if (t != CSS_TRANSFORM_NONE && t != CSS_TRANSFORM_INHERIT)
++		return true;
++	t = css_computed_mix_blend_mode(style);
++	if (t != CSS_MIX_BLEND_MODE_NORMAL && t != CSS_MIX_BLEND_MODE_INHERIT)
++		return true;
++	t = css_computed_clip_path(style, &v[0], &u[0], &v[1], &u[1], &v[2],
++			&u[2], &v[3], &u[3]);
++	if (t != CSS_CLIP_PATH_NONE && t != CSS_CLIP_PATH_INHERIT)
++		return true;
++	if (css_computed_mask_image(style, &str) == CSS_MASK_IMAGE_IMAGE &&
++			str != NULL)
++		return true;
++	if (css_computed_backdrop_filter(style, &str) ==
++			CSS_BACKDROP_FILTER_SET && str != NULL)
++		return true;
++	if (css_computed_contain(style) & (CSS_CONTAIN_LAYOUT |
++			CSS_CONTAIN_PAINT))
++		return true;
++	t = css_computed_perspective(style, &v[0], &u[0]);
++	if (t != CSS_PERSPECTIVE_NONE && t != CSS_PERSPECTIVE_INHERIT)
++		return true;
++	if (css_computed_transform_style(style) ==
++			CSS_TRANSFORM_STYLE_PRESERVE_3D)
++		return true;
++	return css_computed_has_kept(style) &&
++			(html_kept_names(style, "will-change", changes) ||
++			 html_kept_names(style, "isolation", isolate));
++}
++
+ /** A positioned box's z-index for painting order: auto counts as 0. */
+ static int32_t html_z_index(const struct box *box)
+ {
+ 	int32_t z = 0;
+ 
+-	if (css_computed_z_index(box->style, &z) != CSS_Z_INDEX_SET)
++	if (!html_z_applies(box) || css_computed_z_index(box->style, &z) !=
++			CSS_Z_INDEX_SET)
+ 		z = 0;
+ 	return z;
+ }
+@@ -9447,6 +9965,70 @@ static bool html_redraw_inline_group(const html_content *html,
+ 	return true;
+ }
+ 
++/**
++ * background-clip: text (VitaSurf): a box's background painted aside and cut
++ * to the text of the box and all in it.
++ *
++ * \param area  the background's, device coordinates
++ * \param ok    set to false on a plotting error
++ * \return false if it could not be painted aside, and nothing was painted
++ */
++static bool html_redraw_through_text(const html_content *html,
++		struct box *box, int x_parent, int y_parent,
++		const struct rect *area, const struct rect *clip, float scale,
++		colour bg, const struct redraw_context *ctx, bool *ok)
++{
++	struct html_transform_level *level = html_transform_box_level;
++	struct html_composite_boxes pw = { html, box, x_parent, y_parent,
++			scale, bg, true };
++	struct html_inline_run run = { html, box, box->inline_end,
++			x_parent, y_parent, scale, bg };
++	struct bitmap *back = NULL, *text = NULL;
++	struct html_effect_state was;
++	int ox = 0, oy = 0, tx = 0, ty = 0;
++	bool some;
++
++	*ok = true;
++	if (html_probe_active || html_text_only)
++		return true;
++	was = html_effect_enter(box, HTML_EFFECT_ALL);
++	html_bg_only = box;
++	some = html_composite_raster(area, clip, scale,
++			html_composite_boxes_draw, &pw, &back, &ox, &oy);
++	html_bg_only = NULL;
++	if (some && back != NULL) {
++		html_text_only = true;
++		pw.whole = false;
++		if (box->type == BOX_INLINE)
++			html_composite_raster(area, clip, scale,
++					html_inline_run_draw, &run, &text,
++					&tx, &ty);
++		else
++			html_composite_raster(area, clip, scale,
++					html_composite_boxes_draw, &pw, &text,
++					&tx, &ty);
++		html_text_only = false;
++	}
++	html_effect_leave(was);
++	html_transform_box_level = level;
++	if (!some)
++		return true;
++	if (back == NULL || text == NULL) {
++		if (back != NULL)
++			guit->bitmap->destroy(back);
++		return false;
++	}
++	html_mask_combine(back, text, guit->bitmap->get_width(back),
++			guit->bitmap->get_height(back),
++			CSS_MASK_COMPOSITE_INTERSECT);
++	guit->bitmap->destroy(text);
++	guit->bitmap->set_opaque(back, false);
++	guit->bitmap->modified(back);
++	*ok = ctx->plot->clip(ctx, clip) == NSERROR_OK;
++	*ok = html_plot_made(ctx, back, ox, oy) && *ok;
++	return true;
++}
++
+ /**
+  * filter: drop-shadow() (VitaSurf): the box and all in it is painted
+  * aside, and the shape of what it painted, moved and blurred, is drawn in
+@@ -10285,9 +10867,11 @@ static bool html_z_deferrable(const struct box *box)
+ 		return false;
+ 	}
+ 	position = css_computed_position(box->style);
+-	if (position == CSS_POSITION_STATIC ||
+-			(position == CSS_POSITION_FIXED &&
+-			 !(box->flags & ANCHORED)))
++	if (position == CSS_POSITION_FIXED && !(box->flags & ANCHORED))
++		return false;
++	if (position == CSS_POSITION_STATIC && !(html_z_applies(box) &&
++			css_computed_z_index(box->style, &(int32_t){0}) ==
++				CSS_Z_INDEX_SET) && !html_box_isolates(box))
+ 		return false;
+ 	return html_z_index(box) >= 0;
+ }
+@@ -10487,24 +11071,12 @@ static bool html_z_flush(const html_content *html, struct html_z_list *l,
+ }
+ 
+ /** Whether a box starts a stacking context of its own, for the look
+- * ahead: a z-index, an opacity, a filter or a transform. */
+-static bool html_z_own_context(const html_content *html,
+-		const struct box *box)
++ * ahead. */
++static bool html_z_own_context(const struct box *box)
+ {
+-	css_fixed op = INTTOFIX(1);
+-	float m[8];
+-	int ox, oy;
+-
+-	if (css_computed_position(box->style) != CSS_POSITION_STATIC &&
+-			css_computed_z_index(box->style, &(int32_t){0}) ==
+-				CSS_Z_INDEX_SET)
+-		return true;
+-	if (box->filter != NULL)
+-		return true;
+-	if (css_computed_opacity(box->style, &op) == CSS_OPACITY_SET &&
+-			op < INTTOFIX(1))
+-		return true;
+-	return box_transform(&html->unit_len_ctx, box, m, &ox, &oy);
++	return (html_z_applies(box) && css_computed_z_index(box->style,
++				&(int32_t){0}) == CSS_Z_INDEX_SET) ||
++			html_box_isolates(box);
+ }
+ 
+ /**
+@@ -10551,7 +11123,7 @@ static void html_z_scan_one(const html_content *html, struct html_z_list *l,
+ 		/* a fixed one too: a page's background made of one, and a
+ 		 * dialog's backdrop behind it, had been painted with the
+ 		 * other fixed boxes, over everything */
+-		if (css_computed_position(c->style) != CSS_POSITION_STATIC &&
++		if (html_z_applies(c) &&
+ 				css_computed_z_index(c->style, &z) ==
+ 				CSS_Z_INDEX_SET && z < 0 &&
+ 				c->type != BOX_INLINE &&
+@@ -10586,7 +11158,7 @@ static void html_z_scan_one(const html_content *html, struct html_z_list *l,
+ 			c->flags |= Z_NEG_ASIDE;
+ 			return;
+ 		}
+-		if (html_z_own_context(html, c))
++		if (html_z_own_context(c))
+ 			return;
+ 
+ 		/* a box that clips its children, as
+@@ -11120,12 +11692,10 @@ static bool html_redraw_box_work(const html_content *html, struct box *box,
+ 	 * through a level start a stacking context */
+ 	context = box == html->layout || pushed || transformed > 0 ||
+ 			box == html_composite_active ||
+-			box->filter != NULL ||
+-			(box->style != NULL &&
+-			 css_computed_position(box->style) !=
+-					CSS_POSITION_STATIC &&
+-			 css_computed_z_index(box->style, &(int32_t){0}) ==
+-					CSS_Z_INDEX_SET) ||
++			(box->style != NULL && !html_box_borrows_style(box) &&
++			 box->type != BOX_INLINE &&
++			 box->type != BOX_INLINE_END &&
++			 html_z_own_context(box)) ||
+ 			(deep = box_preserves_3d(box));
+ 	if (context && html_z_depth < HTML_Z_DEPTH) {
+ 		zl = &html_z_stack[html_z_depth++];
+@@ -11157,6 +11727,7 @@ static bool html_redraw_box_work(const html_content *html, struct box *box,
+ 
+ 		box->width = box->height;
+ 		box->height = t;
++		box_vertical_edges(box, box_vertical(box), false);
+ 	}
+ 
+ 	if (box->flags & MULTICOL_PIECES) {
+@@ -11183,6 +11754,7 @@ static bool html_redraw_box_work(const html_content *html, struct box *box,
+ 
+ 		box->width = box->height;
+ 		box->height = t;
++		box_vertical_edges(box, box_vertical(box), true);
+ 	}
+ 
+ 	/* the floats in it, which the block they float in leaves to it
+@@ -11813,7 +12385,7 @@ static bool html_redraw_box_inner(const html_content *html, struct box *box,
+ 			css_computed_visibility(box->style) !=
+ 				CSS_VISIBILITY_HIDDEN &&
+ 			!html_redraw_printing;
+-	if (unclipped && html_box_casts_shadow(box) &&
++	if (unclipped && html_box_casts_shadow(box) && html_bg_only != box &&
+ 			(ctx->plot->clip(ctx, clip) != NSERROR_OK ||
+ 			 !html_redraw_box_shadow(html, box,
+ 					x - border_left, y - border_top,
+@@ -11858,15 +12430,22 @@ static bool html_redraw_box_inner(const html_content *html, struct box *box,
+ 		else box->flags |= PRINTED; /*it won't be printed anymore*/
+ 	}
+ 
+-	/* if visibility is hidden render children only */
+-	if (box->style && css_computed_visibility(box->style) ==
+-			CSS_VISIBILITY_HIDDEN) {
++	/* if visibility is hidden render children only, and if only text is
++	 * wanted (VitaSurf) */
++	if (box->style && (css_computed_visibility(box->style) ==
++			CSS_VISIBILITY_HIDDEN || (html_text_only &&
++				box->type != BOX_TEXT))) {
+ 		if ((ctx->plot->group_start) &&
+ 		    (ctx->plot->group_start(ctx, "hidden box") != NSERROR_OK))
+ 			return false;
+ 		if (!html_redraw_box_children(html, box, x_parent, y_parent,
+ 				&r, scale, current_background_color, ctx))
+ 			return false;
++		if (html_text_only && css_computed_text_decoration(
++				box->style) != CSS_TEXT_DECORATION_NONE &&
++				!html_redraw_text_decoration(html, box,
++					x_parent, y_parent, &r, scale, ctx))
++			return false;
+ 		return ((!ctx->plot->group_end) || (ctx->plot->group_end(ctx) == NSERROR_OK));
+ 	}
+ 
+@@ -12026,7 +12605,7 @@ static bool html_redraw_box_inner(const html_content *html, struct box *box,
+ 	 * inlines */
+ 
+ 	/* the shadow goes under the background (VitaSurf) */
+-	if (!unclipped && html_box_casts_shadow(box) &&
++	if (!unclipped && html_box_casts_shadow(box) && html_bg_only != box &&
+ 			!html_redraw_box_shadow(html, box,
+ 					x - border_left, y - border_top,
+ 					x + padding_width + border_right,
+@@ -12038,16 +12617,31 @@ static bool html_redraw_box_inner(const html_content *html, struct box *box,
+ 
+ 	/*
+ 	 * background-clip: text means the background shows only through
+-	 * the glyphs (VitaSurf). This painter cannot cut a fill to a
+-	 * glyph, so the fill is not drawn at all; the text is painted in
+-	 * the background's colour instead, in html_redraw_text_box().
+-	 * Drawing the fill would put a coloured bar behind text that is
+-	 * usually transparent, which is the one thing a heading built
+-	 * this way must not look like.
++	 * the glyphs (VitaSurf). Where it cannot be painted aside the text
++	 * is painted in the background's colour instead, in
++	 * html_redraw_text_box(). Drawing the fill would put a coloured bar
++	 * behind text that is usually transparent, which is the one thing a
++	 * heading built this way must not look like.
+ 	 */
+-	if (bg_box != NULL && bg_box->style != NULL &&
++	if (bg_box != NULL && bg_box->style != NULL && html_bg_only != box &&
+ 			css_computed_background_clip(bg_box->style) ==
+ 					CSS_BACKGROUND_CLIP_TEXT) {
++		if (bg_box == box && box->type != BOX_INLINE &&
++				box->type != BOX_TEXT) {
++			struct rect area = { x - border_left, y - border_top,
++					x + padding_width + border_right,
++					y + padding_height + border_bottom };
++			bool ok;
++
++			html_text_fallback = !html_redraw_through_text(html,
++					box, x_parent - box->sticky_dx,
++					y_parent - box->sticky_dy, &area, &r,
++					scale, current_background_color, ctx,
++					&ok);
++			if (!html_text_fallback && (!ok || ctx->plot->clip(ctx,
++					&r) != NSERROR_OK))
++				return false;
++		}
+ 		bg_box = NULL;
+ 	}
+ 
+@@ -12148,6 +12742,9 @@ static bool html_redraw_box_inner(const html_content *html, struct box *box,
+ 		}
+ 	}
+ 
++	if (html_bg_only == box && box->type != BOX_INLINE)
++		return true;
++
+ 	/* an inset shadow lies on the background, inside the padding box, and
+ 	 * is there without one (VitaSurf) */
+ 	if (html_box_has_inset(box)) {
+@@ -12336,6 +12933,36 @@ static bool html_redraw_box_inner(const html_content *html, struct box *box,
+ 	}
+ 
+ 	/* backgrounds and borders for non-replaced inlines */
++	if (box->style && box->type == BOX_INLINE && box->inline_end &&
++			html_bg_only != box && css_computed_background_clip(
++				box->style) == CSS_BACKGROUND_CLIP_TEXT &&
++			html_redraw_box_has_background(box)) {
++		/* over every line it is on */
++		struct rect area = { INT_MAX, INT_MAX, INT_MIN, INT_MIN };
++		struct box *ib;
++		bool ok = true;
++
++		for (ib = box; ib != NULL; ib = ib->next) {
++			int x0 = (x_parent + ib->x + ib->descendant_x0) * scale;
++			int y0 = (y_parent + ib->y + ib->descendant_y0) * scale;
++			int x1 = (x_parent + ib->x + ib->descendant_x1) * scale;
++			int y1 = (y_parent + ib->y + ib->descendant_y1) * scale;
++
++			if (x0 < area.x0) area.x0 = x0;
++			if (y0 < area.y0) area.y0 = y0;
++			if (x1 > area.x1) area.x1 = x1;
++			if (y1 > area.y1) area.y1 = y1;
++			if (ib == box->inline_end)
++				break;
++		}
++		html_text_fallback = ib == NULL || !html_redraw_through_text(
++				html, box, x_parent - box->sticky_dx,
++				y_parent - box->sticky_dy, &area, &r, scale,
++				current_background_color, ctx, &ok);
++		if (!html_text_fallback && (!ok || ctx->plot->clip(ctx, &r) !=
++				NSERROR_OK))
++			return false;
++	}
+ 	if (box->style && box->type == BOX_INLINE && box->inline_end &&
+ 			(html_redraw_box_has_background(box) ||
+ 			border_top || border_right ||
+@@ -13288,6 +13915,7 @@ bool html_redraw(struct content *c, struct content_redraw_data *data,
+ 	/* the right-to-left runs drawn last time can go (VitaSurf) */
+ 	html_bidi_redraw_begin();
+ 	if (html_redraw_nesting++ == 0) {
++		html_text_blur_left = HTML_TEXT_BLUR_PIXELS;
+ 		/* how long the page's own redraws take, beside the plot
+ 		 * calls they make (VitaSurf) */
+ 		uint64_t t0 = vitasurf_clock_us(), took;
+diff --git a/frontends/framebuffer/capital.h b/frontends/framebuffer/capital.h
+new file mode 100644
+index 0000000..1ca078c
+--- /dev/null
++++ b/frontends/framebuffer/capital.h
+@@ -0,0 +1,62 @@
++/*
++ * Copyright 2026 VitaSurf contributors
++ *
++ * This file is part of NetSurf, http://www.netsurf-browser.org/
++ *
++ * NetSurf is free software; you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License as published by
++ * the Free Software Foundation; version 2 of the License.
++ *
++ * NetSurf is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program.  If not, see <http://www.gnu.org/licenses/>.
++ */
++
++/** \file
++ * The capitals small caps are drawn with (VitaSurf).
++ */
++
++#ifndef NETSURF_FB_CAPITAL_H
++#define NETSURF_FB_CAPITAL_H
++
++#include <stdint.h>
++
++#include "netsurf/plot_style.h"
++
++/** A small capital's size over the text's, in tenths. */
++#define FB_CAPITAL_TENTHS 7
++
++/**
++ * The capital of a small letter in small caps (VitaSurf), which is drawn at
++ * seven tenths of the size, as Chrome draws those a font has none of its own
++ * for; 0 for anything else.
++ */
++static inline uint32_t fb_capital(const plot_font_style_t *fstyle, uint32_t c)
++{
++	if ((fstyle->flags & FONTF_SMALLCAPS) == 0)
++		return 0;
++	if ((c >= 'a' && c <= 'z') || (c >= 0xe0 && c <= 0xfe && c != 0xf7) ||
++			(c >= 0x3b1 && c <= 0x3c9 && c != 0x3c2) ||
++			(c >= 0x430 && c <= 0x44f))
++		return c - 0x20;
++	if (c >= 0x450 && c <= 0x45f)
++		return c - 0x50;
++	if (c == 0xff)
++		return 0x178;
++	/* the pairs of Latin Extended-A, and of more Cyrillic */
++	if ((c >= 0x100 && c <= 0x137 && (c & 1) && c != 0x131) ||
++			(c >= 0x14a && c <= 0x177 && (c & 1)) ||
++			(c >= 0x460 && c <= 0x481 && (c & 1)) ||
++			(c >= 0x48a && c <= 0x4bf && (c & 1)))
++		return c - 1;
++	if ((c >= 0x139 && c <= 0x148 && !(c & 1)) ||
++			(c >= 0x179 && c <= 0x17e && !(c & 1)))
++		return c - 1;
++	return 0;
++}
++
++#endif
+diff --git a/frontends/framebuffer/font_freetype.c b/frontends/framebuffer/font_freetype.c
+index 66bcc7f..ebb6c07 100644
+--- a/frontends/framebuffer/font_freetype.c
++++ b/frontends/framebuffer/font_freetype.c
+@@ -28,6 +28,7 @@
+ #include <ft2build.h>
+ #include FT_CACHE_H
+ #include FT_OUTLINE_H
++#include FT_STROKER_H
+ #include FT_TRUETYPE_TABLES_H
+ #include FT_MULTIPLE_MASTERS_H
+ 
+@@ -43,6 +44,7 @@
+ #include "netsurf/browser.h"
+ #include "netsurf/plot_style.h"
+ 
++#include "framebuffer/capital.h"
+ #include "framebuffer/gui.h"
+ #include "framebuffer/font.h"
+ #include "framebuffer/findfile.h"
+@@ -1734,6 +1736,16 @@ static bool fb_shape_text(const plot_font_style_t *fstyle,
+ 			fb_shape_in(fb_face, s, len, off, ucs4);
+ }
+ 
++/** the character just read is a small capital (VitaSurf) */
++static bool fb_small_cap;
++
++/** A size as a small capital has it. */
++static void fb_small_size(FTC_ScalerRec *srec)
++{
++	srec->width = srec->width * FB_CAPITAL_TENTHS / 10;
++	srec->height = srec->height * FB_CAPITAL_TENTHS / 10;
++}
++
+ /** A run of characters drawn as one glyph has no single code point. */
+ #define FB_LIGA_NO_CHAR 0xFFFFFFFFu
+ 
+@@ -1762,10 +1774,18 @@ static FT_UInt fb_next_glyph(const plot_font_style_t *fstyle,
+ 	const struct fb_liga *e;
+ 	FT_UInt g;
+ 
++	fb_small_cap = false;
+ 	{
+ 		size_t was = *off;
++		uint32_t capital;
+ 
+ 		*ucs4 = fb_next_char(s, len, off);
++		capital = fb_capital(fstyle, *ucs4);
++		if (capital != 0) {
++			fb_small_cap = true;
++			*ucs4 = capital;
++			return fb_glyph_for(fb_face, face_id, capital);
++		}
+ 		/* a soft hyphen is one where a line ends with it, and
+ 		 * nothing in the middle (VitaSurf): every one had been
+ 		 * drawn, all through a long German headline */
+@@ -2199,6 +2219,13 @@ static int fb_run_advance(const plot_font_style_t *fstyle,
+ 	FTC_ScalerRec alt;
+ 	FT_UInt other;
+ 
++	if (fb_small_cap) {
++		alt = *srec;
++		fb_small_size(&alt);
++		fb_small_cap = false;
++		return fb_run_advance(fstyle, fb_adv_slot(&alt), &alt, glyph,
++				ucs4);
++	}
+ 	if (ucs4 == FB_EMOJI_CHAR) {
+ 		return fb_emoji_advance(fb_sys_px(srec));
+ 	}
+@@ -2279,6 +2306,10 @@ static FT_Glyph fb_run_glyph(const plot_font_style_t *fstyle, const char *text,
+ 
+ 	glyph_index = fb_next_glyph(fstyle, fb_face, srec.face_id, text, len, off,
+ 				    &ucs4);
++	if (fb_small_cap) {
++		fb_small_size(&srec);
++		fb_small_cap = false;
++	}
+ 	if (ucs4 == FB_EMOJI_CHAR) {
+ 		/* a picture has no outline */
+ 		return (flags & FT_LOAD_RENDER) != 0 ?
+@@ -2318,10 +2349,59 @@ static FT_Glyph fb_run_glyph(const plot_font_style_t *fstyle, const char *text,
+ 	return glyph;
+ }
+ 
++/** The letter drawn as an outline last, good until the next. */
++static FT_Glyph fb_stroked;
++
++/**
++ * The outline of the next character of a run, as wide as the style has it
++ * (VitaSurf): -webkit-text-stroke. Its line is round where it turns, half of
++ * it in the letter and half out.
++ */
++static FT_Glyph fb_stroke_glyph(const plot_font_style_t *fstyle,
++				const char *text, size_t len, size_t *off)
++{
++	static FT_Stroker stroker;
++	FT_Glyph shape, drawn, g = NULL;
++	size_t at = *off;
++	FT_Vector advance;
++
++	if (fb_stroked != NULL) {
++		FT_Done_Glyph(fb_stroked);
++		fb_stroked = NULL;
++	}
++	if (stroker == NULL && FT_Stroker_New(library, &stroker) != 0)
++		return NULL;
++	/* where the next goes is what drawing the letters says */
++	drawn = fb_run_glyph(fstyle, text, len, off, FT_LOAD_RENDER |
++			FT_LOAD_FORCE_AUTOHINT | ft_load_type);
++	if (drawn == NULL)
++		return NULL;
++	advance = drawn->advance;
++	shape = fb_run_glyph(fstyle, text, len, &at, FT_LOAD_NO_BITMAP |
++			FT_LOAD_FORCE_AUTOHINT | ft_load_type);
++	if (shape == NULL || shape->format != FT_GLYPH_FORMAT_OUTLINE ||
++			FT_Glyph_Copy(shape, &g) != 0)
++		return NULL;
++	FT_Stroker_Set(stroker, (FT_Fixed) fstyle->stroke * 32 /
++			PLOT_STYLE_SCALE, FT_STROKER_LINECAP_ROUND,
++			FT_STROKER_LINEJOIN_ROUND, 0);
++	if (FT_Glyph_Stroke(&g, stroker, 1) != 0 ||
++			FT_Glyph_To_Bitmap(&g, FT_RENDER_MODE_NORMAL, NULL,
++				1) != 0) {
++		FT_Done_Glyph(g);
++		return NULL;
++	}
++	g->advance = advance;
++	fb_stroked = g;
++	return g;
++}
++
+ /* exported interface documented in framebuffer/font_freetype.h */
+ FT_Glyph fb_getglyph_run(const plot_font_style_t *fstyle, const char *text,
+ 			 size_t len, size_t *off)
+ {
++	if (fstyle->stroke > 0)
++		return fb_stroke_glyph(fstyle, text, len, off);
+ 	return fb_run_glyph(fstyle, text, len, off, FT_LOAD_RENDER |
+ 			FT_LOAD_FORCE_AUTOHINT | ft_load_type);
+ }
+@@ -2519,6 +2599,7 @@ fb_font_width(const plot_font_style_t *fstyle,
+                         continue;
+                 }
+                 if (fb_plain_char(fb_face, slot, c) &&
++                                fb_capital(fstyle, c) == 0 &&
+                                 !fb_emoji_keycap(string, length, nxtchr)) {
+                         nxtchr++;
+                         if (slot->adv[c] >= 0) {
+@@ -2594,6 +2675,7 @@ fb_font_position(const plot_font_style_t *fstyle,
+                         after = nxtchr + 1;
+                         advance = digit_w;
+                 } else if (fb_plain_char(fb_face, slot, c) &&
++                                fb_capital(fstyle, c) == 0 &&
+                                 !fb_emoji_keycap(string, length, nxtchr)) {
+                         ucs4 = c;
+                         after = nxtchr + 1;
+@@ -2702,6 +2784,7 @@ fb_font_split(const plot_font_style_t *fstyle,
+                         after = nxtchr + 1;
+                         advance = digit_w;
+                 } else if (fb_plain_char(fb_face, slot, c) &&
++                                fb_capital(fstyle, c) == 0 &&
+                                 !fb_emoji_keycap(string, length, nxtchr)) {
+                         ucs4 = c;
+                         after = nxtchr + 1;
+diff --git a/frontends/monkey/layout.c b/frontends/monkey/layout.c
+index 4742d05..e63c986 100644
+--- a/frontends/monkey/layout.c
++++ b/frontends/monkey/layout.c
+@@ -35,12 +35,15 @@
+ #include "netsurf/plot_style.h"
+ #include "netsurf/types.h"
+ #include "netsurf/layout.h"
++#include "framebuffer/capital.h"
+ 
+ #include "monkey/layout.h"
+ 
+ #ifdef VITASURF_MONKEY_FREETYPE
+ #include <ft2build.h>
+ #include FT_FREETYPE_H
++#include FT_GLYPH_H
++#include FT_STROKER_H
+ 
+ /* VitaSurf: with VITASURF_MONKEY_FONT naming a directory that holds
+  * DejaVuSans.ttf and DejaVuSans-Bold.ttf, text is measured with their
+@@ -91,7 +94,14 @@ static int ft_advance(const plot_font_style_t *fstyle, uint32_t ucs4)
+ 	FT_Face face = ft_face[bold];
+ 	struct ft_cache *c = NULL;
+ 	int adv;
++	uint32_t capital = fb_capital(fstyle, ucs4);
+ 
++	if (capital != 0) {
++		plot_font_style_t cap = *fstyle;
++
++		cap.size = cap.size * FB_CAPITAL_TENTHS / 10;
++		return ft_advance(&cap, capital);
++	}
+ 	if (px <= 0)
+ 		return 0;
+ 	if (ucs4 < 128) {
+@@ -166,20 +176,51 @@ void monkey_layout_paint(const plot_font_style_t *fstyle, int x, int y,
+ 		if (u == 0xad && o < length)
+ 			continue;
+ 		FT_Set_Pixel_Sizes(face, 0, ft_px(fstyle));
+-		if (FT_Load_Char(face, u, FT_LOAD_RENDER) == 0) {
+-			const FT_GlyphSlot g = face->glyph;
++		if (fb_capital(fstyle, u) != 0) {
++			plot_font_style_t cap = *fstyle;
+ 
+-			for (j = 0; j < g->bitmap.rows; j++)
+-				for (i = 0; i < g->bitmap.width; i++) {
+-					unsigned int a = g->bitmap.buffer[
+-						j * g->bitmap.pitch + i];
++			cap.size = cap.size * FB_CAPITAL_TENTHS / 10;
++			FT_Set_Pixel_Sizes(face, 0, ft_px(&cap));
++			u = fb_capital(fstyle, u);
++		}
++		if (FT_Load_Char(face, u, fstyle->stroke > 0 ?
++				FT_LOAD_NO_BITMAP : FT_LOAD_RENDER) == 0) {
++			FT_Bitmap *bm = &face->glyph->bitmap;
++			int left = face->glyph->bitmap_left;
++			int top = face->glyph->bitmap_top;
++			FT_Glyph line = NULL;
++
++			if (fstyle->stroke > 0) {
++				/* its outline, as the framebuffer has it */
++				static FT_Stroker stroker;
++
++				if (stroker == NULL)
++					FT_Stroker_New(ft_lib, &stroker);
++				FT_Stroker_Set(stroker, fstyle->stroke * 32 /
++						PLOT_STYLE_SCALE,
++						FT_STROKER_LINECAP_ROUND,
++						FT_STROKER_LINEJOIN_ROUND, 0);
++				FT_Get_Glyph(face->glyph, &line);
++				FT_Glyph_Stroke(&line, stroker, 1);
++				FT_Glyph_To_Bitmap(&line, FT_RENDER_MODE_NORMAL,
++						NULL, 1);
++				bm = &((FT_BitmapGlyph) line)->bitmap;
++				left = ((FT_BitmapGlyph) line)->left;
++				top = ((FT_BitmapGlyph) line)->top;
++			}
++			for (j = 0; j < bm->rows; j++)
++				for (i = 0; i < bm->width; i++) {
++					unsigned int a = bm->buffer[
++						j * bm->pitch + i];
+ 
+ 					if (a > 0)
+-						pixel(x + g->bitmap_left + i,
+-							y - g->bitmap_top + j,
++						pixel(x + left + i,
++							y - top + j,
+ 							fstyle->foreground,
+ 							a * alpha / 0xff);
+ 				}
++			if (line != NULL)
++				FT_Done_Glyph(line);
+ 		}
+ 		x += step + text_space_after(&space, string, length, at);
+ 	}
+diff --git a/include/netsurf/plot_style.h b/include/netsurf/plot_style.h
+index f50b1ad..5cdc939 100644
+--- a/include/netsurf/plot_style.h
++++ b/include/netsurf/plot_style.h
+@@ -205,6 +205,9 @@ typedef struct plot_font_style {
+ 	 * justified line is stretched, in 1024ths of a pixel (VitaSurf;
+ 	 * utils/text_space.h) */
+ 	int letter_space, word_space, justify_space;
++	/** width of an outline to draw in place of the letters, 0 to draw
++	 * them, in PLOT_STYLE_SCALE'ths of a pixel (VitaSurf) */
++	int stroke;
+ } plot_font_style_t;
+ 
+ 

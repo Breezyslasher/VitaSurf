@@ -1,0 +1,31 @@
+diff --git a/content/handlers/html/css.c b/content/handlers/html/css.c
+index 2a06307..1a088cd 100644
+--- a/content/handlers/html/css.c
++++ b/content/handlers/html/css.c
+@@ -717,10 +717,14 @@ html_convert_css_callback(hlcache_handle *css,
+ 		 * event that stylesheet never applied: openmediavault's
+ 		 * login page lost the whole of its Material CSS and drew
+ 		 * its form fields zero pixels wide.
++		 * From a task, as the standard queues it, so its handler
++		 * may measure what the sheet styles.
+ 		 */
++		/* what was selected with before it came is without it */
++		if (parent->select_ctx_early)
++			parent->css_generation++;
+ 		if (s->node != NULL && s->is_link) {
+-			fire_generic_dom_event(corestring_dom_load, s->node,
+-					       false, false);
++			html_element_event_soon(parent, s->node, true);
+ 		}
+ 		break;
+ 
+@@ -734,8 +738,7 @@ html_convert_css_callback(hlcache_handle *css,
+ 		parent->base.active--;
+ 		NSLOG(netsurf, INFO, "%d fetches active", parent->base.active);
+ 		if (s->node != NULL && s->is_link) {
+-			fire_generic_dom_event(corestring_dom_error, s->node,
+-					       false, false);
++			html_element_event_soon(parent, s->node, false);
+ 		}
+ 		break;
+ 

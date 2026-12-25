@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>Text selected with a held finger</title>
+<!-- drag-test.sh presses here; each line is 60 pixels down from the last -->
+<style>
+body { margin: 0; font: 16px/60px sans-serif }
+div { height: 60px; overflow: hidden }
+button { font: 16px sans-serif }
+iframe { width: 300px; height: 60px; border: 0; display: block }
+</style>
+<div id="one">alpha <b>be</b>ta gamma delta</div>
+<div id="two">second line</div>
+<div><button style="width: 200px; height: 40px">button text</button></div>
+<div id="no">refused here</div>
+<iframe id="f" srcdoc="<style>body{margin:0;font:16px/60px sans-serif}</style>framed words"></iframe>
+<script>
+var want = {
+ word: 'beta', on: 'beta gamma', back: 'alpha beta', down: 'beta gamma delta\nsecond',
+ copied: 'beta gamma delta\nsecond', none: '', button: '', refused: '', beside: '', frame: 'framed', all: 'framed words'
+}, bad = 0, seen = 0, copies = [], ends = [];
+function out(ok, t){ if (!ok) bad++; console.log('page-pick: ' + (ok ? 'PASS ' : 'FAIL ') + t); }
+function say(k){
+ var s = (k === 'frame' || k === 'all' ? document.getElementById('f').contentWindow : window).getSelection(), t = String(s);
+ seen++;
+ out(t === want[k], k + ': ' + JSON.stringify(t));
+ if (k === 'back') out(s.focusNode && s.focusNode.data === 'alpha ' && s.focusOffset === 0 && s.anchorOffset === 2,
+  'back: drawn out from the word\'s end');
+}
+document.addEventListener('copy', function(e){ copies.push(String(getSelection())); });
+['touchcancel', 'pointercancel', 'touchend', 'click', 'contextmenu'].forEach(function(t){
+ document.addEventListener(t, function(e){ ends.push(t); });
+});
+document.getElementById('no').addEventListener('selectstart', function(e){ e.preventDefault(); });
+function check(){
+ out(copies.join() === want.copied, 'the copy event');
+ out(ends.slice(0, 3).join() === 'contextmenu,pointercancel,touchcancel' && ends.indexOf('click') < 0,
+  'the touch is taken from the page: ' + ends.slice(0, 3));
+ out(seen === 11, 'every press was asked about');
+ console.log('page-pick: ' + (bad ? 'FAIL ' + bad : 'PASS all'));
+}
+</script>

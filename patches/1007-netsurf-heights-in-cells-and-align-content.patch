@@ -1,0 +1,362 @@
+diff --git a/content/handlers/html/box_special.c b/content/handlers/html/box_special.c
+index 20862eb..2484dab 100644
+--- a/content/handlers/html/box_special.c
++++ b/content/handlers/html/box_special.c
+@@ -2486,9 +2486,9 @@ static void svg_natural_side(struct svg_buf *b, const css_computed_style *style,
+ 
+ 	if (style == NULL || (css_computed_width(style, &len, &unit) !=
+ 				CSS_WIDTH_AUTO &&
+-			css_computed_height(style, &len, &unit) !=
+-				CSS_HEIGHT_AUTO))
+-		return;
++			(css_computed_height(style, &len, &unit) !=
++				CSS_HEIGHT_AUTO && unit != CSS_UNIT_PCT)))
++		return;	/* a share of the height may come to nothing */
+ 	if (dom_node_get_node_value(attr, &value) != DOM_NO_ERR ||
+ 			value == NULL)
+ 		return;
+diff --git a/content/handlers/html/layout.c b/content/handlers/html/layout.c
+index 24d9d4f..ee78abb 100644
+--- a/content/handlers/html/layout.c
++++ b/content/handlers/html/layout.c
+@@ -150,6 +150,10 @@ static bool layout_line_content(const struct box *b);
+ static int layout_word_break(const struct box *b);
+ static bool layout_table_kept(struct box *box, int available_width,
+ 		html_content *content);
++const struct box *layout_measured_cell;
++/* the height of what is in the block last laid out by
++ * layout_block_context_single, whatever the block's own */
++static int layout_content_height;
+ static bool layout_minmax_height_of(const css_unit_ctx *unit_len_ctx,
+ 		struct box *box, struct box *container);
+ static bool layout_fixed_limit(const css_unit_ctx *unit_len_ctx,
+@@ -3727,6 +3731,7 @@ struct table_row_size {
+ 	int h;			/**< height so far */
+ 	bool constrained;	/**< it, or a cell of it, has a height set */
+ 	bool begins;		/**< a cell that spans rows starts in it */
++	bool fills;		/**< a cell has what is a share of its height */
+ 	int base;		/**< its baseline, from its top */
+ 	int below;		/**< the most a cell on it has under that */
+ };
+@@ -3740,8 +3745,10 @@ static bool layout_cell_on_baseline(const struct box *c)
+ 	css_fixed value = 0;
+ 	css_unit unit = CSS_UNIT_PX;
+ 
+-	if (c->children == NULL)
+-		return false;	/* one with nothing in it has none */
++	/* one with nothing in it has none, and align-content has its say
++	 * before vertical-align */
++	if (c->children == NULL || lh__aligns_content(c))
++		return false;
+ 	switch (css_computed_vertical_align(c->style, &value, &unit)) {
+ 	case CSS_VERTICAL_ALIGN_TOP:
+ 	case CSS_VERTICAL_ALIGN_MIDDLE:
+@@ -3752,6 +3759,60 @@ static bool layout_cell_on_baseline(const struct box *c)
+ 	}
+ }
+ 
++/**
++ * Whether what is in a cell has a height that is a share of the cell's
++ * (VitaSurf).
++ */
++static bool layout_cell_shares_height(const css_unit_ctx *unit_len_ctx,
++		const struct box *c)
++{
++	const struct box *b, *i;
++
++	for (b = c->children; b != NULL; b = b->next) {
++		if (b->type != BOX_INLINE_CONTAINER) {
++			if (b->style != NULL && lh__shares_height(
++					unit_len_ctx, b->style))
++				return true;
++			continue;
++		}
++		for (i = b->children; i != NULL; i = i->next) {
++			const struct box *in = i;
++
++			if (i->type == BOX_FLOAT_LEFT ||
++					i->type == BOX_FLOAT_RIGHT)
++				in = i->children;
++			if (in != NULL && in->style != NULL &&
++					in->type != BOX_TEXT &&
++					in->type != BOX_BR &&
++					in->type != BOX_INLINE_END &&
++					lh__shares_height(unit_len_ctx,
++						in->style))
++				return true;
++		}
++	}
++	return false;
++}
++
++/**
++ * Lay a cell out again at the height its table gave it (VitaSurf; CSS
++ * Tables 3 3.8.3), for what is in it to have its share of that. Its height
++ * is left as that of what is in it, for vertical-align to go by.
++ */
++static bool layout_cell_filled(struct box *c, int height, html_content *content)
++{
++	bool ok;
++
++	c->float_children = NULL;
++	c->cached_place_below_level = 0;
++	c->height = height;
++	c->flags |= ABS_HEIGHT;
++	layout_content_height = height;
++	ok = layout_block_context(c, -1, content);
++	c->flags &= ~ABS_HEIGHT;
++	c->height = min(max(layout_content_height, 0), height);
++	return ok;
++}
++
+ /**
+  * A cell's baseline from its border's top (VitaSurf; CSS 2.1 17.5.3): that
+  * of the first line in it, or the bottom of what it holds.
+@@ -4066,6 +4127,10 @@ bool layout_table(
+ 	unsigned int i;
+ 	struct table_row_size *rows = NULL;
+ 	struct table_row_span *spans = NULL;
++	const struct box *within;
++	bool sized;	/* the table has a height of its own */
++	bool laid;
++	int i_height;
+ 	unsigned int n_rows = 0, n_spans = 0, ri, live;
+ 	int *widths;
+ 	int table_width, min_width = 0, max_width = 0;
+@@ -4250,6 +4315,8 @@ bool layout_table(
+ 
+ 	/* Find any table height specified within CSS/HTML */
+ 	htype = css_computed_height(style, &value, &unit);
++	sized = css_computed_height_px(style, &content->unit_len_ctx, 0,
++			&i_height) == CSS_HEIGHT_SET;
+ 	if (htype == CSS_HEIGHT_SET) {
+ 		if (unit == CSS_UNIT_PCT) {
+ 			/* This is the minimum height for the table
+@@ -4425,7 +4492,20 @@ bool layout_table(
+ 				c->cached_place_below_level = 0;
+ 
+ 				c->height = AUTO;
+-				if (!layout_block_context(c, -1, content)) {
++				htype = css_computed_height(c->style,
++						&value, &unit);
++				within = layout_measured_cell;
++				layout_measured_cell = (sized ||
++						(htype == CSS_HEIGHT_SET &&
++						unit != CSS_UNIT_PCT)) &&
++						layout_cell_shares_height(
++							&content->unit_len_ctx,
++							c) ? c : NULL;
++				if (layout_measured_cell != NULL)
++					rows[ri].fills = true;
++				laid = layout_block_context(c, -1, content);
++				layout_measured_cell = within;
++				if (!laid) {
+ 					free(col);
+ 					free(xs);
+ 					free(rows);
+@@ -4569,7 +4649,7 @@ bool layout_table(
+ 			for (c = row->children; c; c = c->next) {
+ 				struct box *under = row->next;
+ 				unsigned int j;
+-				int full = rows[ri].h, shift = 0;
++				int full = rows[ri].h, shift = 0, room;
+ 
+ 				for (j = 1; j < c->rows && under != NULL;
+ 						j++, under = under->next)
+@@ -4579,12 +4659,38 @@ bool layout_table(
+ 						c->border[LEFT].width;
+ 				c->y = c->border[TOP].width;
+ 
++				htype = css_computed_height(c->style,
++						&value, &unit);
++				room = full - c->border[TOP].width -
++						c->padding[TOP] -
++						c->padding[BOTTOM] -
++						c->border[BOTTOM].width;
++				if (rows[ri].fills && room > 0 &&
++						(sized ||
++						(htype == CSS_HEIGHT_SET &&
++						unit != CSS_UNIT_PCT)) &&
++						box_vertical(c) == 0 &&
++						!lh__box_is_multicol(c) &&
++						layout_cell_shares_height(
++							&content->unit_len_ctx,
++							c) &&
++						!layout_cell_filled(c, room,
++							content)) {
++					free(col);
++					free(xs);
++					free(rows);
++					free(spans);
++					return false;
++				}
++
+ 				spare_height = full - c->border[TOP].width -
+ 						c->padding[TOP] - c->height -
+ 						c->padding[BOTTOM] -
+ 						c->border[BOTTOM].width;
+-				switch (css_computed_vertical_align(c->style,
+-						&value, &unit)) {
++				switch (lh__aligns_content(c) ?
++						CSS_VERTICAL_ALIGN_TOP :
++						css_computed_vertical_align(
++						c->style, &value, &unit)) {
+ 				case CSS_VERTICAL_ALIGN_MIDDLE:
+ 					shift = spare_height / 2;
+ 					break;
+@@ -4592,6 +4698,8 @@ bool layout_table(
+ 					shift = spare_height;
+ 					break;
+ 				case CSS_VERTICAL_ALIGN_TOP:
++					shift = lh__align_content_shift(c,
++							spare_height);
+ 					break;
+ 				default:
+ 					if (!layout_cell_on_baseline(c))
+@@ -8848,6 +8956,16 @@ bool layout_block_context_single(
+ 		layout_apply_minmax_height(&content->unit_len_ctx, block, NULL);
+ 	}
+ 
++	layout_content_height = cy - block->padding[TOP];
++	if ((block->type == BOX_BLOCK || block->type == BOX_INLINE_BLOCK) &&
++			block->style != NULL && block->gadget == NULL &&
++			lh__aligns_content(block)) {
++		y = lh__align_content_shift(block,
++				block->height - layout_content_height);
++		if (y != 0)
++			layout_move_children(block, 0, y);
++	}
++
+ 	/* a button's content is centred in it from top to bottom when the
+ 	 * button is taller (VitaSurf), as the HTML standard's anonymous
+ 	 * button content box is: Audiobookshelf's filter and sort buttons,
+diff --git a/content/handlers/html/layout_grid.c b/content/handlers/html/layout_grid.c
+index 5761634..c3a950f 100644
+--- a/content/handlers/html/layout_grid.c
++++ b/content/handlers/html/layout_grid.c
+@@ -2193,6 +2193,9 @@ static bool grid_child_pct_height(const struct grid_ctx *ctx,
+ {
+ 	if (b->type != BOX_FLEX && b->type != BOX_BLOCK)
+ 		return false;
++	/* and one whose content is placed by the height it has */
++	if (b->type == BOX_BLOCK && b->style != NULL && lh__aligns_content(b))
++		return true;
+ 	for (const struct box *c = b->children; c != NULL; c = c->next) {
+ 		if (c->style != NULL && lh__length_needs_basis(
+ 				css_computed_height_px, c->style,
+@@ -2473,9 +2476,25 @@ static bool grid_relayout_at(struct grid_ctx *ctx, struct grid_item *it,
+ 		b->height = h;
+ 		return ok;
+ 	}
++	memcpy(m, b->margin, sizeof(m));
++	if (b->type == BOX_TABLE && b->width >= 0) {
++		/* its rows share the height out */
++		int w = b->width;
++
++		b->height = h;
++		layout_table_given = b;
++		ok = layout_table(b, area_w, ctx->content);
++		layout_table_given = NULL;
++		it->natural_kept = false;
++		memcpy(b->margin, m, sizeof(m));
++		b->width = w;
++		b->height = h;
++		b->x = x;
++		b->y = y;
++		return ok;
++	}
+ 	if (b->type != BOX_FLEX && b->type != BOX_INLINE_FLEX)
+ 		return true;
+-	memcpy(m, b->margin, sizeof(m));
+ 	layout_flex_given_box = b;
+ 	layout_flex_given_height = h;
+ 	layout_flex_given_main = true;
+diff --git a/content/handlers/html/layout_internal.h b/content/handlers/html/layout_internal.h
+index 656b61a..580432a 100644
+--- a/content/handlers/html/layout_internal.h
++++ b/content/handlers/html/layout_internal.h
+@@ -309,6 +309,60 @@ static inline bool lh__box_is_multicol(const struct box *b)
+ 			CSS_COLUMN_WIDTH_SET;
+ }
+ 
++/** the table cell being laid out to find its rows' heights, when it will be
++ * laid out again at the height they give it (VitaSurf), or NULL */
++extern const struct box *layout_measured_cell;
++
++/**
++ * Layout helper: whether a block has an align-content (VitaSurf; CSS Box
++ * Alignment 5.1.1), which places what is in it, all together, in the
++ * height it has.
++ */
++static inline bool lh__aligns_content(const struct box *b)
++{
++	uint8_t how = css_computed_align_content(b->style);
++
++	return how != CSS_ALIGN_CONTENT_NORMAL &&
++			how != CSS_ALIGN_CONTENT_INHERIT;
++}
++
++/**
++ * Layout helper: how far down a block's align-content puts what is in it
++ * (VitaSurf). There is one subject, so that sharing the room out puts it
++ * in the middle, or at the start; and it does not leave by the top.
++ */
++static inline int lh__align_content_shift(const struct box *b, int room)
++{
++	if (room <= 0)
++		return 0;
++	switch (css_computed_align_content(b->style)) {
++	case CSS_ALIGN_CONTENT_CENTER:
++	case CSS_ALIGN_CONTENT_SPACE_AROUND:
++	case CSS_ALIGN_CONTENT_SPACE_EVENLY:
++		return room / 2;
++	case CSS_ALIGN_CONTENT_END:
++	case CSS_ALIGN_CONTENT_FLEX_END:
++		return room;
++	default:
++		return 0;
++	}
++}
++
++/**
++ * Layout helper: whether a box's style has a share of its containing
++ * block's height in it (VitaSurf).
++ */
++static inline bool lh__shares_height(const css_unit_ctx *unit_len_ctx,
++		const css_computed_style *style)
++{
++	return lh__length_needs_basis(css_computed_height_px, style,
++				unit_len_ctx) ||
++			lh__length_needs_basis(css_computed_max_height_px,
++				style, unit_len_ctx) ||
++			lh__length_needs_basis(ns_computed_min_height_px,
++				style, unit_len_ctx);
++}
++
+ /**
+  * Layout helper: whether a block is display: flow-root (VitaSurf), a
+  * block that is its own formatting context, as overflow other than
+@@ -326,6 +380,7 @@ static inline bool lh__box_is_flow_root(const struct box *b)
+ 			 CSS_DISPLAY_FLOW_ROOT ||
+ 			 box_contains_layout(b) ||
+ 			 (b->flags & FIELDSET) ||
++			 lh__aligns_content(b) ||
+ 			 (b->gadget != NULL &&
+ 			  (b->gadget->type == GADGET_SUBMIT ||
+ 			   b->gadget->type == GADGET_RESET ||
+@@ -1222,6 +1277,15 @@ static inline void layout_find_dimensions(
+ 			/* a share of a height nothing has given is auto */
+ 			*height = AUTO;
+ 		}
++		/* but what scrolls in a cell adds nothing to its row, whose
++		 * height it has a share of after */
++		if (*height == AUTO && containing_block != NULL &&
++				containing_block == layout_measured_cell &&
++				(box_overflow_y(box) == CSS_OVERFLOW_AUTO ||
++				 box_overflow_y(box) == CSS_OVERFLOW_SCROLL) &&
++				lh__length_needs_basis(css_computed_height_px,
++					style, unit_len_ctx))
++			*height = 0;
+ 
+ 		/*
+ 		 * aspect-ratio gives the box its shape when only its

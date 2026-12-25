@@ -1,0 +1,34 @@
+<!DOCTYPE html>
+<!-- What a form control of a percentage width gives the box around it, where
+     that is sized by what is in it (VitaSurf): its natural width at most, and
+     nothing at least. A search field of width: 100% beside its button was a
+     letter wide. Expected: every line PASS; Chrome's answers, told by how they
+     compare, as the fonts are not Chrome's. -->
+<html><head><meta charset="utf-8"><style>
+body { margin: 0; font: 14px/20px sans-serif }
+.f { float: left; clear: left } .min { width: min-content } .flex { display: flex; width: 600px }
+.p { width: 100% } .c { width: calc(100% - 2px) }
+</style></head><body>
+<script>
+var kinds = ['<input V>', '<input type=password V>', '<input V value="a very long value, longer than the field is by itself, which makes it no wider">', '<textarea V></textarea>', '<select V><option>abc def</select>'];
+function w(html) {
+  var d = document.createElement('div');
+  d.innerHTML = html;
+  document.body.appendChild(d);
+  var r = d.querySelector('.t').getBoundingClientRect().width;
+  d.remove();
+  return Math.round(r);
+}
+onload = function () {
+  kinds.forEach(function (k) {
+    var name = k.replace(' V', '').slice(0, 40);
+    var auto = w('<div class="t f">' + k.replace('V', '') + '</div>');
+    var pct = w('<div class="t f">' + k.replace('V', 'class=p') + '</div>');
+    var calc = w('<div class="t f">' + k.replace('V', 'class=c') + '</div>');
+    var flex = w('<div class=flex><div class=t>' + k.replace('V', 'class=p') + '</div><div>side</div></div>');
+    var least = w('<div class="t min">' + k.replace('V', 'class=p') + '</div>');
+    console.log((auto > 40 && pct === auto && calc === auto && flex === auto ? 'PASS ' : 'FAIL ') + name + ': ' + [auto, pct, calc, flex]);
+    console.log((least < 12 ? 'PASS ' : 'FAIL ') + name + ' at the least: ' + least);
+  });
+};
+</script></body></html>

@@ -1,0 +1,18 @@
+<!doctype html>
+<!-- A vertical box placed by its right stays there, as wide as its lines are deep. -->
+<meta charset=utf-8><script>var out=[];function note(s){if(!/NOTHINGDROPPED/.test(s))out.push(s);}</script>
+<style>body{margin:0}button,.v{font:20px/20px monospace;padding:10px;border:0;writing-mode:vertical-rl;box-sizing:border-box}</style>
+<button style="position:fixed;right:0;top:0;height:300px">Feedback</button>
+<button style="position:fixed;right:0;top:0;transform:rotate(180deg)">Feedback</button>
+<div class=v style="position:absolute;right:30px;top:0">Feedback</div>
+<div style="position:relative;width:500px;height:50px"><div class=v style="position:absolute;right:0;top:0">Feedback</div><div class=v style="position:absolute;left:7px;top:0">Feedback</div><div class=v style="position:absolute;right:5px;width:60px;top:0">Feedback</div></div>
+<script>addEventListener('load',function(){[].forEach.call(document.querySelectorAll('button,.v'),function(e,k){var r=e.getBoundingClientRect(),w=(e.offsetParent&&e.offsetParent!==document.body?500:document.documentElement.clientWidth);note(''+k+' '+Math.round(r.width)+' wide, '+(k==4?Math.round(r.left)+' from the left':Math.round(w-r.right)+' from the right'))})})</script>
+<script>onload=function(){var want=[
+ "0 40 wide, 0 from the right",
+ "1 40 wide, 0 from the right",
+ "2 40 wide, 30 from the right",
+ "3 40 wide, 0 from the right",
+ "4 40 wide, 7 from the left",
+ "5 60 wide, 5 from the right"
+ ];
+ for(var i=0;i<Math.max(out.length,want.length);i++)console.log((out[i]===want[i]?'PASS ':'FAIL ')+out[i]+(out[i]===want[i]?'':', Chrome: '+want[i]));};</script>

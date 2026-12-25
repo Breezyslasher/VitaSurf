@@ -1,0 +1,72 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>List markers: shapes, strings, inside, outside and from the right</title>
+<!-- painted: 937,47=#000000 797,42=#292929 847,31=#000000 800,29=#b4b4b4 811,30=#c3c3c3 814,37=#181818
+  687,29=#000000 473,36=#000000 481,30=#000000 587,34=#000000 755,36=#000000 262,34=#000000
+  266,38=#050505 46,35=#fbfbfb 153,34=#313131 159,36=#2d2d2d 339,34=#000000 154,37=#a4a4a4
+  158,37=#a8a8a8 904,51=#000000 797,99=#292929 799,97=#000000 800,92=#b4b4b4 811,91=#c3c3c3
+  814,97=#181818 687,94=#000000 473,98=#000000 481,99=#000000 579,98=#000000 780,97=#000000
+  266,97=#050505 46,98=#fbfbfb 153,98=#313131 159,98=#2d2d2d 371,99=#000000 46,100=#fbfbfb
+  153,101=#313131 159,101=#2d2d2d 264,100=#000000 473,100=#000000 481,105=#000000 579,106=#000000
+  687,107=#000000 785,104=#000000 797,106=#292929 813,104=#000000 814,100=#181818 938,107=#000000
+  154,103=#a4a4a4 158,102=#a8a8a8 800,104=#b4b4b4 811,102=#c3c3c3 266,104=#050505 918,166=#000000
+  797,172=#292929 844,163=#000000 800,176=#b4b4b4 811,175=#c3c3c3 814,156=#181818 698,164=#000000
+  444,169=#000000 481,171=#000000 579,169=#000000 749,170=#000000 263,166=#000000 266,170=#050505
+  46,166=#fbfbfb 153,164=#313131 159,166=#2d2d2d 339,165=#000000 29,166=#000000 132,167=#000000
+  235,167=#000000 154,169=#a4a4a4 158,169=#a8a8a8 344,227=#b9b9b9 26,228=#404040 343,236=#000000
+  779,228=#404040 889,229=#959595 914,233=#000000 891,236=#d7d7d7 896,228=#e3e3e3 898,228=#898989
+  53,231=#000000 341,233=#777777 353,230=#595959 778,229=#000000 130,231=#000000 708,231=#000000
+  162,231=#000000 266,231=#000000 463,232=#000000 498,231=#000000 600,231=#000000 808,231=#000000
+  345,239=#0c0c0c 92,297=#484848 93,296=#505050 462,297=#868686 463,299=#101010 467,298=#060606
+  686,298=#000000 31,331=#000000 76,330=#767676 93,301=#505050 430,340=#000000 462,304=#868686
+  463,304=#101010 467,304=#060606 692,349=#000000 446,302=#7e7e7e 447,302=#141414 250,333=#000000
+  57,327=#1c1c1c 230,340=#000000 256,313=#767676 257,315=#1c1c1c 262,315=#5c5c5c 263,314=#3d3d3d
+  46,337=#ff0000 646,329=#767676 663,327=#a4a4a4 247,338=#050505 260,340=#c7c7c7 647,331=#1c1c1c
+  486,340=#868686 487,342=#0f0f0f 521,341=#000000 176,354=#000000 692,350=#000000 31,355=#000000
+  446,367=#bfbfbf 429,365=#000000 448,366=#cfcfcf 46,378=#767676 47,375=#1c1c1c 246,381=#767676
+  253,376=#000000 247,382=#1c1c1c 85,380=#000000 52,383=#5c5c5c 53,383=#3d3d3d 261,399=#cccccc
+  252,427=#cccccc 230,422=#000000 266,426=#868686 267,422=#0f0f0f 271,421=#000000 293,424=#505050
+  941,27=#ffffff 802,31=#ffffff 684,39=#ffffff 576,34=#ffffff 362,29=#ffffff 443,32=#ffffff
+  476,30=#ffffff 777,32=#ffffff 256,41=#ffffff 46,28=#ffffff 156,30=#ffffff 161,30=#ffffff
+  881,93=#ffffff 791,93=#ffffff 699,89=#ffffff 591,99=#ffffff 335,99=#ffffff 461,96=#ffffff
+  482,92=#ffffff 749,95=#ffffff 255,96=#ffffff 51,94=#ffffff 156,98=#ffffff 159,94=#ffffff
+  40,105=#ffffff 137,102=#ffffff 232,102=#ffffff 255,107=#ffffff 369,103=#ffffff 449,103=#ffffff
+  548,103=#ffffff 570,107=#ffffff 675,108=#ffffff 748,107=#ffffff 860,101=#ffffff 902,119=#ffffff
+  919,181=#ffffff 816,172=#ffffff 690,159=#ffffff 578,174=#ffffff 355,173=#ffffff 462,174=#ffffff
+  481,174=#ffffff 755,162=#ffffff 262,162=#ffffff 47,171=#ffffff 146,162=#ffffff 161,167=#ffffff
+  43,238=#ffffff 124,235=#ffffff 159,236=#ffffff 251,227=#ffffff 344,226=#ffffff 488,239=#ffffff
+  602,229=#ffffff 671,236=#ffffff 782,237=#ffffff 803,239=#ffffff 889,239=#ffffff 463,236=#ffffff
+  81,296=#ffffff 470,295=#ffffff 681,296=#ffffff 34,299=#ffffff 711,298=#ffffff 78,309=#ffffff
+  82,337=#ffffff 465,300=#ffffff 667,332=#ffffff 713,326=#ffffff 288,331=#ffffff 179,346=#ffffff
+  515,344=#ffffff 230,379=#ffffff 670,350=#ffffff 54,372=#ffffff 80,372=#ffffff 434,363=#ffffff
+  482,362=#ffffff 266,390=#ffffff 247,429=#ffffff 232,426=#ffffff -->
+<style>
+body { margin: 0; background: #fff; font: 16px/24px "DejaVu Sans" }
+ul, ol { position: absolute; margin: 0; padding: 0 0 0 40px; width: 150px }
+</style>
+<body>
+<script>
+var n = 0;
+function add(css, tag) {
+	tag = tag || 'ul';
+	document.write('<' + tag + ' style="width:60px;left:' + (n % 9 * 105) +
+		'px;top:' + (5 + (n / 9 | 0) * 66) + 'px;' + css + '"><li>xH</' + tag + '>');
+	n++;
+}
+['disc', 'circle', 'square'].forEach(function (t) {
+	[10, 12, 14, 16, 18, 20, 24, 32, 48].forEach(function (s) {
+		add('list-style-type:' + t + ';font-size:' + s + 'px;line-height:60px');
+	});
+});
+['disclosure-open', 'disclosure-closed', "'- '", "'\u25a0'"].forEach(function (t) {
+	add('list-style-type:' + t + ';line-height:60px', 'ol');
+});
+['disc', 'circle', 'square', 'disclosure-open'].forEach(function (t) {
+	add('list-style:inside ' + t + ';line-height:60px');
+});
+add('direction:rtl;padding:0 40px 0 0;line-height:60px');
+</script>
+<ul style="left:5px;top:290px"><li style="padding-left:20px">pad<li style="border-left:4px solid red;padding:6px 0 0 6px">bord<li style="text-align:right">right<li style="overflow:hidden">hidden</ul>
+<ul style="left:205px;top:290px"><li><div style="padding:10px 0 0 10px">nested</div><li><h3 style="margin:0;font-size:24px;line-height:30px">head</h3><li><p style="margin:10px 0 0">para</p><li><i style="display:inline-block;width:20px;height:40px;background:#ccc"></i>img</ul>
+<ul style="left:405px;top:290px"><li style="height:40px">tall<li><ul style="position:static"><li>inner</ul><li style="float:left">float</ul>
+<ul style="left:605px;top:290px;direction:rtl;padding:0 40px 0 0;width:90px"><li>rtl<li style="padding-right:20px">pad<li style="list-style:disclosure-closed inside">x</ul>

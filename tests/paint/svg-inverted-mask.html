@@ -1,0 +1,25 @@
+<!doctype html><title>A mask turned over by a filter</title>
+<!-- A group in a mask with a filter that turns its opacity over, as an
+     animation's inverted matte has: what it covers is let through where it
+     has nothing, over its own box alone. The points and colours are
+     Chrome's. -->
+<!-- painted: 30,30=#0066cc 100,45=#ffffff 100,80=#ffffff 70,50=#ffffff 130,110=#ffffff 145,60=#0066cc
+  30,130=#0066cc 195,30=#f2c0c0 250,80=#e68080 220,100=#e68080 280,130=#f2c0c0 305,30=#f2c0c0
+  300,130=#f2c0c0 30,170=#008800 100,230=#ffffff 75,270=#008800 130,165=#ff8800 145,250=#ff8800
+  120,200=#ffffff 250,185=#660099 210,180=#ffffff 330,200=#ffffff 260,205=#660099 -->
+<body style="margin:0;background:#fff">
+<svg width="400" height="300" viewBox="0 0 400 300" style="display:block">
+<defs>
+<path id="m" d="M60 40h80v80h-80z"/><circle id="c" cx="250" cy="80" r="40" fill="#fff" fill-opacity=".5"/>
+<filter id="f" filterUnits="objectBoundingBox" x="0%" y="0%" width="100%" height="100%"><feComponentTransfer in="SourceGraphic"><feFuncA type="table" tableValues="1.0 0.0"/></feComponentTransfer></filter>
+<filter id="f2"><feComponentTransfer><feFuncA type="table" tableValues=".25 .75"/></feComponentTransfer></filter>
+<filter id="f3"><feGaussianBlur stdDeviation="0"/></filter>
+<mask id="a" mask-type="alpha"><g filter="url(#f)"><rect width="150" height="200" fill="#fff" opacity="0"/><use href="#m"/></g></mask>
+<mask id="b" mask-type="alpha" maskUnits="userSpaceOnUse" x="0" y="0" width="400" height="300"><g filter="url(#f2)"><rect width="400" height="200" fill="#fff" opacity="0"/><use href="#c"/></g></mask>
+<mask id="p" mask-type="alpha"><use href="#m"/></mask>
+</defs>
+<rect x="20" y="20" width="160" height="120" fill="#06c" mask="url(#a)"/>
+<rect x="190" y="20" width="120" height="120" fill="#c00" mask="url(#b)"/>
+<g mask="url(#a)" transform="translate(0 150)"><rect x="20" y="10" width="70" height="120" fill="#080"/><rect x="100" y="10" width="70" height="120" fill="#f80"/></g>
+<rect x="20" y="20" width="160" height="60" transform="translate(180 130)" fill="#609" mask="url(#p)"/>
+</svg>

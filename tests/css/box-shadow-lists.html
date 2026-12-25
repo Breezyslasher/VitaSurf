@@ -1,0 +1,49 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>What a script reads of a list of shadows, set, inherited and animated</title>
+<!-- Every answer is Chrome's. -->
+<style>
+@keyframes a { from { box-shadow: 0 0 0 2px red, 0 0 0 4px blue, 0 10px 10px #000 }
+  to { box-shadow: 0 0 0 10px red, 0 0 0 20px blue, 0 0 0 26px lime } }
+@keyframes b { from { box-shadow: none } to { box-shadow: 0 0 0 10px red, 0 0 0 20px blue, 0 0 0 24px lime } }
+@keyframes c { from { box-shadow: 0 0 1px red } to { box-shadow: inset 0 0 3px red } }
+#m div { width: 9px; animation: a 10s linear -5s paused both }
+.o { box-shadow: 0 0 0 4px red, 0 0 0 8px blue, 0 0 0 12px lime }
+.o.p { box-shadow: 0 0 0 6px red }
+.o.q { box-shadow: none }
+</style>
+<div id="d" style="color: rgb(1, 2, 3)"></div>
+<div id="m"><div></div><div style="animation-name: b"></div><div style="animation-name: c"></div></div>
+<div class="o"><div id="i" style="box-shadow: inherit"></div></div><div class="o p" id="p"></div><div class="o q" id="q"></div>
+<script>
+var d = document.getElementById('d'), bad = 0;
+function is(what, got, want) {
+  if (got !== want) { bad++; console.log('FAIL ' + what + ': ' + got + ', not ' + want); }
+}
+function of(e) { return getComputedStyle(e).boxShadow; }
+var three = 'rgb(255, 0, 0) 0px 0px 0px 4px, rgb(0, 0, 255) 0px 0px 0px 8px, rgb(0, 255, 0) 0px 0px 0px 12px';
+[
+  ['0 0 20px #000,inset 0 0 9px red', 'rgb(0, 0, 0) 0px 0px 20px 0px, rgb(255, 0, 0) 0px 0px 9px 0px inset'],
+  ['1px 2px', 'rgb(1, 2, 3) 1px 2px 0px 0px'],
+  ['0 0 #0000, 0 0 #0000, 0 1px 2px', 'rgba(0, 0, 0, 0) 0px 0px 0px 0px, rgba(0, 0, 0, 0) 0px 0px 0px 0px, rgb(1, 2, 3) 0px 1px 2px 0px'],
+  ['0 0 1px red,0 0 2px blue,0 0 3px lime,0 0 4px #000',
+   'rgb(255, 0, 0) 0px 0px 1px 0px, rgb(0, 0, 255) 0px 0px 2px 0px, rgb(0, 255, 0) 0px 0px 3px 0px, rgb(0, 0, 0) 0px 0px 4px 0px'],
+  ['0 0 0 4px red, 0 0 0 8px blue', 'rgb(255, 0, 0) 0px 0px 0px 4px, rgb(0, 0, 255) 0px 0px 0px 8px'],
+  ['none', 'none']
+].forEach(function (t) {
+  d.style.boxShadow = t[0];
+  is(t[0], of(d), t[1]);
+});
+is('inherited', of(document.getElementById('i')), three);
+is('one over three', of(document.getElementById('p')), 'rgb(255, 0, 0) 0px 0px 0px 6px');
+is('none over three', of(document.getElementById('q')), 'none');
+setTimeout(function () {
+  var want = ['rgb(255, 0, 0) 0px 0px 0px 6px, rgb(0, 0, 255) 0px 0px 0px 12px, rgb(0, 128, 0) 0px 5px 5px 13px',
+    'rgba(255, 0, 0, 0.5) 0px 0px 0px 5px, rgba(0, 0, 255, 0.5) 0px 0px 0px 10px, rgba(0, 255, 0, 0.5) 0px 0px 0px 12px',
+    'rgb(255, 0, 0) 0px 0px 3px 0px inset'];
+  [].forEach.call(document.querySelectorAll('#m div'), function (e, i) {
+    is('animated ' + i, of(e), want[i]);
+  });
+  console.log(bad ? 'FAIL shadow lists: ' + bad + ' wrong' : 'PASS shadow lists');
+}, 400);
+</script>

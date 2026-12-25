@@ -1,0 +1,27 @@
+<!DOCTYPE html><meta charset=utf-8><title>ch and ex are the font's own</title>
+<!-- A ch is the advance of the element's own "0" and an ex the height of its
+     "x" (VitaSurf): they had been 0.4 and 0.6 of an em, and an article held to
+     65ch, as Tailwind's typography has it, was too narrow. Written so as to
+     hold in any font, here and in Chrome. -->
+<style>body{margin:0}div{height:3px}span{position:absolute;visibility:hidden}.t{font:20px sans-serif}</style>
+<div class=t id=a style="width:20ch"></div><span class=t id=sa></span>
+<div id=b style="font:700 40px sans-serif;width:20ch"></div><span id=sb style="font:700 40px sans-serif"></span>
+<div class=t id=c style="width:calc(10ch + 10px)"></div>
+<div class=t id=d style="max-width:40ch"></div>
+<div class=t><div id=e style="font-size:40px;width:10ch"></div></div>
+<div class=t id=f style="width:10ex"></div>
+<div class=t style="letter-spacing:1ch;height:auto"><span id=g></span></div>
+<div class=t id=h style="width:0;padding-left:5ch"></div>
+<script>
+var $=function(i){return document.getElementById(i);},w=function(i){return $(i).getBoundingClientRect().width;};
+function ok(n,v,x){console.log((v?'PASS ':'FAIL ')+n+(v?'':' '+x));}
+$('sa').textContent=$('sb').textContent=$('g').textContent=Array(101).join('0');
+onload=function(){var z=w('sa')/100,Z=w('sb')/100;
+/* a glyph's advance is a whole number of pixels here, not in Chrome */
+function near(n,g,x,by){ok(n,Math.abs(g-x)<=by,g+', want '+x);}
+near('width in ch',w('a'),20*z,10.5);near('bold',w('b'),20*Z,10.5);near('in calc()',w('c')-10,10*z,5.5);
+near('max-width',w('d'),40*z,20.5);near('a bigger font',w('e'),20*z,10.5);near('letter-spacing',w('g'),200*z,100);
+near('padding',w('h'),5*z,3);ok('ex',w('f')>=90&&w('f')<=115,w('f'));
+ok('not a guess',Math.abs(w('a')-160)>9,w('a'));
+ok('computed',Math.abs(parseFloat(getComputedStyle($('d')).maxWidth)-w('d'))<=1,getComputedStyle($('d')).maxWidth);};
+</script>

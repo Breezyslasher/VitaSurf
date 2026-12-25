@@ -1,0 +1,31 @@
+diff --git a/src/parse/language.c b/src/parse/language.c
+index 7ed3c2e..041317e 100644
+--- a/src/parse/language.c
++++ b/src/parse/language.c
+@@ -4731,16 +4731,17 @@ static css_error parseAppendGroup(css_language *c,
+ 		}
+ 
+ 		/*
+-		 * Its ancestors go between this compound and what is to
+-		 * its left, which is right for a descendant of that alone
+-		 * (VitaSurf): in ".a ~ .d:is(.k .d)" the .a is the .d's
+-		 * sibling, not the .k's, and two of these each have their
+-		 * own. There the argument is asked of the element whole,
+-		 * as what is not not it, with what its last compound says
+-		 * kept in this one for the rule to be found by.
++		 * Its ancestors are this selector's where nothing is to the
++		 * left of this compound (VitaSurf). Where something is, they
++		 * have nothing to do with it: in ".a ~ .d:is(.k .d)" the .a
++		 * is the .d's sibling, not the .k's, and in Tailwind's
++		 * ".prose :where(.prose > :first-child)" the two .prose are
++		 * one element, not one in the other; and two of these each
++		 * have their own. There the argument is asked of the element
++		 * whole, as what is not not it, with what its last compound
++		 * says kept in this one for the rule to be found by.
+ 		 */
+-		if (prefix_n > 0 || (c->left_comb != CSS_COMBINATOR_NONE &&
+-				c->left_comb != CSS_COMBINATOR_ANCESTOR)) {
++		if (prefix_n > 0 || c->left_comb != CSS_COMBINATOR_NONE) {
+ 			css_selector *none = NULL, *chain = NULL;
+ 			css_qname qname;
+ 

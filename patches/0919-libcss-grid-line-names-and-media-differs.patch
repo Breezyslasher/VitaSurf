@@ -1,0 +1,231 @@
+diff --git a/include/libcss/computed.h b/include/libcss/computed.h
+index cc1f8bd..9e76f25 100644
+--- a/include/libcss/computed.h
++++ b/include/libcss/computed.h
+@@ -115,10 +115,10 @@ typedef struct css_computed_grid_track {
+ 	lwc_string *min_calc;
+ 	lwc_string *max_calc;
+ 	/* the names of the line before this track -- after the last one,
+-	 * in the terminator -- as css_grid_line_name() ids, 0 for none
+-	 * (VitaSurf) */
+-	uint32_t line_name;
+-	uint32_t line_name2;
++	 * in the terminator -- as css_grid_line_name() ids, the first of
++	 * them first and 0 for none (VitaSurf) */
++#define CSS_GRID_LINE_NAMES 8
++	uint32_t line_names[CSS_GRID_LINE_NAMES];
+ } css_computed_grid_track;
+ 
+ /**
+diff --git a/include/libcss/select.h b/include/libcss/select.h
+index 2ef4e2c..d000bc2 100644
+--- a/include/libcss/select.h
++++ b/include/libcss/select.h
+@@ -504,6 +504,15 @@ css_error css_media_query_matches(const char *mq, size_t len,
+ 		const css_unit_ctx *unit_ctx, const css_media *media,
+ 		bool *match);
+ 
++/**
++ * Whether any media query of the context's sheets answers one way in one
++ * viewport and another in the next (VitaSurf), so that what was selected in
++ * the first is not what the second has.
++ */
++bool css_select_ctx_media_differs(css_select_ctx *ctx,
++		const css_unit_ctx *unit_a, const css_media *a,
++		const css_unit_ctx *unit_b, const css_media *b);
++
+ /**
+  * Build the context's merged selector index now (VitaSurf).
+  *
+diff --git a/src/select/arena.c b/src/select/arena.c
+index 642eae8..2810446 100644
+--- a/src/select/arena.c
++++ b/src/select/arena.c
+@@ -136,8 +136,8 @@ static inline bool arena__compare_grid_tracks(
+ 				a->max_value != b->max_value ||
+ 				a->min_calc != b->min_calc ||
+ 				a->max_calc != b->max_calc ||
+-				a->line_name != b->line_name ||
+-				a->line_name2 != b->line_name2) {
++				memcmp(a->line_names, b->line_names,
++					sizeof(a->line_names)) != 0) {
+ 			return false;
+ 		}
+ 		a++;
+@@ -145,8 +145,8 @@ static inline bool arena__compare_grid_tracks(
+ 	}
+ 
+ 	return a->min_type == b->min_type &&
+-			a->line_name == b->line_name &&
+-			a->line_name2 == b->line_name2;
++			memcmp(a->line_names, b->line_names,
++				sizeof(a->line_names)) == 0;
+ }
+ 
+ static inline bool css__arena_style_is_equal(
+@@ -474,17 +474,7 @@ static void overlay_paint_only(css_computed_style *tmp,
+ 
+ }
+ 
+-/*
+- * Whether two styles lay a box out the same way (VitaSurf).
+- *
+- * A copy of \a a is given b's value for every property that only
+- * changes how a box is painted, and then compared with b. What is left
+- * to differ, if anything, moves or sizes something. A property missing
+- * from the list costs a relayout that was not needed, never a stale
+- * layout, which is why the list names what is paint only rather than
+- * what is not. Images are not in it: a new one has to be fetched, and
+- * box construction is what asks for them.
+- */
++/* exported function documented in libcss/computed.h */
+ bool css_computed_style_same_images(const css_computed_style *a,
+ 		const css_computed_style *b)
+ {
+@@ -501,7 +491,17 @@ bool css_computed_style_same_images(const css_computed_style *a,
+ 	return css__arena_style_is_equal(&tmp, (struct css_computed_style *) a);
+ }
+ 
+-/* exported function documented in libcss/computed.h */
++/*
++ * Whether two styles lay a box out the same way (VitaSurf).
++ *
++ * A copy of \a a is given b's value for every property that only
++ * changes how a box is painted, and then compared with b. What is left
++ * to differ, if anything, moves or sizes something. A property missing
++ * from the list costs a relayout that was not needed, never a stale
++ * layout, which is why the list names what is paint only rather than
++ * what is not. Images are not in it: a new one has to be fetched, which
++ * css_computed_style_same_images tells the caller about.
++ */
+ bool css_computed_style_same_layout(const css_computed_style *a,
+ 		const css_computed_style *b)
+ {
+diff --git a/src/select/properties/helpers.c b/src/select/properties/helpers.c
+index ef5600f..620dca2 100644
+--- a/src/select/properties/helpers.c
++++ b/src/select/properties/helpers.c
+@@ -705,7 +705,7 @@ css_error css__cascade_grid_tracks(uint32_t opv, css_style *style,
+ 
+ 			value = set_value;
+ 
+-			uint32_t names[2] = { 0, 0 };
++			uint32_t names[CSS_GRID_LINE_NAMES] = { 0 };
+ 
+ 			head = *((uint32_t *) style->bytecode);
+ 			advance_bytecode(style, sizeof(head));
+@@ -721,10 +721,13 @@ css_error css__cascade_grid_tracks(uint32_t opv, css_style *style,
+ 							style->bytecode);
+ 
+ 					advance_bytecode(style, sizeof(id));
+-					if (names[0] == 0)
+-						names[0] = id;
+-					else if (names[1] == 0)
+-						names[1] = id;
++					for (size_t k = 0; k <
++						CSS_GRID_LINE_NAMES; k++) {
++						if (names[k] == 0) {
++							names[k] = id;
++							break;
++						}
++					}
+ 					head = *((uint32_t *) style->bytecode);
+ 					advance_bytecode(style, sizeof(head));
+ 					continue;
+@@ -741,9 +744,8 @@ css_error css__cascade_grid_tracks(uint32_t opv, css_style *style,
+ 
+ 				t = &tracks[n_tracks];
+ 				memset(t, 0, sizeof(*t));
+-				t->line_name = names[0];
+-				t->line_name2 = names[1];
+-				names[0] = names[1] = 0;
++				memcpy(t->line_names, names, sizeof(names));
++				memset(names, 0, sizeof(names));
+ 
+ 				t->min_type = head & GRID_TRACK_TYPE_MASK;
+ 				t->max_type = (head >> GRID_TRACK_MAX_SHIFT) &
+@@ -777,8 +779,8 @@ css_error css__cascade_grid_tracks(uint32_t opv, css_style *style,
+ 			if (tracks != NULL) {
+ 				memset(&tracks[n_tracks], 0, sizeof(*tracks));
+ 				tracks[n_tracks].min_type = CSS_GRID_TRACK_NONE;
+-				tracks[n_tracks].line_name = names[0];
+-				tracks[n_tracks].line_name2 = names[1];
++				memcpy(tracks[n_tracks].line_names, names,
++						sizeof(names));
+ 			}
+ 		} else {
+ 			value = none_value;
+diff --git a/src/select/select.c b/src/select/select.c
+index 4b3cf77..036cbb3 100644
+--- a/src/select/select.c
++++ b/src/select/select.c
+@@ -1501,6 +1501,69 @@ css_error css_select_ctx_remove_sheet(css_select_ctx *ctx,
+ 
+ }
+ 
++/** Two viewports a media query is asked in. */
++struct media_pair {
++	const css_unit_ctx *unit[2];
++	const css_media *media[2];
++	const css_select_strings *str;
++};
++
++static bool media_list_differs(const struct media_pair *p,
++		const css_mq_query *q)
++{
++	return q != NULL &&
++			mq__list_match(q, p->unit[0], p->media[0], p->str) !=
++			mq__list_match(q, p->unit[1], p->media[1], p->str);
++}
++
++/** Whether one in a list of rules does, what is nested in them too. */
++static bool media_rules_differ(const struct media_pair *p,
++		const css_rule *rule, unsigned int depth)
++{
++	/* as deep as sheets import one another */
++	if (depth > 256)
++		return false;
++	for (; rule != NULL; rule = rule->next) {
++		if (rule->type == CSS_RULE_MEDIA) {
++			const css_rule_media *m = (const css_rule_media *) rule;
++
++			/* a container's query is not of the viewport */
++			if ((!m->container && media_list_differs(p,
++					m->media)) || media_rules_differ(p,
++					m->first_child, depth + 1))
++				return true;
++		} else if (rule->type == CSS_RULE_IMPORT) {
++			const css_rule_import *i =
++					(const css_rule_import *) rule;
++
++			if (i->sheet != NULL && (media_list_differs(p,
++					i->media) || media_rules_differ(p,
++					i->sheet->rule_list, depth + 1)))
++				return true;
++		}
++	}
++	return false;
++}
++
++/* exported function documented in libcss/select.h */
++bool css_select_ctx_media_differs(css_select_ctx *ctx,
++		const css_unit_ctx *unit_a, const css_media *a,
++		const css_unit_ctx *unit_b, const css_media *b)
++{
++	const struct media_pair p = { { unit_a, unit_b }, { a, b },
++			&ctx->str };
++	uint32_t i;
++
++	for (i = 0; i < ctx->n_sheets; i++) {
++		if (!ctx->sheets[i].sheet->disabled &&
++				(media_list_differs(&p, ctx->sheets[i].media) ||
++				 media_rules_differ(&p,
++					ctx->sheets[i].sheet->rule_list, 0)))
++			return true;
++	}
++	return false;
++}
++
+ /*
+  * Whether a media query list matches the media given (VitaSurf): the
+  * same parse and match an @media rule or a sheet's media attribute

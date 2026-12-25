@@ -1,0 +1,17 @@
+<!doctype html>
+<!-- A style read just after the focus moved, or went, is as it is then, though the boxes are yet to be built again. -->
+<script>var out=[];function note(s){if(!/NOTHINGDROPPED/.test(s))out.push(s);}</script>
+<style>.g:focus-within::before{content:""}.g:focus-within{padding-top:4px}#k:focus-within{padding-top:4px}</style><div class=g id=g><input id=i></div><div id=k><input id=j></div><input id=o>
+<script>function P(n){note(''+n+' '+getComputedStyle(g).paddingTop+' '+getComputedStyle(k).paddingTop)}
+function H(n){P(n)}
+addEventListener('load',function(){P('none');i.focus();P('in');i.blur();P('blurred');i.focus();o.focus();P('moved');i.focus();i.blur();P('at once');j.focus();P('j');j.blur();P('j blurred')})</script>
+<script>onload=function(){var want=[
+ "none 0px 0px",
+ "in 4px 0px",
+ "blurred 0px 0px",
+ "moved 0px 0px",
+ "at once 0px 0px",
+ "j 0px 4px",
+ "j blurred 0px 0px"
+ ];
+ for(var i=0;i<Math.max(out.length,want.length);i++)console.log((out[i]===want[i]?'PASS ':'FAIL ')+out[i]+(out[i]===want[i]?'':', Chrome: '+want[i]));};</script>

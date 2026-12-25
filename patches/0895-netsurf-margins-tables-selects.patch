@@ -1,0 +1,1664 @@
+diff --git a/content/handlers/css/hints.c b/content/handlers/css/hints.c
+index 6d3afe3..a095ad8 100644
+--- a/content/handlers/css/hints.c
++++ b/content/handlers/css/hints.c
+@@ -946,6 +946,28 @@ static void css_hint_text_align_special(
+ 	}
+ }
+ 
++/**
++ * A header cell is centred by the browser's sheet only where nothing above it
++ * says where text goes (VitaSurf), as Chrome's -internal-center: else it
++ * inherits, as the heads of a table of class "text-left" do.
++ */
++static void css_hint_text_align_header(
++		nscss_select_ctx *ctx,
++		dom_node *node)
++{
++	struct css_hint *hint = &hint_ctx.hints[hint_ctx.len];
++	uint8_t align;
++
++	if (ctx->parent_style == NULL)
++		return;
++	align = css_computed_text_align(ctx->parent_style);
++	if (align == CSS_TEXT_ALIGN_DEFAULT || align == CSS_TEXT_ALIGN_INHERIT)
++		return;
++	hint->prop = CSS_PROP_TEXT_ALIGN;
++	hint->status = align;
++	css_hint_advance(&hint);
++}
++
+ static void css_hint_text_align_table_special(
+ 		nscss_select_ctx *ctx,
+ 		dom_node *node)
+@@ -2102,6 +2124,8 @@ css_error node_presentational_hint(void *pw, void *node,
+ 
+ 	switch (tag_type) {
+ 	case DOM_HTML_ELEMENT_TYPE_TH:
++		css_hint_text_align_header(pw, node);
++		fallthrough;
+ 	case DOM_HTML_ELEMENT_TYPE_TD:
+ 		css_hint_width(pw, node);
+ 		css_hint_table_cell_border_padding(pw, node);
+diff --git a/content/handlers/html/box.h b/content/handlers/html/box.h
+index f84e615..1be0586 100644
+--- a/content/handlers/html/box.h
++++ b/content/handlers/html/box.h
+@@ -154,7 +154,9 @@ typedef enum {
+ 				 * hold its place (VitaSurf) */
+ 	, TABLE_CAPTION = 1 << 27 /* a table's row group that holds nothing
+ 				 * but its caption, which is as wide as the
+-				 * table and outside its border (VitaSurf) */
++				 * table and outside its border; on a
++				 * BOX_INLINE_BLOCK, the box in a line that
++				 * holds an inline-table's (VitaSurf) */
+ 	, MATH_BOX = 1 << 29	/* an element of MathML, its enum math_kind in
+ 				 * columns (VitaSurf): see layout_math.h */
+ 	, IS_METER = 1 << 28	/* a progress or meter element, whose bar is
+diff --git a/content/handlers/html/box_construct.c b/content/handlers/html/box_construct.c
+index ba79779..fc10ab7 100644
+--- a/content/handlers/html/box_construct.c
++++ b/content/handlers/html/box_construct.c
+@@ -235,6 +235,45 @@ static bool box_out_of_flow(const struct box *b)
+ 				CSS_POSITION_FIXED);
+ }
+ 
++/**
++ * The box in a line that an inline-table's is put in (VitaSurf): an
++ * inline-block of no style of its own, the size of the table's margin box.
++ *
++ * \param content       the page
++ * \param parent_style  the style of what the table is in
++ * \param props         what the table's box is made with
++ * \return  the box, or NULL
++ */
++static struct box *box_inline_table(html_content *content,
++		const css_computed_style *parent_style,
++		const struct box_construct_props *props)
++{
++	nscss_select_ctx sctx;
++	css_computed_style *style;
++	struct box *b;
++
++	memset(&sctx, 0, sizeof(sctx));
++	sctx.ctx = content->select_ctx;
++	sctx.quirks = (content->quirks == DOM_DOCUMENT_QUIRKS_MODE_FULL);
++	sctx.base_url = content->base_url;
++	sctx.universal = content->universal;
++	sctx.parent_style = parent_style;
++	sctx.html = content;
++	style = nscss_get_blank_style(&sctx, &content->unit_len_ctx,
++			parent_style);
++	if (style == NULL)
++		return NULL;
++	b = box_create(NULL, style, true, props->href, props->target,
++			props->title, NULL, content->bctx);
++	if (b == NULL) {
++		css_computed_style_destroy(style);
++		return NULL;
++	}
++	b->type = BOX_INLINE_BLOCK;
++	b->flags |= TABLE_CAPTION;
++	return b;
++}
++
+ /** The last box of a line that is in the flow, or NULL (VitaSurf). */
+ static struct box *box_line_last(const struct box *line)
+ {
+@@ -1423,7 +1462,7 @@ box_construct_generate(dom_node *n,
+ 	enum css_display_e display;
+ 	enum css_position_e position;
+ 	lwc_string *spec = NULL;
+-	bool in_flex, floated, aside, any, space;
++	bool in_flex, floated, aside, any, space, table;
+ 	box_type type;
+ 
+ 	/* one whose content is normal or none is not made: only set gives
+@@ -1501,8 +1540,10 @@ box_construct_generate(dom_node *n,
+ 		return;
+ 	}
+ 
+-	if (floated || type == BOX_INLINE || type == BOX_INLINE_BLOCK ||
+-			type == BOX_INLINE_FLEX) {
++	table = type == BOX_TABLE && !floated && !aside && !in_flex &&
++			display == CSS_DISPLAY_INLINE_TABLE;
++	if (floated || table || type == BOX_INLINE ||
++			type == BOX_INLINE_BLOCK || type == BOX_INLINE_FLEX) {
+ 		line = box_generate_line(&ctx, &props, !floated && !aside);
+ 		if (line == NULL)
+ 			return;
+@@ -1535,6 +1576,14 @@ box_construct_generate(dom_node *n,
+ 				BOX_FLOAT_LEFT : BOX_FLOAT_RIGHT;
+ 		box_add_child(into, flt);
+ 		into = flt;
++	} else if (table) {
++		struct box *holder = box_inline_table(content,
++				cb->style != NULL ? cb->style : style, &props);
++
++		if (holder == NULL)
++			return;
++		box_add_child(into, holder);
++		into = holder;
+ 	}
+ 	box_add_child(into, gen);
+ 
+@@ -2169,6 +2218,7 @@ box_construct_element(struct box_construct_ctx *ctx, bool *convert_children)
+ 	struct box_construct_props props;
+ 	const css_computed_style *root_style = NULL;
+ 	uint64_t vs_sp0 = 0, vs_sp1 = 0;	/* the special path (VitaSurf) */
++	bool inline_table;
+ 
+ 	assert(ctx->n != NULL);
+ 
+@@ -2624,10 +2674,17 @@ box_construct_element(struct box_construct_ctx *ctx, bool *convert_children)
+ 	if (box->object != NULL)
+ 		html_object_box_has_node(ctx->content, box);
+ 
++	/* a table in the line, as text is (VitaSurf): it had been a block,
++	 * so what was before it and what was after were lines of their own */
++	inline_table = box->type == BOX_TABLE && !props.node_is_root &&
++			css_display == CSS_DISPLAY_INLINE_TABLE &&
++			!box__style_is_float(box) && !box_out_of_flow(box) &&
++			!box__containing_block_is_flex(&props);
++
+ 	/* in the line there was, past what is positioned (VitaSurf) */
+ 	if (props.inline_container == NULL && !props.node_is_root &&
+ 			(box->type == BOX_INLINE || box->type == BOX_BR ||
+-			 box->type == BOX_INLINE_BLOCK ||
++			 box->type == BOX_INLINE_BLOCK || inline_table ||
+ 			 box->type == BOX_INLINE_FLEX) &&
+ 			!box__style_is_float(box) && !box_out_of_flow(box))
+ 		props.inline_container = box_line_rejoin(
+@@ -2635,7 +2692,7 @@ box_construct_element(struct box_construct_ctx *ctx, bool *convert_children)
+ 
+ 	if (props.inline_container == NULL &&
+ 			(box->type == BOX_INLINE ||
+-			 box->type == BOX_BR ||
++			 box->type == BOX_BR || inline_table ||
+ 			 box->type == BOX_INLINE_BLOCK ||
+ 			 box->type == BOX_INLINE_FLEX ||
+ 			 (box__style_is_float(box) &&
+@@ -2708,6 +2765,14 @@ box_construct_element(struct box_construct_ctx *ctx, bool *convert_children)
+ 
+ 			box_add_child(props.inline_container, flt);
+ 			box_add_child(flt, box);
++		} else if (inline_table) {
++			struct box *holder = box_inline_table(ctx->content,
++					props.parent_style, &props);
++
++			if (holder == NULL)
++				return false;
++			box_add_child(props.inline_container, holder);
++			box_add_child(holder, box);
+ 		} else {
+ 			/* Non-floated block-level box: add to containing block
+ 			 * if there is one. If we're the root box, then there
+@@ -4216,7 +4281,8 @@ static bool show_block_container(const struct box *b)
+ 	case BOX_FLEX:
+ 	case BOX_INLINE_FLEX:
+ 	case BOX_TABLE_CELL:
+-		return (b->flags & (DISPLAY_CONTENTS | IS_REPLACED)) == 0;
++		return (b->flags & (DISPLAY_CONTENTS | IS_REPLACED |
++				TABLE_CAPTION)) == 0;
+ 	default:
+ 		return false;
+ 	}
+diff --git a/content/handlers/html/box_special.c b/content/handlers/html/box_special.c
+index c8137f9..736cb22 100644
+--- a/content/handlers/html/box_special.c
++++ b/content/handlers/html/box_special.c
+@@ -658,6 +658,21 @@ static bool box_select_add_option(struct form_control *control, dom_node *n)
+ 		selected = false;
+ 	}
+ 
++	/* its label attribute is what it shows, in place of its text
++	 * (VitaSurf) */
++	if (dom_element_get_attribute(n, corestring_dom_label, &s) ==
++			DOM_NO_ERR && s != NULL) {
++		if (dom_string_byte_length(s) > 0) {
++			char *label = strdup(dom_string_data(s));
++
++			if (label != NULL) {
++				free(text);
++				text = label;
++			}
++		}
++		dom_string_unref(s);
++	}
++
+ 	/* replace spaces/TABs with hard spaces to prevent line wrapping */
+ 	text_nowrap = cnv_space2nbsp(text);
+ 	if (text_nowrap == NULL)
+@@ -1917,120 +1932,101 @@ box_pre(dom_node *n,
+ 
+ 
+ /**
+- * Option selector [17.6].
++ * Add the options of a select element, and those in its option groups.
++ *
++ * \param control  the select's control
++ * \param n        the select, or an optgroup in it
++ * \param group    whether it is an optgroup, in which there are no others
++ * \return  false on memory exhaustion
+  */
+-static bool
+-box_select(dom_node *n,
+-	   html_content *content,
+-	   struct box *box,
+-	   bool *convert_children)
++static bool box_select_options(struct form_control *control, dom_node *n,
++		bool group)
+ {
+-	struct box *inline_container;
+-	struct box *inline_box;
+-	struct form_control *gadget;
+-	dom_node *c, *c2;
+-	dom_node *next, *next2;
+-	dom_exception err;
++	dom_node *c, *next;
+ 
+-	gadget = html_forms_get_control_for_node(content, n);
+-	if (gadget == NULL)
++	if (dom_node_get_first_child(n, &c) != DOM_NO_ERR)
+ 		return false;
+ 
+-	gadget->html = content;
+-	err = dom_node_get_first_child(n, &c);
+-	if (err != DOM_NO_ERR) {
+-		form_free_control(gadget);
+-		return false;
+-	}
+-
+ 	while (c != NULL) {
+ 		dom_string *name;
++		bool ok = true;
+ 
+-		err = dom_node_get_node_name(c, &name);
+-		if (err != DOM_NO_ERR) {
++		if (dom_node_get_node_name(c, &name) != DOM_NO_ERR) {
+ 			dom_node_unref(c);
+-			form_free_control(gadget);
+ 			return false;
+ 		}
+-
+ 		if (dom_string_caseless_lwc_isequal(name,
+-				corestring_lwc_option)) {
+-			dom_string_unref(name);
+-
+-			if (box_select_add_option(gadget, c) == false) {
+-				dom_node_unref(c);
+-				form_free_control(gadget);
+-				return false;
+-			}
+-		} else if (dom_string_caseless_lwc_isequal(name,
+-				corestring_lwc_optgroup)) {
+-			dom_string_unref(name);
+-
+-			err = dom_node_get_first_child(c, &c2);
+-			if (err != DOM_NO_ERR) {
+-				dom_node_unref(c);
+-				form_free_control(gadget);
+-				return false;
+-			}
+-
+-			while (c2 != NULL) {
+-				dom_string *c2_name;
+-
+-				err = dom_node_get_node_name(c2, &c2_name);
+-				if (err != DOM_NO_ERR) {
+-					dom_node_unref(c2);
+-					dom_node_unref(c);
+-					form_free_control(gadget);
+-					return false;
+-				}
+-
+-				if (dom_string_caseless_lwc_isequal(c2_name,
+-						corestring_lwc_option)) {
+-					dom_string_unref(c2_name);
+-
+-					if (box_select_add_option(gadget,
+-							c2) == false) {
+-						dom_node_unref(c2);
+-						dom_node_unref(c);
+-						form_free_control(gadget);
+-						return false;
+-					}
+-				} else {
+-					dom_string_unref(c2_name);
+-				}
+-
+-				err = dom_node_get_next_sibling(c2, &next2);
+-				if (err != DOM_NO_ERR) {
+-					dom_node_unref(c2);
+-					dom_node_unref(c);
+-					form_free_control(gadget);
+-					return false;
+-				}
+-
+-				dom_node_unref(c2);
+-				c2 = next2;
+-			}
+-		} else {
+-			dom_string_unref(name);
+-		}
++				corestring_lwc_option))
++			ok = box_select_add_option(control, c);
++		else if (!group && dom_string_caseless_lwc_isequal(name,
++				corestring_lwc_optgroup))
++			ok = box_select_options(control, c, true);
++		dom_string_unref(name);
+ 
+-		err = dom_node_get_next_sibling(c, &next);
+-		if (err != DOM_NO_ERR) {
++		if (!ok || dom_node_get_next_sibling(c, &next) != DOM_NO_ERR) {
+ 			dom_node_unref(c);
+-			form_free_control(gadget);
+ 			return false;
+ 		}
+-
+ 		dom_node_unref(c);
+ 		c = next;
+ 	}
++	return true;
++}
++
++/* exported interface documented in html/box_special.h */
++bool box_select_refresh(html_content *content, dom_node *n)
++{
++	struct box *box = box_for_node(n), *b;
++	struct form_control *control;
++
++	if (box == NULL || (control = box->gadget) == NULL ||
++			control->type != GADGET_SELECT ||
++			control->box != box || control->node != n ||
++			content->visible_select_menu == control ||
++			box->children == NULL ||
++			box->children->children == NULL)
++		return false;
++
++	form_free_options(control);
++	if (!box_select_options(control, n, false))
++		return false;
++	form_select_label(content, control);
+ 
+-	if (gadget->data.select.num_items == 0) {
+-		/* no options: ignore entire select */
++	b = box->children->children;
++	b->flags &= ~MEASURED;
++	b->width = b->whole_width = UNKNOWN_WIDTH;
++	for (; b != NULL; b = b->parent)
++		b->max_width = UNKNOWN_MAX_WIDTH;
++	return true;
++}
++
++/**
++ * Option selector [17.6].
++ */
++static bool
++box_select(dom_node *n,
++	   html_content *content,
++	   struct box *box,
++	   bool *convert_children)
++{
++	struct box *inline_container;
++	struct box *inline_box;
++	struct form_control *gadget;
++
++	gadget = html_forms_get_control_for_node(content, n);
++	if (gadget == NULL)
++		return false;
++
++	gadget->html = content;
++	if (!box_select_options(gadget, n, false)) {
+ 		form_free_control(gadget);
+-		return true;
++		return false;
+ 	}
+ 
++	/* one with no options yet is as much a box as any (VitaSurf): it had
++	 * been left out, and one a script fills later was a line's height of
++	 * nothing until then */
++
+ 	if (box->type != BOX_BLOCK) {
+ 		box->type = BOX_INLINE_BLOCK;
+ 	}
+@@ -2054,7 +2050,8 @@ box_select(dom_node *n,
+ 	 * it its first option unless a script asked for none (VitaSurf) */
+ 	if (gadget->data.select.num_selected == 0)
+ 		inline_box->text = talloc_strdup(content->bctx,
+-				gadget->data.select.multiple ?
++				gadget->data.select.multiple &&
++				gadget->data.select.num_items > 0 ?
+ 				messages_get("Form_None") : "");
+ 	else if (gadget->data.select.num_selected == 1)
+ 		inline_box->text = talloc_strdup(content->bctx,
+diff --git a/content/handlers/html/box_special.h b/content/handlers/html/box_special.h
+index 139d65c..ad85332 100644
+--- a/content/handlers/html/box_special.h
++++ b/content/handlers/html/box_special.h
+@@ -43,4 +43,12 @@ void box_svg_refresh(struct html_content *content, struct dom_node *n);
+  * be laid out again, as the poster's size may be the video's. */
+ void box_poster_refresh(struct html_content *content, struct dom_node *n);
+ 
++/**
++ * Read a select element's options again, and what it shows of them
++ * (VitaSurf): the page is to be laid out again, as its widest may be another.
++ *
++ * \return  false if it has no control of its own to read them for
++ */
++bool box_select_refresh(struct html_content *content, struct dom_node *n);
++
+ #endif
+diff --git a/content/handlers/html/form.c b/content/handlers/html/form.c
+index dbe817d..b1b3004 100644
+--- a/content/handlers/html/form.c
++++ b/content/handlers/html/form.c
+@@ -1307,8 +1307,8 @@ form_select_menu_scroll_callback(void *client_data,
+ }
+ 
+ 
+-/** The text a closed select shows: the option selected. */
+-static void form_select_label(html_content *html, struct form_control *control)
++/* exported interface documented in html/form_internal.h */
++void form_select_label(html_content *html, struct form_control *control)
+ {
+ 	struct box *inline_box;
+ 	const char *text;
+@@ -1532,6 +1532,29 @@ void form_add_control(struct form *form, struct form_control *control)
+ }
+ 
+ 
++/* exported interface documented in html/form_internal.h */
++void form_free_options(struct form_control *control)
++{
++	struct form_option *option, *next;
++
++	for (option = control->data.select.items; option != NULL;
++			option = next) {
++		next = option->next;
++		dom_node_unref((dom_node *) option->node);
++		free(option->text);
++		free(option->value);
++		free(option);
++	}
++	if (control->data.select.menu != NULL)
++		form_free_select_menu(control);
++	control->data.select.items = NULL;
++	control->data.select.last_item = NULL;
++	control->data.select.current = NULL;
++	control->data.select.num_items = 0;
++	control->data.select.num_selected = 0;
++}
++
++
+ /* exported interface documented in html/form_internal.h */
+ void form_free_control(struct form_control *control)
+ {
+@@ -1547,23 +1570,8 @@ void form_free_control(struct form_control *control)
+ 		free(control->last_synced_value);
+ 	}
+ 
+-	if (control->type == GADGET_SELECT) {
+-		struct form_option *option, *next;
+-
+-		for (option = control->data.select.items; option;
+-				option = next) {
+-			next = option->next;
+-			NSLOG(netsurf, INFO,
+-			      "select option:%p text:%p value:%p", option,
+-			      option->text, option->value);
+-			free(option->text);
+-			free(option->value);
+-			free(option);
+-		}
+-		if (control->data.select.menu != NULL) {
+-			form_free_select_menu(control);
+-		}
+-	}
++	if (control->type == GADGET_SELECT)
++		form_free_options(control);
+ 
+ 	if (control->type == GADGET_TEXTAREA ||
+ 			control->type == GADGET_TEXTBOX ||
+@@ -1652,7 +1660,9 @@ bool form_add_option(struct form_control *control, char *value, char *text,
+ 
+ 	control->data.select.num_items++;
+ 
+-	option->node = node;
++	/* a script may take it out and let go of it while it is on the list
++	 * (VitaSurf) */
++	option->node = dom_node_ref((dom_node *) node);
+ 
+ 	return true;
+ }
+@@ -1673,6 +1683,10 @@ form_open_select_menu(void *client_data,
+ 	html_content *html = (html_content *)c;
+ 	nserror res;
+ 
++	/* there is nothing in it to choose (VitaSurf) */
++	if (control->data.select.num_items == 0)
++		return NSERROR_NOT_FOUND;
++
+ 	/* if the menu is opened for the first time */
+ 	if (control->data.select.menu == NULL) {
+ 
+diff --git a/content/handlers/html/form_internal.h b/content/handlers/html/form_internal.h
+index 9b7509b..4f7f554 100644
+--- a/content/handlers/html/form_internal.h
++++ b/content/handlers/html/form_internal.h
+@@ -248,6 +248,13 @@ nserror form_open_select_menu(void *client_data,
+  */
+ void form_free_select_menu(struct form_control *control);
+ 
++/** Let go of a select's options, and its menu (VitaSurf). */
++void form_free_options(struct form_control *control);
++
++/** Set the text a closed select shows: the option selected (VitaSurf). */
++void form_select_label(struct html_content *html,
++		struct form_control *control);
++
+ 
+ /**
+  * Redraw an opened select menu.
+diff --git a/content/handlers/html/html.c b/content/handlers/html/html.c
+index c5d6b6c..1565185 100644
+--- a/content/handlers/html/html.c
++++ b/content/handlers/html/html.c
+@@ -8974,6 +8974,54 @@ static struct box *html_svg_drawn(dom_node *n)
+ 	return box;
+ }
+ 
++/**
++ * Read a select's options again for a change to one of them, or to what is
++ * in one (VitaSurf).
++ *
++ * \param n     what changed: the select, a group or an option in it, or text
++ * \param last  the select read last for these changes, which are all in the
++ *              document by now, updated; no reference is held
++ * \return  false if it is in no select, or one that has no box to show them,
++ *          or whose children a selector reads
++ */
++static bool html_select_note(html_content *c, dom_node *n, dom_node **last)
++{
++	dom_node *at = dom_node_ref(n), *up;
++	bool done = false;
++	int depth;
++
++	for (depth = 0; at != NULL && depth < 4; depth++) {
++		dom_node_type type;
++
++		if (dom_node_get_node_type(at, &type) != DOM_NO_ERR)
++			break;
++		if (type == DOM_ELEMENT_NODE) {
++			if (html_node_is(at, "SELECT")) {
++				if (nscss_children_order(at) &
++						NSCSS_ORDER_CHILDREN)
++					break;
++				done = at == *last ||
++						box_select_refresh(c, at);
++				if (done)
++					*last = at;
++				break;
++			}
++			if (!html_node_is(at, "OPTION") &&
++					!html_node_is(at, "OPTGROUP"))
++				break;
++		} else if (type != DOM_TEXT_NODE) {
++			break;
++		}
++		if (dom_node_get_parent_node(at, &up) != DOM_NO_ERR)
++			up = NULL;
++		dom_node_unref(at);
++		at = up;
++	}
++	if (at != NULL)
++		dom_node_unref(at);
++	return done;
++}
++
+ /** Whether a node, an element or a text, is in a graphic that is drawn. */
+ static bool html_svg_holds(dom_node *n)
+ {
+@@ -9450,6 +9498,7 @@ static bool html_restyle_attrs_batch(html_content *c,
+ 	 * (VitaSurf) */
+ 	struct has_cache has_cache = { NULL, false, false, false };
+ 	dom_node *has_last = NULL;
++	dom_node *select_last = NULL;	/* (VitaSurf) */
+ 
+ 	uint64_t t_start = 0, t_built = 0, t_settled = 0;
+ 
+@@ -9549,6 +9598,15 @@ static bool html_restyle_attrs_batch(html_content *c,
+ 			has_hit = ch->child != NULL &&
+ 					html_child_has_hit(c, &has_cache,
+ 						ch->node, ch->child);
++			/* a select's options are read again and it is laid
++			 * out, once for all of them (VitaSurf): one put in
++			 * had the page built again, and one taken out was
++			 * still there to choose */
++			if (html_select_note(c, ch->node, &select_last)) {
++				if (res < BOX_RESTYLE_REFLOW)
++					res = BOX_RESTYLE_REFLOW;
++				goto content_done;
++			}
+ 			/* A child put in that is not drawn, or one taken out
+ 			 * that was not, builds nothing: stackoverflow.com's
+ 			 * page was built again three times, 1.2 to 1.6 s, for
+diff --git a/content/handlers/html/layout.c b/content/handlers/html/layout.c
+index 2b046d2..7a3178c 100644
+--- a/content/handlers/html/layout.c
++++ b/content/handlers/html/layout.c
+@@ -148,6 +148,10 @@ static bool layout_break_forbidden(const struct box *b);
+ static bool layout_breaks_anywhere(const struct box *b);
+ static bool layout_line_content(const struct box *b);
+ static int layout_word_break(const struct box *b);
++static bool layout_table_kept(struct box *box, int available_width,
++		html_content *content);
++static bool layout_minmax_height_of(const css_unit_ctx *unit_len_ctx,
++		struct box *box, struct box *container);
+ 
+ /** Note that a box's widths were worked out now: in this pass, or, out
+  * of one, before the next (VitaSurf). */
+@@ -1505,7 +1509,9 @@ static void layout_minmax_table(struct box *table,
+ 			calculate_mbp_width(&content->unit_len_ctx,
+ 					table->style, RIGHT, false, true, true,
+ 					&edge_fixed, &edge_frac);
+-			width -= edge_fixed;
++			if (css_computed_box_sizing(table->style) ==
++					CSS_BOX_SIZING_BORDER_BOX)
++				width -= edge_fixed;
+ 		}
+ 		if (table_min < width)
+ 			table_min = width;
+@@ -2413,7 +2419,10 @@ static void layout_minmax_block(
+ 			case BOX_BLOCK:
+ 				layout_minmax_block(child, font_func,
+ 						content);
+-				if (child->flags & HAS_HEIGHT)
++				/* one out of the flow gives its parent none
++				 * (VitaSurf) */
++				if (child->flags & HAS_HEIGHT &&
++						!layout_out_of_flow(child))
+ 					child_has_height = true;
+ 				break;
+ 			case BOX_INLINE_CONTAINER:
+@@ -2431,17 +2440,18 @@ static void layout_minmax_block(
+ 				} else {
+ 					child->flags &= ~HAS_HEIGHT;
+ 				}
+-				if (child_has_height &&
+-						child ==
+-						child->parent->children) {
+-					block->flags |= MAKE_HEIGHT;
+-				}
++				/* a block that starts with a line had been
++				 * marked as making its height here, which
++				 * kept the margins below its last child in it
++				 * as well (VitaSurf); the line stops the ones
++				 * above */
+ 				break;
+ 			case BOX_TABLE:
+ 				layout_minmax_table(child, font_func,
+ 						content);
+ 				/* todo: fix for zero height tables */
+-				child_has_height = true;
++				if (!layout_out_of_flow(child))
++					child_has_height = true;
+ 				child->flags |= MAKE_HEIGHT;
+ 				break;
+ 			default:
+@@ -3081,9 +3091,13 @@ layout_next_margin_block(const css_unit_ctx *unit_len_ctx,
+ 					lh__box_is_flow_root(box) ||
+ 					lh__box_is_multicol(box) ||
+ 					box_vertical(box) != 0 ||
++					/* nor past a line, a block's first or
++					 * not (VitaSurf): the first had been
++					 * left to its block, which is gone into
++					 * now, so in <div>text<p>, p's margin was
++					 * put above the text */
+ 					(box->type == BOX_INLINE_CONTAINER &&
+-					(box->flags & HAS_HEIGHT) &&
+-					!box_is_first_child(box))) {
++					(box->flags & HAS_HEIGHT))) {
+ 				/* Collapse to this box; return it */
+ 				return box;
+ 			}
+@@ -3137,9 +3151,11 @@ layout_next_margin_block(const css_unit_ctx *unit_len_ctx,
+ 							layout_margins_end_in(box))) {
+ 						/* one the walk went into
+ 						 * itself, whose children's
+-						 * margins it has taken */
+-						if (!layout_box_within(start,
+-								box))
++						 * margins it has taken, as it
++						 * has when it began there */
++						if (start == box ||
++							!layout_box_within(
++								start, box))
+ 							*entered_end = box;
+ 						return box;
+ 					}
+@@ -3696,6 +3712,25 @@ static int layout_table_edges(const struct box *table, bool vertical)
+ 		table->padding[RIGHT] + table->border[RIGHT].width;
+ }
+ 
++/**
++ * What of a table's border and padding its width or height counts in
++ * (VitaSurf): browsers' own style sheets give a table element box-sizing:
++ * border-box, and any other box of display: table is measured as a block is.
++ */
++static int layout_table_sized(const struct box *table, bool vertical)
++{
++	return css_computed_box_sizing(table->style) ==
++			CSS_BOX_SIZING_BORDER_BOX ?
++			layout_table_edges(table, vertical) : 0;
++}
++
++/** The table in a line's box for an inline one, or NULL (VitaSurf). */
++static struct box *layout_inline_table(const struct box *b)
++{
++	return b->type == BOX_INLINE_BLOCK && (b->flags & TABLE_CAPTION) ?
++			b->children : NULL;
++}
++
+ /** Lay a table's captions out, as wide as its border box (VitaSurf). */
+ static bool layout_table_captions(struct box *table, int table_width,
+ 		int table_height, int available_width, html_content *content)
+@@ -3790,6 +3825,7 @@ bool layout_table(
+ 	int auto_width;
+ 	int border_spacing_h = 0, border_spacing_v = 0;
+ 	int spare_height;
++	int given_width = AUTO, given_height = AUTO;
+ 	struct box *containing_block = NULL;
+ 	struct box *c;
+ 	struct box *row;
+@@ -3808,6 +3844,14 @@ bool layout_table(
+ 	/* its memo goes, as in layout_flex (VitaSurf) */
+ 	table->memo_pass = 0;
+ 
++	/* what its flex or grid container has it be (VitaSurf): it had been
++	 * as wide as its text in a column, and never taller than its rows */
++	if (table == layout_table_given) {
++		given_width = table->width;
++		given_height = table->height;
++	}
++	layout_table_given = NULL;
++
+ 	/* allocate working buffers */
+ 	col = malloc(columns * sizeof col[0]);
+ 	xs = malloc((columns + 1) * sizeof xs[0]);
+@@ -3897,8 +3941,9 @@ bool layout_table(
+ 	/* find specified table width, or available width if auto-width */
+ 	if (css_computed_width_px(style, &content->unit_len_ctx,
+ 			available_width, &table_width) == CSS_WIDTH_SET) {
+-		/* specified width includes border, and padding (VitaSurf) */
+-		table_width -= layout_table_edges(table, false);
++		/* a table's own width includes border, and padding
++		 * (VitaSurf) */
++		table_width -= layout_table_sized(table, false);
+ 		table_width = table_width < 0 ? 0 : table_width;
+ 
+ 		auto_width = table_width;
+@@ -3925,7 +3970,7 @@ bool layout_table(
+ 	 * they had been ignored, so Audiobookshelf's narrator table,
+ 	 * width: 100% and max-width: 42rem, ran the screen's width */
+ 	{
+-		int lim, edges = layout_table_edges(table, false);
++		int lim, edges = layout_table_sized(table, false);
+ 
+ 		if (css_computed_max_width_px(style, &content->unit_len_ctx,
+ 				available_width, &lim) == CSS_MAX_WIDTH_SET) {
+@@ -3947,6 +3992,10 @@ bool layout_table(
+ 		}
+ 	}
+ 
++	if (given_width != AUTO && given_width != UNKNOWN_WIDTH &&
++			given_width >= 0)
++		table_width = auto_width = given_width;
++
+ 	/* Find any table height specified within CSS/HTML */
+ 	htype = css_computed_height(style, &value, &unit);
+ 	if (htype == CSS_HEIGHT_SET) {
+@@ -3977,6 +4026,11 @@ bool layout_table(
+ 				assert(table->parent->parent);
+ 				containing_block = table->parent->parent;
+ 			}
++			/* past the box a line has for it (VitaSurf) */
++			if (containing_block != NULL && layout_inline_table(
++					containing_block) == table)
++				containing_block =
++					containing_block->parent->parent;
+ 
+ 			if (containing_block &&
+ 					containing_block->style != NULL) {
+@@ -4005,10 +4059,19 @@ bool layout_table(
+ 					style, &content->unit_len_ctx,
+ 					value, unit));
+ 		}
+-		min_height -= layout_table_edges(table, true);
++		min_height -= layout_table_sized(table, true);
+ 		if (min_height < 0)
+ 			min_height = 0;
+ 	}
++	/* its max-height and min-height hold that, and its rows make it
++	 * taller whatever it is (VitaSurf) */
++	table->height = min_height;
++	if (layout_minmax_height_of(&content->unit_len_ctx, table,
++			lh__box_is_absolute(table) ?
++				table->float_container : NULL))
++		min_height = max(table->height, 0);
++	if (given_height != AUTO && given_height > min_height)
++		min_height = given_height;
+ 
+ 	/* the columns' widths (VitaSurf): layout_table_distribute */
+ 	live = layout_table_grid_widths(table, &min_width, &max_width);
+@@ -4302,7 +4365,7 @@ bool layout_table(
+  *			NULL for non absolutely positioned elements.
+  * \return		whether the height has been changed
+  */
+-static bool layout_apply_minmax_height(
++static bool layout_minmax_height_of(
+ 		const css_unit_ctx *unit_len_ctx,
+ 		struct box *box,
+ 		struct box *container)
+@@ -4404,6 +4467,16 @@ static bool layout_apply_minmax_height(
+ 	return updated;
+ }
+ 
++/** The same, but for a table, whose own layout has done it (VitaSurf). */
++static bool layout_apply_minmax_height(
++		const css_unit_ctx *unit_len_ctx,
++		struct box *box,
++		struct box *container)
++{
++	return box->type != BOX_TABLE &&
++			layout_minmax_height_of(unit_len_ctx, box, container);
++}
++
+ 
+ /**
+  * Layout a block which contains an object.
+@@ -4715,8 +4788,35 @@ static bool layout_float(struct box *b, int width, html_content *content)
+ 	       b->type == BOX_INLINE_BLOCK ||
+ 	       b->type == BOX_FLEX ||
+ 	       b->type == BOX_INLINE_FLEX);
++	struct box *table = layout_inline_table(b);
+ 	int in[7];
+ 
++	if (table != NULL) {
++		int i;
++
++		/* the box a line has for an inline table is the table's
++		 * margin box (VitaSurf) */
++		if (table->type != BOX_TABLE ||
++				!layout_table_kept(table, width, content))
++			return false;
++		for (i = 0; i < 4; i++) {
++			if (table->margin[i] == AUTO)
++				table->margin[i] = 0;
++			b->margin[i] = b->padding[i] = b->border[i].width = 0;
++		}
++		table->x = table->margin[LEFT] + table->border[LEFT].width;
++		table->y = table->margin[TOP] + table->border[TOP].width;
++		b->width = table->x + table->padding[LEFT] + table->width +
++				table->padding[RIGHT] +
++				table->border[RIGHT].width +
++				table->margin[RIGHT];
++		b->height = table->y + table->padding[TOP] + table->height +
++				table->padding[BOTTOM] +
++				table->border[BOTTOM].width +
++				table->margin[BOTTOM];
++		return true;
++	}
++
+ 	layout_float_find_dimensions(&content->unit_len_ctx, width, b->style, b);
+ 	layout_item_memo_inputs(b, width, in);
+ 	if (layout_memo_hit(b, in))
+@@ -5625,6 +5725,43 @@ static bool layout_item_baseline(const struct box *c, html_content *content,
+ 	return true;
+ }
+ 
++/**
++ * The baseline of an inline table from its margin box's top (VitaSurf): its
++ * first row's, which is the lowest of its cells' first lines' that are
++ * aligned by it, or the row's bottom.
++ */
++static int layout_table_baseline(const struct box *table,
++		html_content *content, int depth)
++{
++	const struct box *g, *row, *c;
++	int y, best = -1, r;
++
++	y = table->y;
++	for (g = table->children; g != NULL; g = g->next)
++		if ((g->flags & TABLE_CAPTION) == 0 && g->children != NULL)
++			break;
++	if (g == NULL)
++		return y + table->padding[TOP] + table->height;
++	row = g->children;
++	y += g->y + row->y;
++	for (c = row->children; c != NULL; c = c->next) {
++		css_fixed value = 0;
++		css_unit unit = CSS_UNIT_PX;
++		uint8_t va = c->style != NULL ? css_computed_vertical_align(
++				c->style, &value, &unit) :
++				CSS_VERTICAL_ALIGN_BASELINE;
++
++		if (va == CSS_VERTICAL_ALIGN_TOP ||
++				va == CSS_VERTICAL_ALIGN_MIDDLE ||
++				va == CSS_VERTICAL_ALIGN_BOTTOM)
++			continue;
++		if (layout_line_baseline_in(c, false, content, depth + 1, &r) &&
++				c->y + r > best)
++			best = c->y + r;
++	}
++	return y + (best >= 0 ? best : row->height);
++}
++
+ /**
+  * The baseline of an atomic inline from its margin box's top (VitaSurf):
+  * an inline-block's last line's, an inline flex container's first line's,
+@@ -5639,6 +5776,9 @@ static int layout_atomic_baseline(const struct box *d, html_content *content,
+ 			d->border[BOTTOM].width + d->margin[BOTTOM];
+ 	int r;
+ 
++	if (layout_inline_table(d) != NULL)
++		return layout_table_baseline(layout_inline_table(d), content,
++				depth);
+ 	if (d->gadget != NULL && d->gadget->type == GADGET_TEXTAREA)
+ 		return outer;
+ 	/* a checkbox or a slider stands on the baseline itself, not its
+@@ -5953,6 +6093,7 @@ static int layout_line_align(struct box *first, struct box *b, int y0,
+ 			css_fixed value = 0;
+ 			css_unit unit = CSS_UNIT_PX;
+ 			int h, a, top_off, edge = in->edge, base;
++			const css_computed_style *own;
+ 			uint8_t va;
+ 
+ 			if (kind == LINE_ALIGN_NONE)
+@@ -6017,11 +6158,12 @@ static int layout_line_align(struct box *first, struct box *b, int y0,
+ 						d->margin[BOTTOM];
+ 				a = layout_atomic_baseline(d, content, 0);
+ 				top_off = d->margin[TOP] + d->border[TOP].width;
+-				va = d->style != NULL && d->style !=
+-						block_style ?
++				own = layout_inline_table(d) != NULL ?
++						layout_inline_table(d)->style :
++						d->style;
++				va = own != NULL && own != block_style ?
+ 						css_computed_vertical_align(
+-							d->style, &value,
+-							&unit) :
++							own, &value, &unit) :
+ 						CSS_VERTICAL_ALIGN_BASELINE;
+ 				if (va == CSS_VERTICAL_ALIGN_TOP ||
+ 						va == CSS_VERTICAL_ALIGN_BOTTOM) {
+@@ -6032,7 +6174,7 @@ static int layout_line_align(struct box *first, struct box *b, int y0,
+ 						a += in->shift;
+ 				} else {
+ 					a += in->shift + layout_line_raise(&l,
+-							in, d->style, va,
++							in, own, va,
+ 							value, unit, a, h);
+ 				}
+ 				if (pass == 0) {
+@@ -7704,6 +7846,17 @@ bool layout_block_context_single(
+ 			/* absolute positioned; this element will establish
+ 			 * its own block context when it gets laid out later,
+ 			 * so no need to look at its children now. */
++			/* Its static position is past the margins before it,
++			 * as a box in the flow there would be, but for its
++			 * own (VitaSurf): a menu after a paragraph had opened
++			 * over the paragraph's bottom margin. */
++			if (margin_collapse == NULL)
++				box->y += max_pos_margin - max_neg_margin -
++						through;
++			else if (in_margin &&
++					box->collapse_pre != BOX_COLLAPSE_UNSET &&
++					!layout_box_within(box, shifted))
++				box->y += box->collapse_pre - through;
+ 			goto advance_to_next_box;
+ 		}
+ 
+@@ -7794,8 +7947,7 @@ bool layout_block_context_single(
+ 		     box->type == BOX_FLEX ||
+ 		     box->type == BOX_TABLE ||
+ 		     (box->type == BOX_INLINE_CONTAINER &&
+-		      (box->flags & HAS_HEIGHT) &&
+-		      !box_is_first_child(box)) ||
++		      (box->flags & HAS_HEIGHT)) ||
+ 		     /* what a box with clearance is in has height, and
+ 		      * only what is above that box collapses with its top */
+ 		     (cleared != NULL && box != cleared &&
+@@ -8094,6 +8246,14 @@ bool layout_block_context_single(
+ 					 * a block of height: 52px and
+ 					 * min-height: 60px had added both */
+ 					cy += box->height - h_before;
++					/* and the margins below its content
++					 * end in it, as in browsers: a page's
++					 * main part of min-height: 100vh had
++					 * its last paragraph's below it as
++					 * well */
++					margin_collapse = NULL;
++					in_margin = false;
++					max_pos_margin = max_neg_margin = 0;
+ 				}
+ 
+ 				cy += box->padding[BOTTOM] +
+@@ -8490,6 +8650,7 @@ layout_compute_offsets(const css_unit_ctx *unit_len_ctx,
+ 
+ /* see layout_internal.h (VitaSurf) */
+ struct box *layout_flex_given_box;
++struct box *layout_table_given;
+ int layout_flex_given_height;
+ bool layout_flex_given_main;
+ 
+@@ -9357,13 +9518,31 @@ layout_absolute(struct box *box,
+ 		if (!laid)
+ 			return false;
+ 	} else if (box->type == BOX_TABLE) {
++		css_fixed tw = 0;
++		css_unit tu = CSS_UNIT_PX;
++		int room;
++
+ 		/* layout_table also expects the containing block to be
+ 		 * stored in the float_container field */
+ 		box->float_container = containing_block;
+-		/* \todo  layout_table considers margins etc. again */
+-		if (!layout_table(box, width, content))
++		/* it takes its margins and edges off what it is given, and
++		 * reads its own width of it (VitaSurf): 50% had been taken
++		 * twice */
++		if (css_computed_width(box->style, &tw, &tu) ==
++				CSS_WIDTH_SET)
++			room = containing_block->width +
++					(layout_abs_cb_padded(containing_block) ?
++					 containing_block->padding[LEFT] +
++					 containing_block->padding[RIGHT] : 0);
++		else
++			room = width + margin[LEFT] + margin[RIGHT] +
++					layout_table_edges(box, false);
++		if (!layout_table(box, room, content))
+ 			return false;
+ 		box->float_container = NULL;
++		/* the height it came to, which its content may make more
++		 * than the one it was given (VitaSurf) */
++		height = box->height;
+ 		layout_solve_width(box, box->parent->width, box->width, 0, 0,
+ 				-1, -1);
+ 	} else if (box->type == BOX_FLEX || box->type == BOX_INLINE_FLEX) {
+diff --git a/content/handlers/html/layout_flex.c b/content/handlers/html/layout_flex.c
+index 0369f03..c1c1cac 100644
+--- a/content/handlers/html/layout_flex.c
++++ b/content/handlers/html/layout_flex.c
+@@ -283,6 +283,7 @@ static bool layout_flex_item_now(const struct flex_ctx *ctx, struct box *b,
+ 		break;
+ 	case BOX_TABLE:
+ 		b->float_container = b->parent;
++		layout_table_given = b;
+ 		success = layout_table(b, available_width, ctx->content);
+ 		b->float_container = NULL;
+ 		break;
+diff --git a/content/handlers/html/layout_grid.c b/content/handlers/html/layout_grid.c
+index 501bdff..4ca2717 100644
+--- a/content/handlers/html/layout_grid.c
++++ b/content/handlers/html/layout_grid.c
+@@ -2258,6 +2258,7 @@ static bool grid_layout_item(struct grid_ctx *ctx, struct grid_item *it,
+ 		success = layout_block_context(b, -1, ctx->content);
+ 		break;
+ 	case BOX_TABLE:
++		layout_table_given = b;
+ 		success = layout_table(b, area_w, ctx->content);
+ 		break;
+ 	case BOX_FLEX:
+diff --git a/content/handlers/html/layout_internal.h b/content/handlers/html/layout_internal.h
+index f8a1ebe..79e0ca0 100644
+--- a/content/handlers/html/layout_internal.h
++++ b/content/handlers/html/layout_internal.h
+@@ -623,6 +623,11 @@ extern int layout_flex_given_height;
+  * (VitaSurf) */
+ extern bool layout_flex_given_main;
+ 
++/** A table to be the width and at least the height that its box says, which
++ * its flex or grid container worked out, in its next layout (VitaSurf); or
++ * NULL. */
++extern struct box *layout_table_given;
++
+ /**
+  * A column flex item's content height measured at this width earlier,
+  * while nothing under it has changed since (VitaSurf).
+diff --git a/content/handlers/html/table.c b/content/handlers/html/table.c
+index 2953266..f64a9e5 100644
+--- a/content/handlers/html/table.c
++++ b/content/handlers/html/table.c
+@@ -30,8 +30,11 @@
+ #include "utils/talloc.h"
+ #include "css/utils.h"
+ 
++#include "html/private.h"
+ #include "html/box.h"
+ #include "html/table.h"
++#include "html/box_inspect.h"
++#include "html/layout_internal.h"
+ 
+ /* Define to enable verbose table debug */
+ #undef TABLE_DEBUG
+@@ -48,6 +51,41 @@ struct border {
+ };
+ 
+ 
++/**
++ * A side's border as a style has it, its width in device pixels (VitaSurf):
++ * through the accessors that work a calc() out, as Tailwind writes the width
++ * of the lines between a table's rows, which had counted as none.
++ */
++static void table_border_of(const css_unit_ctx *unit_len_ctx,
++		const css_computed_style *style, int side, struct border *b)
++{
++	int px = 0;
++
++	b->c = 0;
++	switch (side) {
++	case TOP:
++		b->style = css_computed_border_top_style(style);
++		b->color = css_computed_border_top_color(style, &b->c);
++		break;
++	case RIGHT:
++		b->style = css_computed_border_right_style(style);
++		b->color = css_computed_border_right_color(style, &b->c);
++		break;
++	case BOTTOM:
++		b->style = css_computed_border_bottom_style(style);
++		b->color = css_computed_border_bottom_color(style, &b->c);
++		break;
++	default:
++		b->style = css_computed_border_left_style(style);
++		b->color = css_computed_border_left_color(style, &b->c);
++		break;
++	}
++	border_width_px_funcs[side](style, unit_len_ctx, -1, &px);
++	b->width = INTTOFIX(px);
++	b->unit = CSS_UNIT_PX;
++}
++
++
+ /**
+  * Determine if a border style is more eyecatching than another
+  *
+@@ -179,12 +217,7 @@ table_cell_top_process_table(const css_unit_ctx *unit_len_ctx,
+ 	box_type b_src;
+ 
+ 	/* Top border of table */
+-	b.style = css_computed_border_top_style(table->style);
+-	b.color = css_computed_border_top_color(table->style, &b.c);
+-	css_computed_border_top_width(table->style, &b.width, &b.unit);
+-	b.width = css_unit_len2device_px(table->style, unit_len_ctx,
+-			b.width, b.unit);
+-	b.unit = CSS_UNIT_PX;
++	table_border_of(unit_len_ctx, table->style, TOP, &b);
+ 	b_src = BOX_TABLE;
+ 
+ 	if (table_border_is_more_eyecatching(unit_len_ctx, a, *a_src, &b, b_src)) {
+@@ -218,12 +251,7 @@ table_cell_top_process_row(const css_unit_ctx *unit_len_ctx,
+ 	box_type b_src;
+ 
+ 	/* Bottom border of row */
+-	b.style = css_computed_border_bottom_style(row->style);
+-	b.color = css_computed_border_bottom_color(row->style, &b.c);
+-	css_computed_border_bottom_width(row->style, &b.width, &b.unit);
+-	b.width = css_unit_len2device_px(row->style, unit_len_ctx,
+-			b.width, b.unit);
+-	b.unit = CSS_UNIT_PX;
++	table_border_of(unit_len_ctx, row->style, BOTTOM, &b);
+ 	b_src = BOX_TABLE_ROW;
+ 
+ 	if (table_border_is_more_eyecatching(unit_len_ctx, a, *a_src, &b, b_src)) {
+@@ -233,12 +261,7 @@ table_cell_top_process_row(const css_unit_ctx *unit_len_ctx,
+ 
+ 	if (row->children == NULL) {
+ 		/* Row is empty, so consider its top border */
+-		b.style = css_computed_border_top_style(row->style);
+-		b.color = css_computed_border_top_color(row->style, &b.c);
+-		css_computed_border_top_width(row->style, &b.width, &b.unit);
+-		b.width = css_unit_len2device_px(row->style, unit_len_ctx,
+-				b.width, b.unit);
+-		b.unit = CSS_UNIT_PX;
++		table_border_of(unit_len_ctx, row->style, TOP, &b);
+ 		b_src = BOX_TABLE_ROW;
+ 
+ 		if (table_border_is_more_eyecatching(unit_len_ctx,
+@@ -270,16 +293,7 @@ table_cell_top_process_row(const css_unit_ctx *unit_len_ctx,
+ 				processed = true;
+ 
+ 				/* Consider bottom border */
+-				b.style = css_computed_border_bottom_style(
+-							c->style);
+-				b.color = css_computed_border_bottom_color(
+-							c->style, &b.c);
+-				css_computed_border_bottom_width(c->style,
+-							&b.width, &b.unit);
+-				b.width = css_unit_len2device_px(
+-						c->style, unit_len_ctx,
+-						b.width, b.unit);
+-				b.unit = CSS_UNIT_PX;
++				table_border_of(unit_len_ctx, c->style, BOTTOM, &b);
+ 				b_src = BOX_TABLE_CELL;
+ 
+ 				if (table_border_is_more_eyecatching(unit_len_ctx,
+@@ -329,12 +343,7 @@ table_cell_top_process_group(const css_unit_ctx *unit_len_ctx,
+ 	box_type b_src;
+ 
+ 	/* Bottom border of group */
+-	b.style = css_computed_border_bottom_style(group->style);
+-	b.color = css_computed_border_bottom_color(group->style, &b.c);
+-	css_computed_border_bottom_width(group->style, &b.width, &b.unit);
+-	b.width = css_unit_len2device_px(group->style, unit_len_ctx,
+-			b.width, b.unit);
+-	b.unit = CSS_UNIT_PX;
++	table_border_of(unit_len_ctx, group->style, BOTTOM, &b);
+ 	b_src = BOX_TABLE_ROW_GROUP;
+ 
+ 	if (table_border_is_more_eyecatching(unit_len_ctx, a, *a_src, &b, b_src)) {
+@@ -356,12 +365,7 @@ table_cell_top_process_group(const css_unit_ctx *unit_len_ctx,
+ 		}
+ 	} else {
+ 		/* Group is empty, so consider its top border */
+-		b.style = css_computed_border_top_style(group->style);
+-		b.color = css_computed_border_top_color(group->style, &b.c);
+-		css_computed_border_top_width(group->style, &b.width, &b.unit);
+-		b.width = css_unit_len2device_px(group->style, unit_len_ctx,
+-				b.width, b.unit);
+-		b.unit = CSS_UNIT_PX;
++		table_border_of(unit_len_ctx, group->style, TOP, &b);
+ 		b_src = BOX_TABLE_ROW_GROUP;
+ 
+ 		if (table_border_is_more_eyecatching(unit_len_ctx,
+@@ -402,12 +406,7 @@ table_used_left_border_for_cell(const css_unit_ctx *unit_len_ctx, struct box *ce
+ 	/** \todo Need column and column_group, too */
+ 
+ 	/* Initialise to computed left border for cell */
+-	a.style = css_computed_border_left_style(cell->style);
+-	a.color = css_computed_border_left_color(cell->style, &a.c);
+-	css_computed_border_left_width(cell->style, &a.width, &a.unit);
+-	a.width = css_unit_len2device_px(cell->style, unit_len_ctx,
+-			a.width, a.unit);
+-	a.unit = CSS_UNIT_PX;
++	table_border_of(unit_len_ctx, cell->style, LEFT, &a);
+ 	a_src = BOX_TABLE_CELL;
+ 
+ 	if (cell->prev != NULL || cell->start_column != 0) {
+@@ -436,12 +435,7 @@ table_used_left_border_for_cell(const css_unit_ctx *unit_len_ctx, struct box *ce
+ 			prev = cell->prev;
+ 		}
+ 
+-		b.style = css_computed_border_right_style(prev->style);
+-		b.color = css_computed_border_right_color(prev->style, &b.c);
+-		css_computed_border_right_width(prev->style, &b.width, &b.unit);
+-		b.width = css_unit_len2device_px(prev->style, unit_len_ctx,
+-				b.width, b.unit);
+-		b.unit = CSS_UNIT_PX;
++		table_border_of(unit_len_ctx, prev->style, RIGHT, &b);
+ 		b_src = BOX_TABLE_CELL;
+ 
+ 		if (table_border_is_more_eyecatching(unit_len_ctx,
+@@ -458,15 +452,7 @@ table_used_left_border_for_cell(const css_unit_ctx *unit_len_ctx, struct box *ce
+ 
+ 		while (rows-- > 0 && row != NULL) {
+ 			/* Spanned rows -- consider their left border */
+-			b.style = css_computed_border_left_style(row->style);
+-			b.color = css_computed_border_left_color(
+-								 row->style, &b.c);
+-			css_computed_border_left_width(
+-						       row->style, &b.width, &b.unit);
+-			b.width = css_unit_len2device_px(
+-					row->style, unit_len_ctx,
+-					b.width, b.unit);
+-			b.unit = CSS_UNIT_PX;
++			table_border_of(unit_len_ctx, row->style, LEFT, &b);
+ 			b_src = BOX_TABLE_ROW;
+ 
+ 			if (table_border_is_more_eyecatching(unit_len_ctx,
+@@ -481,12 +467,7 @@ table_used_left_border_for_cell(const css_unit_ctx *unit_len_ctx, struct box *ce
+ 		/** \todo can cells span row groups? */
+ 
+ 		/* Row group -- consider its left border */
+-		b.style = css_computed_border_left_style(group->style);
+-		b.color = css_computed_border_left_color(group->style, &b.c);
+-		css_computed_border_left_width(group->style, &b.width, &b.unit);
+-		b.width = css_unit_len2device_px(group->style, unit_len_ctx,
+-				b.width, b.unit);
+-		b.unit = CSS_UNIT_PX;
++		table_border_of(unit_len_ctx, group->style, LEFT, &b);
+ 		b_src = BOX_TABLE_ROW_GROUP;
+ 
+ 		if (table_border_is_more_eyecatching(unit_len_ctx,
+@@ -496,12 +477,7 @@ table_used_left_border_for_cell(const css_unit_ctx *unit_len_ctx, struct box *ce
+ 		}
+ 
+ 		/* The table itself -- consider its left border */
+-		b.style = css_computed_border_left_style(table->style);
+-		b.color = css_computed_border_left_color(table->style, &b.c);
+-		css_computed_border_left_width(table->style, &b.width, &b.unit);
+-		b.width = css_unit_len2device_px(table->style, unit_len_ctx,
+-				b.width, b.unit);
+-		b.unit = CSS_UNIT_PX;
++		table_border_of(unit_len_ctx, table->style, LEFT, &b);
+ 		b_src = BOX_TABLE;
+ 
+ 		if (table_border_is_more_eyecatching(unit_len_ctx,
+@@ -534,21 +510,11 @@ table_used_top_border_for_cell(const css_unit_ctx *unit_len_ctx, struct box *cel
+ 	bool process_group = false;
+ 
+ 	/* Initialise to computed top border for cell */
+-	a.style = css_computed_border_top_style(cell->style);
+-	css_computed_border_top_color(cell->style, &a.c);
+-	css_computed_border_top_width(cell->style, &a.width, &a.unit);
+-	a.width = css_unit_len2device_px(cell->style, unit_len_ctx,
+-			a.width, a.unit);
+-	a.unit = CSS_UNIT_PX;
++	table_border_of(unit_len_ctx, cell->style, TOP, &a);
+ 	a_src = BOX_TABLE_CELL;
+ 
+ 	/* Top border of row */
+-	b.style = css_computed_border_top_style(row->style);
+-	css_computed_border_top_color(row->style, &b.c);
+-	css_computed_border_top_width(row->style, &b.width, &b.unit);
+-	b.width = css_unit_len2device_px(row->style, unit_len_ctx,
+-			b.width, b.unit);
+-	b.unit = CSS_UNIT_PX;
++	table_border_of(unit_len_ctx, row->style, TOP, &b);
+ 	b_src = BOX_TABLE_ROW;
+ 
+ 	if (table_border_is_more_eyecatching(unit_len_ctx, &a, a_src, &b, b_src)) {
+@@ -576,12 +542,7 @@ table_used_top_border_for_cell(const css_unit_ctx *unit_len_ctx, struct box *cel
+ 		struct box *group = row->parent;
+ 
+ 		/* Top border of row group */
+-		b.style = css_computed_border_top_style(group->style);
+-		b.color = css_computed_border_top_color(group->style, &b.c);
+-		css_computed_border_top_width(group->style, &b.width, &b.unit);
+-		b.width = css_unit_len2device_px(group->style, unit_len_ctx,
+-				b.width, b.unit);
+-		b.unit = CSS_UNIT_PX;
++		table_border_of(unit_len_ctx, group->style, TOP, &b);
+ 		b_src = BOX_TABLE_ROW_GROUP;
+ 
+ 		if (table_border_is_more_eyecatching(unit_len_ctx,
+@@ -635,12 +596,7 @@ table_used_right_border_for_cell(const css_unit_ctx *unit_len_ctx, struct box *c
+ 	/** \todo Need column and column_group, too */
+ 
+ 	/* Initialise to computed right border for cell */
+-	a.style = css_computed_border_right_style(cell->style);
+-	css_computed_border_right_color(cell->style, &a.c);
+-	css_computed_border_right_width(cell->style, &a.width, &a.unit);
+-	a.width = css_unit_len2device_px(cell->style, unit_len_ctx,
+-			a.width, a.unit);
+-	a.unit = CSS_UNIT_PX;
++	table_border_of(unit_len_ctx, cell->style, RIGHT, &a);
+ 	a_src = BOX_TABLE_CELL;
+ 
+ 	if (cell->next != NULL || cell->start_column + cell->columns !=
+@@ -658,16 +614,7 @@ table_used_right_border_for_cell(const css_unit_ctx *unit_len_ctx, struct box *c
+ 
+ 		while (rows-- > 0 && row != NULL) {
+ 			/* Spanned rows -- consider their right border */
+-			b.style = css_computed_border_right_style(row->style);
+-			b.color = css_computed_border_right_color(row->style,
+-								  &b.c);
+-			css_computed_border_right_width(row->style,
+-							&b.width,
+-							&b.unit);
+-			b.width = css_unit_len2device_px(
+-					row->style, unit_len_ctx,
+-					b.width, b.unit);
+-			b.unit = CSS_UNIT_PX;
++			table_border_of(unit_len_ctx, row->style, RIGHT, &b);
+ 			b_src = BOX_TABLE_ROW;
+ 
+ 			if (table_border_is_more_eyecatching(unit_len_ctx,
+@@ -683,13 +630,7 @@ table_used_right_border_for_cell(const css_unit_ctx *unit_len_ctx, struct box *c
+ 		/** \todo can cells span row groups? */
+ 
+ 		/* Row group -- consider its right border */
+-		b.style = css_computed_border_right_style(group->style);
+-		b.color = css_computed_border_right_color(group->style, &b.c);
+-		css_computed_border_right_width(group->style,
+-						&b.width, &b.unit);
+-		b.width = css_unit_len2device_px(group->style, unit_len_ctx,
+-				b.width, b.unit);
+-		b.unit = CSS_UNIT_PX;
++		table_border_of(unit_len_ctx, group->style, RIGHT, &b);
+ 		b_src = BOX_TABLE_ROW_GROUP;
+ 
+ 		if (table_border_is_more_eyecatching(unit_len_ctx,
+@@ -699,13 +640,7 @@ table_used_right_border_for_cell(const css_unit_ctx *unit_len_ctx, struct box *c
+ 		}
+ 
+ 		/* The table itself -- consider its right border */
+-		b.style = css_computed_border_right_style(table->style);
+-		b.color = css_computed_border_right_color(table->style, &b.c);
+-		css_computed_border_right_width(table->style,
+-						&b.width, &b.unit);
+-		b.width = css_unit_len2device_px(table->style, unit_len_ctx,
+-				b.width, b.unit);
+-		b.unit = CSS_UNIT_PX;
++		table_border_of(unit_len_ctx, table->style, RIGHT, &b);
+ 		b_src = BOX_TABLE;
+ 
+ 		if (table_border_is_more_eyecatching(unit_len_ctx,
+@@ -736,20 +671,22 @@ table_used_bottom_border_for_cell(const css_unit_ctx *unit_len_ctx,
+ {
+ 	struct border a, b;
+ 	box_type a_src, b_src;
+-	struct box *row = cell->parent;
++	struct box *row = cell->parent, *group;
+ 	unsigned int rows = cell->rows;
+ 
+ 	/* Initialise to computed bottom border for cell */
+-	a.style = css_computed_border_bottom_style(cell->style);
+-	css_computed_border_bottom_color(cell->style, &a.c);
+-	css_computed_border_bottom_width(cell->style, &a.width, &a.unit);
+-	a.width = css_unit_len2device_px(cell->style, unit_len_ctx,
+-			a.width, a.unit);
+-	a.unit = CSS_UNIT_PX;
++	table_border_of(unit_len_ctx, cell->style, BOTTOM, &a);
+ 	a_src = BOX_TABLE_CELL;
+ 
+ 	while (rows-- > 0 && row != NULL)
+ 		row = row->next;
++	/* nor is a cell of a group with another after it, whose first row
++	 * takes this border into account (VitaSurf): a header's bottom border
++	 * was drawn by both, twice as thick */
++	for (group = cell->parent->parent->next; row == NULL && group != NULL;
++			group = group->next)
++		if (!(group->flags & TABLE_CAPTION))
++			row = group->children;
+ 
+ 	/** \todo Can cells span row groups? */
+ 
+@@ -760,17 +697,14 @@ table_used_bottom_border_for_cell(const css_unit_ctx *unit_len_ctx,
+ 		a.unit = CSS_UNIT_PX;
+ 	} else {
+ 		/* Cell at bottom of table, so consider row and row group */
+-		struct box *row = cell->parent;
+-		struct box *group = row->parent;
+-		struct box *table = group->parent;
++		struct box *table;
++
++		row = cell->parent;
++		group = row->parent;
++		table = group->parent;
+ 
+ 		/* Bottom border of row */
+-		b.style = css_computed_border_bottom_style(row->style);
+-		b.color = css_computed_border_bottom_color(row->style, &b.c);
+-		css_computed_border_bottom_width(row->style, &b.width, &b.unit);
+-		b.width = css_unit_len2device_px(row->style, unit_len_ctx,
+-				b.width, b.unit);
+-		b.unit = CSS_UNIT_PX;
++		table_border_of(unit_len_ctx, row->style, BOTTOM, &b);
+ 		b_src = BOX_TABLE_ROW;
+ 
+ 		if (table_border_is_more_eyecatching(unit_len_ctx,
+@@ -780,13 +714,7 @@ table_used_bottom_border_for_cell(const css_unit_ctx *unit_len_ctx,
+ 		}
+ 
+ 		/* Row group -- consider its bottom border */
+-		b.style = css_computed_border_bottom_style(group->style);
+-		b.color = css_computed_border_bottom_color(group->style, &b.c);
+-		css_computed_border_bottom_width(group->style,
+-						 &b.width, &b.unit);
+-		b.width = css_unit_len2device_px(group->style, unit_len_ctx,
+-				b.width, b.unit);
+-		b.unit = CSS_UNIT_PX;
++		table_border_of(unit_len_ctx, group->style, BOTTOM, &b);
+ 		b_src = BOX_TABLE_ROW_GROUP;
+ 
+ 		if (table_border_is_more_eyecatching(unit_len_ctx,
+@@ -796,13 +724,7 @@ table_used_bottom_border_for_cell(const css_unit_ctx *unit_len_ctx,
+ 		}
+ 
+ 		/* The table itself -- consider its bottom border */
+-		b.style = css_computed_border_bottom_style(table->style);
+-		b.color = css_computed_border_bottom_color(table->style, &b.c);
+-		css_computed_border_bottom_width(table->style,
+-						 &b.width, &b.unit);
+-		b.width = css_unit_len2device_px(table->style, unit_len_ctx,
+-				b.width, b.unit);
+-		b.unit = CSS_UNIT_PX;
++		table_border_of(unit_len_ctx, table->style, BOTTOM, &b);
+ 		b_src = BOX_TABLE;
+ 
+ 		if (table_border_is_more_eyecatching(unit_len_ctx,
+@@ -828,52 +750,14 @@ void table_used_border_for_cell(const css_unit_ctx *unit_len_ctx, struct box *ce
+ 
+ 	if (css_computed_border_collapse(cell->style) ==
+ 	    CSS_BORDER_COLLAPSE_SEPARATE) {
+-		css_fixed width = 0;
+-		css_unit unit = CSS_UNIT_PX;
+-
+-		/* Left border */
+-		cell->border[LEFT].style =
+-			css_computed_border_left_style(cell->style);
+-		css_computed_border_left_color(cell->style,
+-					       &cell->border[LEFT].c);
+-		css_computed_border_left_width(cell->style, &width, &unit);
+-		cell->border[LEFT].width =
+-			FIXTOINT(css_unit_len2device_px(
+-					cell->style, unit_len_ctx,
+-					width, unit));
++		for (side = 0; side != 4; side++) {
++			struct border b;
+ 
+-		/* Top border */
+-		cell->border[TOP].style =
+-			css_computed_border_top_style(cell->style);
+-		css_computed_border_top_color(cell->style,
+-					      &cell->border[TOP].c);
+-		css_computed_border_top_width(cell->style, &width, &unit);
+-		cell->border[TOP].width =
+-			FIXTOINT(css_unit_len2device_px(
+-					cell->style, unit_len_ctx,
+-					width, unit));
+-
+-		/* Right border */
+-		cell->border[RIGHT].style =
+-			css_computed_border_right_style(cell->style);
+-		css_computed_border_right_color(cell->style,
+-						&cell->border[RIGHT].c);
+-		css_computed_border_right_width(cell->style, &width, &unit);
+-		cell->border[RIGHT].width =
+-			FIXTOINT(css_unit_len2device_px(
+-					cell->style, unit_len_ctx,
+-					width, unit));
+-
+-		/* Bottom border */
+-		cell->border[BOTTOM].style =
+-			css_computed_border_bottom_style(cell->style);
+-		css_computed_border_bottom_color(cell->style,
+-						 &cell->border[BOTTOM].c);
+-		css_computed_border_bottom_width(cell->style, &width, &unit);
+-		cell->border[BOTTOM].width =
+-			FIXTOINT(css_unit_len2device_px(
+-					cell->style, unit_len_ctx,
+-					width, unit));
++			table_border_of(unit_len_ctx, cell->style, side, &b);
++			cell->border[side].style = b.style;
++			cell->border[side].c = b.c;
++			cell->border[side].width = FIXTOINT(b.width);
++		}
+ 	} else {
+ 		/* Left border */
+ 		table_used_left_border_for_cell(unit_len_ctx, cell);
+diff --git a/resources/default.css b/resources/default.css
+index 3250292..d2d5487 100644
+--- a/resources/default.css
++++ b/resources/default.css
+@@ -73,7 +73,7 @@ dl { display: block; margin: 1em 0; }
+ dt { display: block; }
+ dd { display: block; margin-inline-start: 40px; }
+ 
+-table { display: table; border-spacing: 2px; }
++table { display: table; border-spacing: 2px; box-sizing: border-box; }
+ 
+ 
+ caption { display: table-caption; text-align: -libcss-center; }
+@@ -120,11 +120,19 @@ form { display: block; }
+ 
+ input, button, select, textarea { font-size: 13.3333px; font-weight: normal;
+ 	font-style: normal; letter-spacing: normal; word-spacing: normal;
+-	text-transform: none; text-indent: 0; }
+-input, button { background-color: #fff; color: #000; text-align: left;
++	text-transform: none; text-indent: 0; font-variant: normal;
++	line-height: normal; text-align: start; }
++input, button { background-color: #fff; color: #000;
+ 	font-family: sans-serif; width: auto; height: auto;
+-	border: 2px inset #767676; padding: 1px 2px; line-height: normal;
+-	margin: 0; box-sizing: border-box; }
++	border: 2px inset #767676; padding: 1px 2px; margin: 0; }
++input, textarea { cursor: text; }
++input[type=checkbox], input[type=radio], input[type=range],
++input[type=color], input[type=file] { cursor: default; }
++/* a text field's width leaves out its border, as browsers have it
++ * (VitaSurf) */
++button, input[type=button], input[type=reset], input[type=submit],
++input[type=search], input[type=color], input[type=checkbox],
++input[type=radio] { box-sizing: border-box; }
+ /* a button's content may overflow it, as in browsers; a field's is cut
+  * off (VitaSurf) */
+ input { overflow: hidden; }
+@@ -138,7 +146,7 @@ input[type=button], input[type=reset], input[type=submit], button {
+ input[type=button], input[type=reset], input[type=submit] {
+ 	white-space: pre; }
+ input[type=image] { background-color: transparent; color: #000;
+-	border: none; padding: 0 2px; box-sizing: content-box; }
++	border: none; padding: 0 2px; }
+ input[type=checkbox], input[type=radio] { background-color: transparent;
+ 	border: none; padding: 0; margin: 3px 3px 3px 4px; }
+ input[type=radio] { margin: 3px 3px 0 5px; }
+@@ -157,12 +165,12 @@ input[type=file] { background-color: transparent; color: #000;
+ input[align=left] { float: left; }
+ input[align=right] { float: right; }
+ 
+-select { background-color: #efefef; color: #000; cursor: default; text-align: left;
++select { background-color: #efefef; color: #000; cursor: default;
+ 	font-family: sans-serif; width: auto; height: auto; overflow: hidden;
+ 	border: 1px solid #767676; padding: 1px 0; box-sizing: border-box;
+ 	white-space: nowrap; margin: 0; }
+ 
+-textarea { background-color: #fff; color: #000; text-align: left;
++textarea { background-color: #fff; color: #000;
+ 	font-family: monospace; width: auto; height: auto; overflow: auto;
+ 	margin: 0; border: 1px solid #767676; padding: 2px;
+ 	white-space: pre-wrap; }
+diff --git a/utils/corestringlist.h b/utils/corestringlist.h
+index 1be5654..e5f1d78 100644
+--- a/utils/corestringlist.h
++++ b/utils/corestringlist.h
+@@ -272,6 +272,7 @@ CORESTRING_DOM_STRING(keydown);
+ CORESTRING_DOM_STRING(touchend);
+ CORESTRING_DOM_STRING(keypress);
+ CORESTRING_DOM_STRING(keyup);
++CORESTRING_DOM_STRING(label);
+ CORESTRING_DOM_STRING(link);
+ CORESTRING_DOM_STRING(lang);
+ CORESTRING_DOM_STRING(tabindex);

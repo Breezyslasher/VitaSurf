@@ -185,6 +185,10 @@ static void mf_header(struct media_fetch *mf, const char *h, size_t len)
 		mf->headers_done = false;
 		return;
 	}
+	if (mf->status == 0) {
+		/* a file on the card, whose answer has no status line */
+		mf->status = (int)fetch_http_code(mf->fetch);
+	}
 	if (n == 0) {
 		mf->headers_done = true;
 		if (mf->status == 200 && mf->req_off > 0) {
@@ -285,6 +289,12 @@ static void mf_callback(const fetch_msg *msg, void *p)
 			mf_fail(mf, "a bad redirect");
 			break;
 		}
+		if (strncmp(nsurl_access(next), "http", 4) != 0) {
+			/* a site does not send the player to a file here */
+			nsurl_unref(next);
+			mf_fail(mf, "a redirect to no http address");
+			break;
+		}
 		nsurl_unref(mf->url);
 		mf->url = next;
 		if (!mf_start(mf, mf->req_off + mf->skip)) {
@@ -327,6 +337,9 @@ static void mf_callback(const fetch_msg *msg, void *p)
 		break;
 	case FETCH_CERT_ERR:
 		mf_fail(mf, "a certificate error");
+		break;
+	case FETCH_SSL_ERR:
+		mf_fail(mf, "a secure connection failed");
 		break;
 	case FETCH_ERROR:
 		mf_fail(mf, msg->data.error != NULL ? msg->data.error :

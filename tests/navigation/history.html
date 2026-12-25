@@ -1,0 +1,27 @@
+<!DOCTYPE html><meta charset=utf-8><title>History</title>
+<!-- For history-test.sh: the history a page keeps and the window's (VitaSurf). -->
+<style>body{margin:0}a,div{display:block;height:50px}</style>
+<a href="#two" id=frag>fragment</a>
+<div id=push>push</div>
+<div id=back>history.back()</div>
+<div id=out>history.go(-2)</div>
+<a href="history-on.html" id=on>a page that sends itself on</a>
+<div id=reload>reload</div>
+<div id=replace>location.replace</div>
+<p id=two style="margin:1500px 0 2000px">two</p>
+<script>
+var name=/[?](\w+)/.exec(location.search)?RegExp.$1:'';
+function at(){return location.pathname.split('/').pop()+location.search+location.hash+' '+JSON.stringify(history.state);}
+function say(t){console.log('history: '+t);}
+say('loaded '+at());
+addEventListener('popstate',function(e){say('popstate '+at());});
+addEventListener('hashchange',function(e){say('hashchange '+at());});
+document.addEventListener('click',function(e){
+ var i=e.target.id;
+ if(i==='push'){history.pushState({n:1},'','?pushed');say('pushed '+at());}
+ if(i==='back')history.back();
+ if(i==='out')history.go(-2);
+ if(i==='reload')location.reload();
+ if(i==='replace')location.replace('?replaced');});
+if(name==='idle')history.pushState(null,'','?idle2');
+</script>

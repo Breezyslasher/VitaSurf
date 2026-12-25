@@ -1,0 +1,31 @@
+diff --git a/content/handlers/html/redraw.c b/content/handlers/html/redraw.c
+index 1e1ec65..de8f075 100644
+--- a/content/handlers/html/redraw.c
++++ b/content/handlers/html/redraw.c
+@@ -9159,6 +9159,7 @@ static bool html_redraw_placeholder(const html_content *html,
+ 	struct rect r = *clip;
+ 	int px, tx, ty;
+ 	unsigned int a;
++	css_fixed op = INTTOFIX(1);
+ 	colour fg;
+ 	nserror res;
+ 
+@@ -9195,6 +9196,18 @@ static bool html_redraw_placeholder(const html_content *html,
+ 				&fstyle);
+ 		fg = fstyle.foreground;
+ 		a = 255 - ((fg >> 24) & 0xff);
++		/* and its opacity: a page hides one with that, or has it
++		 * pale, as Material's fields do */
++		css_computed_opacity(box->styles->styles[
++				CSS_PSEUDO_ELEMENT_PLACEHOLDER], &op);
++		if (op < INTTOFIX(1))
++			a = op <= 0 ? 0 : FIXTOINT(FMUL(INTTOFIX(a), op));
++		if (a == 0 || css_computed_visibility(box->styles->styles[
++				CSS_PSEUDO_ELEMENT_PLACEHOLDER]) ==
++				CSS_VISIBILITY_HIDDEN) {
++			dom_string_unref(ph);
++			return true;
++		}
+ 	} else {
+ 		/* otherwise halfway between the text and the field */
+ 		font_plot_style_from_css(&html->unit_len_ctx, box->style,

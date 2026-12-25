@@ -1,0 +1,45 @@
+<title>A page with no doctype is in quirks mode</title>
+<!-- The body stands for the window and scrolls the page, and the root does
+     not. The answers are Chrome's. -->
+<style>body{margin:8px}</style><div style="height:2000px;width:20px"></div>
+<iframe id=f src="about:blank"></iframe>
+<iframe id=g srcdoc="<p>x"></iframe>
+<script>
+onload = function () {
+  var h = document.documentElement, b = document.body, d = document;
+  function is(what, got, want) {
+    got = String(got);
+    console.log(got === String(want) ? 'PASS ' + what : 'FAIL ' + what + ': ' + got + ', wants ' + want);
+  }
+  function pick(e) { return e ? e.tagName : 'none'; }
+  is('compatMode', d.compatMode, 'BackCompat');
+  is('doctype', d.doctype, null);
+  is('scrollingElement', pick(d.scrollingElement), 'BODY');
+  is('the body\'s client height is the window\'s', b.clientHeight, innerHeight);
+  is('the root\'s is its own', h.clientHeight, h.offsetHeight);
+  is('the body\'s scroll height is the page\'s', b.scrollHeight, h.offsetHeight);
+  scrollTo(0, 50);
+  is('scrollTop', b.scrollTop + ' ' + h.scrollTop, '50 0');
+  h.scrollTop = 70;
+  is('the root\'s scrollTop set', pageYOffset, 50);
+  b.scrollTop = 80;
+  is('the body\'s scrollTop set', pageYOffset, 80);
+  b.scrollTo(0, 90);
+  is('the body\'s scrollTo', pageYOffset, 90);
+  d.querySelector('div').scrollTo(0, 10);
+  is('scrollTo on what does not scroll', pageYOffset, 90);
+  b.style.cssText = 'overflow:auto;height:100px';
+  h.style.overflow = 'hidden';
+  is('a body that scrolls itself', pick(d.scrollingElement), 'none');
+  is('a blank frame', f.contentDocument.compatMode, 'BackCompat');
+  is('a srcdoc frame', g.contentDocument.compatMode, 'CSS1Compat');
+  is('a parsed document', new DOMParser().parseFromString('<p>x', 'text/html').compatMode, 'BackCompat');
+  is('a parsed document with a doctype', new DOMParser().parseFromString('<!DOCTYPE html><p>x', 'text/html').compatMode, 'CSS1Compat');
+  is('a made document', d.implementation.createHTMLDocument('').compatMode, 'CSS1Compat');
+  var e = f.contentDocument;
+  e.open(); e.write('<body><div>x</div>'); e.close();
+  setTimeout(function () {
+    is('the body fills the window', e.body.offsetHeight + ' ' + e.documentElement.offsetHeight, (f.clientHeight - 16) + ' ' + f.clientHeight);
+  }, 1500);
+};
+</script>

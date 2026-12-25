@@ -1,0 +1,22 @@
+<!DOCTYPE html>
+<!-- For navigation-tap-test.sh: a page that routes by the Navigation API,
+     and the user's own taps and back and forward. -->
+<html><head><style>body { margin: 0 } a { display: block; height: 40px; font-size: 20px }</style></head><body>
+<a href="?one"><b>taken</b></a>
+<a href="?no">refused</a>
+<a href="#here">fragment</a>
+<a href="navigation-tap.html?plain">let be</a>
+<p id="here">here</p>
+<script>
+function say(s) { console.log('navtap: ' + s); }
+function at() { return location.href.replace(/^.*\//, ''); }
+say('loaded ' + at());
+navigation.addEventListener('navigate', function (e) {
+  say([e.navigationType, e.destination.url.replace(/^.*\//, ''), e.userInitiated, e.hashChange,
+    e.sourceElement && e.sourceElement.tagName].join(' '));
+  if (/no$/.test(e.destination.url)) e.preventDefault();
+  if (/one$/.test(e.destination.url)) e.intercept({ handler: function () { say('handler ' + at()); } });
+});
+navigation.addEventListener('navigatesuccess', function () { say('success ' + at() + ' ' + navigation.currentEntry.index); });
+navigation.addEventListener('navigateerror', function (e) { say('error ' + e.error.name + ' ' + at()); });
+</script></body></html>

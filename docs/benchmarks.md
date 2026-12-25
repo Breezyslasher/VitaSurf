@@ -333,6 +333,520 @@ Notes on the run:
   it, and old.reddit at its login page, so their figures are those pages'.
 - x.com again served nine scripts of 16 KB in all, not its app.
 
+## The site test, build 1134 (hardware, 2026-12-23)
+
+The same run and the same `sitetest.txt` as build 921's, the cache off and
+JavaScript on. 23 of 27 loaded, with a median of 14.7 s, and 16 inside the
+20 s goal; 4 did not finish in 60 s; none crashed. Build 921 loaded 22,
+with a median of 21.8 s and 11 inside the goal.
+
+| Site | Load (s) | Script | Layout | Styles | HTML parse | CSS | Images | Drawing | Prelude |
+|---|---|---|---|---|---|---|---|---|---|
+| stackoverflow.com/questions | 1.2 | 7 | 0 | 54 | 21 | 15 | 0 | 3 | 328 |
+| www.fandom.com | 1.3 | 4 | 0 | 32 | 15 | 15 | 0 | 3 | 313 |
+| x.com | 1.9 | 21 | 20 | 129 | 20 | 650 | 10 | 38 | 304 |
+| old.reddit.com/r/vita/ | 7.5 | 3516 | 21 | 207 | 124 | 1056 | 3 | 65 | 790 |
+| www.youtube.com | 8.3 | 1529 | 33 | 299 | 73 | 683 | 1 | 93 | 374 |
+| en.m.wikipedia.org/wiki/PlayStation_Vita | 10.4 | 572 | 993 | 2319 | 950 | 242 | 69 | 73 | 1298 |
+| www.target.com | 11.0 | 1513 | 294 | 828 | 443 | 1166 | 6 | 460 | 317 |
+| www.espn.com | 11.8 | 2210 | 319 | 563 | 253 | 3004 | 6 | 1256 | 313 |
+| duckduckgo.com | 12.8 | 7603 | 668 | 1830 | 21 | 283 | 220 | 365 | 698 |
+| www.amazon.com | 13.0 | 5881 | 234 | 1077 | 248 | 1416 | 5 | 1016 | 384 |
+| www.apple.com | 14.1 | 6914 | 306 | 658 | 521 | 1270 | 47 | 3256 | 283 |
+| open.spotify.com | 14.7 | 7689 | 282 | 416 | 192 | 446 | 40 | 280 | 626 |
+| github.com/vitasdk | 14.9 | 3866 | 410 | 1269 | 379 | 3240 | 44 | 90 | 388 |
+| www.washingtonpost.com | 16.9 | 9628 | 377 | 1693 | 1004 | 1108 | 5 | 210 | 939 |
+| medium.com | 17.5 | 11419 | 41 | 73 | 172 | 144 | 0 | 67 | 1281 |
+| www.reddit.com/r/vita/ | 19.3 | 12875 | 247 | 2074 | 397 | 885 | 71 | 371 | 820 |
+| www.nytimes.com | 27.2 | 10071 | 1180 | 6733 | 908 | 1642 | 22 | 194 | 865 |
+| www.pinterest.com | 34.0 | 19824 | 289 | 843 | 498 | 1843 | 38 | 193 | 1945 |
+| www.theguardian.com/international | 36.8 | 16576 | 2868 | 10174 | 1091 | 1402 | 64 | 527 | 1940 |
+| www.bbc.com/news | 39.7 | 23179 | 533 | 306 | 302 | 397 | 104 | 254 | 279 |
+| www.cnn.com | 42.4 | 20477 | 686 | 3388 | 194 | 3205 | 35 | 987 | 1177 |
+| www.npr.org | 44.2 | 27641 | 1326 | 1659 | 1193 | 2594 | 112 | 390 | 1375 |
+| www.ebay.com | 61.2 | 44170 | 2530 | 3513 | 604 | 1820 | 201 | 1291 | 422 |
+| www.yahoo.com | over 60 | | | | | | | | |
+| www.theverge.com | over 60 | | | | | | | | |
+| www.twitch.tv | over 60 | | | | | | | | |
+| weather.com | over 60 | | | | | | | | |
+
+The parts are in milliseconds; the prelude is the browser's own script,
+run in each new page and frame.
+
+### Six runs side by side
+
+The whole test has been run six times on builds 1107 to 1134. A single run
+says little about a site near the edge, so here are all six, in seconds.
+A difference between two of them is not always the build's doing: what a
+site serves, and the order it comes in, differs from run to run.
+
+| Site | 1107 | 1113 | 1114 | 1115 | 1132 | 1134 |
+|---|---|---|---|---|---|---|
+| stackoverflow.com/questions | 1.3 | 1.4 | 1.3 | 1.3 | 1.4 | 1.2 |
+| www.fandom.com | 18.0 | 1.2 | 3.0 | 1.7 | 1.7 | 1.3 |
+| x.com | 4.1 | 2.3 | 2.4 | 1.8 | 2.2 | 1.9 |
+| old.reddit.com/r/vita/ | 4.5 | 5.1 | 7.6 | 5.7 | 7.3 | 7.5 |
+| www.youtube.com | 7.3 | 13.2 | 15.0 | 11.8 | 19.9 | 8.3 |
+| en.m.wikipedia.org/wiki/PlayStation_Vita | 10.5 | 10.7 | 10.6 | 10.6 | 9.8 | 10.4 |
+| www.target.com | 12.5 | 10.3 | 12.2 | 10.9 | 10.3 | 11.0 |
+| www.espn.com | 8.2 | 9.3 | 10.8 | 8.5 | 10.8 | 11.8 |
+| duckduckgo.com | 12.9 | 12.8 | 12.8 | 13.0 | 12.5 | 12.8 |
+| www.amazon.com | 14.2 | 13.4 | 15.0 | 14.7 | 13.3 | 13.0 |
+| www.apple.com | 11.4 | 11.4 | over 60 | 10.9 | 11.1 | 14.1 |
+| open.spotify.com | 16.0 | 16.1 | 14.5 | 14.2 | 14.0 | 14.7 |
+| github.com/vitasdk | 13.4 | 12.9 | 15.0 | 14.2 | 14.3 | 14.9 |
+| www.washingtonpost.com | 20.1 | over 60 | 19.8 | 20.5 | 29.0 | 16.9 |
+| medium.com | 12.2 | 13.4 | 15.1 | 12.3 | 11.3 | 17.5 |
+| www.reddit.com/r/vita/ | 6.9 | 7.0 | 6.0 | 22.3 | 6.5 | 19.3 |
+| www.nytimes.com | 23.0 | 26.2 | over 60 | 22.8 | 22.6 | 27.2 |
+| www.pinterest.com | 35.3 | over 60 | 34.8 | 32.1 | 32.0 | 34.0 |
+| www.theguardian.com/international | 35.0 | 36.4 | 14.3 | 31.3 | 34.4 | 36.8 |
+| www.bbc.com/news | 56.4 | 34.6 | 40.1 | 56.1 | 41.9 | 39.7 |
+| www.cnn.com | over 60 | over 60 | 55.0 | 51.5 | 42.0 | 42.4 |
+| www.npr.org | over 60 | 46.9 | over 60 | 43.1 | over 60 | 44.2 |
+| www.ebay.com | 38.9 | 69.9 | over 60 | 55.7 | 59.7 | 61.2 |
+| www.yahoo.com | over 60 | over 60 | over 60 | over 60 | over 60 | over 60 |
+| www.theverge.com | over 60 | over 60 | over 60 | over 60 | over 60 | over 60 |
+| www.twitch.tv | over 60 | 16.9 | 65.2 | 65.2 | 17.4 | over 60 |
+| weather.com | 7.0 | 11.0 | over 60 | 10.2 | 10.8 | over 60 |
+| loaded | 22 | 22 | 20 | 25 | 24 | 23 |
+| median (s) | 12.9 | 12.9 | 14.5 | 14.2 | 13.3 | 14.7 |
+| inside 20 s | 16 | 17 | 16 | 15 | 17 | 16 |
+
+Notes on the runs:
+
+- weather.com and Twitch have two times each, some 10 or 17 s and some 60 s,
+  in builds with nothing between them that would do it. The page's `load`
+  event waits for what was asked for before it. In the short loads it fires
+  as the page's own script ends; in the long ones something more was asked
+  for by then (what, the log does not say), and then the advertisers' scripts, which come after the
+  load in the short ones, are inside it: 25 s of script and 26 s of promise
+  jobs on weather.com. With animations off the long load was as long (57.5
+  against 58.4 s). reddit's 6 and 20 s may be the same; it has not been
+  looked into.
+- Build 1134 is the first to draw transitions and animations frame by
+  frame, which is probably why the drawing of apple.com went from 1.3 to
+  3.3 s and that of espn.com from 0.5 to 1.3 s.
+- Yahoo and The Verge have finished in none of the six; Yahoo took 12.3 s in
+  build 921.
+- Stack Overflow, Fandom and x.com did not serve their own pages: the first
+  two sent a page with next to no script in it, as they do to a browser they
+  want to check, and x.com its page for a browser it does not run its app in.
+  Without the three the median is 15.9 s.
+- old.reddit.com ends at its login page and Wikipedia at the desktop
+  article, as before.
+
+## The site test, builds 1137 and 1140 (hardware, 2026-12-23)
+
+The same list and settings as build 1134's. From these builds on a page's
+timers run after whatever else is due, so that what the network brings no
+longer waits behind them (patch 0829). In seconds:
+
+| Site | 1134 | 1137 | 1140 |
+|---|---|---|---|
+| stackoverflow.com/questions | 1.2 | 1.2 | 1.4 |
+| www.fandom.com | 1.3 | 1.0 | 1.5 |
+| x.com | 1.9 | 1.9 | 2.1 |
+| old.reddit.com/r/vita/ | 7.5 | 7.2 | 7.9 |
+| www.espn.com | 11.8 | 9.2 | 8.0 |
+| www.target.com | 11.0 | 10.8 | 10.4 |
+| en.m.wikipedia.org/wiki/PlayStation_Vita | 10.4 | 10.6 | 10.7 |
+| open.spotify.com | 14.7 | 10.7 | 11.2 |
+| www.amazon.com | 13.0 | 11.3 | 13.1 |
+| www.apple.com | 14.1 | 10.6 | 13.6 |
+| medium.com | 17.5 | 13.2 | 14.5 |
+| www.yahoo.com | over 60 | 15.3 | 14.7 |
+| duckduckgo.com | 12.8 | 15.1 | 15.2 |
+| github.com/vitasdk | 14.9 | 15.4 | 15.4 |
+| www.youtube.com | 8.3 | 15.1 | 15.7 |
+| www.reddit.com/r/vita/ | 19.3 | 5.7 | 19.0 |
+| www.washingtonpost.com | 16.9 | 13.9 | 22.2 |
+| www.pinterest.com | 34.0 | 22.5 | 27.0 |
+| www.nytimes.com | 27.2 | 30.0 | 27.2 |
+| www.ebay.com | 61.2 | 39.0 | 29.0 |
+| www.theguardian.com/international | 36.8 | 28.6 | 29.9 |
+| www.cnn.com | 42.4 | 34.8 | 40.8 |
+| www.npr.org | 44.2 | 41.5 | 43.4 |
+| weather.com | over 60 | 57.9 | 54.6 |
+| www.bbc.com/news | 39.7 | 31.5 | over 60 |
+| www.twitch.tv | over 60 | over 60 | over 60 |
+| www.theverge.com | over 60 | over 60 | over 60 |
+| loaded | 23 | 25 | 24 |
+| median (s) | 14.7 | 13.9 | 15.2 |
+| inside 20 s | 16 | 17 | 16 |
+
+Notes on the runs:
+
+- Yahoo finished in both, at about 15 s, where it had in none of the six runs
+  before; eBay, Pinterest and Spotify were quicker in both than in most of
+  those. The median did not move, as the sites around it do little after
+  their own script ends.
+- Build 1140 says when each page's load event came, which is what a browser
+  calls loaded; the times above go on until nothing is being fetched. BBC's
+  came at 39.9 s, The Verge's at 41.1 s and Twitch's at 55.1 s, though none
+  of the three was done in 60 s. Amazon's came at 8.8 s of its 13.1 s. For
+  nine sites it came after the load had ended, as the event waits for a
+  page's frames, and is not known.
+- Build 1137 refused the pictures of inline SVGs on sites whose policy allows
+  no data: images, and so did 1140; build 1141 draws them.
+
+## The site test, build 1145 (hardware, 2026-12-23)
+
+The same list and settings as build 1140's. In seconds, with when the page's
+load event came where it came during the load:
+
+| Site | 1140 | 1145 | its load event |
+|---|---|---|---|
+| www.fandom.com | 1.5 | 1.8 | 1.8 |
+| stackoverflow.com/questions | 1.4 | 1.3 | 1.3 |
+| x.com | 2.1 | 2.0 | 2.0 |
+| weather.com | 54.6 | 6.1 | 5.9 |
+| en.m.wikipedia.org/wiki/PlayStation_Vita | 10.7 | 9.8 | 9.7 |
+| www.espn.com | 8.0 | 10.0 | - |
+| www.amazon.com | 13.1 | 10.0 | - |
+| www.target.com | 10.4 | 10.4 | 10.4 |
+| open.spotify.com | 11.2 | 10.9 | 10.9 |
+| medium.com | 14.5 | 12.4 | 12.4 |
+| old.reddit.com/r/vita/ | 7.9 | 13.6 | 8.3 |
+| www.youtube.com | 15.7 | 13.6 | - |
+| www.washingtonpost.com | 22.2 | 13.8 | - |
+| www.apple.com | 13.6 | 14.1 | 11.5 |
+| duckduckgo.com | 15.2 | 15.3 | 14.4 |
+| www.yahoo.com | 14.7 | 15.4 | 15.4 |
+| github.com/vitasdk | 15.4 | 15.7 | 15.7 |
+| www.reddit.com/r/vita/ | 19.0 | 18.9 | 18.7 |
+| www.theverge.com | over 60 | 25.0 | 24.9 |
+| www.nytimes.com | 27.2 | 29.7 | - |
+| www.theguardian.com/international | 29.9 | 29.8 | - |
+| www.pinterest.com | 27.0 | 32.8 | 32.7 |
+| www.cnn.com | 40.8 | 40.8 | - |
+| www.ebay.com | 29.0 | 41.0 | 36.2 |
+| www.npr.org | 43.4 | 50.1 | 43.5 |
+| www.twitch.tv | over 60 | 57.8 | 53.3 |
+| www.bbc.com/news | over 60 | over 60 | - |
+| loaded | 24 | 26 | |
+| median (s) | 15.2 | 14.1 | 12.4 |
+| inside 20 s | 16 | 18 | |
+
+Notes on the run:
+
+- The Verge and Twitch finished, which neither had in the three runs before,
+  and nothing crashed. One run says little of any one site: eBay, Pinterest
+  and NPR were slower.
+- weather.com's 6.1 s is not like for like. Nothing was being fetched for a
+  moment and the load was called done with 2691 elements; the page went on to
+  its usual 7000 after it.
+
+## The site test with the JIT off and on (hardware, 2026-12-24)
+
+The same list and settings as build 1145's, run twice on one build, `claude17`,
+with "Machine code for scripts" off and then on, each from a fresh start. It is
+a local build of a test session's, by its notes the branch at `336b0fe` with the
+late style sheet fix. In seconds, the load and the part of it that was script:
+
+| Site | 1145 | JIT off | JIT on | script, off | script, on |
+|---|---|---|---|---|---|
+| stackoverflow.com/questions | 1.3 | 1.5 | 1.3 | 0.0 | 0.0 |
+| www.fandom.com | 1.8 | 2.3 | 2.0 | 0.0 | 0.2 |
+| x.com | 2.0 | 2.5 | 2.7 | 0.1 | 0.5 |
+| www.reddit.com/r/vita/ | 18.9 | 6.0 | 6.1 | 2.6 | 2.6 |
+| www.espn.com | 10.0 | 8.4 | 7.8 | 1.8 | 2.2 |
+| old.reddit.com/r/vita/ | 13.6 | 8.6 | 17.3 | 3.6 | 8.7 |
+| weather.com | 6.1 | 9.6 | 59.7 | 3.0 | 20.4 |
+| www.target.com | 10.4 | 9.7 | 10.4 | 1.8 | 1.9 |
+| en.m.wikipedia.org/wiki/PlayStation_Vita | 9.8 | 10.9 | 10.9 | 0.9 | 0.9 |
+| www.youtube.com | 13.6 | 11.2 | 6.2 | 2.3 | 1.3 |
+| www.amazon.com | 10.0 | 11.4 | 10.6 | 5.6 | 4.8 |
+| www.apple.com | 14.1 | 13.0 | 10.2 | 7.3 | 6.5 |
+| medium.com | 12.4 | 14.4 | 11.1 | 8.9 | 7.4 |
+| duckduckgo.com | 15.3 | 14.9 | 15.9 | 9.3 | 9.8 |
+| www.yahoo.com | 15.4 | 15.0 | 18.6 | 4.4 | 6.0 |
+| github.com/vitasdk | 15.7 | 15.1 | 15.3 | 4.1 | 4.3 |
+| open.spotify.com | 10.9 | 15.3 | 11.7 | 7.7 | 4.9 |
+| www.washingtonpost.com | 13.8 | 16.4 | froze | 8.7 | |
+| www.theguardian.com/international | 29.8 | 16.7 | 29.4 | 3.9 | 14.1 |
+| www.nytimes.com | 29.7 | 24.2 | 29.4 | 5.8 | 9.7 |
+| www.pinterest.com | 32.8 | 32.3 | 24.2 | 18.0 | 14.2 |
+| www.ebay.com | 41.0 | 42.5 | 24.8 | 32.2 | 16.7 |
+| www.npr.org | 50.1 | 43.2 | 34.3 | 26.9 | 20.0 |
+| www.cnn.com | 40.8 | 44.2 | 43.0 | 24.7 | 24.4 |
+| www.bbc.com/news | over 60 | 47.3 | 48.2 | 33.5 | 34.7 |
+| www.twitch.tv | 57.8 | over 60 | 57.5 | | 23.7 |
+| www.theverge.com | 25.0 | over 60 | over 60 | | |
+| loaded | 26 | 25 | 25 | | |
+| median (s) | 14.1 | 14.4 | 15.3 | | |
+| inside 20 s | 18 | 19 | 16 | | |
+
+Notes on the runs:
+
+- One run each does not show the JIT making a page load faster or slower. Over
+  the 24 sites that loaded both times, script took 208 s without it and 216 s
+  with it, and it was less with it on 10 of them. The large differences are of
+  pages that did different things: weather.com, The Guardian and old.reddit.com
+  ran three times the script in one run that they did in the other, and eBay
+  half. Sites whose script was much the same in both (CNN, BBC, DuckDuckGo,
+  GitHub, Wikipedia) are within 6 per cent.
+- The Washington Post froze the browser in the second run. Memory had run out,
+  and the site test's stop for a script that holds the browser did not take:
+  the error that cannot be caught had been replaced by one that can, for want
+  of memory for its backtrace, and the page caught it for as long as it was
+  left. The JIT is not the cause, and patch 0926 is the fix. The browser was
+  started again and the last eight sites ran from there, with more memory free
+  than they had in the first run.
+- The heap's reserved size grows through a run to about 300 MB of its 307 in
+  both, and does not shrink; what is in use goes up and down with the page, and
+  was 90 to 180 MB short of it once most sites had loaded. The Washington Post
+  ran out because The Verge's scripts were still whole beside its own: what a
+  page leaves is freed between callbacks, and 7 s of script ran in one. It is
+  freed from inside a script now when the heap runs short.
+
+## The site test on da0c8d7 (hardware, 2026-12-24)
+
+The same list and settings, JIT off, straight after the build was installed,
+beside the run before it (`claude17`, JIT off):
+
+| Site | claude17 | da0c8d7 | script, claude17 | script, da0c8d7 |
+|---|---|---|---|---|
+| stackoverflow.com/questions | 1.5 | 1.3 | 0.0 | 0.0 |
+| x.com | 2.5 | 2.7 | 0.1 | 0.1 |
+| www.fandom.com | 2.3 | 2.8 | 0.0 | 0.2 |
+| old.reddit.com/r/vita/ | 8.6 | 8.9 | 3.6 | 2.8 |
+| medium.com | 14.4 | 9.5 | 8.9 | 6.1 |
+| www.espn.com | 8.4 | 9.7 | 1.8 | 2.5 |
+| www.youtube.com | 11.2 | 10.0 | 2.3 | 2.1 |
+| www.apple.com | 13.0 | 11.5 | 7.3 | 6.7 |
+| open.spotify.com | 15.3 | 11.7 | 7.7 | 4.6 |
+| www.target.com | 9.7 | 12.5 | 1.8 | 2.1 |
+| www.amazon.com | 11.4 | 12.9 | 5.6 | 6.9 |
+| github.com/vitasdk | 15.1 | 13.9 | 4.1 | 4.2 |
+| en.m.wikipedia.org/wiki/PlayStation_Vita | 10.9 | 16.4 | 0.9 | 0.9 |
+| duckduckgo.com | 14.9 | 16.5 | 9.3 | 9.6 |
+| www.yahoo.com | 15.0 | 16.7 | 4.4 | 6.1 |
+| www.theguardian.com/international | 16.7 | 17.8 | 3.9 | 4.1 |
+| www.twitch.tv | over 60 | 21.5 | | 15.2 |
+| weather.com | 9.6 | 23.8 | 3.0 | 13.7 |
+| www.bbc.com/news | 47.3 | 25.7 | 33.5 | 14.0 |
+| www.nytimes.com | 24.2 | 26.1 | 5.8 | 7.8 |
+| www.pinterest.com | 32.3 | 28.0 | 18.0 | 16.6 |
+| www.reddit.com/r/vita/ | 6.0 | 32.2 | 2.6 | not logged |
+| www.cnn.com | 44.2 | 40.6 | 24.7 | 22.0 |
+| www.ebay.com | 42.5 | 42.0 | 32.2 | 29.1 |
+| www.npr.org | 43.2 | 49.5 | 26.9 | 28.6 |
+| www.washingtonpost.com | 16.4 | over 60 | 8.7 | |
+| www.theverge.com | over 60 | over 60 | | |
+| loaded | 25 | 25 | | |
+| median (s) | 14.4 | 16.4 | | |
+| inside 20 s | 19 | 16 | | |
+
+- Of the 24 sites that loaded in both, script took 191 s and 208 s before,
+  layout 15 s and 12, styles 40 and 37, style sheets 29 and 28, drawing 10 and
+  14. What the build changed is in none of them by more than the runs differ.
+- The three that left the 20 s did more in this run: weather.com ran 13.7 s of
+  script for 3.0, reddit.com came to its page of posts where it had stopped at
+  a check, and The Washington Post did not finish. It did not freeze the
+  browser, as it had with the JIT on.
+- Wikipedia came first, on a build whose caches were empty: the prelude was
+  read from its source, 1.4 s for 0.5, and every script was compiled.
+
+## The site test on c45cf3d and 3003f90 (hardware, 2026-12-24)
+
+The same list, JIT off, each run straight after its build was installed. The
+seconds to load on the three builds of the day, and of script in the first and
+the last:
+
+| Site | da0c8d7 | c45cf3d | 3003f90 | script, da0c8d7 | script, 3003f90 |
+|---|---|---|---|---|---|
+| stackoverflow.com/questions | 1.3 | 1.3 | 1.3 | 0.0 | 0.0 |
+| www.fandom.com | 2.8 | 1.9 | 2.0 | 0.2 | 0.3 |
+| x.com | 2.7 | 3.0 | 2.5 | 0.1 | 0.2 |
+| www.reddit.com/r/vita/ | 32.2 | 6.1 | 6.1 | not logged | 2.5 |
+| old.reddit.com/r/vita/ | 8.9 | 4.8 | 6.3 | 2.8 | 2.1 |
+| www.apple.com | 11.5 | 9.6 | 9.1 | 6.7 | 4.2 |
+| www.espn.com | 9.7 | 8.3 | 9.2 | 2.5 | 2.0 |
+| www.target.com | 12.5 | 10.9 | 10.2 | 2.1 | 1.9 |
+| www.amazon.com | 12.9 | 12.0 | 10.6 | 6.9 | 4.9 |
+| en.m.wikipedia.org/wiki/PlayStation_Vita | 16.4 | 10.3 | 12.0 | 0.9 | 1.0 |
+| medium.com | 9.5 | 13.5 | 12.5 | 6.1 | 8.7 |
+| www.youtube.com | 10.0 | 9.5 | 13.0 | 2.1 | 4.8 |
+| github.com/vitasdk | 13.9 | 14.5 | 14.2 | 4.2 | 4.2 |
+| www.yahoo.com | 16.7 | 16.0 | 14.7 | 6.1 | 5.4 |
+| duckduckgo.com | 16.5 | 16.5 | 15.2 | 9.6 | 9.7 |
+| open.spotify.com | 11.7 | 15.4 | 15.3 | 4.6 | 8.0 |
+| www.bbc.com/news | 25.7 | 27.0 | 25.3 | 14.0 | 13.4 |
+| www.washingtonpost.com | over 60 | 14.4 | 25.3 | | 8.0 |
+| www.pinterest.com | 28.0 | 32.9 | 27.0 | 16.6 | 16.5 |
+| www.nytimes.com | 26.1 | 26.3 | 27.6 | 7.8 | 8.4 |
+| www.theguardian.com/international | 17.8 | 30.0 | 31.4 | 4.1 | 15.2 |
+| www.ebay.com | 42.0 | 40.6 | 42.9 | 29.1 | 32.8 |
+| www.cnn.com | 40.6 | over 60 | 44.0 | 22.0 | 24.8 |
+| www.npr.org | 49.5 | 48.4 | 48.3 | 28.6 | 28.4 |
+| www.twitch.tv | 21.5 | 45.7 | 50.7 | 15.2 | 28.0 |
+| weather.com | 23.8 | 6.5 | 55.6 | 13.7 | 21.1 |
+| www.theverge.com | over 60 | over 60 | over 60 | |  |
+| loaded | 25 | 25 | 26 | | |
+| median (s) | 16.4 | 14.4 | 14.7 | | |
+| inside 20 s | 16 | 18 | 16 | | |
+
+- Wikipedia's time on c45cf3d is of a load by itself: the browser was started
+  again during the test, which counted that site as a crash. Nothing crashed.
+- Three sites run far more script than on da0c8d7, since what had stopped it is
+  fixed: the Guardian's adverts, and Twitch's check of the browser, go to their
+  end. weather.com sent another page to each run; on 3003f90 its picture of
+  608 by 380 behind the forecast took a quarter of a second at every redraw,
+  most of the 6.2 s of drawing, to cut its corners through a transform.
+- The Guardian's page is still built whole three times, 8 s: once for a script
+  that reads a style before the page is laid out, once for a frame of an
+  animation that came before the page could be, and once for more than 16
+  children its adverts put into the body. The last two, and weather.com's
+  corners, are changed after this run.
+- eBay, NPR, CNN and Twitch spend 25 to 33 s in script. On eBay and NPR about
+  14 s of it is the check that a person is there.
+
+## The site test on d8bcf0c (hardware, 2026-12-24)
+
+The same list, JIT off, straight after the build was installed:
+
+| Site | 3003f90 | d8bcf0c | script, 3003f90 | script, d8bcf0c |
+|---|---|---|---|---|
+| stackoverflow.com/questions | 1.3 | 1.2 | 0.0 | 0.0 |
+| www.fandom.com | 2.0 | 2.2 | 0.3 | 0.3 |
+| x.com | 2.5 | 2.2 | 0.2 | 0.1 |
+| old.reddit.com/r/vita/ | 6.3 | 5.7 | 2.0 | 2.1 |
+| www.espn.com | 9.2 | 8.4 | 2.0 | 2.0 |
+| www.apple.com | 9.1 | 9.1 | 4.2 | 4.2 |
+| www.amazon.com | 10.6 | 10.2 | 4.9 | 4.5 |
+| www.youtube.com | 13.0 | 10.3 | 4.8 | 2.4 |
+| www.target.com | 10.2 | 11.1 | 1.9 | 1.8 |
+| en.m.wikipedia.org/wiki/PlayStation_Vita | 12.0 | 11.7 | 0.9 | 0.9 |
+| medium.com | 12.5 | 11.7 | 8.7 | 7.8 |
+| open.spotify.com | 15.3 | 12.5 | 8.0 | 5.9 |
+| www.theguardian.com/international | 31.4 | 13.7 | 15.2 | 3.8 |
+| github.com/vitasdk | 14.2 | 14.4 | 4.2 | 4.2 |
+| duckduckgo.com | 15.2 | 15.0 | 9.7 | 9.5 |
+| www.twitch.tv | 50.7 | 16.0 | 28.0 | 10.7 |
+| www.yahoo.com | 14.7 | 16.9 | 5.4 | 6.5 |
+| weather.com | 55.6 | 23.7 | 21.1 | 13.6 |
+| www.pinterest.com | 27.0 | 26.3 | 16.5 | 16.3 |
+| www.theverge.com | over 60 | 26.4 | | 12.2 |
+| www.nytimes.com | 27.6 | 29.1 | 8.4 | 7.7 |
+| www.ebay.com | 42.9 | 38.3 | 32.8 | 28.5 |
+| www.npr.org | 48.3 | 40.9 | 28.4 | 23.9 |
+| www.bbc.com/news | 25.3 | 45.6 | 13.4 | 32.2 |
+| www.reddit.com/r/vita/ | 6.1 | 52.8 | 2.5 | 24.5 |
+| www.cnn.com | 44.0 | over 60 | 24.8 | |
+| www.washingtonpost.com | 25.3 | over 60 | 8.0 | |
+| loaded | 26 | 25 | | |
+| median (s) | 14.7 | 13.7 | | |
+| inside 20 s | 16 | 17 | | |
+
+- The Verge finishes for the first time. The Guardian is not built again at
+  all, where it was three times, and its adverts came without their long
+  scripts in this run.
+- weather.com's drawing is 1.5 s for 6.2: its picture's corners are cut only at
+  their edges. Of the 24 sites that loaded in both, styles took 29 s for 38,
+  layout 13 for 14, and drawing 11 for 16.
+- BBC ran the same steps in the same time and then 15 s of advert scripts that
+  had not come before. reddit.com came to its page of posts, where it had
+  stopped at a check. CNN and The Washington Post did not finish, as each has
+  not in one run of the last three.
+
+## The JIT off and on, d8bcf0c (hardware, 2026-12-24)
+
+The run above, JIT off, beside one of the same build and list with "Machine
+code for scripts" on, from a fresh start:
+
+| Site | JIT off | JIT on | script, off | script, on |
+|---|---|---|---|---|
+| stackoverflow.com/questions | 1.2 | 1.2 | 0.0 | 0.0 |
+| www.fandom.com | 2.2 | 1.1 | 0.3 | 0.0 |
+| x.com | 2.2 | 2.3 | 0.1 | 0.1 |
+| old.reddit.com/r/vita/ | 5.7 | 8.6 | 2.1 | 3.9 |
+| www.espn.com | 8.4 | 8.6 | 2.0 | 2.2 |
+| www.apple.com | 9.1 | 8.9 | 4.2 | 4.4 |
+| www.amazon.com | 10.2 | 13.2 | 4.5 | 7.3 |
+| www.youtube.com | 10.3 | 10.6 | 2.4 | 1.9 |
+| www.target.com | 11.1 | 12.3 | 1.8 | 2.0 |
+| en.m.wikipedia.org/wiki/PlayStation_Vita | 11.7 | 11.0 | 0.9 | 0.9 |
+| medium.com | 11.7 | 18.7 | 7.8 | 13.0 |
+| open.spotify.com | 12.5 | 16.5 | 5.9 | 8.3 |
+| www.theguardian.com/international | 13.7 | 14.7 | 3.8 | 5.1 |
+| github.com/vitasdk | 14.4 | 14.4 | 4.2 | 4.3 |
+| duckduckgo.com | 15.0 | 15.9 | 9.5 | 9.8 |
+| www.twitch.tv | 16.0 | 57.3 | 10.7 | 29.6 |
+| www.yahoo.com | 16.9 | 16.1 | 6.5 | 6.0 |
+| weather.com | 23.7 | 6.0 | 13.6 | 2.3 |
+| www.pinterest.com | 26.3 | 22.9 | 16.3 | 14.2 |
+| www.theverge.com | 26.4 | over 60 | 12.2 |  |
+| www.nytimes.com | 29.1 | 32.9 | 7.7 | 7.3 |
+| www.ebay.com | 38.3 | 34.1 | 28.5 | 24.9 |
+| www.npr.org | 40.9 | 41.0 | 23.9 | 23.4 |
+| www.bbc.com/news | 45.6 | 47.1 | 32.2 | 33.3 |
+| www.reddit.com/r/vita/ | 52.8 | 32.2 | 24.5 | 18.2 |
+| www.cnn.com | over 60 | 54.1 |  | 25.5 |
+| www.washingtonpost.com | over 60 | 14.4 |  | 6.7 |
+| loaded | 25 | 26 | | |
+| median (s) | 13.7 | 14.6 | | |
+| inside 20 s | 17 | 18 | | |
+
+- Over the 24 sites that loaded in both, script took 214 s with the JIT off and
+  222 with it on. As in the first pair of runs, it does not make a load
+  faster.
+- The largest differences are what the site sent: Twitch ran
+  its check for half a minute with the JIT on, as it did on `3003f90` with it
+  off, and weather.com sent a page with a sixth of the script. Medium's script
+  ran 5 s longer and Amazon's 3; one run each does not say whether that was the
+  JIT or the page.
+- The Verge finished only with the JIT off, CNN and The Washington Post only
+  with it on. All three have missed the minute in earlier runs with it off.
+
+## The site test on 8581789, JIT off and on (hardware, 2026-12-24)
+
+The same list, each run from a fresh start, beside the run before with the JIT
+off:
+
+| Site | d8bcf0c, off | 8581789, off | 8581789, on | script, off | script, on |
+|---|---|---|---|---|---|
+| stackoverflow.com/questions | 1.2 | 1.3 | 1.3 | 0.0 | 0.0 |
+| x.com | 2.2 | 2.5 | 2.3 | 0.3 | 0.1 |
+| www.fandom.com | 2.2 | 2.6 | 2.2 | 0.3 | 0.3 |
+| old.reddit.com/r/vita/ | 5.7 | 8.0 | 8.6 | 3.6 | 3.1 |
+| www.youtube.com | 10.3 | 8.3 | 10.4 | 1.3 | 2.6 |
+| www.apple.com | 9.1 | 8.7 | 8.8 | 4.7 | 4.6 |
+| www.espn.com | 8.4 | 9.4 | 9.3 | 2.8 | 2.5 |
+| www.amazon.com | 10.2 | 10.6 | 11.2 | 4.8 | 5.1 |
+| en.m.wikipedia.org/wiki/PlayStation_Vita | 11.7 | 11.7 | 10.8 | 0.8 | 0.9 |
+| www.target.com | 11.1 | 11.8 | 10.7 | 3.0 | 2.0 |
+| medium.com | 11.7 | 12.5 | 12.5 | 8.5 | 8.6 |
+| www.washingtonpost.com | over 60 | 14.2 | 14.5 | 7.0 | 7.5 |
+| github.com/vitasdk | 14.4 | 14.7 | 15.0 | 4.2 | 4.3 |
+| duckduckgo.com | 15.0 | 14.9 | 15.7 | 9.1 | 9.6 |
+| www.twitch.tv | 16.0 | 15.4 | 52.7 | 10.8 | 29.6 |
+| open.spotify.com | 12.5 | 16.5 | 11.2 | 10.2 | 4.4 |
+| weather.com | 23.7 | 24.3 | 24.5 | 13.8 | 13.9 |
+| www.theguardian.com/international | 13.7 | 26.1 | 29.9 | 12.0 | 12.8 |
+| www.theverge.com | 26.4 | 26.9 | over 60 | 12.2 |  |
+| www.pinterest.com | 26.3 | 27.4 | 27.1 | 17.0 | 16.6 |
+| www.nytimes.com | 29.1 | 30.1 | 28.4 | 8.4 | 8.7 |
+| www.ebay.com | 38.3 | 38.6 | 40.0 | 29.4 | 28.0 |
+| www.bbc.com/news | 45.6 | 46.3 | 46.2 | 33.6 | 33.9 |
+| www.npr.org | 40.9 | 50.6 | 36.5 | 29.9 | 21.4 |
+| www.reddit.com/r/vita/ | 52.8 | 51.4 | 31.7 | 23.4 | 19.4 |
+| www.cnn.com | over 60 | 55.0 | 53.8 | 27.2 | 26.6 |
+| www.yahoo.com | 16.9 | 55.3 | 16.6 | 32.4 | 6.3 |
+| loaded | 25 | 27 | 26 | | |
+| median (s) | 13.7 | 14.9 | 15.0 | | |
+| inside 20 s | 17 | 16 | 16 | | |
+
+- Every site loaded in one run for the first time, with the JIT off; the
+  median is higher for counting the two that had not.
+- Yahoo ran 32 s of script where it had run 6, and The Guardian 12 where it had
+  4: each is adverts that came in one run and not in another. Yahoo is back at
+  16.6 s in the run after.
+- Over the 26 sites that loaded in both runs of this build, script took 298 s
+  with the JIT off and 273 with it on. Yahoo alone is 26 s of that, so a third
+  pair says what the first two did: no gain that shows over what the sites
+  send. Twitch ran its check for half a minute in one run of the two.
+
 ## What a load reports
 
 A finished page logs its total, then where the time went:

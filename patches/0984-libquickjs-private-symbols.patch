@@ -1,0 +1,39 @@
+diff --git a/quickjs.c b/quickjs.c
+index 2f7ff04..10a3c83 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -3957,6 +3957,19 @@ JSValue JS_NewSymbol(JSContext *ctx, const char *description, bool is_global)
+     return JS_NewSymbolFromAtom(ctx, atom, is_global ? JS_ATOM_TYPE_GLOBAL_SYMBOL : JS_ATOM_TYPE_SYMBOL);
+ }
+ 
++/* see quickjs.h (VitaSurf) */
++JSValue JS_NewPrivateSymbol(JSContext *ctx, const char *description)
++{
++    JSAtom atom = JS_NewAtom(ctx, description);
++    JSValue v;
++
++    if (atom == JS_ATOM_NULL)
++        return JS_EXCEPTION;
++    v = JS_NewSymbolFromAtom(ctx, atom, JS_ATOM_TYPE_PRIVATE);
++    JS_FreeAtom(ctx, atom);
++    return v;
++}
++
+ #define ATOM_GET_STR_BUF_SIZE 64
+ 
+ static const char *JS_AtomGetStrRT(JSRuntime *rt, char *buf, int buf_size,
+diff --git a/quickjs.h b/quickjs.h
+index edbb0c3..36fc4d5 100644
+--- a/quickjs.h
++++ b/quickjs.h
+@@ -1187,6 +1187,10 @@ JS_EXTERN bool JS_IsPromise(JSValueConst val);
+ JS_EXTERN JSValue JS_NewSettledPromise(JSContext *ctx, bool is_reject, JSValueConst value);
+ 
+ JS_EXTERN JSValue JS_NewSymbol(JSContext *ctx, const char *description, bool is_global);
++/* a symbol of the kind a class's #private names have (VitaSurf): a property
++   under one is read and written as any, and is in no listing or copy of an
++   object's properties, as what a browser keeps in an internal slot is */
++JS_EXTERN JSValue JS_NewPrivateSymbol(JSContext *ctx, const char *description);
+ 
+ typedef enum JSPromiseHookType {
+     JS_PROMISE_HOOK_INIT,     // emitted when a new promise is created

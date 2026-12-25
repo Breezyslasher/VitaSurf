@@ -1,0 +1,29 @@
+<!DOCTYPE html><title>content added to a script-built frame later</title>
+<pre id=out>waiting</pre>
+<div id=hold></div>
+<iframe id=f style="width:400px;height:200px"></iframe>
+<script>
+var GIF = "data:image/gif;base64,R0lGODlhMgAUAIAAAACZAACZACwAAAAAMgAUAAACHYSPqcvtD6OctNqLs968+w+G4kiW5omm6sq27qsUADs=";
+onload = function () {
+	var d = document.getElementById("f").contentDocument;
+	var hold = document.getElementById("hold");
+	/* shown in the page first, then moved into the frame */
+	hold.innerHTML = '<div><img id=moved src="' + GIF + '"></div>';
+	setTimeout(function () {
+		d.body.appendChild(hold.firstChild);
+		d.body.insertAdjacentHTML("beforeend", '<p id=text>late text</p><img id=late src="' + GIF + '#2">');
+	}, 500);
+	setTimeout(function () {
+		var r = [];
+		function is(id, want) {
+			var got = d.getElementById(id).offsetWidth;
+			r.push((got >= want ? "PASS " : "FAIL ") + id + " width " + got + ", want at least " + want);
+		}
+		is("moved", 50);
+		is("text", 100);
+		is("late", 50);
+		document.getElementById("out").textContent = r.join("\n");
+		r.forEach(function (l) { console.log(l); });
+	}, 5000);
+};
+</script>

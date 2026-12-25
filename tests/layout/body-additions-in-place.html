@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<title>What scripts add to the body, built where it goes</title>
+<!-- Probes, frames, lines and tables put in the body one after another, each
+     time compared with a body made so: positions, sizes and the text's
+     lines. -->
+<style>
+html, body { margin: 0; height: auto }
+.h { position: relative; width: 400px; font: 14px sans-serif }
+.a { position: absolute }
+.f { position: fixed; left: 300px }
+</style>
+<body>
+<script>
+var kinds = [
+ '<span class=a>probe</span>', '<span class=a style="left:9px">placed</span>', '<b class=f>fixed</b>',
+ '<iframe class=a width=20 height=10></iframe>', '<i class=a style="display:inline-block">ib</i>',
+ '<div>block</div>', '<span>inline</span>', '<img width=5 height=5>', '<table><tr><td>cell</table>',
+ '<p>para</p>', '<div class=a>div</div>', '<table class=a><tr><td>t</table>', '<x-y><u>in</u></x-y>'
+];
+var seed = 3, bad = 0, n = 0, round = 0;
+function rnd(k) { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return (seed >> 8) % k; }
+function measure(h) {
+  var b = h.getBoundingClientRect();
+  return b.height + ':' + [].map.call(h.children, function (e) {
+    var q = e.getBoundingClientRect();
+    return e.className == 'f' ? '' : [q.left - b.left, q.top - b.top, q.width, q.height].map(Math.round).join();
+  }).join(' ');
+}
+function go() {
+  var h = document.createElement('div'), i, log = [];
+  h.className = 'h';
+  h.innerHTML = '<div>first</div>';
+  document.body.appendChild(h);
+  h.offsetHeight;
+  for (i = 0; i < 8; i++) {
+    var t = document.createElement('div'), at = rnd(3) ? null : h.children[rnd(h.children.length)];
+    if (h.children.length > 3 && rnd(5) == 0) { var gone = h.children[rnd(h.children.length)]; log.push('-' + [].indexOf.call(h.children, gone)); gone.remove(); }
+    else {
+      t.innerHTML = kinds[rnd(kinds.length)];
+      log.push(t.innerHTML + (at ? '@' + [].indexOf.call(h.children, at) : ''));
+      h.insertBefore(t.firstChild, at);
+    }
+    var got = measure(h), f = document.createElement('div');
+    f.className = 'h';
+    f.innerHTML = h.innerHTML;
+    h.style.display = 'none';
+    document.body.appendChild(f);
+    var want = measure(f);
+    f.remove();
+    h.style.display = '';
+    n++;
+    if (got != want) { if (bad++ < 5) console.log('FAIL ' + log.join(' ') + ': ' + got + ', made so ' + want); break; }
+  }
+  h.remove();
+  if (++round < 60) setTimeout(go, 5);
+  else console.log((bad ? 'FAIL ' : 'PASS ') + (n - bad) + ' of ' + n);
+}
+setTimeout(go, 50);
+</script>

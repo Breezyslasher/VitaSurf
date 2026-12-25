@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<meta charset="utf-8"><title>Shared workers</title>
+<!-- One worker for all of an origin's pages that ask for its name and
+address. The answers are Chrome's. -->
+<iframe id="f" srcdoc="<p>frame</p>"></iframe>
+<script>
+var fails=0;
+function eq(what,got,want){
+ var ok=String(got)===String(want);if(!ok)fails++;
+ console.log((ok?'PASS ':'FAIL ')+what+(ok?'':': got '+got+', want '+want));}
+function threw(f){try{f();return 'none';}catch(e){return e.name;}}
+var src='var n=0,ports=[];onconnect=function(e){n++;var p=e.ports[0];ports.push(p);'+
+ 'p.postMessage({hello:n,data:e.data,same:e.source===p,type:e.type,kind:Object.prototype.toString.call(self),'+
+ 'name:self.name,post:typeof self.postMessage,doc:typeof document,scope:self instanceof SharedWorkerGlobalScope,'+
+ 'ded:typeof DedicatedWorkerGlobalScope});'+
+ 'p.onmessage=function(m){if(m.data==="all")ports.forEach(function(q){q.postMessage("to all from "+n);});'+
+ 'else if(m.data==="close"){p.postMessage("closing");self.close();}else p.postMessage("echo "+m.data);};};';
+var url=URL.createObjectURL(new Blob([src],{type:'text/javascript'}));
+function next(w){return new Promise(function(done){
+ var t=setTimeout(function(){done('nothing');},1500);
+ w.port.onmessage=function(e){clearTimeout(t);done(e.data);};});}
+eq('without new',threw(function(){SharedWorker(url);}),'TypeError');
+eq('no address',threw(function(){new SharedWorker();}),'TypeError');
+eq('tag',Object.prototype.toString.call(SharedWorker.prototype),'[object SharedWorker]');
+eq('an EventTarget',SharedWorker.prototype instanceof EventTarget,true);
+addEventListener('load',async function(){
+ var a=new SharedWorker(url,'one'),h=await next(a),b,c,d,both,r;
+ eq('port',a.port instanceof MessagePort,true);
+ eq('the first',JSON.stringify(h),JSON.stringify({hello:1,data:null,same:true,type:'connect',
+  kind:'[object SharedWorkerGlobalScope]',name:'one',post:'undefined',doc:'undefined',scope:true,ded:'undefined'}));
+ b=new SharedWorker(url,{name:'one'});h=await next(b);
+ eq('the second is the same worker',h.hello,2);
+ c=new SharedWorker(url,'two');h=await next(c);
+ eq('another name is another',h.hello+' '+h.name,'1 two');
+ a.port.postMessage('hi');eq('a message back',await next(a),'echo hi');
+ both=Promise.all([next(a),next(b)]);b.port.postMessage('all');
+ eq('one port reaches all',await both,'to all from 2,to all from 2');
+ d=new (document.getElementById('f').contentWindow.SharedWorker)(url,'one');
+ h=await next(d);
+ eq('a frame of the origin has the same',h.hello,3);
+ c.port.postMessage('close');eq('it can end itself',await next(c),'closing');
+ r=await new Promise(function(done){var w=new SharedWorker('blob:'+location.origin+'/none');
+  w.onerror=function(e){done(e.type+' '+e.constructor.name);};setTimeout(done,2000,'nothing');});
+ eq('one that will not load',r,'error Event');
+ console.log(fails?'FAIL '+fails:'PASS all');});
+</script>

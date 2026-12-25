@@ -29,7 +29,7 @@ A thread samples the panel every 8 ms into a ring of what changed (`touch_record
 
 ## Saving an image
 
-A finger held still for half a second on an image asks to save it, unless the page took the press with its `contextmenu`; "Save image" in the Start menu does the same for an image page or the image under the pointer (`vita_input_choose_image`). `vita/platform/vita_picture.c` saves the file as sent: a JPEG, PNG or BMP through the system's photo export (`scePhotoExportFromFile`), which picks the folder and lists it in the Photos app, anything else or a refused export as a file in `ux0:data/VitaSurf/pictures/` (it had been `ux0:picture/`, the one place VitaSurf wrote outside its own folder). What Photos is given is kept plain (a progressive JPEG rewritten as baseline without loss, a PNG or WebP as 8-bit RGB on white), since it shows a grey "?" for what it cannot decode; saving runs a step at a time on the scheduler under a progress bar at the bottom left (`vita_menu_progress`).
+A finger held still for half a second on a link or an image asks what to do with it (a new window, copying the address, saving the image), unless the page took the press with its `contextmenu`; "Save image" in the Start menu does the same for an image page or the image under the pointer (`vita_input_choose_image`). `vita/platform/vita_picture.c` saves the file as sent: a JPEG, PNG or BMP through the system's photo export (`scePhotoExportFromFile`), which picks the folder and lists it in the Photos app, anything else or a refused export as a file in `ux0:data/VitaSurf/pictures/` (it had been `ux0:picture/`, the one place VitaSurf wrote outside its own folder). What Photos is given is kept plain (a progressive JPEG rewritten as baseline without loss, a PNG or WebP as 8-bit RGB on white), since it shows a grey "?" for what it cannot decode; saving runs a step at a time on the scheduler under a progress bar at the bottom left (`vita_menu_progress`).
 
 ## The Start menu
 
@@ -39,7 +39,7 @@ A field's keyboard opens from the scheduler once the tap's events are over, for 
 
 ## Cloudflare checks and FlareSolverr
 
-A Cloudflare check ("Just a moment...") that comes round again, or is still there after a minute, asks whether to retry or go back (`check_loaded`, `vita_menu_check_prompt`), and FlareSolverr, where one is set up, is asked on a thread of its own and polled (`vita_flaresolverr_start`, `_poll`), where the browser had stood still for it.
+A Cloudflare check ("Just a moment...") that comes round again, or is still there after a minute and has done nothing, nor been tapped, for 20 seconds (`check_working`; it works for minutes on the Vita, and Retry throws that away) or has gone on for five minutes, asks whether to retry or go back (`check_loaded`, `vita_menu_check_prompt`), and FlareSolverr, where one is set up, is asked on a thread of its own and polled (`vita_flaresolverr_start`, `_poll`), where the browser had stood still for it.
 
 ## Settings
 
@@ -51,4 +51,32 @@ A new switch is a flag in that enum and a row in the screen's table, never a fil
 
 fbtk's root remembers the widget the pointer was last in, the one holding the pointer, the one with the focus and the caret's. Destroying a widget now forgets all four (`fbtk_forget_widget`, patch 0795): switching Dark mode in Settings makes the screen again, and the next tap told a freed row that the pointer had left it, through a callback read from freed memory. Settings makes itself again from the scheduler, not from inside the click of the row it frees (`make_again` in `vita_settings.c`). A text widget hidden as it is destroyed lets go of its text (`tests/input/fbtk-test.sh`, which the build before fails).
 
+The toolbar, URL bar, status bar and scrollbars follow the Dark mode setting with the menus (`vitasurf_apply_theme` in the frontend's `gui.c`, patch 0831), at startup and when the setting is switched. The toolbar's icons are one set: their grey pixels have their lightness turned over, so black lines turn light and a greyed out button dim, and colours stay.
+
+fbtk redraws only what asked to be, so a page that redrew itself, an animated image for one, was drawn over an open menu. A widget is now drawn again when one under it has been (`do_redraw`), a scroll draws the page whole while something lies on it rather than moving the screen's pixels, and videos, which the GPU draws over the screen, are kept off it (`fbtk_get_cover`, `vita_surface_video_cover`; patch 0833). `tests/input/fbtk-test.sh` checks the order.
+
+When what lies on the page goes or changes size, the page is queued whole (patch 0834): an animating page had only the image's rectangle queued, and the rest of a closed menu stayed on the screen. The toolbar's history view has a Back button, and Circle or Start close it (`fb_local_history_is_open`).
+
 A menu that opens under a finger or the held Cross ends the page's press there: pointercancel and touchcancel, or pointerup for the pointer (`touch_gestures`, `tick` in `vita_input.c`). What the finger does next is neither the page's nor the menu's. The Cloudflare question waits for a menu or the keyboard to close (`check_ask`), where it had been dropped.
+
+A field Enter acts on (a search box by its type, role, `enterkeyhint` or `inputmode`, an input named `q`, or a textarea of `rows=1`) gets the one-line keyboard, and the keyboard's Enter is sent to the page after the text (`field_takes_enter` in `vita_input.c`): the multi-line keyboard only breaks the line with Enter, so such a search could not be run. Closing the multi-line keyboard keeps what was changed. Running a search again was tried on a PS Vita.
+
+## A page's dialogs
+
+`alert`, `confirm` and `prompt` stop script until the user answers (`vita/input/vita_dialog.c`): the system's message dialog, and its keyboard for a prompt, run a frame at a time over the page as it was last drawn, with nothing else of the browser going on. The site asking is named first. The time a dialog is up is taken off the script's (`win_vita_dialog` in `qjs.c`), and after six in a row the user is asked whether the page may open more. The site test answers no to all; the harness answers from `VITASURF_DIALOGS` (`tests/js/dialogs-test.sh`). A frame of another site may open none.
+
+## Selecting text
+
+A finger held on text, where the page did not take the press and `user-select` allows it, selects the word there (`HTML_PAGE_DRAG_PICK`, `js_pick_text`, `NV.__vitaPick`): the page's touch is cancelled, as Chrome does, and the selection is drawn out by words as the finger moves, the page scrolling under one near its top or bottom (`TOUCH_PICK` in `vita_input.c`). When it lifts a prompt offers Copy, Select all and Cancel; copying sends the page its `copy` event, whose data it may put in place of the text, and goes to the console's clipboard as every copy does (`vita_clipboard_set`). Text in a frame is that frame's selection. Not in fields, whose text the keyboard has. `tests/input/drag-test.sh` presses `page-pick.html`.
+
+## Find in page
+
+The Start menu's "Find in page" asks for the text and goes to the first match in sight; L and R then go through the matches and Cancel ends it (`find_go` in `vita_input.c`), the match framed as the focused element is and the status bar saying which it is. The finding is the prelude's (`__vitaFindText`, asked by `vita_js_find`): the page's text is one string, a line between blocks and white space as it shows, so a phrase across a link or a line's end is found, hidden text is passed over, and a page that changes meanwhile goes on changing. NetSurf's own search looks in one box at a time and holds a page's changes back while it lasts, so it is not used. Text in frames and in fields is not looked in. `window.find()` is the same search with a selection (`tests/dom/window-find.html`).
+
+## Gamepad
+
+The buttons are the browser's until the user gives them to the page: Tools, "Buttons to the page" (`vita_input_give_buttons`). From then the page's `navigator.getGamepads()` has one standard gamepad, read from the console as it is asked for (`vita_surface_gamepad`, `__vitaPad`), and `poll_buttons` hands the browser only Start, which opens the menu to take them back; Select and Start together do not quit. Cross is the lowest button whichever way the console confirms. A menu or the keyboard over the page has the buttons meanwhile, and the page sees none held. What is held as they change hands is nobody's press (`resync_buttons`). Pages and their frames are told by `gamepadconnected` and `gamepaddisconnected` (`vita_js_gamepad`), a page that loads later as its load ends. The front touch screen works as before. `tests/input/gamepad-test.sh`, with a stand-in for the console (`VITASURF_PAD` in `tests/harness/stubs.c`); the Vita's side is not tested on hardware yet.
+
+## The pointer moving
+
+In pointer mode a move with no button down is the page's to hear (`js_hover` from `mouse_action_drag_none`, `hoverTo` in `prelude.js`, patch 0915): what it left hears pointerout and pointerleave, what it came to pointerover and pointerenter, then the mouse's four, then pointermove and mousemove, each as Chrome orders them, enter and leave going to each ancestor and not bubbling. Pages had heard nothing until a press, so a menu that opens under the pointer stayed shut. A finger's tap sends the mouse's alone, its pointer events having gone out, and what it came to is over until the next. Nothing runs on a page where nothing has asked for one of these (`hears_pointer`, set by `add_listener_to`). A frame's page does not hear the pointer leave for the page around it. `tests/input/hover-test.sh`; not seen on hardware.

@@ -1,0 +1,150 @@
+diff --git a/frontends/framebuffer/gui.c b/frontends/framebuffer/gui.c
+--- a/frontends/framebuffer/gui.c
++++ b/frontends/framebuffer/gui.c
+@@ -1788,18 +1788,36 @@
+ 		a = b;
+ #endif
+ 
+-		fbtk_redraw(fbtk);
+-
+ #ifdef __vita__
+-		/* videos are drawn by the GPU over the screen: not over
+-		 * what lies on the page (VitaSurf) */
+ 		if (window_list != NULL) {
++			static nsfb_bbox_t covered;
+ 			nsfb_bbox_t cover;
++			bool is = fbtk_get_cover(window_list->browser, &cover);
+ 
+-			vita_surface_video_cover(fbtk_get_cover(
+-					window_list->browser, &cover) ?
+-					&cover : NULL);
++			/* what lay on the page has gone or changed: draw the
++			 * page whole. A page animating had only the image's
++			 * own rectangle queued, and the rest of a closed menu
++			 * stayed on the screen (VitaSurf) */
++			if (memcmp(&covered, &cover, sizeof(cover)) != 0) {
++				if (covered.x1 > covered.x0) {
++					fb_queue_redraw(window_list->browser,
++						0, 0,
++						fbtk_get_width(
++							window_list->browser),
++						fbtk_get_height(
++							window_list->browser));
++				}
++				covered = cover;
++			}
++			/* videos are drawn by the GPU over the screen: not
++			 * over what lies on the page */
++			vita_surface_video_cover(is ? &cover : NULL);
+ 		}
++#endif
++
++		fbtk_redraw(fbtk);
++
++#ifdef __vita__
+ 		draw_us += vita_now_us() - a;
+ 		rounds++;
+ 		if (vita_now_us() - report_us >= 1000000ull) {
+diff --git a/frontends/framebuffer/local_history.c b/frontends/framebuffer/local_history.c
+--- a/frontends/framebuffer/local_history.c
++++ b/frontends/framebuffer/local_history.c
+@@ -31,6 +31,7 @@
+ #include <libnsfb_event.h>
+ 
+ #include "utils/log.h"
++#include "utils/nsoption.h"
+ #include "netsurf/keypress.h"
+ #include "netsurf/plotters.h"
+ #include "desktop/local_history.h"
+@@ -49,6 +50,30 @@
+ 
+ static struct fb_local_history_window *local_history_window = NULL;
+ 
++/* whether it is on the screen (VitaSurf) */
++static bool local_history_open;
++
++#define BACK_WIDTH 160
++#define BACK_HEIGHT 56
++#define BACK_MARGIN 12
++
++/* The way out without picking a page (VitaSurf): there had been none but a
++ * tap on the view itself. */
++static int
++fb_local_history_back_click(fbtk_widget_t *widget, fbtk_callback_info *cbi)
++{
++	if (cbi->event->type == NSFB_EVENT_KEY_UP) {
++		fb_local_history_hide();
++	}
++	return 1;
++}
++
++/* exported function documented in framebuffer/local_history.h */
++bool fb_local_history_is_open(void)
++{
++	return local_history_open;
++}
++
+ 
+ /**
+  * callback for mouse action on local history window
+@@ -72,6 +97,7 @@
+ 
+ 	if (mouse_state != BROWSER_MOUSE_HOVER) {
+ 		fbtk_set_mapping(lhw->core.wnd, false);
++		local_history_open = false;
+ 	}
+ 
+ 	return NSERROR_OK;
+@@ -168,6 +194,23 @@
+ 		return res;
+ 	}
+ 
++	{
++		/* the newest child is the topmost */
++		bool dark = nsoption_bool(prefer_dark_mode);
++		fbtk_widget_t *back = fbtk_create_text_button(ncwin->core.wnd,
++				BACK_MARGIN,
++				fbtk_get_height(ncwin->core.wnd) -
++					BACK_HEIGHT - BACK_MARGIN -
++					nsoption_int(fb_furniture_size),
++				BACK_WIDTH, BACK_HEIGHT,
++				dark ? 0xFF2C2C2C : FB_FRAME_COLOUR,
++				dark ? 0xFFE8E8E8 : FB_COLOUR_BLACK,
++				fb_local_history_back_click, NULL);
++
++		fbtk_set_text(back, "Back");
++		fbtk_set_mapping(back, true);
++	}
++
+ 	*win_out = ncwin;
+ 
+ 	return NSERROR_OK;
+@@ -204,6 +247,7 @@
+ 
+ 		fbtk_set_zorder(local_history_window->core.wnd, INT_MIN);
+ 		fbtk_set_mapping(local_history_window->core.wnd, true);
++		local_history_open = true;
+ 		local_history_scroll_to_cursor(local_history_window->session);
+ 	}
+ 
+@@ -218,6 +262,7 @@
+ 
+ 	if (local_history_window != NULL) {
+ 		fbtk_set_mapping(local_history_window->core.wnd, false);
++		local_history_open = false;
+ 
+ 		res = local_history_set(local_history_window->session, NULL);
+ 	}
+diff --git a/frontends/framebuffer/local_history.h b/frontends/framebuffer/local_history.h
+--- a/frontends/framebuffer/local_history.h
++++ b/frontends/framebuffer/local_history.h
+@@ -40,6 +40,9 @@
+  */
+ nserror fb_local_history_hide(void);
+ 
++/** Whether the local history window is on the screen (VitaSurf). */
++bool fb_local_history_is_open(void);
++
+ /**
+  * Destroys the local history window and performs any other necessary cleanup
+  * actions.

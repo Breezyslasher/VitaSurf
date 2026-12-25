@@ -1,0 +1,63 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Underlines and the like: where, how thick and in which style</title>
+<!-- painted: 903,11=#000000 808,12=#000000 19,25=#000000 93,25=#000000 194,26=#000000 245,26=#000000
+  357,27=#000000 441,28=#000000 496,49=#000000 594,46=#000000 654,35=#000000 727,36=#000000
+  488,50=#000000 412,51=#000000 371,54=#000000 287,57=#000000 204,58=#000000 112,59=#000000
+  10,61=#000000 736,69=#000000 906,69=#000000 665,70=#000000 818,70=#000000 16,119=#000000
+  190,119=#000000 252,120=#000000 342,119=#000000 90,120=#000000 404,120=#000000 517,126=#000000
+  587,127=#000000 673,127=#000000 718,128=#000000 826,131=#000000 912,129=#000000 410,168=#000000
+  278,171=#000000 340,169=#000000 96,169=#000000 184,169=#000000 42,170=#000000 491,175=#000000
+  596,176=#000000 675,177=#000000 905,177=#000000 739,179=#000000 829,183=#000000 273,229=#000000
+  437,227=#000000 327,234=#ff0000 517,230=#ff0000 825,229=#000000 101,229=#000000 489,229=#ffa9a9
+  497,229=#ff5555 500,229=#ff5454 508,229=#ffaaaa 653,229=#ff0000 28,229=#000000 196,230=#000000
+  724,230=#ff9999 897,235=#000000 874,13=#ffffff 827,12=#ffffff 18,27=#ffffff 114,23=#ffffff
+  171,24=#ffffff 266,24=#ffffff 349,29=#ffffff 435,27=#ffffff 522,32=#ffffff 560,42=#ffffff
+  658,31=#ffffff 748,35=#ffffff 424,53=#ffffff 494,51=#ffffff 358,53=#ffffff 260,59=#ffffff
+  206,56=#ffffff 89,57=#ffffff 38,63=#ffffff 741,71=#ffffff 880,71=#ffffff 639,68=#ffffff
+  811,72=#ffffff 28,117=#ffffff 194,118=#ffffff 249,122=#ffffff 335,122=#ffffff 109,119=#ffffff
+  430,124=#ffffff 479,124=#ffffff 566,125=#ffffff 663,125=#ffffff 739,125=#ffffff 800,126=#ffffff
+  892,126=#ffffff 422,174=#ffffff 240,170=#ffffff 340,166=#ffffff 98,172=#ffffff 195,172=#ffffff
+  31,168=#ffffff 495,177=#ffffff 595,174=#ffffff 650,175=#ffffff 896,175=#ffffff 728,177=#ffffff
+  798,181=#ffffff 269,228=#ffffff 403,225=#ffffff 574,228=#ffffff 808,225=#ffffff 360,225=#ffffff
+  480,231=#ffffff 646,226=#ffffff 125,226=#ffffff 31,227=#ffffff 207,234=#ffffff 716,227=#ffffff
+  890,234=#ffffff -->
+<style>
+body { margin: 0; background: #fff; font-family: "DejaVu Sans" }
+span { position: absolute; line-height: 40px; color: #000; white-space: pre }
+</style>
+<body>
+<script>
+var n = 0;
+function add(css) {
+	var d = document.createElement('span');
+	d.style.cssText = 'left:' + (5 + n % 12 * 79) + 'px;top:' +
+			((n / 12 | 0) * 50) + 'px;' + css;
+	d.textContent = '\u00a0'.repeat(parseInt(d.style.fontSize) > 24 ? 3 : 8);
+	document.body.appendChild(d);
+	n++;
+}
+['underline', 'overline', 'line-through'].forEach(function (l) {
+	[12, 13, 14, 16, 18, 20, 24, 28, 32, 40].forEach(function (s) {
+		add('font-size:' + s + 'px;text-decoration:' + l);
+	});
+});
+['underline', 'line-through'].forEach(function (l) {
+	[1, 2, 3, 4, 5, 6].forEach(function (t) {
+		add('font-size:16px;text-decoration:' + l + ' ' + t + 'px');
+	});
+});
+['0px', '1px', '2px', '4px', '8px', '.1em'].forEach(function (t) {
+	add('font-size:16px;text-decoration:underline;text-underline-offset:' + t);
+});
+add('font-size:16px;text-decoration:underline;text-underline-position:under');
+add('font-size:20px;text-decoration:underline;text-decoration-thickness:10%');
+add('font-size:20px;text-decoration:underline;text-decoration-thickness:.2em');
+['double', 'dashed', 'dotted'].forEach(function (s) {
+	add('font-size:16px;text-decoration:underline ' + s + ' 2px');
+	add('font-size:16px;text-decoration:underline ' + s + ' 4px red');
+});
+add('font-size:20px;text-decoration:underline rgba(255,0,0,.4) 4px');
+add('font-size:16px;text-decoration:underline wavy 4px');
+add('font-size:48px;line-height:20px;text-decoration:underline 4px;text-underline-offset:8px');
+</script>

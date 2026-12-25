@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<title>Margins, floats and clearance</title>
+<style>
+body{margin:0}
+#w{width:400px;display:flow-root}
+p{margin:16px 0}
+.t{height:20px}
+.l,.r{float:left;width:100px;height:50px}
+.r{float:right}
+.c{clear:both}
+.o{overflow:hidden}
+.k{display:block}
+.n{border:0;padding:0;margin:0;min-width:0}
+</style>
+<div id=w></div>
+<script>
+/* Where a block is that has floats above or beside it: the left, top, width
+ * and height of what is lettered, and the height of it all. The numbers are
+ * Chrome's. */
+var CASES = [
+ ['a footer after floats', '<b class=l></b><div class=c><p id=a class=t></p></div><p id=b class=t></p>', '0,50,400,20 0,86,400,20 122'],
+ ['its margin past the floats', '<b class=l></b><div class=c><p id=a class=t style="margin:86px 0"></p></div><p id=b class=t></p>', '0,86,400,20 0,192,400,20 228'],
+ ['its own margin', '<b class=l></b><div id=a class="c t" style="margin-top:20px"></div><p id=b class=t></p>', '0,50,400,20 0,86,400,20 122'],
+ ['a clearing div', '<b class=l></b><div id=a class=c></div><div id=b class=t style="margin-top:20px"></div>', '0,50,400,0 0,70,400,20 90'],
+ ['a clearing div with margins', '<b class=l></b><div id=a class=c style="margin:10px 0"></div><div id=b class=t style="margin-top:20px"></div>', '0,50,400,0 0,60,400,20 80'],
+ ['a clearing div at the end', '<div id=a><b class=l></b><div class=c style="margin:10px 0 30px"></div></div><p id=b class=t></p>', '0,0,400,70 0,86,400,20 122'],
+ ['a clearing div in a column', '<div id=a style="margin:20px 0"><b class=l></b><div class=t></div><div class=c></div></div><p id=b class=t></p>', '0,20,400,50 0,90,400,20 126'],
+ ['clear with a border', '<b class=l></b><div id=a class="c t" style="border-top:5px solid;margin-top:10px"></div>', '0,50,400,25 75'],
+ ['clear on the other side', '<b class=l></b><p id=a class=t style="clear:right"></p>', '0,16,400,20 52'],
+ ['a short float, no clearance', '<b class=l style="height:8px"></b><p id=a class="c t" style="margin-top:20px"></p>', '0,20,400,20 56'],
+ ['floats alone', '<p class=t></p><div id=a style="margin:20px 0"><b class=l></b></div><p id=b class=t></p>', '0,56,400,0 0,56,400,20 106'],
+ ['a float in nested margins', '<p class=t></p><div id=a style="margin-top:20px"><div style="margin-top:30px"><b class=l id=b></b></div></div>', '0,66,400,0 0,66,100,50 116'],
+ ['a float, then a block', '<p class=t></p><b class=l id=a></b><div id=b class=t style="margin-top:40px"></div>', '0,52,100,50 0,76,400,20 102'],
+ ['an empty block between', '<p class=t></p><p id=a style="margin:30px 0"></p><b class=l id=b></b><p id=c class=t style="margin:40px 0"></p>', '0,66,400,0 0,66,100,50 0,76,400,20 136'],
+ ['a negative margin over a float', '<b class=l></b><p id=a class=t style="clear:left;margin-top:-10px"></p><p id=b class=t></p>', '0,50,400,20 0,86,400,20 122'],
+ ['two cleared in turn', '<b class=l></b><div class=c id=a style="margin:10px 0"><b class=l style="height:20px"></b></div><div class="c t" id=b style="margin-top:30px"></div>', '0,50,400,0 0,70,400,20 90'],
+ ['media object', '<b class=l></b><div id=a class="o t"></div>', '100,0,300,20 50'],
+ ['media object with margins', '<b class=l style="margin-right:20px"></b><div id=a class="o t" style="margin-left:10px"></div>', '120,0,280,20 50'],
+ ['a set width that fits', '<b class=l></b><div id=a class="o t" style="width:200px"></div>', '100,0,200,20 50'],
+ ['a set width that does not', '<b class=l></b><div id=a class="o t" style="width:350px"></div><p id=b class=t></p>', '0,50,350,20 0,86,400,20 122'],
+ ['not under a line', '<b class=l></b><p class=t></p><div id=a class="o t" style="width:350px;margin-top:10px"></div>', '0,52,350,20 72'],
+ ['a wide box at a margin', '<b class=l></b><div id=a class="o t" style="width:250px;margin-left:160px"></div>', '160,0,250,20 50'],
+ ['a negative margin beside', '<b class=l></b><div id=a class="o t" style="margin-left:-20px"></div>', '100,0,300,20 50'],
+ ['centred beside', '<b class=l></b><div id=a class="o t" style="width:100px;margin:auto"></div>', '200,0,100,20 50'],
+ ['a table that does not fit', '<b class=l></b><table id=a cellspacing=0 cellpadding=0 style="width:350px"><tr><td class=t></table>', '0,50,350,20 70'],
+ ['a table with a wide cell', '<b class=l></b><table id=a cellspacing=0 cellpadding=0><tr><td><div class=t style="width:330px"></div></table>', '0,50,330,20 70'],
+ ['a table as wide as the page', '<b class=r></b><b class=r style="width:200px;clear:right"></b><table id=a cellspacing=0 cellpadding=0 style="width:100%"><tr><td class=t></table>', '0,100,400,20 120'],
+ ['a flex box', '<b class=l></b><div id=a style="display:flex"><i class=t></i></div>', '100,0,300,20 50'],
+ ['a flex box that does not fit', '<b class=l></b><div id=a style="display:flex;width:350px"><i class=t></i></div>', '0,50,350,20 70'],
+ ['a grid', '<b class=l></b><b class=r></b><div id=a style="display:grid"><i class=t></i></div>', '100,0,200,20 50'],
+ ['a picture that fits', '<b class=l></b><img id=a class="k t" style="width:200px" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7">', '100,0,200,20 50'],
+ ['a picture that does not', '<b class=l></b><img id=a class="k t" style="width:350px" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7">', '0,50,350,20 70'],
+ ['a text field', '<b class=l></b><input id=a class="k t" style="width:350px;box-sizing:border-box">', '0,50,350,20 70'],
+ ['a fieldset', '<b class=l></b><fieldset id=a class=n><p class=t></p></fieldset>', '100,0,300,52 52'],
+ ['a fieldset round floats', '<fieldset id=a class=n><b class=l></b></fieldset><fieldset id=b class=n><p class=t style="margin:10px 0"></p></fieldset>', '0,0,400,50 0,50,400,40 90'],
+ ['columns', '<b class=l></b><div id=a style="columns:2"><i class="t k"></i><i class="t k"></i></div>', '100,0,300,20 50'],
+ ['min-width', '<b class=l></b><div id=a class="o t" style="min-width:350px"></div>', '0,50,400,20 70'],
+ ['in a padded block', '<div style="padding:0 30px"><b class=l></b><div id=a class="o t"></div></div>', '130,0,240,20 50'],
+ ['beside a float outside it', '<b class=l></b><div style="padding:0 30px"><div id=a class="o t"></div></div>', '100,0,270,20 50'],
+ ['a wider float further down', '<b class=r></b><b class=r style="width:200px;clear:right"></b><div id=a class=o><div style="height:90px"></div></div>', '0,0,200,90 100'],
+ ['short, over a wider float', '<b class=r></b><b class=r style="width:200px;clear:right"></b><div id=a class="o t"></div>', '0,0,300,20 100'],
+ ['no room between two', '<b class=l style="width:200px"></b><b class=r style="width:200px"></b><div id=a class="o t"></div>', '200,0,0,20 50'],
+ ['right to left', '<div dir=rtl><b class=r></b><div id=a class="o t" style="width:200px"></div></div>', '100,0,200,20 50'],
+];
+function run(html) {
+ var w = document.getElementById('w');
+ w.innerHTML = html;
+ return ['a', 'b', 'c'].map(function(k) {
+  var e = document.getElementById(k), r = e && e.getBoundingClientRect();
+  return e ? [r.left, r.top, r.width, r.height].join() + ' ' : '';
+ }).join('') + w.offsetHeight;
+}
+window.onload = function() {
+ CASES.forEach(function(c) {
+  var got = run(c[1]);
+  console.log(got === c[2] ? 'PASS ' + c[0] : 'FAIL ' + c[0] + ': ' + got + ' for ' + c[2]);
+ });
+ console.log('done');
+};
+</script>

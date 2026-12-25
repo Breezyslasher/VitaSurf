@@ -1,0 +1,19 @@
+<!doctype html>
+<meta charset=utf-8>
+<!-- A script that measures one new text after another while the page is still
+     being parsed: each has its width. From the 32nd on they had been 0 wide. -->
+<body><p>x</p><script>
+function w(s) {
+  var e = document.createElement('span');
+  e.style.cssText = 'position:absolute;white-space:pre';
+  e.textContent = s;
+  document.body.append(e);
+  var r = e.getBoundingClientRect().width;
+  e.remove();
+  return r;
+}
+var first = w('ab'), bad = [];
+for (var i = 0; i < 100; i++) if (w('ab') !== first) bad.push(i);
+console.log(first > 0 ? 'PASS a text has a width' : 'FAIL a text has a width');
+console.log(bad.length === 0 ? 'PASS and so has every one after it' : 'FAIL ' + bad.length + ' have another, from ' + bad[0]);
+</script>

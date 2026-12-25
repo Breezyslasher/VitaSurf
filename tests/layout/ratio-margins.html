@@ -1,0 +1,16 @@
+<!DOCTYPE html><meta charset=utf-8><title>Margins round a box of a ratio</title>
+<!-- A box with nothing in it but what its aspect-ratio makes it tall is not
+     one margins collapse through (VitaSurf). The answers are Chrome's. -->
+<style>body{margin:0;background:#eee}.w{position:absolute;top:60px;width:130px}.w>div{background:#ccc}.r{aspect-ratio:2/1;position:relative;background:#48c!important}.n{margin-top:-20px;height:30px;background:#c44!important;margin-left:20px}</style>
+<div class=w style="left:10px"><div id=p1><div class=r id=a></div><div class=n id=b></div></div></div>
+<div class=w style="left:160px"><div id=p2><div class=r id=c><img style="position:absolute;inset:0" alt=x></div><div class=n id=d></div></div></div>
+<div class=w style="left:310px"><div id=p3><div class=r id=e style="margin-top:15px"></div><div id=f style="margin-top:25px;height:20px"></div></div></div>
+<div class=w style="left:460px"><div id=p4><div class=r id=g style="margin:10px 0 30px"></div></div><div id=h style="height:10px"></div></div>
+<div class=w style="left:610px"><div id=p5 style="aspect-ratio:2/1"><div id=i style="margin-top:20px;height:10px"></div></div></div>
+<div class=w style="left:760px"><div id=p6 style="aspect-ratio:4/1"><div id=j style="height:10px;margin-bottom:20px"></div></div><div id=k style="height:10px"></div></div>
+<script>
+var want='p1 60,75 | a 60,65 | b 105,30 | p2 60,75 | c 60,65 | d 105,30 | p3 75,110 | e 75,65 | f 165,20 | p4 70,65 | g 70,65 | h 165,10 | p5 80,65 | i 80,10 | p6 60,33 | j 60,10 | k 93,10'.split(' | ');
+onload=function(){want.forEach(function(w){
+ var i=w.split(' ')[0],r=document.getElementById(i).getBoundingClientRect(),g=i+' '+[r.top,r.height].map(Math.round);
+ console.log(g===w?'PASS '+w:'FAIL '+g+', want '+w);});};
+</script>

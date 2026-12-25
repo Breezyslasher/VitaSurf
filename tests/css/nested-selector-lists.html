@@ -1,0 +1,43 @@
+<!doctype html>
+<!-- :is() and :where() inside one another's arguments, of an element, its ::after and matches(). -->
+<div class=g data-v=line><p><a id=t class="c d" data-on>a</a></div><script>var out=[];function note(s){out.push(s);}</script>
+<style id=s></style><script>addEventListener('load',function(){[
+':is(.c:where(.d))',':is(.c:where([data-on]))',':where(.c:is(.d))',':is(.c:is(.d))',':is(.c:is(.g .d))',':is(.c:is(.g .d,.zz))',':is(.zz,.c:is(.g .d))',':is(.c:is(:where(.g)[data-v=line] *))',':is(:is(.c).d)',':is(:where(.c))',':is(.c:not(.x):where(.d))',':is(.c:where(.x),.c:where(.d))',':is(.c:where(.x),.c:where(.y))',':is(.c:is(.x,.d):is(.d,.y))',':is(.c:is(.g .d):is(.g *))',':is(p>.c:is(.d))','.g :is(.c:is(.d))','.g :is(.c:is(.g .d))','.g :is(p :is(.c))',':is(.c:is(.x .d))',':is(.c:is(.d)):is(.d:is(.c))',':is(:is(:is(.c)))',':is(.c:is(.d)) ',':is(.q:is(.d))',':is(.c:is(.q))',':is(.c:is(.d:is(.g *)))','div:is(.g:is([data-v])) .c',':is(.g:is([data-v])) .c',':is(.g:is([data-v])) > p > .c',':not(:is(.q:is(.d)))','.c:is(:is(.q,.d),.r)','.c:is(.q,:is(.r,.d))','.c:is(:is(.q,.r),:is(.r,.d))','.c:is(:is(.q,.r),:is(.r,.s))'
+].forEach(function(x){s.textContent=x.trim()+'{letter-spacing:3px}';var a=getComputedStyle(t).letterSpacing=='3px';s.textContent=x.trim()+'::after{content:"";letter-spacing:4px}';var b=getComputedStyle(t,'::after').letterSpacing=='4px';s.textContent='#t{letter-spacing:3px} '+x.trim()+'{letter-spacing:5px}';note(''+x.trim()+' '+a+' '+b+' '+t.matches(x))})})</script>
+<script>onload=function(){var want=[
+ ":is(.c:where(.d)) true true true",
+ ":is(.c:where([data-on])) true true true",
+ ":where(.c:is(.d)) true true true",
+ ":is(.c:is(.d)) true true true",
+ ":is(.c:is(.g .d)) true true true",
+ ":is(.c:is(.g .d,.zz)) true true true",
+ ":is(.zz,.c:is(.g .d)) true true true",
+ ":is(.c:is(:where(.g)[data-v=line] *)) true true true",
+ ":is(:is(.c).d) true true true",
+ ":is(:where(.c)) true true true",
+ ":is(.c:not(.x):where(.d)) true true true",
+ ":is(.c:where(.x),.c:where(.d)) true true true",
+ ":is(.c:where(.x),.c:where(.y)) false false false",
+ ":is(.c:is(.x,.d):is(.d,.y)) true true true",
+ ":is(.c:is(.g .d):is(.g *)) true true true",
+ ":is(p>.c:is(.d)) true true true",
+ ".g :is(.c:is(.d)) true true true",
+ ".g :is(.c:is(.g .d)) true true true",
+ ".g :is(p :is(.c)) true true true",
+ ":is(.c:is(.x .d)) false false false",
+ ":is(.c:is(.d)):is(.d:is(.c)) true true true",
+ ":is(:is(:is(.c))) true true true",
+ ":is(.c:is(.d)) true true true",
+ ":is(.q:is(.d)) false false false",
+ ":is(.c:is(.q)) false false false",
+ ":is(.c:is(.d:is(.g *))) true true true",
+ "div:is(.g:is([data-v])) .c true true true",
+ ":is(.g:is([data-v])) .c true true true",
+ ":is(.g:is([data-v])) > p > .c true true true",
+ ":not(:is(.q:is(.d))) true true true",
+ ".c:is(:is(.q,.d),.r) true true true",
+ ".c:is(.q,:is(.r,.d)) true true true",
+ ".c:is(:is(.q,.r),:is(.r,.d)) true true true",
+ ".c:is(:is(.q,.r),:is(.r,.s)) false false false"
+ ];
+ for(var i=0;i<Math.max(out.length,want.length);i++)console.log((out[i]===want[i]?'PASS ':'FAIL ')+out[i]+(out[i]===want[i]?'':', Chrome: '+want[i]));};</script>

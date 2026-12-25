@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<!-- What the mathematical functions come to, and which are none. The expected lines are Chrome's. -->
+<meta charset=utf-8><script>var out=[];function note(s){if(!/NOTHINGDROPPED/.test(s))out.push(s);}</script>
+<style>:root{--w:700;--n:2}body{display:flex;font:16px/20px sans-serif}</style><div id=a>x</div><p id=p>t</p>
+<script>
+var T=[['opacity','calc((1 + 1)/8)'],['opacity','calc(1 - .25*2)'],['opacity','calc(1-.5)'],['opacity','calc(1 +.5)'],['opacity','max(.1,min(.5,.7),.2)'],['opacity','calc(10px/40px)'],['opacity','sin(30deg)'],['opacity','cos(60deg)'],['opacity','pow(.5,2)'],['opacity','sqrt(.25)'],['opacity','hypot(.3,.4)'],['opacity','abs(-.5)'],['opacity','mod(5.5,1)'],['opacity','rem(-5.5,1)'],['opacity','clamp(0,5,1)'],['opacity','calc(-1)'],['opacity','calc(1/0)'],
+['zIndex','round(2.4)'],['zIndex','round(up,2.1,1)'],['zIndex','round(down,-2.1,1)'],['zIndex','round(to-zero,-2.7,1)'],['zIndex','calc(-5/2)'],['zIndex','sign(-4)'],['zIndex','calc(var(--n)*-1)'],['zIndex','calc(1px*2)'],['zIndex','calc(2 3)'],['zIndex','calc()'],
+['flexGrow','calc(-1)'],['columnCount','calc(0)'],['paddingLeft','calc(var(--n)*3px)'],['marginLeft','calc(-1*var(--n)*1px)'],['transform','rotate(calc(.25turn + 90deg))'],['transform','scale(calc(1 - .5),calc(2))'],['transitionDuration','calc(200ms + .3s)'],['transitionDuration','calc(-1s)'],['animationDelay','calc(-.5s*var(--n))'],['gridColumnStart','calc(var(--n) + 1)'],['gridRow','calc(1 + 1) / span calc(1 + 1)'],['flex','calc(1 + 1) 1 0px'],['animation','a calc(1s*2) linear calc(var(--n)*1) both'],['transition','opacity calc(.1s*3) cubic-bezier(.1,calc(.1*2),.3,.4)'],['color','rgb(calc(100 + 50) 20 30 / calc(50%))'],['color','hsl(calc(180deg - 60deg) calc(50%*1) 50%)'],['webkitLineClamp','calc(var(--n)*2)'],['fontWeight','calc(var(--w) - 300)'],['lineHeight','calc(20/16)'],['lineHeight','calc(20px/16px)']];
+onload=function(){T.forEach(function(t,i){var e=document.createElement('b');e.textContent='x';e.style.position=t[0]=='zIndex'?'relative':'';e.style[t[0]]=t[1];document.body.appendChild(e);
+ var s=document.createElement('style');s.textContent='.c'+i+'{'+t[0].replace(/[A-Z]/g,function(m){return '-'+m.toLowerCase()})+':'+t[1]+'}';document.head.appendChild(s);var f=document.createElement('b');f.className='c'+i;f.textContent='y';if(t[0]=='zIndex')f.style.position='relative';if(t[0]=='lineHeight')f.style.fontSize='10px';document.body.appendChild(f);
+ note(''+t[0]+' '+t[1]+' = '+getComputedStyle(f)[t[0]]+' '+CSS.supports(t[0].replace(/[A-Z]/g,function(m){return '-'+m.toLowerCase()}),t[1]))})}
+</script>
+<script>setTimeout(function(){var want=[
+ "opacity calc((1 + 1)/8) = 0.25 true",
+ "opacity calc(1 - .25*2) = 0.5 true",
+ "opacity calc(1-.5) = 1 false",
+ "opacity calc(1 +.5) = 1 false",
+ "opacity max(.1,min(.5,.7),.2) = 0.5 true",
+ "opacity calc(10px/40px) = 0.25 true",
+ "opacity sin(30deg) = 0.5 true",
+ "opacity cos(60deg) = 0.5 true",
+ "opacity pow(.5,2) = 0.25 true",
+ "opacity sqrt(.25) = 0.5 true",
+ "opacity hypot(.3,.4) = 0.5 true",
+ "opacity abs(-.5) = 0.5 true",
+ "opacity mod(5.5,1) = 0.5 true",
+ "opacity rem(-5.5,1) = 0 true",
+ "opacity clamp(0,5,1) = 1 true",
+ "opacity calc(-1) = 0 true",
+ "opacity calc(1/0) = 1 true",
+ "zIndex round(2.4) = 2 true",
+ "zIndex round(up,2.1,1) = 3 true",
+ "zIndex round(down,-2.1,1) = -3 true",
+ "zIndex round(to-zero,-2.7,1) = -2 true",
+ "zIndex calc(-5/2) = -2 true",
+ "zIndex sign(-4) = -1 true",
+ "zIndex calc(var(--n)*-1) = -2 true",
+ "zIndex calc(1px*2) = auto false",
+ "zIndex calc(2 3) = auto false",
+ "zIndex calc() = auto false",
+ "flexGrow calc(-1) = 0 true",
+ "columnCount calc(0) = 1 true",
+ "paddingLeft calc(var(--n)*3px) = 6px true",
+ "marginLeft calc(-1*var(--n)*1px) = -2px true",
+ "transform rotate(calc(.25turn + 90deg)) = matrix(-1, 0, 0, -1, 0, 0) true",
+ "transform scale(calc(1 - .5),calc(2)) = matrix(0.5, 0, 0, 2, 0, 0) true",
+ "transitionDuration calc(200ms + .3s) = 0.5s true",
+ "transitionDuration calc(-1s) = 0s true",
+ "animationDelay calc(-.5s*var(--n)) = -1s true",
+ "gridColumnStart calc(var(--n) + 1) = 3 true",
+ "gridRow calc(1 + 1) / span calc(1 + 1) = 2 / span 2 true",
+ "flex calc(1 + 1) 1 0px = 2 1 0px true",
+ "animation a calc(1s*2) linear calc(var(--n)*1) both = 2s linear 2 both a true",
+ "transition opacity calc(.1s*3) cubic-bezier(.1,calc(.1*2),.3,.4) = opacity 0.3s cubic-bezier(0.1, 0.2, 0.3, 0.4) true",
+ "color rgb(calc(100 + 50) 20 30 / calc(50%)) = rgba(150, 20, 30, 0.5) true",
+ "color hsl(calc(180deg - 60deg) calc(50%*1) 50%) = rgb(64, 191, 64) true",
+ "webkitLineClamp calc(var(--n)*2) = none false",
+ "fontWeight calc(var(--w) - 300) = 400 true",
+ "lineHeight calc(20/16) = 12.5px true",
+ "lineHeight calc(20px/16px) = 12.5px true"
+ ];
+ for(var i=0;i<Math.max(out.length,want.length);i++)console.log((out[i]===want[i]?'PASS ':'FAIL ')+out[i]+(out[i]===want[i]?'':', Chrome: '+want[i]));},1800);</script>

@@ -1,0 +1,148 @@
+diff --git a/frontends/framebuffer/gui.c b/frontends/framebuffer/gui.c
+--- a/frontends/framebuffer/gui.c
++++ b/frontends/framebuffer/gui.c
+@@ -3282,6 +3282,98 @@
+ }
+ 
+ 
++/* The interface's colours (VitaSurf), with the dark mode option off and
++ * on. Greys read the same in either byte order. */
++struct fb_theme {
++	colour frame;     /* toolbar, status bar, scrollbar surround */
++	colour well;      /* scrollbar well */
++	colour field;     /* URL bar */
++	colour text;
++};
++
++static const struct fb_theme fb_theme_light = {
++	FB_FRAME_COLOUR, FB_SCROLL_COLOUR, FB_COLOUR_WHITE, FB_COLOUR_BLACK
++};
++
++/* the Start menu's dark colours (vita_menu.c) */
++static const struct fb_theme fb_theme_dark = {
++	0xFF2C2C2C, 0xFF4A4A4A, 0xFF1B1B1B, 0xFFE8E8E8
++};
++
++/**
++ * Turn the lightness of an image's grey pixels over (VitaSurf): black
++ * lines become light ones and a greyed out button a dim one, while colours
++ * stay. A grey stays a grey, so doing it again gives the image back.
++ */
++static void fb_invert_greys(struct fbtk_bitmap *image)
++{
++	uint8_t *p = image->pixdata;
++	int n = image->width * image->height;
++
++	for (; n > 0; n--, p += 4) {
++		int high = p[0] > p[1] ? p[0] : p[1];
++		int low = p[0] < p[1] ? p[0] : p[1];
++
++		if (p[2] > high)
++			high = p[2];
++		if (p[2] < low)
++			low = p[2];
++		if (high - low < 24) {
++			p[0] = 255 - p[0];
++			p[1] = 255 - p[1];
++			p[2] = 255 - p[2];
++		}
++	}
++}
++
++static void fb_theme_icons(bool dark)
++{
++	static struct fbtk_bitmap *const icons[] = {
++		&left_arrow, &right_arrow, &reload, &stop_image,
++		&history_image, &left_arrow_g, &right_arrow_g, &reload_g,
++		&stop_image_g, &history_image_g, &scrolll, &scrollr,
++		&scrollu, &scrolld, &throbber0, &throbber1, &throbber2,
++		&throbber3, &throbber4, &throbber5, &throbber6, &throbber7,
++		&throbber8
++	};
++	static bool inverted;
++	unsigned int i;
++
++	if (dark == inverted)
++		return;
++	inverted = dark;
++	for (i = 0; i < sizeof(icons) / sizeof(icons[0]); i++)
++		fb_invert_greys(icons[i]);
++}
++
++/* exported interface documented in framebuffer/gui.h */
++void vitasurf_apply_theme(void)
++{
++	bool dark = nsoption_bool(prefer_dark_mode);
++	const struct fb_theme *t = dark ? &fb_theme_dark : &fb_theme_light;
++	struct gui_window *gw;
++
++	fb_theme_icons(dark);
++
++	for (gw = window_list; gw != NULL; gw = gw->next) {
++		fbtk_widget_t *const on_frame[] = {
++			gw->toolbar, gw->back, gw->forward, gw->history,
++			gw->stop, gw->reload, gw->close, gw->throbber,
++			gw->bottom_right
++		};
++		unsigned int i;
++
++		for (i = 0; i < sizeof(on_frame) / sizeof(on_frame[0]); i++)
++			fbtk_set_colours(on_frame[i], t->frame, t->text);
++		fbtk_set_colours(gw->url, t->field, t->text);
++		fbtk_set_colours(gw->status, t->frame, t->text);
++		/* a scrollbar's colours are its surround and its well */
++		fbtk_set_colours(gw->hscroll, t->frame, t->well);
++		fbtk_set_colours(gw->vscroll, t->frame, t->well);
++		fbtk_request_redraw(gw->window);
++	}
++}
++
+ static struct gui_window *
+ gui_window_create(struct browser_window *bw,
+ 		struct gui_window *existing,
+@@ -3306,6 +3398,8 @@
+ 	/* Add it to the window list */
+ 	gui_window_add_to_window_list(gw);
+ 
++	vitasurf_apply_theme();
++
+ #ifdef __vita__
+ 	vita_input_attach(gw);
+ #endif
+diff --git a/frontends/framebuffer/gui.h b/frontends/framebuffer/gui.h
+--- a/frontends/framebuffer/gui.h
++++ b/frontends/framebuffer/gui.h
+@@ -63,6 +63,10 @@
+  */
+ void vitasurf_set_fullscreen(bool on);
+ 
++/** Colour the toolbar, status bar and scrollbars by the dark mode option
++ * (VitaSurf). */
++void vitasurf_apply_theme(void);
++
+ /** Show one window, the others hidden, and have it first (VitaSurf). */
+ void fb_window_show(struct gui_window *gw);
+ 
+diff --git a/frontends/framebuffer/fbtk/text.c b/frontends/framebuffer/fbtk/text.c
+--- a/frontends/framebuffer/fbtk/text.c
++++ b/frontends/framebuffer/fbtk/text.c
+@@ -576,10 +576,18 @@
+ void
+ fbtk_set_colours(fbtk_widget_t *widget, colour bg, colour fg)
+ {
+-	if ((widget == NULL) || (widget->type != FB_WIDGET_TYPE_TEXT) ||
++	/* VitaSurf: any widget, not only a text one, so that the whole
++	 * interface can change colour; a scrollbar's buttons go with its
++	 * well */
++	if ((widget == NULL) ||
+ 	    (widget->bg == bg && widget->fg == fg)) {
+ 		return;
+ 	}
++	if ((widget->type == FB_WIDGET_TYPE_HSCROLL) ||
++	    (widget->type == FB_WIDGET_TYPE_VSCROLL)) {
++		fbtk_set_colours(widget->u.scroll.btnul, fg, fg);
++		fbtk_set_colours(widget->u.scroll.btndr, fg, fg);
++	}
+ 	widget->bg = bg;
+ 	widget->fg = fg;
+ 	fbtk_request_redraw(widget);

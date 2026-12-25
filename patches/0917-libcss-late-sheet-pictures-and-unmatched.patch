@@ -1,0 +1,109 @@
+diff --git a/include/libcss/computed.h b/include/libcss/computed.h
+index 1a07cdd..1670158 100644
+--- a/include/libcss/computed.h
++++ b/include/libcss/computed.h
+@@ -193,9 +193,17 @@ bool css_computed_has_kept(const css_computed_style *style);
+ 
+ css_error css_computed_style_destroy(css_computed_style *style);
+ 
++/**
++ * Whether two computed styles name the same pictures: backgrounds, a mask
++ * and a border's (VitaSurf). css_computed_style_same_layout() does not say,
++ * as none sizes a box: a client that keeps a box has to ask for new ones.
++ */
++bool css_computed_style_same_images(const css_computed_style *a,
++		const css_computed_style *b);
++
+ /**
+  * Whether two computed styles lay a box out the same way, differing at
+- * most in how it is painted: colours, backgrounds other than images,
++ * most in how it is painted: colours, backgrounds,
+  * borders' colours and corners, shadows, outlines, opacity, filter,
+  * transform, visibility, z-index, object-fit and the like (VitaSurf).
+  */
+diff --git a/src/select/arena.c b/src/select/arena.c
+index 1db20cc..bbe3f3c 100644
+--- a/src/select/arena.c
++++ b/src/select/arena.c
+@@ -410,6 +410,12 @@ static void overlay_paint_only(css_computed_style *tmp,
+ 	 * Yamtrack's lazy-loaded posters change it as each one arrives */
+ 	overlay_object_fit(tmp, b);
+ 	overlay_object_position(tmp, b);
++	/* a new picture is asked for where the box takes its new style
++	 * (restyle_fetch_images in NetSurf), and none sizes a box
++	 * (VitaSurf): a late sheet giving an icon its mask had Wikipedia's
++	 * page built again */
++	overlay_background_image(tmp, b);
++	overlay_mask_image(tmp, b);
+ 	overlay_border_image_source(tmp, b);
+ 	overlay_border_image_slice(tmp, b);
+ 	overlay_border_image_width(tmp, b);
+@@ -478,6 +484,23 @@ static void overlay_paint_only(css_computed_style *tmp,
+  * what is not. Images are not in it: a new one has to be fetched, and
+  * box construction is what asks for them.
+  */
++bool css_computed_style_same_images(const css_computed_style *a,
++		const css_computed_style *b)
++{
++	struct css_computed_style tmp;
++
++	if (a == b)
++		return true;
++	if (a == NULL || b == NULL)
++		return false;
++	tmp = *a;
++	overlay_background_image(&tmp, b);
++	overlay_mask_image(&tmp, b);
++	overlay_border_image_source(&tmp, b);
++	return css__arena_style_is_equal(&tmp, (struct css_computed_style *) a);
++}
++
++/* exported function documented in libcss/computed.h */
+ bool css_computed_style_same_layout(const css_computed_style *a,
+ 		const css_computed_style *b)
+ {
+diff --git a/src/stylesheet.c b/src/stylesheet.c
+index 24f99a3..da67cc0 100644
+--- a/src/stylesheet.c
++++ b/src/stylesheet.c
+@@ -3388,13 +3388,39 @@ static bool subject_key_of(css_stylesheet *sheet, const css_selector *sel,
+ 	return true;
+ }
+ 
++/** Whether a rule is for a pseudo-element that is taken so that the list it
++ * is in is, and is matched by nothing (VitaSurf): ::selection, ::backdrop
++ * and those of -webkit-. No element is styled by it. */
++static bool subject_unmatched(const css_selector *sel)
++{
++	static const char *const matched[] = { "first-line", "first-letter",
++		"before", "after", "marker", "placeholder" };
++	const css_selector_detail *d = &sel->data;
++	size_t i;
++
++	for (;;) {
++		if (d->type == CSS_SELECTOR_PSEUDO_ELEMENT) {
++			for (i = 0; i < sizeof(matched) / sizeof(matched[0]);
++					i++) {
++				if (strcasecmp(lwc_string_data(d->qname.name),
++						matched[i]) == 0)
++					return false;
++			}
++			return true;
++		}
++		if (d->next == 0)
++			return false;
++		d++;
++	}
++}
++
+ static void subject_note(css_stylesheet *sheet, const css_selector *selector)
+ {
+ 	const css_selector *l;
+ 
+ 	int pass;
+ 
+-	if (sheet->dynamic_keys[8].any)
++	if (sheet->dynamic_keys[8].any || subject_unmatched(selector))
+ 		return;
+ 	/* the subject's id or class; else what is under the nearest
+ 	   compound to its left with one, across descendant and child

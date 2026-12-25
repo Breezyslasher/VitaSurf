@@ -134,7 +134,7 @@ class URLSearchParams{
     for(pair of init){
      if(pair===null||(typeof pair!=='object'&&typeof pair!=='function'))
       throw new TypeError("Failed to construct 'URLSearchParams': The provided value cannot be converted to a sequence.");
-     pair=Array.from(pair);
+     pair=arrayFrom(pair);
      if(pair.length!==2)throw new TypeError("Failed to construct 'URLSearchParams': Sequence initializer must only contain pair elements");
      list.push([usv(pair[0]),usv(pair[1])]);}
     return;}

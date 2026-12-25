@@ -1,0 +1,63 @@
+<!doctype html>
+<!-- Registered custom properties on pseudo-elements, elements not displayed, values made of others, shadow trees, and one registered over a rule's. The expected lines are Chrome's. -->
+<meta charset=utf-8><script>var out=[];function note(s){if(!/NOTHINGDROPPED/.test(s))out.push(s);}</script>
+<style>
+@property --w{syntax:"<length>";inherits:false;initial-value:30px}
+@property --k{syntax:"<color>";inherits:true;initial-value:red}
+@property --w2{syntax:"<length> ";inherits:true}
+@property --w3{syntax:"<lenth>";inherits:true;initial-value:1px}
+@property --w4{syntax:"<length>";inherits:true;initial-value:1em}
+@property --w5{syntax:"<length>";inherits:true;initial-value:red}
+#a{--w:50px;font-size:10px;--k:oops}
+#a::before{content:"x";--w:2em;display:block;width:var(--w)}
+#a::after{content:"x";display:block;width:var(--w)}
+#h{display:none}#h>i{--w:4px}
+.s{width:var(--w);height:5px}
+.r{width:var(--late,12px);height:5px}
+.v{--w:var(--zz);width:var(--w)}
+.v2{--w:var(--zz,8px);width:var(--w)}
+.u{--k:unset;--w:unset}
+.bad{width:var(--w3,9px)}.bad4{width:var(--w4,9px)}.bad5{width:var(--w5,9px)}
+</style><body><div id=a><div class=s id=s></div><div id=c>c</div></div><div id=h><i id=hi>x</i><b id=hb>x</b></div>
+<div class=r id=r></div><div class=v id=v>v</div><div class=v2 id=v2>v</div><div class=u id=u>u</div><div class=bad id=bad>x</div><div class=bad4 id=bad4>x</div><div class=bad5 id=bad5>x</div><div id=sh></div><div id=lay></div>
+<script>
+function l(s){note(''+s);}function E(i){return document.getElementById(i);}
+function g(i,p,q){return getComputedStyle(typeof i==='string'?E(i):i,q).getPropertyValue(p);}
+l('a '+g('a','--w')+' '+g('a','--k')+' '+g('a','--w','::before')+' '+g('a','width','::before')+' '+g('a','--w','::after')+' '+g('a','width','::after'));
+l('s '+g('s','--w')+' '+g('s','width')+' '+g('c','--w')+' '+g('c','--k'));
+l('h '+g('hi','--w')+' '+g('hb','--w')+' '+g('h','--w'));
+l('v '+g('v','--w')+' '+g('v','width')+' '+g('v2','--w')+' '+g('v2','width'));
+l('u '+g('u','--w')+' '+g('u','--k'));
+l('bad '+g('bad','width')+' '+g('bad4','width')+' '+g('bad5','width')+' |'+g('bad','--w3')+'|'+g('bad','--w4')+'|'+g('bad','--w2'));
+var x=document.createElement('p');l('out |'+g(x,'--w')+'|');document.body.appendChild(x);l('in '+g(x,'--w'));
+var r=E('sh').attachShadow({mode:'open'});r.innerHTML='<style>@property --q{syntax:"<length>";inherits:false;initial-value:3px} p{width:var(--w);--z:1em} b{width:var(--q,6px);display:block}</style><p>x</p><b>y</b>';
+l('shadow '+g(r.querySelector('p'),'width')+' '+g(r.querySelector('p'),'--w')+' '+g(r.querySelector('b'),'width'));
+l('late '+g('r','width'));
+CSS.registerProperty({name:'--late',syntax:'<length>',inherits:false,initialValue:'77px'});
+l('late '+g('r','width')+' '+E('r').offsetWidth);
+CSS.registerProperty({name:'--w',syntax:'<length>',inherits:true,initialValue:'5px'});
+l('over '+g('s','--w')+' '+g('s','width')+' '+g('hb','--w'));
+l(document.adoptedStyleSheets.length+' '+document.styleSheets.length);
+var y=new CSSStyleSheet();y.replaceSync('.r{width:var(--late);height:9px}');document.adoptedStyleSheets=[y];
+l('adopt '+E('r').offsetWidth+' '+E('r').offsetHeight);
+
+l(typeof CSS.registerProperty+CSS.registerProperty.length+CSS.registerProperty.name);
+</script>
+<script>onload=function(){var want=[
+ "a 50px rgb(255, 0, 0) 20px 20px 30px 30px",
+ "s 30px 30px 30px rgb(255, 0, 0)",
+ "h 4px 30px 30px",
+ "v 30px 30px 8px 8px",
+ "u 30px rgb(255, 0, 0)",
+ "bad 9px 9px 9px |||",
+ "out ||",
+ "in 30px",
+ "shadow 30px 30px 6px",
+ "late 12px",
+ "late 77px 77",
+ "over 50px 50px 5px",
+ "0 1",
+ "adopt 77 9",
+ "function1registerProperty"
+ ];
+ for(var i=0;i<Math.max(out.length,want.length);i++)console.log((out[i]===want[i]?'PASS ':'FAIL ')+out[i]+(out[i]===want[i]?'':', Chrome: '+want[i]));};</script>

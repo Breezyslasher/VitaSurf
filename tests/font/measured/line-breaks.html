@@ -1,0 +1,96 @@
+<!doctype html><meta charset=utf-8><title>Where lines end, and what is raised on them</title>
+<!-- How many lines text takes, how narrow a box of it can be, and where a mark
+is on its line; the numbers are Chrome's. The harness's own characters are all
+one width, so this is run with DejaVu Sans. -->
+<style>
+body{margin:0;font:16px/30px "DejaVu Sans",sans-serif}
+sup{font-size:12px;line-height:1}
+i:empty{display:inline-block;width:10px;height:10px}
+#n{width:min-content}
+</style><body><script>
+var LINES = [
+ ["after a hyphen","well-known",2],
+ ["two hyphens","a--b",3],
+ ["a hyphen before a number","3-4",2],
+ ["a minus","x -1",2],
+ ["an option","--foo",3],
+ ["a question mark","foo?bar",2],
+ ["a slash","aaa/bbb",1],
+ ["an address","http://a.com/b-c?d=e&f=g",3],
+ ["mail","e-mail@x-y.com",3],
+ ["an em dash","a\u2014b",3],
+ ["an en dash","a\u2013b",2],
+ ["an ellipsis","a\u2026b",2],
+ ["a hyphen that does not break","a\u2011b",1],
+ ["a bracket","aaa(bbb)",1],
+ ["a soft hyphen","aaa\u00adbbb",2],
+ ["a space of no width","aaa\u200bbbb",2],
+ ["a space that does not break","aaa\u00a0bbb",1],
+ ["in the middle of a word","aaa<b>bbb</b>",1],
+ ["a hyphen before a tag","aaa-<b>bbb</b>",2],
+ ["a hyphen after one","<b>aaa</b>-bbb",2],
+ ["the comma after a link","<a>aaa</a>, <a>bbb</a>",2],
+ ["two links that touch","<a>aaa</a><a>bbb</a>",1],
+ ["a bracket in a tag","aaa<b>(bbb</b>",1],
+ ["an empty tag","a<i></i>b",3],
+ ["a picture","aaa<img width=5 height=5>bbb",3],
+ ["an inline-block","aaa<b style=\"display:inline-block\">bb</b>cc",3],
+ ["a break","a<br>b",2],
+ ["the word before goes too","one two three<b>four</b>",2,100],
+ ["and its comma","one two <a>three</a>, four",3,80],
+ ["and a tag round it","one <b>two three</b><i>four</i> five",3,85],
+ ["a long word after a short one","a <b>extraordinarily</b>, b",3,60],
+ ["before nowrap","aaaaaaaa <span style=\"white-space:nowrap\">bbbb cccc</span>",2,100],
+ ["in a word with nowrap","aaa<span style=\"white-space:nowrap\">bbbb cccc dd</span>",1,100],
+ ["after nowrap","<span style=\"white-space:nowrap\">aaaa bbbb</span>, dd ee",2,100],
+ ["two nowraps","<span style=\"white-space:nowrap\">aaaaaa</span><span style=\"white-space:nowrap\">bbbbbb</span>",1,100],
+ ["break-word","aaa<b>bbbbbbbbbbbbbbbbbbbb</b>",5,60,"overflow-wrap:break-word"],
+ ["break-word after a word","aaa bbbbbbbbbbbbbbbbbbbb",5,60,"overflow-wrap:break-word"],
+ ["break-all","aa bbbbbbbbbb cc",3,60,"word-break:break-all"],
+ ["keep-all and break-word","aaaaaaaaaaaa",2,60,"word-break:keep-all;overflow-wrap:break-word"],
+ ["break-all and a full stop","aaa.bbb,c",7,1,"word-break:break-all"]
+];
+var NARROW = [
+ ["two tags of a word","aaa<b>bbb</b> cc",64],
+ ["a hyphen","well-known a",52],
+ ["a comma","<a>aaa</a>, b",35],
+ ["its padding","<b style=\"padding:0 10px\">aaa</b>, b",57],
+ ["an indent","aaa bbbbb cc",51,"text-indent:20px"],
+ ["anywhere","aaa bbb",10,"overflow-wrap:anywhere"],
+ ["break-word","aaa bbb",30,"overflow-wrap:break-word"]
+];
+var MARKS = [
+ ["sup","a<sup><i></i></sup>",4,30],
+ ["a link in one","a<sup><a>1<i></i></a></sup>",4,30],
+ ["a sup that wraps","a<sup><b>x x x x x<br><i></i></b></sup>",34,60],
+ ["a raised tag in one","a<span style=\"vertical-align:5px;\"><b>x<i></i></b></span>",10,35],
+ ["one in another","a<span style=\"vertical-align:5px;\"><span style=\"vertical-align:5px;\"><i></i></span></span>",10,40],
+ ["a middle tag","a<span style=\"vertical-align:middle;\"><i></i></span>",11,31],
+ ["a middle tag of large letters","a<span style=\"vertical-align:middle;font-size:30px\">x<i></i></span>",16,31],
+ ["a top one","a<span style=\"vertical-align:top;\"><i></i></span>",10,30],
+ ["in large letters, their top","a<span style=\"font-size:30px\"><i style=\"vertical-align:text-top\"></i></span>",0,38],
+ ["by a share of its line","a<span style=\"vertical-align:50%;\"><i></i></span>",10,45],
+ ["after one","<sup>a</sup><i></i>",10,30]
+];
+
+function ok(name, got, want, by) {
+ console.log((Math.abs(got - want) <= by ? 'PASS ' : 'FAIL ') + name + (Math.abs(got - want) <= by ? '' : ': ' + got + ' for ' + want));
+}
+onload = function() { setTimeout(function() {
+ LINES.forEach(function(c) {
+  document.body.innerHTML = '<div style="width:' + (c[3] || 1) + 'px;' + (c[4] || '') + '">' + c[1] + '</div>';
+  ok(c[0], Math.round(document.body.firstChild.offsetHeight / 30), c[2], 0);
+ });
+ NARROW.forEach(function(c) {
+  document.body.innerHTML = '<div id=n style="' + (c[3] || '') + '">' + c[1] + '</div>';
+  ok('narrowest: ' + c[0], document.body.firstChild.offsetWidth, c[2], 3);
+ });
+ MARKS.forEach(function(c) {
+  document.body.innerHTML = '<div>' + c[1] + '</div>';
+  var r = document.querySelector('i').getBoundingClientRect();
+  ok('raised: ' + c[0], r.top, c[2], 1);
+  ok('its line: ' + c[0], document.body.firstChild.offsetHeight, c[3], 1);
+ });
+ console.log('line-breaks: done');
+}, 100); };
+</script>

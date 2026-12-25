@@ -1,0 +1,56 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>What a script reads of a filter, set, animated and written badly</title>
+<!-- Every answer is Chrome's. -->
+<style>
+@keyframes a { from { filter: hue-rotate(0) } to { filter: hue-rotate(360deg) } }
+@keyframes b { from { filter: none } to { filter: brightness(2) drop-shadow(4px 4px 2px red) } }
+@keyframes c { from { filter: blur(2px) } to { filter: brightness(2) } }
+@keyframes d { from { filter: blur(2px) invert(1) } to { filter: blur(4px) } }
+#m div { width: 9px; animation: a 10s linear -5s paused both }
+</style>
+<div id="d" style="color: rgb(1, 2, 3)"></div>
+<div id="m"><div></div><div style="animation-name: b"></div><div style="animation-name: c"></div><div style="animation-name: d"></div></div>
+<script>
+var d = document.getElementById('d'), bad = 0;
+function is(what, got, want) {
+  if (got !== want) { bad++; console.log('FAIL ' + what + ': ' + got + ', not ' + want); }
+}
+[
+  ['brightness(1.5)', 'brightness(1.5)'],
+  ['brightness(50%)', 'brightness(0.5)'],
+  ['brightness()', 'brightness(1)'],
+  ['grayscale(150%)', 'grayscale(1)'],
+  ['sepia()', 'sepia(1)'],
+  ['sepia(0)', 'sepia(0)'],
+  ['invert(25%) hue-rotate(.5turn)', 'invert(0.25) hue-rotate(180deg)'],
+  ['hue-rotate(100grad)', 'hue-rotate(90deg)'],
+  ['hue-rotate(-20deg)', 'hue-rotate(-20deg)'],
+  ['saturate(2.5)', 'saturate(2.5)'],
+  ['blur()', 'blur(0px)'],
+  ['BLUR(2.5PX)', 'blur(2.5px)'],
+  ['opacity(25%) blur(2px)', 'opacity(0.25) blur(2px)'],
+  ['contrast(1)', 'contrast(1)'],
+  ['drop-shadow(1px 2px)', 'drop-shadow(rgb(1, 2, 3) 1px 2px 0px)'],
+  ['drop-shadow(1px 2px 3px red) drop-shadow(rgba(0,0,0,.5) 0 0 1px)',
+   'drop-shadow(rgb(255, 0, 0) 1px 2px 3px) drop-shadow(rgba(0, 0, 0, 0.5) 0px 0px 1px)'],
+  ['none', 'none'],
+  ['brightness(-1)', 'none'],
+  ['glow(3px)', 'none']
+].forEach(function (t) {
+  d.style.filter = '';
+  d.style.filter = t[0];
+  is(t[0], getComputedStyle(d).filter, t[1]);
+  d.style.backdropFilter = '';
+  d.style.backdropFilter = t[0];
+  is('backdrop ' + t[0], getComputedStyle(d).backdropFilter, t[1]);
+});
+setTimeout(function () {
+  var want = ['hue-rotate(180deg)', 'brightness(1.5) drop-shadow(rgba(255, 0, 0, 0.5) 2px 2px 1px)',
+    'brightness(2)', 'blur(3px) invert(0.5)'];
+  [].forEach.call(document.querySelectorAll('#m div'), function (e, i) {
+    is('animated ' + i, getComputedStyle(e).filter, want[i]);
+  });
+  console.log(bad ? 'FAIL filter values: ' + bad + ' wrong' : 'PASS filter values');
+}, 400);
+</script>

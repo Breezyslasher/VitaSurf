@@ -289,6 +289,7 @@ static void give_picture(struct backend_vdec *v, SceAvcdecPicture *pic,
 	int w = (int)pic->frame.horizontalSize;
 	int h = (int)pic->frame.verticalSize;
 
+	memset(&f, 0, sizeof(f));
 	if (w <= 0 || h <= 0) {
 		w = v->show_w;
 		h = v->show_h;

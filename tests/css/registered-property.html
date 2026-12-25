@@ -1,0 +1,72 @@
+<!doctype html>
+<!-- Custom properties registered by @property and CSS.registerProperty: which value each element has, what it computes to, and what registerProperty refuses. The expected lines are Chrome's. -->
+<meta charset=utf-8><script>var out=[];function note(s){if(!/NOTHINGDROPPED/.test(s))out.push(s);}</script>
+<style>
+@property --a{syntax:"<length>";inherits:false;initial-value:7px}
+@property --b{syntax:"*";inherits:false}
+@property --c{syntax:"<color>";inherits:true;initial-value:red}
+@property --n{syntax:"<number>";inherits:false;initial-value:0}
+@property --bad{syntax:"<length>";inherits:false}
+#p{--a:20px;--b:x;--c:blue;font-size:20px}
+#q{width:var(--a);height:10px;color:var(--c)}
+#r{--a:2em;font-size:10px;width:var(--a)}
+#s{--a:nonsense;width:var(--a)}
+#t{--c:nonsense;color:var(--c)}
+#u{--a:initial;width:var(--a)}
+#v{--b:5px;width:var(--b,9px)}
+#w{width:var(--b,9px)}
+#x{--a:calc(1px + 1em);font-size:10px}
+#z{--u:2em;font-size:10px}
+body{width:500px}
+</style><body><div id=p><div id=q>q</div><div id=r>r</div><div id=s>s</div><div id=t>t</div><div id=u>u</div><div id=v>v</div><div id=w>w</div><div id=x>x</div><div id=z>z</div><div id=dyn>d</div></div>
+<script>
+function l(s){note(''+s);}function g(i,p){return getComputedStyle(document.getElementById(i)).getPropertyValue(p);}
+'pqrstuvwxz'.split('').forEach(function(i){l(i+' '+['--a','--b','--c','--n','width','color'].map(function(p){return g(i,p);}).join('|'));});
+l('u '+g('z','--u'));
+l(typeof CSS.registerProperty);
+function t(n,f){try{l(n+' '+f());}catch(e){l(n+' '+e.name+': '+e.message);}}
+t('reg',function(){return CSS.registerProperty({name:'--d',syntax:'<length>',inherits:false,initialValue:'3px'});});
+t('got',function(){return g('dyn','--d');});
+t('again',function(){return CSS.registerProperty({name:'--d',syntax:'<length>',inherits:false,initialValue:'3px'});});
+t('noinit',function(){return CSS.registerProperty({name:'--e',syntax:'<length>',inherits:false});});
+t('badinit',function(){return CSS.registerProperty({name:'--e',syntax:'<length>',inherits:false,initialValue:'red'});});
+t('eminit',function(){return CSS.registerProperty({name:'--e',syntax:'<length>',inherits:false,initialValue:'2em'});});
+t('badname',function(){return CSS.registerProperty({name:'e',syntax:'*',inherits:false});});
+t('badsyn',function(){return CSS.registerProperty({name:'--e',syntax:'<foo>',inherits:false,initialValue:'2em'});});
+t('noinh',function(){return CSS.registerProperty({name:'--e'});});
+t('star',function(){return CSS.registerProperty({name:'--f',inherits:true});});
+t('noarg',function(){return CSS.registerProperty();});
+t('list',function(){CSS.registerProperty({name:'--li',syntax:'<length>+',inherits:false,initialValue:'1px 2px'});return g('dyn','--li');});
+t('alt',function(){CSS.registerProperty({name:'--al',syntax:'auto | <length>',inherits:false,initialValue:'auto'});return g('dyn','--al');});
+var d=document.getElementById('dyn');d.style.setProperty('--d','2em');l('set '+g('dyn','--d'));d.style.setProperty('--d','zz');l('setbad '+g('dyn','--d')+'|'+d.style.getPropertyValue('--d'));
+</script>
+<script>onload=function(){var want=[
+ "p 20px|x|rgb(0, 0, 255)|0|500px|rgb(0, 0, 0)",
+ "q 7px||rgb(0, 0, 255)|0|7px|rgb(0, 0, 255)",
+ "r 20px||rgb(0, 0, 255)|0|20px|rgb(0, 0, 0)",
+ "s 7px||rgb(0, 0, 255)|0|7px|rgb(0, 0, 0)",
+ "t 7px||rgb(0, 0, 255)|0|500px|rgb(0, 0, 255)",
+ "u 7px||rgb(0, 0, 255)|0|7px|rgb(0, 0, 0)",
+ "v 7px|5px|rgb(0, 0, 255)|0|5px|rgb(0, 0, 0)",
+ "w 7px||rgb(0, 0, 255)|0|9px|rgb(0, 0, 0)",
+ "x 11px||rgb(0, 0, 255)|0|500px|rgb(0, 0, 0)",
+ "z 7px||rgb(0, 0, 255)|0|500px|rgb(0, 0, 0)",
+ "u 2em",
+ "function",
+ "reg undefined",
+ "got 3px",
+ "again InvalidModificationError: Failed to execute 'registerProperty' on 'CSS': The name provided has already been registered.",
+ "noinit SyntaxError: Failed to execute 'registerProperty' on 'CSS': An initial value must be provided if the syntax is not '*'",
+ "badinit SyntaxError: Failed to execute 'registerProperty' on 'CSS': The initial value provided does not parse for the given syntax.",
+ "eminit SyntaxError: Failed to execute 'registerProperty' on 'CSS': The initial value provided is not computationally independent.",
+ "badname SyntaxError: Failed to execute 'registerProperty' on 'CSS': Custom property names must start with '--'.",
+ "badsyn SyntaxError: Failed to execute 'registerProperty' on 'CSS': The syntax provided is not a valid custom property syntax.",
+ "noinh TypeError: Failed to execute 'registerProperty' on 'CSS': Failed to read the 'inherits' property from 'PropertyDefinition': Required member is undefined.",
+ "star undefined",
+ "noarg TypeError: Failed to execute 'registerProperty' on 'CSS': 1 argument required, but only 0 present.",
+ "list 1px 2px",
+ "alt auto",
+ "set 40px",
+ "setbad 3px|zz"
+ ];
+ for(var i=0;i<Math.max(out.length,want.length);i++)console.log((out[i]===want[i]?'PASS ':'FAIL ')+out[i]+(out[i]===want[i]?'':', Chrome: '+want[i]));};</script>

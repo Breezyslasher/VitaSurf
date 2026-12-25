@@ -1,0 +1,27 @@
+<!doctype html>
+<meta charset=utf-8>
+<title>Form controls as blocks</title>
+<!-- A form control with display: block is as wide as it is in a line, auto
+margins centre it, a width is obeyed, and only a flex column stretches it. -->
+<style>body{margin:0}#block>*{display:block}#mid>*{display:block;margin-left:auto;margin-right:auto}
+#set>*{display:block;width:50%;box-sizing:border-box}#flex{display:flex;flex-direction:column}</style>
+<div id=line></div><div id=block></div><div id=mid></div><div id=set></div><div id=flex></div>
+<script>
+var KINDS=['<input>','<input type=password>','<input type=checkbox>','<input type=radio>',
+ '<input type=range>','<input type=color>','<input type=file>','<input type=submit>',
+ '<input type=button value="A button">','<button>Push me</button>','<textarea></textarea>',
+ '<select><option>one<option>twenty</select>'];
+var all=KINDS.join('');
+['line','block','mid','set','flex'].forEach(function(id){document.getElementById(id).innerHTML=id==='line'?KINDS.map(function(k){return '<div>'+k+'</div>';}).join(''):all;});
+function rect(id,i){var p=document.getElementById(id);return (id==='line'?p.children[i].firstChild:p.children[i]).getBoundingClientRect();}
+function near(a,b){return Math.abs(a-b)<=1;}
+KINDS.forEach(function(k,i){
+ var l=rect('line',i),b=rect('block',i),m=rect('mid',i),s=rect('set',i),f=rect('flex',i),w=innerWidth,bad=[];
+ w=document.body.clientWidth;
+ if(!near(b.width,l.width))bad.push('block '+b.width+' for '+l.width);
+ if(!near(b.height,l.height))bad.push('block '+b.height+' high for '+l.height);
+ if(!near((m.left+m.right)/2,w/2))bad.push('middle at '+(m.left+m.right)/2+' of '+w);
+ if(!near(s.width,w/2))bad.push('half is '+s.width);
+ if(i!==2&&i!==3&&i!==4&&i!==5&&!near(f.width,w))bad.push('stretched to '+f.width);
+ console.log((bad.length?'FAIL ':'PASS ')+k+(bad.length?': '+bad.join(', '):''));});
+</script>

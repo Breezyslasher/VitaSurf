@@ -9,12 +9,14 @@
 #include <psp2/apputil.h>
 #include <psp2/common_dialog.h>
 #include <psp2/io/dirent.h>
+#include <psp2/io/fcntl.h>
 #include <psp2/io/stat.h>
 #include <psp2/kernel/processmgr.h>
 #include <psp2/kernel/sysmem.h>
 #include <psp2/kernel/threadmgr.h>
 #include <psp2/kernel/cpu.h>
 #include <psp2/power.h>
+#include <psp2/rtc.h>
 #include <psp2/sysmodule.h>
 #include <psp2/system_param.h>
 
@@ -72,6 +74,24 @@ static SceUInt64 start_time_us = 0;
 static char log_buf[LOG_BUF_BYTES];
 static SceUInt64 last_flush_us;
 
+/* nothing is logged of a private session: a line may name an address */
+static volatile bool log_private;
+
+/* exported interface documented in vita_platform.h */
+void vita_log_private(bool on)
+{
+	log_private = on;
+}
+
+/* whether each line goes to the card as it is said */
+static bool log_sync;
+
+/* exported interface documented in vita_platform.h */
+void vita_log_sync(bool on)
+{
+	log_sync = on;
+}
+
 void vita_log(const char *fmt, ...)
 {
 	char line[1024];
@@ -80,7 +100,7 @@ void vita_log(const char *fmt, ...)
 	unsigned int ms = (unsigned int)((now - start_time_us) / 1000);
 	int n;
 
-	if (logf == NULL) {
+	if (logf == NULL || log_private) {
 		return;
 	}
 
@@ -103,7 +123,7 @@ void vita_log(const char *fmt, ...)
 	line[n++] = '\n';
 	fwrite(line, 1, (size_t) n, logf);
 
-	if (now - last_flush_us >= LOG_FLUSH_EVERY_US) {
+	if (log_sync || now - last_flush_us >= LOG_FLUSH_EVERY_US) {
 		fflush(logf);
 		last_flush_us = now;
 	}
@@ -171,10 +191,6 @@ void vita_options_floor(void)
 	 * still being drawn when the browser crashed in its redraw.
 	 */
 	nsoption_set_bool(target_blank, false);
-#ifdef VITASURF_ANIMATIONS
-	/* the animation build runs them, whatever Choices says */
-	nsoption_set_bool(css_animations, true);
-#endif
 	vita_log("options: %d fetchers, %d per host, memory cache %d MB, "
 		 "CSS animations %s at %d frames a second",
 		 nsoption_int(max_fetchers),
@@ -210,6 +226,7 @@ void vita_log_image_decoders(void)
 		{ "image/x-icon",	"ico" },
 		{ "image/svg+xml",	"svg" },
 		{ "image/webp",		"webp" },
+		{ "image/avif",		"avif" },
 		{ "image/jxl",		"jxl" },
 	};
 	char have[256];
@@ -679,6 +696,8 @@ static const char *const flag_paths[VITA_FLAG_COUNT] = {
 	VITASURF_CDM_TEST_FLAG,
 	VITASURF_REMOTE_FLAG,
 	VITASURF_NO_ADBLOCK_FLAG,
+	VITASURF_NO_LOGINS_FLAG,
+	VITASURF_JIT_FLAG,
 };
 static signed char flag_start[VITA_FLAG_COUNT];
 static signed char flag_now[VITA_FLAG_COUNT];
@@ -1322,6 +1341,82 @@ bool vita_confirm_is_circle(void)
 	return confirm_is_circle;
 }
 
+#define LOGS_KEPT   2	/* besides the run being logged */
+#define LOG_STARTED "started "
+#define LOG_NAME    "log-%04d-%02d-%02d_%02d-%02d-%02d.txt"
+#define LOG_NAME_LEN 27
+
+/*
+ * Set the last run's log aside under the time that run started, and drop
+ * all but the newest of those, so that what a run or two ago said can still
+ * be read after a crash. By taron-sys.
+ */
+static void keep_old_logs(void)
+{
+	char head[256], name[96], oldest[LOG_NAME_LEN + 1];
+	int year, month, day, hour, minute, second;
+	FILE *f = fopen(VITASURF_LOG_PATH, "r");
+	int tries;
+
+	if (f != NULL) {
+		size_t n = fread(head, 1, sizeof(head) - 1, f);
+		const char *at;
+
+		head[n] = '\0';
+		fclose(f);
+		at = strstr(head, LOG_STARTED);
+		if (at == NULL || sscanf(at + strlen(LOG_STARTED),
+				"%d-%d-%d %d:%d:%d", &year, &month, &day,
+				&hour, &minute, &second) != 6) {
+			/* one from before it said: when it was last written */
+			SceIoStat st;
+
+			memset(&st, 0, sizeof(st));
+			sceIoGetstat(VITASURF_LOG_PATH, &st);
+			year = st.st_mtime.year;
+			month = st.st_mtime.month;
+			day = st.st_mtime.day;
+			hour = st.st_mtime.hour;
+			minute = st.st_mtime.minute;
+			second = st.st_mtime.second;
+		}
+		snprintf(name, sizeof(name), VITASURF_DATA_DIR "/" LOG_NAME,
+			 year, month, day, hour, minute, second);
+		sceIoRemove(name);
+		sceIoRename(VITASURF_LOG_PATH, name);
+	}
+
+	/* a run adds one, so more than a few to drop is a folder that is not
+	 * letting go of them */
+	for (tries = 0; tries < 8; tries++) {
+		SceIoDirent entry;
+		int kept = 0;
+		SceUID dir = sceIoDopen(VITASURF_DATA_DIR);
+
+		if (dir < 0) {
+			return;
+		}
+		memset(&entry, 0, sizeof(entry));
+		while (sceIoDread(dir, &entry) > 0) {
+			/* the names sort as their times do */
+			if (strncmp(entry.d_name, "log-", 4) == 0 &&
+			    strlen(entry.d_name) == LOG_NAME_LEN &&
+			    (kept++ == 0 || strcmp(entry.d_name, oldest) < 0)) {
+				memcpy(oldest, entry.d_name, sizeof(oldest));
+			}
+			memset(&entry, 0, sizeof(entry));
+		}
+		sceIoDclose(dir);
+		if (kept <= LOGS_KEPT) {
+			return;
+		}
+		snprintf(name, sizeof(name), VITASURF_DATA_DIR "/%s", oldest);
+		if (sceIoRemove(name) < 0) {
+			return;
+		}
+	}
+}
+
 int vita_platform_init(void)
 {
 	SceAppUtilInitParam init_param;
@@ -1329,6 +1424,7 @@ int vita_platform_init(void)
 	SceCommonDialogConfigParam dialog_config;
 	/* 0 is Circle: a read that fails must not swap the buttons */
 	int lang = 0, enter = SCE_SYSTEM_PARAM_ENTER_BUTTON_CROSS;
+	SceDateTime now;
 	int mkdir_ret;
 	int ret;
 
@@ -1352,6 +1448,7 @@ int vita_platform_init(void)
 	 * stderr is then pointed at the same file, unbuffered, and vita_log()
 	 * switches to it to keep the two in order.
 	 */
+	keep_old_logs();
 	logf = fopen(VITASURF_LOG_PATH, "w");
 	if (logf == NULL) {
 		return -1;
@@ -1359,6 +1456,11 @@ int vita_platform_init(void)
 	setvbuf(logf, log_buf, _IOFBF, sizeof(log_buf));
 	vita_log("VitaSurf starting, build %s (%s), JavaScript engine %s",
 		 VITASURF_BUILD_ID, VITASURF_BUILD_SHA, VITASURF_JS_ENGINE);
+	/* the times on the lines count from here */
+	memset(&now, 0, sizeof(now));
+	sceRtcGetCurrentClockLocalTime(&now);
+	vita_log(LOG_STARTED "%04d-%02d-%02d %02d:%02d:%02d", now.year,
+		 now.month, now.day, now.hour, now.minute, now.second);
 	if (mkdir_ret < 0 && mkdir_ret != (int)0x80010011) {
 		vita_log("sceIoMkdir(%s) returned 0x%08x", VITASURF_DATA_DIR,
 			 (unsigned int)mkdir_ret);
@@ -1380,6 +1482,7 @@ int vita_platform_init(void)
 	if (freopen(VITASURF_STDOUT_PATH, "w", stdout) != NULL) {
 		setvbuf(stdout, NULL, _IOLBF, 0);
 	}
+	vita_crash_init();
 
 	memset(&init_param, 0, sizeof(init_param));
 	memset(&boot_param, 0, sizeof(boot_param));

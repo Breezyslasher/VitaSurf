@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<!-- What getComputedStyle takes for a pseudo-element's name; no rules of ::selection's or ::backdrop's are kept. The expected lines are Chrome's. -->
+<script>var out=[];function note(s){if(!/selection|backdrop|scroll-marker|picker-icon|checkmark/.test(s))out.push(s);}</script>
+<style>#b::before{content:"x"}#b{width:100px;color:red;font-size:20px;font-weight:700;background:blue}#b::selection{color:blue}#b::backdrop{color:green}</style><div id=b>t</div>
+<script>for(const p of ['',null,undefined,'x','before','Before','::BEFORE',':marker','::marker',':first-line',':first-letter',':selection','::selection','::backdrop','::placeholder','::file-selector-button','::-webkit-scrollbar','::-webkit-foo','::-webkit-input-placeholder','::-webkit-scrollbar-thumb','::details-content','::view-transition','::part(x)','::slotted(x)',':hover','::','::before ','::grammar-error','::target-text','::cue','::highlight(x)','::scroll-marker','::picker-icon','::checkmark','::-webkit-slider-thumb','::-webkit-search-cancel-button','::-moz-focus-inner']){const s=getComputedStyle(b,p);note(''+'['+p+'] '+[s.width,s.color,s.fontSize,s.backgroundColor,s.content,s.length>0])}</script>
+<script>onload=function(){var want=[
+ "[] 100px,rgb(255, 0, 0),20px,rgb(0, 0, 255),normal,true",
+ "[null] 100px,rgb(255, 0, 0),20px,rgb(0, 0, 255),normal,true",
+ "[undefined] 100px,rgb(255, 0, 0),20px,rgb(0, 0, 255),normal,true",
+ "[x] 100px,rgb(255, 0, 0),20px,rgb(0, 0, 255),normal,true",
+ "[before] auto,rgb(255, 0, 0),20px,rgba(0, 0, 0, 0),\"x\",true",
+ "[Before] auto,rgb(255, 0, 0),20px,rgba(0, 0, 0, 0),\"x\",true",
+ "[::BEFORE] auto,rgb(255, 0, 0),20px,rgba(0, 0, 0, 0),\"x\",true",
+ "[:marker] ,,,,,false",
+ "[::marker] auto,rgb(255, 0, 0),20px,rgba(0, 0, 0, 0),normal,true",
+ "[:first-line] auto,rgb(255, 0, 0),20px,rgba(0, 0, 0, 0),normal,true",
+ "[:first-letter] auto,rgb(255, 0, 0),20px,rgba(0, 0, 0, 0),normal,true",
+ "[::placeholder] auto,rgb(255, 0, 0),20px,rgba(0, 0, 0, 0),normal,true",
+ "[::file-selector-button] auto,rgb(255, 0, 0),20px,rgba(0, 0, 0, 0),normal,true",
+ "[::-webkit-scrollbar] auto,rgb(255, 0, 0),20px,rgba(0, 0, 0, 0),normal,true",
+ "[::-webkit-foo] 100px,rgb(255, 0, 0),20px,rgb(0, 0, 255),normal,true",
+ "[::-webkit-input-placeholder] 100px,rgb(255, 0, 0),20px,rgb(0, 0, 255),normal,true",
+ "[::-webkit-scrollbar-thumb] auto,rgb(255, 0, 0),20px,rgba(0, 0, 0, 0),normal,true",
+ "[::details-content] auto,rgb(255, 0, 0),20px,rgba(0, 0, 0, 0),normal,true",
+ "[::view-transition] auto,rgb(255, 0, 0),20px,rgba(0, 0, 0, 0),normal,true",
+ "[::part(x)] ,,,,,false",
+ "[::slotted(x)] ,,,,,false",
+ "[:hover] ,,,,,false",
+ "[::] ,,,,,false",
+ "[::before ] ,,,,,false",
+ "[::grammar-error] auto,rgb(255, 0, 0),20px,rgba(0, 0, 0, 0),normal,true",
+ "[::target-text] auto,rgb(255, 0, 0),20px,rgba(0, 0, 0, 0),normal,true",
+ "[::cue] 100px,rgb(255, 0, 0),20px,rgb(0, 0, 255),normal,true",
+ "[::highlight(x)] auto,rgb(255, 0, 0),20px,rgba(0, 0, 0, 0),normal,true",
+ "[::-webkit-slider-thumb] 100px,rgb(255, 0, 0),20px,rgb(0, 0, 255),normal,true",
+ "[::-webkit-search-cancel-button] 100px,rgb(255, 0, 0),20px,rgb(0, 0, 255),normal,true",
+ "[::-moz-focus-inner] ,,,,,false"
+ ];
+ for(var i=0;i<Math.max(out.length,want.length);i++)console.log((out[i]===want[i]?'PASS ':'FAIL ')+out[i]+(out[i]===want[i]?'':', Chrome: '+want[i]));};</script>

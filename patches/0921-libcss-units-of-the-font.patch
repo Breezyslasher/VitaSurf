@@ -1,0 +1,51 @@
+diff --git a/include/libcss/unit.h b/include/libcss/unit.h
+index 67194c1..3b1c9c2 100644
+--- a/include/libcss/unit.h
++++ b/include/libcss/unit.h
+@@ -72,7 +72,7 @@ typedef struct css_unit_ctx {
+ 	/**
+ 	 * Optional client callback for font measuring.
+ 	 */
+-	const css_unit_len_measure measure;
++	css_unit_len_measure measure;
+ } css_unit_ctx;
+ 
+ /**
+diff --git a/src/select/unit.c b/src/select/unit.c
+index 55a0d45..d8c2c36 100644
+--- a/src/select/unit.c
++++ b/src/select/unit.c
+@@ -281,7 +281,7 @@ static inline css_fixed css_unit__px_per_unit(
+ 				font_size_default,
+ 				font_size_minimum,
+ 				viewport_height,
+-				viewport_width), FLTTOFIX(0.6));
++				viewport_width), FLTTOFIX(0.5));
+ 
+ 	case CSS_UNIT_CH:
+ 		if (measure != NULL) {
+@@ -292,7 +292,7 @@ static inline css_fixed css_unit__px_per_unit(
+ 				font_size_default,
+ 				font_size_minimum,
+ 				viewport_height,
+-				viewport_width), FLTTOFIX(0.4));
++				viewport_width), FLTTOFIX(0.5));
+ 
+ 	case CSS_UNIT_PX:
+ 		return F_1;
+@@ -671,13 +671,13 @@ css_error css_unit_compute_absolute_font_size(
+ 			case CSS_UNIT_EX:
+ 				size->data.length.value = FMUL(
+ 						size->data.length.value,
+-						FLTTOFIX(0.6));
++						FLTTOFIX(0.5));
+ 				break;
+ 
+ 			case CSS_UNIT_CH:
+ 				size->data.length.value = FMUL(
+ 						size->data.length.value,
+-						FLTTOFIX(0.4));
++						FLTTOFIX(0.5));
+ 				break;
+ 
+ 			default:

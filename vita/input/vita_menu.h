@@ -31,8 +31,27 @@ void vita_menu_restyle(void);
 /** Open the menu with its Settings row chosen, coming back from there. */
 void vita_menu_open_at_settings(void);
 
-/** Ask whether to save the image a long press chose. */
-void vita_menu_image_prompt(void);
+/** Show the files vita_picker.c lists, for the user to choose from. */
+bool vita_menu_open_files(void);
+
+/** The most values a field may offer. */
+#define VITA_SUGGEST_MAX 200
+
+/**
+ * Show what a field's list offers, with the keyboard first (VitaSurf). The
+ * strings are the menu's from here on; vita_input_field_give hears which was
+ * chosen. false when the menu cannot open.
+ */
+bool vita_menu_suggest(char **values, char **labels, int n);
+
+/** Ask what to do with the link or the image, or both, a long press chose. */
+void vita_menu_hold_prompt(bool link, bool image);
+
+/** Ask whether to keep the login just made at a site (vita_autofill_answer). */
+void vita_menu_login_prompt(const char *host);
+
+/** Ask what to do with the text a finger has selected. */
+void vita_menu_text_prompt(void);
 
 /** A Cloudflare check is not passing: ask to retry or go back. */
 void vita_menu_check_prompt(void);

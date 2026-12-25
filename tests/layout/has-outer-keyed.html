@@ -14,7 +14,7 @@ body { margin: 0; font: 16px/20px sans-serif }
 .deep2 { height: 2px }
 </style></head><body>
 <div class=wrap><div><div class=item id=i1></div><section><div class=item id=i2></div></section></div>
-<div class=big><span id=inh>x</span></div><div><div id=slot></div></div></div>
+<div class=big><span id=inh style="display:inline-block">x</span></div><div><div id=slot></div></div></div>
 <div class=after2><div><div class=deep2 id=d2></div></div></div>
 <script>
 function t(label, got, want) { console.log('has-outer-keyed: ' + label + (got === want ? ' PASS' : ' FAIL ' + got + ' want ' + want)); }

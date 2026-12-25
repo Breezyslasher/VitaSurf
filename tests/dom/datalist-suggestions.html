@@ -1,0 +1,13 @@
+<!doctype html><meta charset=utf-8><title>A field's list</title>
+<!-- input.list, and the options of its datalist, which the browser offers when
+     the field is activated; the values are Chrome's -->
+<input id=a list=l><input id=b list=none><input id=c><input id=d list=p><input id=e type=checkbox list=l><p id=p></p>
+<datalist id=l><option value=one><option value=two label=Second><option>three</option><option value="" label=x><option value=four disabled><optgroup><option value=five></optgroup></datalist>
+<script>
+const is=(n,g,w)=>console.log((JSON.stringify(g)===JSON.stringify(w)?'PASS ':'FAIL ')+n+' '+JSON.stringify(g));
+is('list',a.list===l,true);is('no such list',b.list,null);is('none',c.list,null);is('not a datalist',d.list,null);is('a checkbox',e.list,null);
+is('options',[...l.options].map(o=>o.value+'/'+o.label),['one/','two/Second','three/three','/x','four/','five/']);
+is('shape',[String(l),l.options===l.options,l.options.length],['[object HTMLDataListElement]',true,6]);
+is('hidden',getComputedStyle(l).display,'none');
+l.append(new Option('six','6'));is('live',l.options.length,7);
+</script>

@@ -1,0 +1,31 @@
+<!doctype html>
+<!-- Observers of size and of intersection call back in a frame after observe(), never from inside it. The expected lines are Chrome's. -->
+<div id=a style="height:20px">a</div><div id=b style="height:30px">b</div>
+<script>var out=[];function note(s){if(!/NOTHINGDROPPED/.test(s))out.push(s);}</script>
+<script>
+function l(s){note(''+s);}
+var A=document.getElementById('a'),B=document.getElementById('b');
+addEventListener('load',function(){setTimeout(function(){
+ A.offsetWidth;
+ var inside=true;
+ var r=new ResizeObserver(function(t){l('resize '+inside+' '+t.map(function(e){return e.target.id;}));});
+ r.observe(A);r.observe(B);
+ var i=new IntersectionObserver(function(t){l('intersection '+inside+' '+t.map(function(e){return e.target.id;}));});
+ i.observe(A);i.observe(B);
+ inside=false;l('observed');
+ Promise.resolve().then(function(){l('microtask');});
+ setTimeout(function(){inside=true;A.offsetWidth;B.style.height='50px';B.offsetHeight;r.unobserve(A);r.observe(A);inside=false;l('again');},300);
+ setTimeout(function(){var q=new ResizeObserver(function(){l('never');});q.observe(A);q.disconnect();l('end');},600);
+},100);});
+</script>
+<script>onload=function(){var tries=0,want=[
+ "observed",
+ "microtask",
+ "resize false a,b",
+ "intersection false a,b",
+ "again",
+ "resize false b,a",
+ "end"
+ ];
+ (function look(){if(out.length<want.length&&++tries<60){setTimeout(look,100);return;}
+ for(var i=0;i<Math.max(out.length,want.length);i++)console.log((out[i]===want[i]?'PASS ':'FAIL ')+out[i]+(out[i]===want[i]?'':', Chrome: '+want[i]));})();};</script>

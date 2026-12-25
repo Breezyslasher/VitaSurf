@@ -17,6 +17,7 @@
 #include "bytestore.h"
 #include "demux.h"
 #include "media_sys.h"
+#include "mp4.h"
 #include "mse.h"
 #include "webaudio.h"
 
@@ -550,6 +551,340 @@ static void output(void)
 	t("eight threads ask for sound at once", n == 8);
 }
 
+/* --- WebM and Ogg with bytes changed ------------------------------------ */
+
+struct clip {
+	uint8_t d[8192];
+	uint32_t n, have;
+	uint32_t reads;
+};
+
+static int clip_read(void *ctx, int64_t off, void *buf, uint32_t len)
+{
+	struct clip *c = ctx;
+
+	c->reads++;
+	if (off < 0 || off + (int64_t)len > (int64_t)c->n) {
+		return MR_END;
+	}
+	if (off + (int64_t)len > (int64_t)c->have) {
+		return MR_WAIT;
+	}
+	memcpy(buf, c->d + off, len);
+	return MR_OK;
+}
+
+/* everything asked of a demuxer, over whatever the bytes are now: how many
+ * packets, or -1 where one of them is not in the file or there is no end */
+static int clip_walk(struct clip *c, int64_t seek, uint32_t step, bool size)
+{
+	struct media_reader r = { clip_read, c, size ? (int64_t)c->n : -1 };
+	struct demux *d = demux_open(demux_sniff(c->d, 512));
+	struct media_packet p;
+	int ret, i, n = 0, turns;
+	uint32_t sum = 0;
+
+	if (d == NULL) {
+		return 0;
+	}
+	c->have = step > 0 ? step : c->n;
+	while ((ret = demux_parse_header(d, &r)) == MR_WAIT && c->have < c->n) {
+		c->have += step;
+	}
+	for (i = 0; ret == MR_OK && i < demux_track_count(d); i++) {
+		(void)demux_track(d, i);
+		for (turns = 0; turns < 100000; turns++) {
+			int k = demux_next(d, i, &r, &p);
+
+			if (k == MR_WAIT && c->have < c->n) {
+				c->have += step;
+				continue;
+			}
+			if (k != MR_OK) {
+				break;
+			}
+			n++;
+			if (p.data != NULL) {
+				sum += p.size > 0 ? p.data[p.size - 1] : 0;
+			}
+			if (n == 50 && seek >= 0) {
+				demux_seek(d, i, seek, &r);
+			}
+		}
+		if (turns == 100000) {
+			n = -1;
+			break;
+		}
+		if (seek >= 0) {
+			demux_seek(d, i, seek, &r);
+			(void)demux_next(d, i, &r, &p);
+		}
+	}
+	demux_close(d);
+	return n + (sum == 0xffffffffu);
+}
+
+static uint32_t rnd(uint32_t *s)
+{
+	*s ^= *s << 13;
+	*s ^= *s >> 17;
+	*s ^= *s << 5;
+	return *s;
+}
+
+static void webm_ogg(void)
+{
+	static const struct {
+		const char *name;
+		int packets;
+	} clips[] = {
+		{ "vp8-vorbis.webm", 0 }, { "vp9-opus.webm", 0 },
+		{ "tone.ogg", 0 }, { "tone.opus", 0 },
+	};
+	static struct clip was, now;
+	uint32_t seed = 1234567, i, k;
+
+	for (i = 0; i < sizeof(clips) / sizeof(clips[0]); i++) {
+		char path[128];
+		FILE *f;
+		int whole, endless = 0;
+
+		snprintf(path, sizeof(path), "tests/media/clips/%s",
+			 clips[i].name);
+		f = fopen(path, "rb");
+		if (f == NULL) {
+			t(path, 0);
+			continue;
+		}
+		was.n = (uint32_t)fread(was.d, 1, sizeof(was.d), f);
+		fclose(f);
+		now = was;
+		whole = clip_walk(&now, -1, 0, true);
+		t(clips[i].name, whole > 20 && whole < 200 &&
+		  clip_walk(&now, -1, 37, true) == whole &&
+		  clip_walk(&now, -1, 37, false) == whole);
+		for (k = 0; k < 3000; k++) {
+			uint32_t n = 1 + rnd(&seed) % 6;
+
+			now = was;
+			while (n-- > 0) {
+				/* the headers more than the rest */
+				uint32_t at = rnd(&seed) % ((n & 1) ? 700 :
+							    was.n);
+
+				at = at < was.n ? at : 0;
+				now.d[at] = (rnd(&seed) & 1) ?
+					(uint8_t)rnd(&seed) :
+					((rnd(&seed) & 1) ? 0xff : 0);
+			}
+			if (rnd(&seed) % 4 == 0) {
+				now.n = 512 + rnd(&seed) % (was.n - 512);
+			}
+			endless += clip_walk(&now, rnd(&seed) % 1200000,
+					     (k & 1) ? 401 : 0, k % 3 != 0) < 0;
+		}
+		t("  3000 broken ones of it, each with an end", endless == 0);
+	}
+}
+
+/* --- clear samples of a protected track -------------------------------- */
+
+static void seig_group(int clear, int iv)
+{
+	int i;
+
+	u8(&o, 0); u8(&o, 0); u8(&o, !clear); u8(&o, iv);
+	for (i = 0; i < 16; i++) u8(&o, 0x11);
+}
+
+static void sgpd(const int *clear, int n, int version)
+{
+	uint32_t b = box(&o, "sgpd");
+	int i;
+
+	u32(&o, (uint32_t)version << 24);
+	memcpy(o.d + o.n, "seig", 4); o.n += 4;
+	if (version == 1) u32(&o, 20);
+	else u32(&o, 0);
+	u32(&o, (uint32_t)n);
+	for (i = 0; i < n; i++) seig_group(clear[i], clear[i] ? 0 : 8);
+	end(&o, b);
+}
+
+/* a moov whose track has a clear sample entry and a protected one, in the
+ * order asked, and two groups, the second clear */
+static uint32_t sample_entry(int protected)
+{
+	uint32_t b = box(&o, protected ? "enca" : "Opus"), c, d, e;
+	int i;
+
+	for (i = 0; i < 6; i++) u8(&o, 0);
+	u16(&o, 1);
+	u32(&o, 0); u32(&o, 0);
+	u16(&o, 2); u16(&o, 16); u32(&o, 0); u32(&o, 48000u << 16);
+	if (protected) {
+		c = box(&o, "sinf");
+		d = box(&o, "frma");
+		memcpy(o.d + o.n, "Opus", 4); o.n += 4;
+		end(&o, d);
+		d = box(&o, "schm");
+		u32(&o, 0); memcpy(o.d + o.n, "cenc", 4); o.n += 4;
+		u32(&o, 0x10000);
+		end(&o, d);
+		d = box(&o, "schi");
+		e = box(&o, "tenc");
+		u32(&o, 0); u16(&o, 0); u8(&o, 1); u8(&o, 8);
+		for (i = 0; i < 16; i++) u8(&o, 0x11);
+		end(&o, e); end(&o, d); end(&o, c);
+	}
+	end(&o, b);
+	return b;
+}
+
+static struct mp4_demux *protected_track(bool clear_first)
+{
+	static const int groups[2] = { 0, 1 };
+	struct mp4_demux *d = mp4_open();
+	uint32_t moov, trak, mdia, minf, stbl, b, x;
+
+	o.n = 0;
+	moov = box(&o, "moov");
+	trak = box(&o, "trak");
+	b = box(&o, "tkhd");
+	u32(&o, 0); u32(&o, 0); u32(&o, 0); u32(&o, 1);
+	end(&o, b);
+	mdia = box(&o, "mdia");
+	b = box(&o, "mdhd");
+	u32(&o, 0); u32(&o, 0); u32(&o, 0); u32(&o, 48000); u32(&o, 0);
+	end(&o, b);
+	b = box(&o, "hdlr");
+	u32(&o, 0); u32(&o, 0); memcpy(o.d + o.n, "soun", 4); o.n += 4;
+	end(&o, b);
+	minf = box(&o, "minf");
+	stbl = box(&o, "stbl");
+	b = box(&o, "stsd");
+	u32(&o, 0); u32(&o, 2);
+	sample_entry(!clear_first);
+	sample_entry(clear_first);
+	end(&o, b);
+	sgpd(groups, 2, 1);
+	end(&o, stbl); end(&o, minf); end(&o, mdia); end(&o, trak);
+	b = box(&o, "mvex");
+	x = box(&o, "trex");
+	u32(&o, 0); u32(&o, 1); u32(&o, clear_first ? 2 : 1); u32(&o, 960);
+	u32(&o, 4); u32(&o, 0);
+	end(&o, x); end(&o, b); end(&o, moov);
+	if (mp4_parse_init(d, o.d, o.n) != MR_OK) {
+		mp4_close(d);
+		return NULL;
+	}
+	return d;
+}
+
+struct seen {
+	char s[64];
+	int n;
+};
+
+/* c clear, e encrypted with the IV expected of it, ! with none, and ? with
+ * another */
+static void see(void *ctx, const struct mp4_frag_sample *s)
+{
+	struct seen *v = ctx;
+	char c = !s->encrypted ? 'c' : s->iv_size == 0xff ? '!' :
+		s->iv_size == 8 && s->iv[0] == v->n ? 'e' : '?';
+
+	if (v->n < 63) v->s[v->n++] = c;
+	v->s[v->n] = '\0';
+}
+
+/* a fragment of four samples; desc its sample entry or 0, groups a run of
+ * two samples in each of two groups, senc the samples it lists by bit */
+static const char *protected_fragment(struct mp4_demux *d, uint32_t desc,
+		const uint32_t *groups, int version, unsigned senc, bool all)
+{
+	static const int own[2] = { 1, 0 };
+	static struct seen v;
+	uint32_t moof, traf, b;
+	int i, n = 0, k;
+
+	o.n = 0;
+	moof = box(&o, "moof");
+	traf = box(&o, "traf");
+	b = box(&o, "tfhd");
+	u32(&o, desc != 0 ? 0x20002 : 0x20000); u32(&o, 1);
+	if (desc != 0) u32(&o, desc);
+	end(&o, b);
+	b = box(&o, "trun");
+	u32(&o, 0); u32(&o, 4);
+	end(&o, b);
+	if (groups != NULL) {
+		sgpd(own, 2, version);
+		b = box(&o, "sbgp");
+		u32(&o, 0); memcpy(o.d + o.n, "seig", 4); o.n += 4;
+		u32(&o, 2);
+		u32(&o, 2); u32(&o, groups[0]);
+		u32(&o, 2); u32(&o, groups[1]);
+		end(&o, b);
+	}
+	for (i = 0; i < 4; i++) n += senc >> i & 1;
+	if (senc != 0) {
+		b = box(&o, "senc");
+		u32(&o, 0); u32(&o, all ? 4 : (uint32_t)n);
+		for (i = 0; i < 4; i++) {
+			if (senc >> i & 1) {
+				u8(&o, (unsigned)i);
+				for (k = 0; k < 7; k++) u8(&o, 0);
+			}
+		}
+		end(&o, b);
+	}
+	end(&o, traf);
+	end(&o, moof);
+	memset(&v, 0, sizeof(v));
+	mp4_parse_moof(d, o.d, o.n, 0, see, &v);
+	return v.s;
+}
+
+static void clear_samples(void)
+{
+	static const uint32_t own[2] = { 0x10001, 0x10002 };
+	static const uint32_t none[2] = { 0x10001, 0 };
+	static const uint32_t moovs[2] = { 1, 2 };
+	static const uint32_t past[2] = { 0x10021, 0xffffffff };
+	int first;
+
+	for (first = 0; first < 2; first++) {
+		struct mp4_demux *d = protected_track(first);
+		uint32_t enc = first ? 2 : 1, clear = first ? 1 : 2;
+
+		t("a track of a clear entry and a protected one", d != NULL &&
+		  mp4_track(d, 0)->crypt.is_protected);
+		if (d == NULL) return;
+		t("a fragment of the protected entry", !strcmp(
+		  protected_fragment(d, enc, NULL, 1, 15, true), "eeee"));
+		t("one of the entry the moov says", !strcmp(
+		  protected_fragment(d, 0, NULL, 1, 15, true), "eeee"));
+		t("one of the clear entry", !strcmp(
+		  protected_fragment(d, clear, NULL, 1, 0, false), "cccc"));
+		t("one with no IVs is refused", !strcmp(
+		  protected_fragment(d, enc, NULL, 1, 0, false), "!!!!"));
+		t("a clear group, the IVs of the others alone", !strcmp(
+		  protected_fragment(d, enc, own, 1, 12, false), "ccee"));
+		t("a clear group, every sample in the list", !strcmp(
+		  protected_fragment(d, enc, own, 1, 12, true), "ccee"));
+		t("the others in no group", !strcmp(
+		  protected_fragment(d, enc, none, 2, 12, false), "ccee"));
+		t("the moov's groups", !strcmp(
+		  protected_fragment(d, enc, moovs, 1, 3, false), "eecc"));
+		t("groups there are none of", !strcmp(
+		  protected_fragment(d, enc, past, 1, 15, true), "eeee"));
+		t("an entry there is none of", !strcmp(
+		  protected_fragment(d, 77, NULL, 1, 15, true), "eeee"));
+		mp4_close(d);
+	}
+}
+
 int main(void)
 {
 	setvbuf(stdout, NULL, _IOLBF, 0);
@@ -558,6 +893,8 @@ int main(void)
 	decode();
 	delay();
 	media_source();
+	clear_samples();
+	webm_ogg();
 	output();
 	printf(bad ? "%d FAILED\n" : "all passed\n", bad);
 	return bad != 0;

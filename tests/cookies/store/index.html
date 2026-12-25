@@ -1,0 +1,31 @@
+<!DOCTYPE html><!-- the page of cookie-store-test.sh -->
+<meta charset=utf-8><script>
+var lg=function(x){console.log('CS '+x)};
+(async function(){
+ lg(typeof cookieStore+' '+Object.prototype.toString.call(cookieStore)+' '+typeof CookieStore+' '+typeof CookieChangeEvent);
+ lg(Object.getOwnPropertyNames(CookieStore.prototype).sort()+' | '+Object.getOwnPropertyNames(CookieChangeEvent.prototype).sort()+' '+CookieChangeEvent.length+' '+CookieStore.prototype.get.length+CookieStore.prototype.getAll.length+CookieStore.prototype.set.length+CookieStore.prototype.delete.length);
+ var d=Object.getOwnPropertyDescriptor(window,'cookieStore');lg(typeof d.get+' '+typeof d.set+' '+d.enumerable+' '+d.configurable);
+ cookieStore.addEventListener('change',function(e){lg('change '+e.constructor.name+' '+JSON.stringify(e.changed)+' '+JSON.stringify(e.deleted)+' '+e.bubbles+e.cancelable+' '+Object.isFrozen(e.changed)+' '+(e.target===cookieStore)+(e.changed===e.changed))});
+ cookieStore.onchange=function(e){lg('on '+(e.changed.concat(e.deleted)).map(function(c){return c.name}))};
+ var r=await cookieStore.set('a','1');lg('set '+r);lg(document.cookie);
+ lg(JSON.stringify(await cookieStore.get('a')));lg(JSON.stringify(await cookieStore.get({name:'a'})));lg(JSON.stringify(await cookieStore.get('zz')));
+ await cookieStore.set({name:'b',value:'x y',sameSite:'lax',path:'/'});lg(document.cookie);
+ await cookieStore.set({name:'c',value:'z',expires:Date.now()+1e6});lg(JSON.stringify(await cookieStore.getAll()));
+ lg(JSON.stringify(await cookieStore.getAll('b')));lg(JSON.stringify(await cookieStore.getAll({name:'nope'})));
+ r=await cookieStore.delete('a');lg('del '+r+' '+document.cookie);await cookieStore.delete({name:'b'});lg(document.cookie);await cookieStore.delete('nope');
+ document.cookie='d=5';document.cookie='c=;max-age=0';
+ await new Promise(function(r){setTimeout(r,300)});
+ async function t(n,f){try{lg(n+' ok '+JSON.stringify(await f()))}catch(e){lg(n+' '+e.name)}}
+ await t('get()',function(){return cookieStore.get()});await t('get({})',function(){return cookieStore.get({})});
+ await t('semi',function(){return cookieStore.set('a;b','1')});await t('val',function(){return cookieStore.set('a','1;2')});await t('eq',function(){return cookieStore.set('a=b','1')});
+ await t('empty',function(){return cookieStore.set('','')});await t('emptyeq',function(){return cookieStore.set('','a=b')});await t('noval',function(){return cookieStore.set('q')});await t('noval2',function(){return cookieStore.set({name:'q'})});
+ await t('dom',function(){return cookieStore.set({name:'q',value:'1',domain:'.x.com'})});await t('dom2',function(){return cookieStore.set({name:'q',value:'1',domain:'example.com'})});await t('path',function(){return cookieStore.set({name:'q',value:'1',path:'foo'})});
+ await t('path2',function(){return cookieStore.set({name:'q',value:'1',path:'/foo/'})});await t('same',function(){return cookieStore.set({name:'q',value:'1',sameSite:'bad'})});
+ await t('ctl',function(){return cookieStore.set('q\u0001','1')});await t('__Host',function(){return cookieStore.set({name:'__Host-q',value:'1',domain:'x.com'})});
+ await t('past',function(){return cookieStore.set({name:'d',value:'1',expires:0})});lg(document.cookie);
+ await t('url',function(){return cookieStore.get({url:'/other'})});await t('url2',function(){return cookieStore.get({name:'d',url:location.href})});
+ try{new CookieStore();lg('made')}catch(e){lg(e.name)}
+ var e=new CookieChangeEvent('change',{changed:[{name:'x',value:'y'}]});lg(JSON.stringify(e.changed)+JSON.stringify(e.deleted));
+ cookieStore.get.call({},'a').catch(function(e){lg('call '+e.name)});
+})();
+</script>

@@ -1,0 +1,36 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Where controls stand in a line, and how big they are of themselves</title>
+<style>
+body { margin: 0; font: 16px/24px sans-serif }
+div { height: 50px }
+i { display: inline-block; width: 1px; height: 1px }
+</style>
+<div><input type=checkbox id=a><i></i></div>
+<div><input type=radio id=b><i></i></div>
+<div style="font-size:30px;line-height:40px"><input type=checkbox id=c><i></i></div>
+<div><input type=checkbox id=d style="margin:10px"><i></i></div>
+<div><input type=checkbox id=e style="appearance:none;border:1px solid"><i></i></div>
+<div><input type=checkbox id=g style="width:20px;height:20px;margin:0"><i></i></div>
+<div><input type=range id=h><i></i></div>
+<div><input type=color id=j><i></i></div>
+<div style="font-size:16px"><input type=checkbox id=k style="font:inherit"><i></i></div>
+<div style="display:flex"><input type=radio id=l style="font-size:30px"><input type=checkbox id=m style="appearance:none"><i></i></div>
+<script>
+/* width, height, and how far its foot is above the baseline: Chrome's */
+var want = {a:[13,13,0], b:[13,13,0], c:[13,13,0], d:[13,13,0], e:[2,2,3],
+	g:[20,20,0], h:[129,16,0], j:[50,27], k:[13,13,0], l:[13,47], m:[0,44]};
+onload = function () {
+	var bad = 0;
+	Object.keys(want).forEach(function (id) {
+		var e = document.getElementById(id), r = e.getBoundingClientRect(),
+			f = e.parentNode.querySelector('i').getBoundingClientRect(),
+			got = [r.width, r.height, f.bottom - r.bottom].slice(0, want[id].length);
+		if (String(got) !== String(want[id])) {
+			console.log('FAIL ' + id + ' ' + got + ' not ' + want[id]);
+			bad++;
+		}
+	});
+	console.log(bad ? 'FAIL ' + bad : 'PASS control-sizes');
+};
+</script>

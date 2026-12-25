@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<!-- @container style() asks about the variables of what an element is in, and needs no container of a size. It was not known, so what firefox.com puts in capitals was not. The expected lines are Chrome's. -->
+<meta charset=utf-8>
+<script>var out=[];function note(s){out.push(s);}</script>
+<style>:root{--on:true;--n: 3px solid ;--ref:var(--on);--e:;--w:initial}
+.a{--on:false}
+@container style(--on: true){.t1{color:rgb(1,0,0)}}
+@container style(--on: false){.t2{color:rgb(2,0,0)}}
+@container style(--on){.t3{color:rgb(3,0,0)}}
+@container style(--none){.t4{color:rgb(4,0,0)}}
+@container not style(--none){.t5{color:rgb(5,0,0)}}
+@container style(--n:3px solid){.t6{color:rgb(6,0,0)}}
+@container style(--ref: true){.t7{color:rgb(7,0,0)}}
+@container style(--on: true) and style(--n){.t8{color:rgb(8,0,0)}}
+@container style(--on: true) or style(--none){.t9{color:rgb(9,0,0)}}
+@container style(not (--on: true)){.t10{color:rgb(10,0,0)}}
+@container style((--on: true) and (--n)){.t11{color:rgb(11,0,0)}}
+@container style(--e){.t12{color:rgb(12,0,0)}}
+@container style(--w){.t13{color:rgb(13,0,0)}}
+@container style(--on: TRUE){.t14{color:rgb(14,0,0)}}
+@container (min-width:100px) and style(--on: true){.t15{color:rgb(15,0,0)}}
+@container style(color: red){.t16{color:rgb(16,0,0)}}
+@container not style(color: red){.t17{color:rgb(17,0,0)}}
+@container style(--on: var(--ref)){.t18{color:rgb(18,0,0)}}
+@media (--on: true){.t19{color:rgb(19,0,0)}}
+@media not (--on: true){.t20{color:rgb(20,0,0)}}
+.n{@container style(--on: true){letter-spacing:3px}}
+.self{--on:self}@container style(--on: self){.self{color:rgb(21,0,0)}}
+.sz{container-type:inline-size;width:300px}
+</style><div id=r></div><div id=a class=a></div><div id=z class="sz a"></div>
+<script>['r','a','z'].forEach(function(p){var o=[];for(var i=1;i<21;i++){var d=document.createElement('i');d.className='t'+i;document.getElementById(p).append(d);o.push(+/\d+/.exec(getComputedStyle(d).color));}
+var n=document.createElement('i');n.className='n';document.getElementById(p).append(n);o.push(getComputedStyle(n).letterSpacing);n.className='self';o.push(getComputedStyle(n).color);note(''+p+' '+o);});
+r.style.setProperty('--on','false');note(''+[...r.children].map(e=>getComputedStyle(e).color.match(/\d+/)[0]));
+note(''+[...document.styleSheets[0].cssRules].slice(2,6).map(r=>r.conditionText));</script>
+<script>onload=function(){var want=[
+ "r 1,0,3,0,5,6,7,8,9,0,11,12,0,0,0,0,0,18,0,0,3px,rgb(0, 0, 0)",
+ "a 0,2,3,0,5,6,7,0,0,10,0,12,0,0,0,0,0,0,0,0,normal,rgb(0, 0, 0)",
+ "z 0,2,3,0,5,6,7,0,0,10,0,12,0,0,0,0,0,0,0,0,normal,rgb(0, 0, 0)",
+ "0,2,3,0,5,6,7,0,0,10,0,12,0,0,0,0,0,0,0,0,0",
+ "style(--on: true),style(--on: false),style(--on),style(--none)"
+ ];
+ for(var i=0;i<Math.max(out.length,want.length);i++)console.log((out[i]===want[i]?'PASS ':'FAIL ')+out[i]+(out[i]===want[i]?'':', Chrome: '+want[i]));};</script>

@@ -10,7 +10,9 @@
 #include <stdarg.h>
 #include <stdbool.h>
 #include <time.h>
+#include <unistd.h>
 #include "quickjs.h"
+#include "vita_dialog.h"
 void vita_subtle_register(JSContext *ctx, JSValueConst global) { (void)ctx; (void)global; }
 const char *volatile vita_c_where;
 unsigned int vita_main_stack_bytes = 8u << 20;
@@ -30,6 +32,33 @@ void vita_log(const char *fmt, ...)
 	fputc('\n', stderr);
 }
 bool vita_busy_take_cancel(void) { return false; }
+/* The answers of VITASURF_DIALOGS in turn, one a line: "ok", "cancel", or a
+ * prompt's text after a "="; cancel once they are used up. What is asked is
+ * said on stdout. */
+bool vita_dialog_ask(enum vita_dialog_kind kind, const char *text,
+		     const char *initial, char *out, size_t outlen)
+{
+	static const char *at;
+	static bool begun;
+	const char *end;
+	bool yes;
+
+	if (!begun) { begun = true; at = getenv("VITASURF_DIALOGS"); }
+	printf("DIALOG %d [%s] [%s]\n", (int)kind, text, initial != NULL ? initial : "");
+	fflush(stdout);
+	if (at == NULL || *at == '\0') return false;
+	end = strchr(at, '\n');
+	if (end == NULL) end = at + strlen(at);
+	yes = *at == '=' || strncmp(at, "ok", 2) == 0;
+	if (*at == '=' && outlen > 0) {
+		size_t n = (size_t)(end - at - 1);
+		if (n >= outlen) n = outlen - 1;
+		memcpy(out, at + 1, n);
+		out[n] = '\0';
+	}
+	at = *end != '\0' ? end + 1 : end;
+	return yes;
+}
 bool vita_sitetest_overdue(void) { return getenv("HARNESS_SITETEST_OVERDUE") != NULL; }
 unsigned int vita_heap_free_kb(void)
 {
@@ -45,6 +74,12 @@ unsigned int vita_heap_free_kb(void)
 	if (getenv("VITASURF_HEAP_CALLS") != NULL && (calls % 100000) == 0)
 		fprintf(stderr, "heap_free_kb: %lu calls\n", calls);
 	(void)mallinfo2();
+	/* and VITASURF_HEAP_SHORT_FILE that it is from when a file is there */
+	{
+		const char *f = getenv("VITASURF_HEAP_SHORT_FILE");
+		if (f != NULL && access(f, F_OK) == 0)
+			return 1000;
+	}
 	return fixed >= 0 ? (unsigned int)fixed : 200000;
 }
 unsigned int vita_heap_size_kb(void) { const char *e = getenv("VITASURF_HEAP_SIZE_KB"); return e != NULL ? (unsigned int)atoi(e) : 300000; }
@@ -108,3 +143,98 @@ FILE *harness_fopen(const char *a, const char *m)
 	return fopen(harness_map(a, x, sizeof x), m);
 }
 bool vita_adblock_wanted(void) { return getenv("VITASURF_ADBLOCK") != NULL; }
+
+/* the files a page asks for (vita_picker.c): VITASURF_FILES names them, a
+ * newline between, or is empty for a user who gives up */
+#include "vita_picker.h"
+#include "utils/errors.h"
+#include "netsurf/misc.h"
+#include "desktop/gui_internal.h"
+static struct { vita_picker_done done; void *pw; } picking;
+static void picker_answer(void *p)
+{
+	vita_picker_done done = picking.done;
+	char *list = strdup(getenv("VITASURF_FILES")), *paths[16], *at;
+	int n = 0;
+
+	(void)p;
+	for (at = strtok(list, "\n"); at != NULL && n < 16;
+	     at = strtok(NULL, "\n"))
+		paths[n++] = at;
+	picking.done = NULL;
+	done(picking.pw, paths, n);
+	free(list);
+}
+bool vita_picker_open(const char *accept, bool multiple,
+		      vita_picker_done done, void *pw)
+{
+	printf("PICKER [%s] %d\n", accept, (int)multiple);
+	fflush(stdout);
+	if (picking.done != NULL || getenv("VITASURF_FILES") == NULL)
+		return false;
+	picking.done = done;
+	picking.pw = pw;
+	guit->misc->schedule(20, picker_answer, NULL);
+	return true;
+}
+const char *vita_picker_type(const char *name)
+{
+	const char *dot = strrchr(name, '.');
+
+	return dot == NULL ? "" : strcmp(dot, ".txt") == 0 ? "text/plain" :
+		strcmp(dot, ".png") == 0 ? "image/png" : "";
+}
+
+/* a window put in front of the others: which is said, as there is no screen */
+void vita_window_front(struct gui_window *gw);
+void vita_window_front(struct gui_window *gw)
+{
+	(void)gw;
+	printf("WINDOW FRONT\n");
+	fflush(stdout);
+}
+
+/* a gamepad, for tests/input/gamepad-test.sh: VITASURF_PAD names a file of
+ * "buttons lx ly rx ry", and there is one while the file is there. Pages are
+ * told as it comes and goes, once one has asked. */
+struct browser_window *browser_window_by_id(unsigned int id);
+void vita_js_gamepad(struct browser_window *bw, bool there);
+bool vita_gamepad_read(unsigned int *buttons, int axes[4]);
+static bool pad_there;
+
+static void pad_poll(void *p)
+{
+	const char *path = getenv("VITASURF_PAD");
+	bool there = path != NULL && access(path, R_OK) == 0;
+	uint32_t i;
+
+	if (there != pad_there) {
+		pad_there = there;
+		for (i = 0; i < 16; i++) {
+			struct browser_window *bw = browser_window_by_id(i);
+
+			if (bw != NULL)
+				vita_js_gamepad(bw, there);
+		}
+	}
+	guit->misc->schedule(50, pad_poll, p);
+}
+
+bool vita_gamepad_read(unsigned int *buttons, int axes[4])
+{
+	static bool polling;
+	const char *path = getenv("VITASURF_PAD");
+	FILE *f = path != NULL ? fopen(path, "r") : NULL;
+	bool ok;
+
+	if (path != NULL && !polling) {
+		polling = true;
+		guit->misc->schedule(50, pad_poll, NULL);
+	}
+	if (f == NULL)
+		return false;
+	ok = fscanf(f, "%u %d %d %d %d", buttons, &axes[0], &axes[1],
+			&axes[2], &axes[3]) == 5;
+	fclose(f);
+	return ok;
+}

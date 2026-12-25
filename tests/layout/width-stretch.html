@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<title>width: stretch</title>
+<style>
+body{margin:0;font:16px sans-serif}
+.w{position:relative;width:400px;height:60px}
+.f{display:flex}.g{display:grid;grid-template-columns:150px 250px}
+.c{flex-direction:column}
+i{font-style:normal}
+.s{width:-webkit-fill-available}
+.t{width:stretch}
+.p{padding:0 10px;border:2px solid;margin:0 5px}
+.b{box-sizing:border-box}
+</style>
+<script>
+/* What each box is: its left, width and, in the last ones, its parent's
+ * width. The numbers are Chrome's. */
+var CASES = [
+ ['a button', '<div class=w><button class=s></button></div>', '0 400'],
+ ['an input', '<div class=w><input class="t p b"></div>', '5 390'],
+ ['a button with margins', '<div class=w><button class="s p"></button></div>', '5 390'],
+ ['a picture', '<div class=w><img class=s src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"></div>', '0 400'],
+ ['an inline block', '<div class=w><i class="t p" style="display:inline-block">x</i></div>', '5 390'],
+ ['a float', '<div class=w><i class="t p" style="float:left">x</i></div>', '5 390'],
+ ['a block', '<div class=w><div class="t p">x</div></div>', '5 390'],
+ ['a block, border-box', '<div class=w><div class="t p b">x</div></div>', '5 390'],
+ ['an absolute box', '<div class=w><i class="t p" style="position:absolute;left:0">x</i></div>', '5 390'],
+ ['an absolute box, inset', '<div class=w><i class="t" style="position:absolute;left:30px;right:20px">x</i></div>', '30 350'],
+ ['a flex item', '<div class="w f"><i class=t>x</i></div>', '0 400'],
+ ['a flex item beside another', '<div class="w f"><i style="width:100px;flex:none"></i><i class=t id=q>x</i></div>', '100 300', '#q'],
+ ['a flex item in a column', '<div class="w f c" style="align-items:center"><i class="t p">x</i></div>', '5 390'],
+ ['a grid item', '<div class="w g" style="justify-items:center"><b></b><i class="t p">x</i></div>', '155 240'],
+ ['max-width', '<div class=w><div style="width:900px;max-width:-webkit-fill-available" class=p>x</div></div>', '5 390'],
+ ['min-width', '<div class=w><i style="display:inline-block;min-width:stretch">x</i></div>', '0 400'],
+ ['set lower down', '<div class=w><i class=t style="display:inline-block;width:50px">x</i></div>', '0 50'],
+ ['in a shrunk box', '<div class=w><i style="float:left"><i style="display:block;width:70px"></i><i class="t" id=q style="display:block">x</i></i></div>', '0 70', '#q'],
+ ['a table', '<div class=w><table class=t style="border-spacing:0"><tr><td>x</table></div>', '0 400'],
+];
+function ok(name, got, want) { console.log(got === want ? 'PASS ' + name : 'FAIL ' + name + ': ' + got + ' for ' + want); }
+window.onload = function() {
+ CASES.forEach(function(c) {
+  var d = document.createElement('div');
+  d.innerHTML = c[1];
+  document.body.appendChild(d);
+  var e = d.querySelector(c[3] || '.s,.t,.w>[style]'), r = e.getBoundingClientRect();
+  ok(c[0], Math.round(r.left) + ' ' + Math.round(r.width), c[2]);
+  d.remove();
+ });
+ var d = document.createElement('div');
+ d.style.width = '-webkit-fill-available';
+ ok('kept as it was written', d.style.width, '-webkit-fill-available');
+ ok('supports', [CSS.supports('width', 'stretch'), CSS.supports('max-width', '-webkit-fill-available'), CSS.supports('width', 'fill')].join(), 'true,true,false');
+ d.style.cssText = 'display:none;width:stretch;max-width:stretch';
+ document.body.appendChild(d);
+ ok('computed', getComputedStyle(d).width + ' ' + getComputedStyle(d).maxWidth, 'stretch stretch');
+ d.style.cssText = 'display:none;width:-webkit-fit-content;min-width:min-content;max-height:max-content;height:fit-content';
+ var g = getComputedStyle(d);
+ ok('and the other words', [g.width, g.minWidth, g.maxHeight, g.height].join(), 'fit-content,min-content,max-content,fit-content');
+ console.log('done');
+};
+</script>

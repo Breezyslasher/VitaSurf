@@ -1,0 +1,1345 @@
+diff --git a/content/handlers/html/box_inspect.h b/content/handlers/html/box_inspect.h
+index 639b8d5..5a9d125 100644
+--- a/content/handlers/html/box_inspect.h
++++ b/content/handlers/html/box_inspect.h
+@@ -99,6 +99,25 @@ static inline bool box_scrollbars_hidden(const struct box *box)
+ 			box->style) == CSS_SCROLLBAR_WIDTH_NONE;
+ }
+ 
++/**
++ * Whether a person may scroll a box along an axis (VitaSurf). One whose
++ * overflow is hidden is scrolled by script alone, as carousels and
++ * marquees do, and has a scrollbar, never drawn, once script has.
++ */
++static inline bool box_user_scrolls_x(const struct box *box)
++{
++	return box->scroll_x != NULL && (box->style == NULL ||
++			css_computed_overflow_x(box->style) !=
++			CSS_OVERFLOW_HIDDEN);
++}
++
++static inline bool box_user_scrolls_y(const struct box *box)
++{
++	return box->scroll_y != NULL && (box->style == NULL ||
++			css_computed_overflow_y(box->style) !=
++			CSS_OVERFLOW_HIDDEN);
++}
++
+ /**
+  * Whether a box's scrollbars lie over its content (VitaSurf), as a phone
+  * browser's do: they take no room in layout and no taps, and are drawn as
+diff --git a/content/handlers/html/frame_doc.c b/content/handlers/html/frame_doc.c
+index 48f1fc4..ca84eef 100644
+--- a/content/handlers/html/frame_doc.c
++++ b/content/handlers/html/frame_doc.c
+@@ -288,6 +288,14 @@ bool html_frame_doc_is_blank(nsurl *url)
+ 	return d != NULL && !d->srcdoc;
+ }
+ 
++/* exported interface documented in html/frame_doc.h */
++bool html_frame_doc_is_srcdoc(nsurl *url)
++{
++	struct frame_doc *d = frame_doc_find(url);
++
++	return d != NULL && d->srcdoc;
++}
++
+ /* exported interface documented in html/frame_doc.h */
+ bool html_frame_doc_source(nsurl *url, const char **data, size_t *len)
+ {
+diff --git a/content/handlers/html/frame_doc.h b/content/handlers/html/frame_doc.h
+index a43f658..1f09e76 100644
+--- a/content/handlers/html/frame_doc.h
++++ b/content/handlers/html/frame_doc.h
+@@ -65,6 +65,9 @@ bool html_frame_doc_arm(struct nsurl *url, struct dom_node *frame_node);
+ /** Whether a URL is one an iframe made for its blank document. */
+ bool html_frame_doc_is_blank(struct nsurl *url);
+ 
++/** Whether a URL is one an iframe made for its srcdoc. */
++bool html_frame_doc_is_srcdoc(struct nsurl *url);
++
+ /**
+  * The srcdoc text a URL names, if its frame is loading it. The text
+  * stays valid until the page that holds the iframe goes or the srcdoc
+diff --git a/content/handlers/html/html.c b/content/handlers/html/html.c
+index 1c5274e..60538b2 100644
+--- a/content/handlers/html/html.c
++++ b/content/handlers/html/html.c
+@@ -407,12 +407,16 @@ static void html_fire_load(html_content *c)
+ static void html_load_task(void *p)
+ {
+ 	html_content *c = p;
++	bool was;
+ 
+ 	c->load_task_pending = false;
+ 	if (c->aborted || !c->load_waiting) {
+ 		return;
+ 	}
++	/* its handlers may measure what they have just changed */
++	was = js_events_from_task(true);
+ 	html_fire_load(c);
++	js_events_from_task(was);
+ 	html_proceed_to_done(c);
+ }
+ 
+@@ -1505,7 +1509,6 @@ html_process_data(struct content *c, const char *data, unsigned int size)
+ static bool html_convert(struct content *c)
+ {
+ 	html_content *htmlc = (html_content *) c;
+-	dom_exception exc; /* returned by libdom functions */
+ 
+ 	if (htmlc->media_document && !htmlc->media_written) {
+ 		size_t size = 0;
+@@ -1529,11 +1532,9 @@ static bool html_convert(struct content *c)
+ 	 * render and it would annoy the user to fail the entire
+ 	 * render for want of a quirks stylesheet.
+ 	 */
+-	exc = dom_document_get_quirks_mode(htmlc->document, &htmlc->quirks);
+-	if (exc == DOM_NO_ERR) {
+-		html_css_quirks_stylesheets(htmlc);
+-		NSLOG(netsurf, INFO, "quirks set to %d", htmlc->quirks);
+-	}
++	htmlc->quirks = html_quirks_now(htmlc);
++	html_css_quirks_stylesheets(htmlc);
++	NSLOG(netsurf, INFO, "quirks set to %d", htmlc->quirks);
+ 
+ 	htmlc->base.active--; /* the html fetch is no longer active */
+ 	NSLOG(netsurf, INFO, "%d fetches active (%p)", htmlc->base.active, c);
+@@ -1925,6 +1926,22 @@ static void html_provisional_drop(html_content *htmlc)
+ 
+ }
+ 
++/* exported interface documented in html/private.h */
++dom_document_quirks_mode html_quirks_now(html_content *c)
++{
++	dom_document_quirks_mode mode = DOM_DOCUMENT_QUIRKS_MODE_NONE;
++
++	if (c->document == NULL ||
++	    dom_document_get_quirks_mode(c->document, &mode) != DOM_NO_ERR)
++		return DOM_DOCUMENT_QUIRKS_MODE_NONE;
++	if (mode != DOM_DOCUMENT_QUIRKS_MODE_NONE &&
++	    html_frame_doc_is_srcdoc(content_get_url(&c->base))) {
++		mode = DOM_DOCUMENT_QUIRKS_MODE_NONE;
++		(void) dom_document_set_quirks_mode(c->document, mode);
++	}
++	return mode;
++}
++
+ /* the boxes of what is parsed so far are built (VitaSurf) */
+ static void html_provisional_done(html_content *c, bool success)
+ {
+@@ -1963,6 +1980,7 @@ bool html_layout_during_parse(html_content *htmlc)
+ 		return true;
+ 
+ 	html_provisional_drop(htmlc);
++	htmlc->quirks = html_quirks_now(htmlc);
+ 
+ 	if (html_conversion_prepare(htmlc) == false)
+ 		return false;
+@@ -2868,9 +2886,11 @@ static void html_kept_scroll_restore(html_content *htmlc)
+ 		ox = css_computed_overflow_x(box->style);
+ 		oy = css_computed_overflow_y(box->style);
+ 		hx = ox == CSS_OVERFLOW_SCROLL || (ox == CSS_OVERFLOW_AUTO &&
+-				box_hscrollbar_present(box));
++				box_hscrollbar_present(box)) ||
++				(ox == CSS_OVERFLOW_HIDDEN && k->x != 0);
+ 		hy = oy == CSS_OVERFLOW_SCROLL || (oy == CSS_OVERFLOW_AUTO &&
+-				box_vscrollbar_present(box));
++				box_vscrollbar_present(box)) ||
++				(oy == CSS_OVERFLOW_HIDDEN && k->y != 0);
+ 		if (box->scroll_x == NULL && box->scroll_y == NULL &&
+ 				(hx || hy) && box_handle_scrollbars(
+ 					&htmlc->base, box, hx, hy) != NSERROR_OK)
+@@ -2910,9 +2930,22 @@ static void html_scrollbars_settle(html_content *htmlc, struct box *top)
+ 
+ 	while (b != NULL) {
+ 		if (b->scroll_x != NULL || b->scroll_y != NULL) {
++			/* one that no longer scrolls is back at its start */
++			uint8_t ox = b->style == NULL ? CSS_OVERFLOW_AUTO :
++					css_computed_overflow_x(b->style);
++			uint8_t oy = b->style == NULL ? CSS_OVERFLOW_AUTO :
++					css_computed_overflow_y(b->style);
++			bool html = b->object != NULL &&
++					content_get_type(b->object) ==
++					CONTENT_HTML;
++
+ 			box_handle_scrollbars(&htmlc->base, b,
+-					b->scroll_x != NULL,
+-					b->scroll_y != NULL);
++					b->scroll_x != NULL && (html ||
++					 (ox != CSS_OVERFLOW_VISIBLE &&
++					  ox != CSS_OVERFLOW_CLIP)),
++					b->scroll_y != NULL && (html ||
++					 (oy != CSS_OVERFLOW_VISIBLE &&
++					  oy != CSS_OVERFLOW_CLIP)));
+ 		}
+ 		if (b->children != NULL) {
+ 			b = b->children;
+@@ -2976,24 +3009,6 @@ static void html_reformat(struct content *c, int width, int height)
+ 		htmlc->resize_h = vh;
+ 	}
+ 
+-	/* the viewport in CSS pixels changed (a zoom, the page's scale, a
+-	 * frame given another size): the window hears resize, as CSSOM
+-	 * View's resize steps have it, once it had a size before
+-	 * (VitaSurf); VitaSurf had never sent it */
+-	{
+-		int vw = FIXTOINT(htmlc->unit_len_ctx.viewport_width);
+-		int vh = FIXTOINT(htmlc->unit_len_ctx.viewport_height);
+-
+-		if (htmlc->resize_seen &&
+-		    (vw != htmlc->resize_w || vh != htmlc->resize_h) &&
+-		    htmlc->jsthread != NULL) {
+-			js_viewport_resized(htmlc->jsthread);
+-		}
+-		htmlc->resize_seen = true;
+-		htmlc->resize_w = vw;
+-		htmlc->resize_h = vh;
+-	}
+-
+ 	/* what is in view now, to keep it there (VitaSurf) */
+ 	html_scroll_anchor_pick(htmlc);
+ 
+@@ -3020,6 +3035,9 @@ static void html_reformat(struct content *c, int width, int height)
+ 			c->width = layout->x + ex1;
+ 		if (c->height < layout->y + ey1)
+ 			c->height = layout->y + ey1;
++		/* and it is no shorter than its window */
++		if (c->height < height)
++			c->height = height;
+ 	}
+ 
+ 	selection_reinit(htmlc->sel);
+@@ -3879,10 +3897,12 @@ html_scroll_at_point(struct content *c, int x, int y, int scrx, int scry)
+ 			return true;
+ 
+ 		/* Handle box scrollbars */
+-		if (box->scroll_y && scrollbar_scroll(box->scroll_y, scry))
++		if (box_user_scrolls_y(box) &&
++				scrollbar_scroll(box->scroll_y, scry))
+ 			handled_scroll = true;
+ 
+-		if (box->scroll_x && scrollbar_scroll(box->scroll_x, scrx))
++		if (box_user_scrolls_x(box) &&
++				scrollbar_scroll(box->scroll_x, scrx))
+ 			handled_scroll = true;
+ 
+ 		if (handled_scroll == true)
+@@ -5527,6 +5547,8 @@ static bool html_reflow_partial(html_content *c, struct box *box,
+ 				base->width = layout->x + ex1;
+ 			if (base->height < layout->y + ey1)
+ 				base->height = layout->y + ey1;
++			if (base->height < c->viewport_h)
++				base->height = c->viewport_h;
+ 		}
+ 		/* only the box's own text can have been split another way,
+ 		 * and only its containers sized another way */
+@@ -5967,6 +5989,22 @@ static void html_dynamic_relayout(void *p)
+ 	}
+ }
+ 
++/* exported interface documented in html/private.h */
++bool html_dynamic_waiting(const html_content *c)
++{
++	return c->dynamic_relayout_pending && !c->dynamic_relayout_resting &&
++			!c->reflowing;
++}
++
++/* exported interface documented in html/private.h */
++void html_dynamic_flush(html_content *c)
++{
++	if (!html_dynamic_waiting(c))
++		return;
++	guit->misc->schedule(-1, html_dynamic_relayout, c);
++	html_dynamic_relayout(c);
++}
++
+ /*
+  * Running animations (VitaSurf).
+  *
+@@ -6651,12 +6689,33 @@ static bool dynamic_in(dom_node *n, dom_node **chain, unsigned count)
+ #define DYNAMIC_BUDGET 600
+ #define DYNAMIC_SUBTREE_DEPTH 6
+ 
+-/* exported interface documented in html/private.h */
+-void html_set_dynamic(html_content *c, enum nscss_dynamic which,
+-		dom_node *node, bool visible)
++/** The page a node is in, or NULL if its document is no page's. */
++static html_content *html_content_of_node(dom_node *n)
+ {
+-	dom_node *old[64], **chain;
+-	unsigned n_old, n_new, i, budget = DYNAMIC_BUDGET;
++	dom_document *doc = NULL;
++	html_content *c;
++
++	if (dom_node_get_owner_document(n, &doc) != DOM_NO_ERR || doc == NULL)
++		return NULL;
++	for (c = html_live; c != NULL && c->document != doc; c = c->live_next)
++		;
++	dom_node_unref(doc);
++	return c;
++}
++
++/**
++ * Restyle what a change of state reaches in one page.
++ *
++ * \param c      the page both chains are in
++ * \param which  the state
++ * \param old    the element that had it and its ancestors
++ * \param chain  the element that has it now and its ancestors
++ */
++static void html_dynamic_restyle(html_content *c, enum nscss_dynamic which,
++		dom_node **old, unsigned n_old,
++		dom_node **chain, unsigned n_new)
++{
++	unsigned i, budget = DYNAMIC_BUDGET;
+ 	enum box_restyle result = BOX_RESTYLE_SAME, r;
+ 	bool subtree_wanted, sub;
+ 	int pass;
+@@ -6664,25 +6723,6 @@ void html_set_dynamic(html_content *c, enum nscss_dynamic which,
+ 	 * page had been for any change of colour a state made */
+ 	struct rect area = { 1, 1, 0, 0 }, *area_was;
+ 
+-	/* the pointer moving within the same element */
+-	if (which != NSCSS_FOCUS && node == nscss_dynamic_node(which))
+-		return;
+-
+-	n_old = nscss_dynamic_chain(which, &chain);
+-	if (n_old > 64)
+-		n_old = 64;
+-	for (i = 0; i < n_old; i++)
+-		old[i] = dom_node_ref(chain[i]);
+-
+-	if (!nscss_set_dynamic(which, node, visible)) {
+-		/* the same element; for the focus, perhaps now seen */
+-		for (i = 0; i < n_old; i++)
+-			dom_node_unref(old[i]);
+-		if (which != NSCSS_FOCUS || node == NULL)
+-			return;
+-		n_old = 0;
+-	}
+-	n_new = nscss_dynamic_chain(which, &chain);
+ 	area_was = html_restyle_area_begin(&area);
+ 
+ 	if (c->layout == NULL || c->bctx == NULL || c->reflowing ||
+@@ -6805,6 +6845,57 @@ void html_set_dynamic(html_content *c, enum nscss_dynamic which,
+ 
+ out:
+ 	html_restyle_area_begin(area_was);
++}
++
++/* exported interface documented in html/private.h */
++void html_set_dynamic(html_content *c, enum nscss_dynamic which,
++		dom_node *node, bool visible)
++{
++	dom_node *old[64], **chain;
++	unsigned n_old, n_new, i;
++	html_content *from, *to;
++
++	/* the pointer moving within the same element */
++	if (which != NSCSS_FOCUS && node == nscss_dynamic_node(which))
++		return;
++
++	n_old = nscss_dynamic_chain(which, &chain);
++	if (n_old > 64)
++		n_old = 64;
++	for (i = 0; i < n_old; i++)
++		old[i] = dom_node_ref(chain[i]);
++
++	if (!nscss_set_dynamic(which, node, visible)) {
++		/* the same element; for the focus, perhaps now seen */
++		for (i = 0; i < n_old; i++)
++			dom_node_unref(old[i]);
++		if (which != NSCSS_FOCUS || node == NULL)
++			return;
++		n_old = 0;
++	}
++	n_new = nscss_dynamic_chain(which, &chain);
++
++	/* a state moves between a page and its frames, and each one's
++	 * elements are restyled in their own: yahoo.com's focus going to
++	 * its player's frame had the page's boxes built in the frame's
++	 * memory, which went with them when the frame was laid out again */
++	from = n_old > 0 ? html_content_of_node(old[0]) : NULL;
++	to = n_new > 0 ? html_content_of_node(chain[0]) : NULL;
++	if (from == to || n_old == 0 || n_new == 0) {
++		if (n_old > 0)
++			c = from;
++		else if (n_new > 0)
++			c = to;
++		if (c != NULL)
++			html_dynamic_restyle(c, which, old, n_old, chain,
++					n_new);
++	} else {
++		if (from != NULL)
++			html_dynamic_restyle(from, which, old, n_old, NULL, 0);
++		n_new = nscss_dynamic_chain(which, &chain);
++		if (to != NULL)
++			html_dynamic_restyle(to, which, NULL, 0, chain, n_new);
++	}
+ 	for (i = 0; i < n_old; i++)
+ 		dom_node_unref(old[i]);
+ }
+diff --git a/content/handlers/html/html.h b/content/handlers/html/html.h
+index bad00cb..03e5cf6 100644
+--- a/content/handlers/html/html.h
++++ b/content/handlers/html/html.h
+@@ -143,6 +143,9 @@ struct content_html_object {
+ 	/** next in the rebuild's table of objects to take back (VitaSurf) */
+ 	struct content_html_object *reuse_next;
+ 	bool reused;      /**< taken back by the rebuilt tree (VitaSurf) */
++	bool aside;	  /**< set aside for the next boxes: the box it names
++			   * may be gone (VitaSurf) */
++	bool aside_done;  /**< came whole meanwhile (VitaSurf) */
+ 	/** taken whole from the parser's early fetch by a box not yet
+ 	 * given its element: its load waits for that (VitaSurf,
+ 	 * html_object_box_has_node) */
+diff --git a/content/handlers/html/interaction.c b/content/handlers/html/interaction.c
+index de06fce..48212e6 100644
+--- a/content/handlers/html/interaction.c
++++ b/content/handlers/html/interaction.c
+@@ -286,14 +286,14 @@ static void html_box_drag_start(struct box *box, int x, int y)
+ 
+ 	box_coords(box, &box_x, &box_y);
+ 
+-	if (box->scroll_x != NULL) {
++	if (box_user_scrolls_x(box)) {
+ 		scroll_mouse_x = x - box_x ;
+ 		scroll_mouse_y = y - (box_y + box->padding[TOP] +
+ 				box->height + box->padding[BOTTOM] -
+ 				SCROLLBAR_WIDTH);
+ 		scrollbar_start_content_drag(box->scroll_x,
+ 				scroll_mouse_x, scroll_mouse_y);
+-	} else if (box->scroll_y != NULL) {
++	} else if (box_user_scrolls_y(box)) {
+ 		scroll_mouse_x = x - (box_x + box->padding[LEFT] +
+ 				box->width + box->padding[RIGHT] -
+ 				SCROLLBAR_WIDTH);
+@@ -878,8 +878,7 @@ get_mouse_action_node(html_content *html,
+ 
+ 		man->result.pointer = get_pointer_shape(box, false);
+ 
+-		if ((box->scroll_x != NULL) ||
+-		    (box->scroll_y != NULL)) {
++		if (box_user_scrolls_x(box) || box_user_scrolls_y(box)) {
+ 			int padding_left;
+ 			int padding_right;
+ 			int padding_top;
+@@ -904,7 +903,7 @@ get_mouse_action_node(html_content *html,
+ 			    (y < padding_bottom)) {
+ 				/* mouse inside padding box */
+ 
+-				if ((box->scroll_y != NULL) &&
++				if (box_user_scrolls_y(box) &&
+ 				    !box_scrollbars_hidden(box) &&
+ 				    !box_scrollbars_overlay(box) &&
+ 				    (x > (padding_right - SCROLLBAR_WIDTH))) {
+@@ -915,7 +914,7 @@ get_mouse_action_node(html_content *html,
+ 					man->scroll.mouse_y = y - padding_top;
+ 					break;
+ 
+-				} else if ((box->scroll_x != NULL) &&
++				} else if (box_user_scrolls_x(box) &&
+ 					   !box_scrollbars_hidden(box) &&
+ 				    !box_scrollbars_overlay(box) &&
+ 					   (y > (padding_bottom -
+diff --git a/content/handlers/html/layout.c b/content/handlers/html/layout.c
+index b1f52da..8b6dfdd 100644
+--- a/content/handlers/html/layout.c
++++ b/content/handlers/html/layout.c
+@@ -277,7 +277,7 @@ layout_replaced_natural(struct box *box, int *w, int *h)
+ 	dom_html_element_type type;
+ 	struct bitmap *bitmap = NULL;
+ 
+-	if (box->object != NULL || !(box->flags & REPLACE_DIM) ||
++	if (box->object != NULL || !(box->flags & (REPLACE_DIM | IFRAME)) ||
+ 	    box->gadget != NULL || box->node == NULL) {
+ 		return false;
+ 	}
+@@ -307,8 +307,13 @@ layout_replaced_natural(struct box *box, int *w, int *h)
+ 		return true;
+ 	}
+ 	case DOM_HTML_ELEMENT_TYPE_AUDIO:
++		/* its size is the default sheet's */
++		*w = 0;
++		*h = 0;
++		return true;
++	case DOM_HTML_ELEMENT_TYPE_IFRAME:
+ 		*w = 300;
+-		*h = 54;
++		*h = 150;
+ 		return true;
+ 	case DOM_HTML_ELEMENT_TYPE_IMG:
+ 		/* with no source, or not here yet and sized by its style */
+@@ -352,10 +357,9 @@ layout_has_intrinsic(struct box *box)
+ {
+ 	int w, h;
+ 
+-	if (box->object != NULL) {
+-		return !(box->flags & REPLACE_DIM) &&
+-			content_get_type(box->object) != CONTENT_HTML;
+-	}
++	/* one given both sizes is still held to its max-width */
++	if (box->object != NULL)
++		return content_get_type(box->object) != CONTENT_HTML;
+ 	return layout_replaced_natural(box, &w, &h);
+ }
+ 
+@@ -383,6 +387,54 @@ layout_intrinsic_height(struct box *box)
+ 	return h;
+ }
+ 
++/** A width or height attribute as a number of pixels, or 0 (VitaSurf). */
++static int layout_dimension_attr(dom_node *n, dom_string *name)
++{
++	dom_string *attr = NULL;
++	char *end = NULL;
++	long v = 0;
++
++	if (dom_element_get_attribute(n, name, &attr) != DOM_NO_ERR ||
++			attr == NULL)
++		return 0;
++	v = strtol(dom_string_data(attr), &end, 10);
++	if (v < 0 || v > 100000 || *end == '%')
++		v = 0;
++	dom_string_unref(attr);
++	return (int) v;
++}
++
++/**
++ * A replaced box's ratio (VitaSurf): its picture's, or for an image or a
++ * video whose picture is not here the one its width and height attributes
++ * give, as the HTML standard maps them to aspect-ratio. A frame has none,
++ * nor a video of no attributes: one of width 200px is still 150 tall.
++ *
++ * \return false if it has none
++ */
++static bool layout_intrinsic_ratio(struct box *box, int *rw, int *rh)
++{
++	dom_html_element_type type;
++	struct js_media_ui ui;
++
++	*rw = layout_intrinsic_width(box);
++	*rh = layout_intrinsic_height(box);
++	if (box->object != NULL || box->node == NULL ||
++			dom_html_element_get_tag_type(box->node, &type) !=
++			DOM_NO_ERR)
++		return *rw > 0 && *rh > 0;
++	if (type == DOM_HTML_ELEMENT_TYPE_IFRAME)
++		return false;
++	if (type == DOM_HTML_ELEMENT_TYPE_IMG ||
++			(type == DOM_HTML_ELEMENT_TYPE_VIDEO &&
++			 !(js_media_ui(box->node, &ui) && ui.video_w > 0 &&
++			   ui.video_h > 0))) {
++		*rw = layout_dimension_attr(box->node, corestring_dom_width);
++		*rh = layout_dimension_attr(box->node, corestring_dom_height);
++	}
++	return *rw > 0 && *rh > 0;
++}
++
+ /** One side of a picture from the other by its ratio, to the nearest pixel. */
+ static int layout_ratio(int side, int num, int den)
+ {
+@@ -396,11 +448,15 @@ layout_get_object_dimensions(struct box *box,
+ 			     int min_height, int max_height,
+ 			     int available_width)
+ {
++	int rw, rh;
++	bool ratio;
++
+ 	assert(width != NULL && height != NULL);
+ 
++	ratio = layout_intrinsic_ratio(box, &rw, &rh);
++
+ 	if (*width == AUTO && *height == AUTO) {
+ 		/* No given dimensions */
+-
+ 		bool scaled = false;
+ 		int intrinsic_width = layout_intrinsic_width(box);
+ 		int intrinsic_height = layout_intrinsic_height(box);
+@@ -437,10 +493,9 @@ layout_get_object_dimensions(struct box *box,
+ 			scaled = true;
+ 		}
+ 
+-		if (scaled && (intrinsic_width != 0)) {
++		if (scaled && ratio) {
+ 			/* Update height */
+-			*height = layout_ratio(*width, intrinsic_height,
+-					intrinsic_width);
++			*height = layout_ratio(*width, rh, rw);
+ 		}
+ 
+ 		scaled = false;
+@@ -454,46 +509,132 @@ layout_get_object_dimensions(struct box *box,
+ 			scaled = true;
+ 		}
+ 
+-		if (scaled && (intrinsic_height != 0)) {
++		if (scaled && ratio) {
+ 			/* Update width */
+-			*width = layout_ratio(*height, intrinsic_width,
+-					intrinsic_height);
++			*width = layout_ratio(*height, rw, rh);
+ 		}
+ 
+ 	} else if (*width == AUTO) {
+ 		/* Have given height; width is calculated from the given height
+ 		 * and ratio of intrinsic dimensions */
+-		int intrinsic_width = layout_intrinsic_width(box);
+-		int intrinsic_height = layout_intrinsic_height(box);
++		if (max_height >= 0 && max_height < *height)
++			*height = max_height;
++		if (min_height > 0 && min_height > *height)
++			*height = min_height;
+ 
+-		if (intrinsic_height != 0)
+-			*width = layout_ratio(*height, intrinsic_width,
+-					intrinsic_height);
++		if (ratio)
++			*width = layout_ratio(*height, rw, rh);
+ 		else
+-			*width = intrinsic_width;
+-
+-		if (min_width >  0 && min_width > *width)
+-			*width = min_width;
+-		if (max_width >= 0 && max_width < *width)
+-			*width = max_width;
++			*width = layout_intrinsic_width(box);
+ 
+ 	} else if (*height == AUTO) {
+ 		/* Have given width; height is calculated from the given width
+ 		 * and ratio of intrinsic dimensions */
+-		int intrinsic_width = layout_intrinsic_width(box);
+-		int intrinsic_height = layout_intrinsic_height(box);
+-
+-		if (min_width >  0 && min_width > *width)
+-			*width = min_width;
+ 		if (max_width >= 0 && max_width < *width)
+ 			*width = max_width;
++		if (min_width >  0 && min_width > *width)
++			*width = min_width;
+ 
+-		if (intrinsic_width != 0)
+-			*height = layout_ratio(*width, intrinsic_height,
+-					intrinsic_width);
++		if (ratio)
++			*height = layout_ratio(*width, rh, rw);
+ 		else
+-			*height = intrinsic_height;
+-	}
++			*height = layout_intrinsic_height(box);
++	}
++
++	/* the limits hold whatever gave the sizes, both given by the style
++	 * or one by the other (VitaSurf; CSS 2.1 10.4 and 10.7): an <img> of
++	 * width 1200 and height 800 with max-width: 100% ran off the page */
++	if (max_width >= 0 && max_width < *width)
++		*width = max_width;
++	if (min_width > 0 && min_width > *width)
++		*width = min_width;
++	if (max_height >= 0 && max_height < *height)
++		*height = max_height;
++	if (min_height > 0 && min_height > *height)
++		*height = min_height;
++}
++
++/** What a percentage height of a replaced box is of, or -1 (VitaSurf). */
++static int layout_replaced_height_basis(const css_unit_ctx *ctx,
++		const struct box *box)
++{
++	const struct box *cb = box->parent;
++	int h = 0;
++
++	if (cb != NULL && cb->type == BOX_INLINE_CONTAINER)
++		cb = cb->parent;
++	if (cb == NULL || cb->style == NULL || cb->type == BOX_TABLE_CELL ||
++			css_computed_height_px(cb->style, ctx, 0, &h) !=
++			CSS_HEIGHT_SET || lh__length_needs_basis(
++				css_computed_height_px, cb->style, ctx))
++		return -1;
++	layout_handle_box_sizing(ctx, cb, 0, false, &h);
++	return h;
++}
++
++/* exported interface documented in html/layout_internal.h */
++int layout_replaced_content_width(const css_unit_ctx *ctx, struct box *box,
++		int fill)
++{
++	const css_computed_style *style = box->style;
++	int w = AUTO, h = AUTO, v, basis;
++	int max_w = -1, min_w = 0, max_h = -1, min_h = 0;
++	bool object = box->object != NULL &&
++			content_get_type(box->object) != CONTENT_HTML;
++
++	if (!object && !layout_has_intrinsic(box))
++		return -1;
++	if (style == NULL)
++		return layout_intrinsic_width(box);
++
++	basis = layout_replaced_height_basis(ctx, box);
++	if (css_computed_height_px(style, ctx, basis, &v) == CSS_HEIGHT_SET &&
++			(basis >= 0 || !lh__length_needs_basis(
++				css_computed_height_px, style, ctx))) {
++		layout_handle_box_sizing(ctx, box, 0, false, &v);
++		h = v;
++	}
++	if (css_computed_max_height_px(style, ctx, basis, &v) ==
++			CSS_MAX_HEIGHT_SET &&
++			(basis >= 0 || !lh__length_needs_basis(
++				css_computed_max_height_px, style, ctx))) {
++		layout_handle_box_sizing(ctx, box, 0, false, &v);
++		max_h = v;
++	}
++	if (ns_computed_min_height_px(style, ctx, basis, &v) ==
++			CSS_MIN_HEIGHT_SET &&
++			(basis >= 0 || !lh__length_needs_basis(
++				ns_computed_min_height_px, style, ctx))) {
++		layout_handle_box_sizing(ctx, box, 0, false, &v);
++		min_h = v;
++	}
++	/* a flex or grid container holds the item to its style's widths
++	 * itself */
++	if (fill < 0) {
++		if (css_computed_max_width_px(style, ctx, -1, &v) ==
++				CSS_MAX_WIDTH_SET && !lh__length_needs_basis(
++					css_computed_max_width_px, style,
++					ctx)) {
++			layout_handle_box_sizing(ctx, box, 0, true, &v);
++			max_w = v;
++		}
++		if (ns_computed_min_width_px(style, ctx, -1, &v) ==
++				CSS_MIN_WIDTH_SET && !lh__length_needs_basis(
++					ns_computed_min_width_px, style,
++					ctx)) {
++			layout_handle_box_sizing(ctx, box, 0, true, &v);
++			min_w = v;
++		}
++	}
++	if (h != AUTO) {
++		if (max_h >= 0 && h > max_h)
++			h = max_h;
++		if (h < min_h)
++			h = min_h;
++	}
++	layout_get_object_dimensions(box, &w, &h, min_w, max_w, min_h, max_h,
++			fill);
++	return w;
+ }
+ 
+ 
+@@ -906,8 +1047,9 @@ static void layout_table_columns(struct box *table,
+ 					&percent, &around);
+ 			i = cell->start_column;
+ 			/* one box normalisation put where a row has none is
+-			 * no cell of the page's */
+-			if (cell->node != NULL &&
++			 * no cell of the page's, but the one it puts round
++			 * what is straight in a table or a row is */
++			if ((cell->node != NULL || cell->children != NULL) &&
+ 			    css_computed_position(cell->style) !=
+ 					CSS_POSITION_ABSOLUTE &&
+ 			    css_computed_position(cell->style) !=
+@@ -1454,11 +1596,16 @@ layout_minmax_line(struct box *first,
+ 
+ 		if (b->object || (b->flags & REPLACE_DIM)) {
+ 			if (b->object || layout_has_intrinsic(b)) {
+-				int temp_height = height;
+-				layout_get_object_dimensions(b,
+-						&width, &temp_height,
+-						INT_MIN, INT_MAX,
+-						INT_MIN, INT_MAX, -1);
++				if (width == AUTO) {
++					/* what its height gives it, held to
++					 * its max-height (VitaSurf): a float
++					 * round a logo of max-height 30px was
++					 * as wide as the logo's file */
++					width = layout_replaced_content_width(
++						&content->unit_len_ctx, b,
++						-1);
++					bs = CSS_BOX_SIZING_CONTENT_BOX;
++				}
+ 			}
+ 
+ 			fixed = frac = 0;
+@@ -1486,7 +1633,7 @@ layout_minmax_line(struct box *first,
+ 		} else if (b->flags & IFRAME) {
+ 			/* TODO: handle percentage widths properly */
+ 			if (width == AUTO)
+-				width = 400;
++				width = 300;
+ 
+ 			fixed = frac = 0;
+ 			if (bs == CSS_BOX_SIZING_BORDER_BOX) {
+@@ -1910,8 +2057,12 @@ static void layout_minmax_block(
+ 		block->flags |= HAS_HEIGHT;
+ 	}
+ 
+-	if (block->object) {
+-		if (content_get_type(block->object) == CONTENT_HTML) {
++	/* a canvas, a video or an inline SVG has no object, and a size of
++	 * its own all the same (VitaSurf): as an item of a flex or grid
++	 * container each had been nothing wide */
++	if (block->object || layout_has_intrinsic(block)) {
++		if (block->object && content_get_type(block->object) ==
++				CONTENT_HTML) {
+ 			layout_minmax_block(html_get_box_tree(block->object),
+ 					font_func, content);
+ 			min = html_get_box_tree(block->object)->min_width;
+@@ -1920,7 +2071,8 @@ static void layout_minmax_block(
+ 			css_fixed pv = 0;
+ 			css_unit pu = CSS_UNIT_PX;
+ 
+-			min = max = content_get_width(block->object);
++			min = max = layout_replaced_content_width(
++					&content->unit_len_ctx, block, -1);
+ 			/* a replaced element sized by a percentage width or
+ 			 * max-width gives a min-content contribution of
+ 			 * nothing, the percentage taken of zero, as CSS
+@@ -2160,6 +2312,16 @@ static void layout_minmax_block(
+ 			min = max = width;
+ 			using_max_border_box = false;
+ 			using_min_border_box = false;
++			/* nor of a picture of a set width whose max-width
++			 * is a percentage, which gives way (VitaSurf) */
++			if (block->flags & (IS_REPLACED | REPLACE_DIM |
++					IFRAME) || block->object != NULL) {
++				if (css_computed_max_width(block->style,
++						&value, &unit) ==
++						CSS_MAX_WIDTH_SET &&
++						unit == CSS_UNIT_PCT)
++					min = 0;
++			}
+ 		} else if (type == CSS_WIDTH_MAX_CONTENT) {
+ 			min = max = content_max;
+ 		} else if (type == CSS_WIDTH_MIN_CONTENT) {
+@@ -5070,8 +5232,7 @@ layout_line(struct box *first,
+ 				&max_height, &min_height,
+ 				NULL, NULL, NULL);
+ 
+-		if ((b->object && !(b->flags & REPLACE_DIM)) ||
+-		    layout_has_intrinsic(b)) {
++		if (b->object || layout_has_intrinsic(b)) {
+ 			layout_get_object_dimensions(b, &b->width, &b->height,
+ 					min_width, max_width,
+ 					min_height, max_height, *width);
+@@ -6140,8 +6301,30 @@ bool layout_block_context_single(
+ 		layout_get_object_dimensions(block, &temp_width,
+ 				&block->height, INT_MIN, INT_MAX,
+ 				INT_MIN, INT_MAX, -1);
++		/* held to its style's limits here, for what lays it out to
++		 * go by (VitaSurf): a flex row round a picture of max-height
++		 * 30px was as tall as the picture's file */
++		if (block->style != NULL && !lh__box_is_absolute(block))
++			layout_apply_minmax_height(&content->unit_len_ctx,
++					block, NULL);
+ 		return true;
+-	} else if (block->flags & REPLACE_DIM) {
++	} else if (block->flags & (REPLACE_DIM | IFRAME)) {
++		/* one with no height to go by, as height: 100% in a flex
++		 * row as tall as its items has none, takes its own
++		 * (VitaSurf): yahoo.com's player stopped the harness, and
++		 * the Vita, whose boxes were then 2^31 pixels short */
++		if (block->height == AUTO && layout_has_intrinsic(block)) {
++			int temp_width = block->width;
++
++			layout_get_object_dimensions(block, &temp_width,
++					&block->height, INT_MIN, INT_MAX,
++					INT_MIN, INT_MAX, -1);
++		}
++		if (block->height == AUTO)
++			block->height = 0;
++		if (block->style != NULL && !lh__box_is_absolute(block))
++			layout_apply_minmax_height(&content->unit_len_ctx,
++					block, NULL);
+ 		return true;
+ 	}
+ 
+@@ -7970,6 +8153,44 @@ layout_absolute(struct box *box,
+ }
+ 
+ 
++/**
++ * The initial containing block, which a box positioned in nothing else that
++ * is positioned goes by (VitaSurf): as large as the window, at the document's
++ * start (CSS 2.1 10.1). It had been the root's box, as tall as the document,
++ * so an overlay with a height of 100% covered all of a long page and a bottom
++ * of 0 was the page's. A box keeps it as its float_container, so it is not on
++ * the stack.
++ *
++ * \param content  the document
++ * \param doc      its root box, whose height it is where the window has none
++ */
++static struct box *layout_initial_block(html_content *content,
++		const struct box *doc)
++{
++	static struct box initial;
++
++	memset(&initial, 0, sizeof(initial));
++	initial.type = BOX_BLOCK;
++	initial.width = content->viewport_w;
++	initial.height = content->viewport_h > 0 ? content->viewport_h :
++			doc->height + doc->padding[TOP] + doc->padding[BOTTOM];
++	return &initial;
++}
++
++/** Whether the root is the containing block of what is positioned in it. */
++static bool layout_root_contains(const struct box *doc)
++{
++	return doc->style != NULL && (css_computed_position(doc->style) ==
++				CSS_POSITION_RELATIVE ||
++			css_computed_position(doc->style) ==
++				CSS_POSITION_ABSOLUTE ||
++			css_computed_position(doc->style) ==
++				CSS_POSITION_FIXED ||
++			css_computed_position(doc->style) ==
++				CSS_POSITION_STICKY ||
++			box_contains_layout(doc));
++}
++
+ /**
+  * Recursively layout and position absolutely positioned boxes.
+  *
+@@ -9225,17 +9446,24 @@ static void layout_descendant_bbox_shallow(const css_unit_ctx *unit_len_ctx,
+  * root, each box below it on the way adding its offset as the walk
+  * does, a float's from its block formatting context.
+  */
+-static struct box *layout_absolute_cb(const css_unit_ctx *unit_len_ctx,
++static struct box *layout_absolute_cb(html_content *content,
+ 		struct box *box, int *cx, int *cy)
+ {
++	const css_unit_ctx *unit_len_ctx = &content->unit_len_ctx;
+ 	struct box *b;
+ 	int x = 0, y = 0;
+ 
+ 	for (b = box->parent; b != NULL; b = b->parent) {
+ 		int px, py;
+ 
+-		if (b->parent == NULL)
++		if (b->parent == NULL) {
++			if (!layout_root_contains(b)) {
++				x += b->x;
++				y += b->y;
++				b = layout_initial_block(content, b);
++			}
+ 			break;
++		}
+ 		if ((b->type == BOX_BLOCK || b->type == BOX_TABLE ||
+ 				b->type == BOX_INLINE_BLOCK ||
+ 				b->type == BOX_FLEX ||
+@@ -9394,7 +9622,7 @@ static bool layout_absolute_again_run(html_content *content,
+ 			css_computed_position(box->style) !=
+ 				CSS_POSITION_ABSOLUTE)
+ 		return false;
+-	cb = layout_absolute_cb(&content->unit_len_ctx, box, &cx, &cy);
++	cb = layout_absolute_cb(content, box, &cx, &cy);
+ 	layout_again_why = "no containing block found for it";
+ 	if (cb == NULL)
+ 		return false;
+@@ -9662,8 +9890,11 @@ static bool layout_document_once(html_content *content, int width,
+ 
+ 	ret = layout_block_context(doc, height, content);
+ 
+-	/* make <html> and <body> fill available height */
+-	if (doc->y + doc->padding[TOP] + doc->height + doc->padding[BOTTOM] +
++	/* make <html> and <body> fill available height: a quirk, and only
++	 * of a page in quirks mode (VitaSurf). A frame's page that tells the
++	 * page around it how tall its body is had been as tall as its frame */
++	if (content->quirks == DOM_DOCUMENT_QUIRKS_MODE_FULL &&
++			doc->y + doc->padding[TOP] + doc->height + doc->padding[BOTTOM] +
+ 			doc->border[BOTTOM].width + doc->margin[BOTTOM] <
+ 			height) {
+ 		doc->height = height - (doc->y + doc->padding[TOP] +
+@@ -9686,7 +9917,12 @@ static bool layout_document_once(html_content *content, int width,
+ 	}
+ 
+ 	layout_lists(content, doc);
+-	layout_position_absolute(doc, doc, 0, 0, content);
++	if (layout_root_contains(doc))
++		layout_position_absolute(doc, doc, 0, 0, content);
++	else
++		layout_position_absolute(doc,
++				layout_initial_block(content, doc),
++				doc->x, doc->y, content);
+ 	layout_position_relative(&content->unit_len_ctx, doc, doc, 0, 0);
+ 
+ 	/* boxes placed against their anchors (VitaSurf) */
+diff --git a/content/handlers/html/layout_flex.c b/content/handlers/html/layout_flex.c
+index cfe87b2..1168902 100644
+--- a/content/handlers/html/layout_flex.c
++++ b/content/handlers/html/layout_flex.c
+@@ -382,6 +382,24 @@ static inline bool layout_flex__base_and_main_sizes(
+ 			b->max_width_content : b->max_width;
+ 	int delta_outer_main = lh__delta_outer_main(ctx->flex, b);
+ 	int content_h = -1;	/* a container's height laid out at auto */
++	int replaced = -1;	/* a picture's own width, by its height */
++
++	/* a picture's width is its own, by its height where its style gives
++	 * one, whatever a percentage width or max-width says of what it
++	 * gives its container (VitaSurf): a logo of height 20px was as wide
++	 * as its file, and one of width 100% beside a sidebar shrank, where
++	 * its automatic minimum is the width it is given */
++	{
++		int around = lh__delta_outer_width(b);
++
++		replaced = layout_replaced_content_width(ctx->unit_len_ctx, b,
++				max(0, available_width - around));
++		if (replaced >= 0) {
++			content_min_width = replaced + around;
++			content_max_width = content_min_width;
++			basis_max_width = content_min_width;
++		}
++	}
+ 
+ 	/* An item's min and max widths are its content plus its margins,
+ 	 * borders and padding, a negative sum included, as CSS Flexbox
+@@ -472,6 +490,13 @@ static inline bool layout_flex__base_and_main_sizes(
+ 			b->width = min(max(content_min_width, available_width),
+ 					content_max_width);
+ 			b->width -= lh__delta_outer_width(b);
++			/* held to its limits (VitaSurf), which had been left
++			 * for once its height was known, too late for a
++			 * picture's to follow */
++			if (item->max_cross >= 0 && b->width > item->max_cross)
++				b->width = item->max_cross;
++			if (b->width < item->min_cross)
++				b->width = item->min_cross;
+ 		} else {
+ 			/* a width of its own is held to its min-width and
+ 			 * max-width, as a block's is (VitaSurf): width: 170px
+@@ -588,7 +613,7 @@ static inline bool layout_flex__base_and_main_sizes(
+ 				/* not an <img> whose picture is still to
+ 				 * come (VitaSurf): it has no children, and
+ 				 * could shrink to nothing until it came */
+-				if ((b->type == BOX_BLOCK ||
++				if (replaced < 0 && (b->type == BOX_BLOCK ||
+ 						b->type == BOX_FLEX) &&
+ 						b->object == NULL &&
+ 						!(b->flags & (IS_REPLACED |
+@@ -708,7 +733,8 @@ static int layout_flex__content_height(const struct box *b)
+ 	css_unit u = CSS_UNIT_PX;
+ 	int reach = 0;
+ 
+-	if (b->object != NULL || b->style == NULL)
++	if (b->object != NULL || b->style == NULL ||
++			(b->flags & (IS_REPLACED | REPLACE_DIM | IFRAME)))
+ 		return b->height;
+ 	/* a min-height or max-height made the laid-out height other than
+ 	 * the content's too: an empty item of min-height 50px had a
+diff --git a/content/handlers/html/layout_grid.c b/content/handlers/html/layout_grid.c
+index 19a4e51..501bdff 100644
+--- a/content/handlers/html/layout_grid.c
++++ b/content/handlers/html/layout_grid.c
+@@ -2165,13 +2165,21 @@ static bool grid_layout_item(struct grid_ctx *ctx, struct grid_item *it,
+ 	if (b->width == AUTO) {
+ 		enum css_justify_self_e j = lh__box_justify_self(ctx->grid, b);
+ 
++		int own;
++
+ 		b->width = area_w - lh__delta_outer_width(b);
++		/* a picture is as wide as it is, not stretched (Grid 6.2)
++		 * (VitaSurf): a logo of height 20px had filled its cell */
++		own = layout_replaced_content_width(ctx->unit_len_ctx, b,
++				max(0, b->width));
+ 		/* only a stretched item fills its area; one aligned
+ 		 * otherwise, or with an auto margin, is as wide as its
+ 		 * content wants up to the area (CSS Box Alignment 6.1,
+ 		 * Grid 6.2), and justify-items: center left every item a
+ 		 * column wide (VitaSurf) */
+-		if (j != CSS_JUSTIFY_SELF_STRETCH ||
++		if (own >= 0) {
++			b->width = own;
++		} else if (j != CSS_JUSTIFY_SELF_STRETCH ||
+ 		    b->margin[LEFT] == AUTO || b->margin[RIGHT] == AUTO) {
+ 			/* fit-content in the area: its max-content width
+ 			 * no wider than the area, but not under its
+diff --git a/content/handlers/html/layout_internal.h b/content/handlers/html/layout_internal.h
+index 4565747..beb3d4d 100644
+--- a/content/handlers/html/layout_internal.h
++++ b/content/handlers/html/layout_internal.h
+@@ -130,6 +130,21 @@ bool layout_grid_minmax(
+ 		int *min,
+ 		int *max);
+ 
++/**
++ * The content width a replaced element takes from its own size and its
++ * style's height, min-height and max-height, its width being auto
++ * (VitaSurf).
++ *
++ * \param ctx   length conversion context
++ * \param box   the box
++ * \param fill  the width to fill where it has a ratio and no size, or -1
++ * \return the width, or -1 if the box is no replaced element
++ */
++int layout_replaced_content_width(
++		const css_unit_ctx *ctx,
++		struct box *box,
++		int fill);
++
+ typedef uint8_t (*css_len_func)(
+ 		const css_computed_style *style,
+ 		css_fixed *length, css_unit *unit);
+diff --git a/content/handlers/html/object.c b/content/handlers/html/object.c
+index aed827d..b494336 100644
+--- a/content/handlers/html/object.c
++++ b/content/handlers/html/object.c
+@@ -312,6 +312,41 @@ html_object_callback(hlcache_handle *object,
+ 
+ 	box = o->box;
+ 
++	if (o->aside) {
++		/* the boxes laid out during the parse are gone, and scripts
++		 * and fetches run before the page's own are built, which
++		 * take this back or let it go (VitaSurf): nothing may reach
++		 * its box, whose memory yahoo.com's logo, whole just then,
++		 * wrote to */
++		switch (event->type) {
++		case CONTENT_MSG_DONE:
++			c->base.active--;
++			if (content_get_type(object) == CONTENT_IMAGE)
++				vitasurf_images_done++;
++			o->aside_done = true;
++			break;
++		case CONTENT_MSG_ERROR:
++			hlcache_handle_release(object);
++			o->content = NULL;
++			c->base.active--;
++			vitasurf_images_failed++;
++			break;
++		case CONTENT_MSG_GETTHREAD:
++			if (event->data.jsthread != NULL)
++				*(event->data.jsthread) = NULL;
++			break;
++		case CONTENT_MSG_GETDIMS:
++			*(event->data.getdims.viewport_width) =
++					content__get_width(&c->base);
++			*(event->data.getdims.viewport_height) =
++					content__get_height(&c->base);
++			break;
++		default:
++			break;
++		}
++		return NSERROR_OK;
++	}
++
+ 	switch (event->type) {
+ 	case CONTENT_MSG_LOADING:
+ 		if (c->base.status != CONTENT_STATUS_LOADING && c->bw != NULL)
+@@ -1090,6 +1125,8 @@ void html_object_reuse_begin(html_content *c,
+ 		next = o->next;
+ 		o->next = NULL;
+ 		o->reused = false;
++		o->aside = true;
++		o->aside_done = false;
+ 		if (o->content != NULL) {
+ 			h = html_object_reuse_hash(
+ 					hlcache_handle_get_url(o->content)) &
+@@ -1113,6 +1150,7 @@ struct content_html_object *html_object_reuse_end(html_content *c)
+ 		for (o = c->reuse_slots[i]; o != NULL; o = next) {
+ 			next = o->reuse_next;
+ 			o->reuse_next = NULL;
++			o->aside = false;
+ 			if (!o->reused) {
+ 				o->next = left;
+ 				left = o;
+@@ -1158,6 +1196,7 @@ html_object_reuse_take(html_content *c, nsurl *url,
+ 			continue;
+ 		}
+ 		o->reused = true;
++		o->aside = false;
+ 		return o;
+ 	}
+ 	return NULL;
+@@ -1315,6 +1354,13 @@ html_fetch_object_role(html_content *c,
+ 			c->relayout_reused++;
+ 			html_object_done(box, object->content, background,
+ 					 mask);
++			if (object->aside_done && !background && !mask) {
++				/* its load event, told once the box has its
++				 * element */
++				object->aside_done = false;
++				object->img_pending = true;
++				c->img_pending++;
++			}
+ 			return true;
+ 		}
+ 		if (c->reuse_slots != NULL) {
+diff --git a/content/handlers/html/private.h b/content/handlers/html/private.h
+index 070d9b6..3b42820 100644
+--- a/content/handlers/html/private.h
++++ b/content/handlers/html/private.h
+@@ -659,6 +659,13 @@ nserror html_proceed_to_done(html_content *html);
+  */
+ bool html_load_waits(html_content *html);
+ 
++/**
++ * The document's quirks mode as it stands, also while it is parsed: an
++ * iframe's srcdoc is never in quirks mode, whatever its doctype
++ * (VitaSurf).
++ */
++dom_document_quirks_mode html_quirks_now(html_content *c);
++
+ /**
+  * Say in the log which of a page's scripts never ran (VitaSurf).
+  *
+@@ -1024,6 +1031,16 @@ void html_animation_started(struct html_content *c, struct dom_node *node,
+  */
+ void html_containers_flush(struct html_content *c);
+ 
++/**
++ * Whether a change of :focus or another state waits for the scheduler to
++ * have the page built again (VitaSurf); not one that waits for the pointer
++ * to rest.
++ */
++bool html_dynamic_waiting(const struct html_content *c);
++
++/** Have it built again now, for a script that measures the page. */
++void html_dynamic_flush(struct html_content *c);
++
+ /**
+  * The size of a node's container, for @container (VitaSurf); see
+  * css_select_handler's node_container_size.
+diff --git a/content/handlers/html/redraw.c b/content/handlers/html/redraw.c
+index 0846a40..a26d450 100644
+--- a/content/handlers/html/redraw.c
++++ b/content/handlers/html/redraw.c
+@@ -10219,6 +10219,11 @@ outline_done:
+ 				box_hscrollbar_present(box);
+ 		has_y_scroll |= (overflow_y == CSS_OVERFLOW_AUTO) &&
+ 				box_vscrollbar_present(box);
++		/* script scrolled what is hidden */
++		has_x_scroll |= overflow_x == CSS_OVERFLOW_HIDDEN &&
++				box->scroll_x != NULL;
++		has_y_scroll |= overflow_y == CSS_OVERFLOW_HIDDEN &&
++				box->scroll_y != NULL;
+ 
+ 		res = box_handle_scrollbars((struct content *)html,
+ 					    box, has_x_scroll, has_y_scroll);
+@@ -10238,21 +10243,21 @@ outline_done:
+ 			int t = SCROLLBAR_OVERLAY_WIDTH +
+ 					SCROLLBAR_OVERLAY_GAP;
+ 
+-			if (box->scroll_x != NULL)
++			if (box_user_scrolls_x(box))
+ 				scrollbar_redraw_overlay(box->scroll_x,
+ 						x_parent + box->x, ey - t,
+ 						clip, scale, ctx);
+-			if (box->scroll_y != NULL)
++			if (box_user_scrolls_y(box))
+ 				scrollbar_redraw_overlay(box->scroll_y,
+ 						ex - t, y_parent + box->y,
+ 						clip, scale, ctx);
+-		} else if (box->scroll_x != NULL && !box_scrollbars_hidden(box))
++		} else if (box_user_scrolls_x(box) && !box_scrollbars_hidden(box))
+ 			scrollbar_redraw(box->scroll_x,
+ 					x_parent + box->x,
+ 					y_parent + box->y + box->padding[TOP] +
+ 					box->height + box->padding[BOTTOM] -
+ 					SCROLLBAR_WIDTH, clip, scale, ctx);
+-		if (box->scroll_y != NULL && !box_scrollbars_hidden(box) &&
++		if (box_user_scrolls_y(box) && !box_scrollbars_hidden(box) &&
+ 				!box_scrollbars_overlay(box))
+ 			scrollbar_redraw(box->scroll_y,
+ 					x_parent + box->x + box->padding[LEFT] +
+diff --git a/content/handlers/html/script.c b/content/handlers/html/script.c
+index c56ffea..6c3584b 100644
+--- a/content/handlers/html/script.c
++++ b/content/handlers/html/script.c
+@@ -462,7 +462,7 @@ static void script_errors_run(void *p)
+ 		if (script_errors == NULL)
+ 			script_errors_tail = &script_errors;
+ 		if (t->c->jsthread != NULL && !t->c->aborted) {
+-			bool ran = false;
++			bool ran = false, was;
+ 
+ 			if (t->blob != NULL) {
+ 				vitasurf_js_module_hint = t->module;
+@@ -472,10 +472,12 @@ static void script_errors_run(void *p)
+ 					vita_log("script: %s is no Blob this "
+ 						 "page holds", t->blob);
+ 			}
++			was = js_events_from_task(true);
+ 			fire_generic_dom_event(ran || t->load ?
+ 					corestring_dom_load :
+ 					corestring_dom_error, t->node,
+ 					false, false);
++			js_events_from_task(was);
+ 		}
+ 		dom_node_unref(t->node);
+ 		free(t->blob);
+@@ -550,11 +552,15 @@ static void script_error_soon(html_content *c, dom_node *node)
+ static void script_loaded(html_content *c, unsigned int i)
+ {
+ 	dom_node *node = c->scripts[i].node;
++	bool was;
+ 
+ 	if (node == NULL || c->jsthread == NULL)
+ 		return;
+ 	dom_node_ref(node);
++	/* sent where the script has just run, and may do what it might */
++	was = js_events_from_task(true);
+ 	fire_generic_dom_event(corestring_dom_load, node, false, false);
++	js_events_from_task(was);
+ 	dom_node_unref(node);
+ }
+ 
+diff --git a/content/handlers/javascript/js.h b/content/handlers/javascript/js.h
+index 200487b..f27ba81 100644
+--- a/content/handlers/javascript/js.h
++++ b/content/handlers/javascript/js.h
+@@ -149,6 +149,16 @@ bool js_exec_local(jsthread *thread, const char *url);
+  */
+ bool js_fire_event(jsthread *thread, const char *type, struct dom_document *doc, struct dom_node *target);
+ 
++/**
++ * Events sent from here on come from a task, with nothing of NetSurf's that
++ * walks the boxes under them (VitaSurf): a script they run may have the page
++ * laid out to measure it.
++ *
++ * \param on  whether they do
++ * \return what was so before, to put back
++ */
++bool js_events_from_task(bool on);
++
+ /**
+  * An element's box scrolled (VitaSurf): its scroll event is queued for the
+  * next rendering update, once however often it moved.
+diff --git a/content/handlers/javascript/none/none.c b/content/handlers/javascript/none/none.c
+index e0f7519..6ac7e84 100644
+--- a/content/handlers/javascript/none/none.c
++++ b/content/handlers/javascript/none/none.c
+@@ -76,6 +76,11 @@ void js_css_motion(jsthread *thread, struct dom_node *node,
+ {
+ }
+ 
++bool js_events_from_task(bool on)
++{
++	return on;
++}
++
+ void js_box_scrolled(jsthread *thread, struct dom_node *node)
+ {
+ }
+diff --git a/resources/default.css b/resources/default.css
+index 9dedaad..6330cf3 100644
+--- a/resources/default.css
++++ b/resources/default.css
+@@ -110,7 +110,7 @@ hr[noshade] { border-style: solid; }
+ 
+ noframes { display: none; }
+ 
+-iframe { width: 300px; height: 150px; border: 2px inset; }
++iframe { border: 2px inset; }
+ 
+ form { display: block; }
+ 
+@@ -258,5 +258,9 @@ ol, ul, menu { counter-reset: list-item; }
+  * (VitaSurf): an audio element without controls is not shown, and a
+  * video's picture is letterboxed in its box */
+ audio:not([controls]) { display: none !important; }
+-audio { display: inline-block; }
++audio { display: inline-block; width: 300px; height: 54px; }
+ video { object-fit: contain; }
++
++/* an SVG in the page clips what is past its edges, and so shrinks in a flex
++ * container, as Chrome has it (VitaSurf) */
++svg:not(:root) { overflow: hidden; }

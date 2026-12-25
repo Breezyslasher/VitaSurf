@@ -43,7 +43,12 @@
  * shown before the one it shows (mplayer_take_handle), which the media
  * thread may not write (VitaSurf); ordinary memory uses the first four,
  * slots being taken lowest first */
-#define FRAME_SLOTS 6
+/* two more than the two decoded ahead, one shown, held ones and one free,
+ * for pictures waiting their turn (VitaSurf); their memory is taken only
+ * once used */
+#define FRAME_SLOTS 8
+#define REORDER_MAX 3
+#define ORDER_SEEN 8
 /* sound decoded ahead of what is heard */
 #define AUDIO_AHEAD_US 300000
 /* a packet larger than this is a broken file */
@@ -132,6 +137,8 @@ struct mplayer {
 	int ready_data;		/* the thread's: has something decoded */
 	bool seek_done;		/* the thread finished the seek asked */
 	int vw, vh;
+	/* the track's coded size, with the size its shape makes it */
+	int track_w, track_h, shape_w, shape_h;
 	bool has_video, has_audio;
 	int64_t duration_us;
 	bool duration_exact;
@@ -149,6 +156,19 @@ struct mplayer {
 	bool audio_done;
 	bool want_show;		/* show the next picture even if not due */
 	int64_t seek_target;
+
+	/*
+	 * The Vita's decoder gives pictures as they are stored, which with
+	 * B pictures is not the order they are shown in (VitaSurf): how
+	 * far out of order this stream's come, learnt from the times of
+	 * the latest ones, and the last one shown, which nothing earlier
+	 * may follow.
+	 */
+	int reorder;
+	int64_t seen[ORDER_SEEN];
+	unsigned n_seen;
+	bool shown_any;
+	int64_t shown_pts;
 
 	/* what became of the pictures, for the log (VitaSurf) */
 	unsigned n_given, n_early, n_noroom, n_shown;
@@ -203,7 +223,14 @@ static int packet_bytes(struct mplayer *p, const struct media_packet *pkt)
 		p->pkt_buf = n;
 		p->pkt_cap = pkt->size + 16;
 	}
-	ret = p->rd.read(p->rd.ctx, pkt->offset, p->pkt_buf, pkt->size);
+	if (pkt->data != NULL) {
+		/* the demuxer put it together from where it lies */
+		memcpy(p->pkt_buf, pkt->data, pkt->size);
+		ret = MR_OK;
+	} else {
+		ret = p->rd.read(p->rd.ctx, pkt->offset, p->pkt_buf,
+				 pkt->size);
+	}
 	if (ret == MR_WAIT) {
 		p->wanted = pkt->offset;
 	} else if (ret == MR_OK) {
@@ -277,6 +304,26 @@ static void frame_out(void *ctx, const struct media_frame *f)
 	int64_t t0;
 
 	p->n_given++;
+	media_lock(&p->lock);
+	{
+		int later = 0, n;
+
+		n = p->n_seen < ORDER_SEEN ? (int)p->n_seen : ORDER_SEEN;
+		for (i = 0; i < n; i++) {
+			later += p->seen[i] > f->pts_us;
+		}
+		p->seen[p->n_seen++ % ORDER_SEEN] = f->pts_us;
+		if (later > REORDER_MAX) {
+			later = REORDER_MAX;
+		}
+		if (later > p->reorder) {
+			p->reorder = later;
+			vita_log("media: pictures come out of the order they "
+				 "are shown in, up to %d; they wait their turn",
+				 later);
+		}
+	}
+	media_unlock(&p->lock);
 	if (f->pts_us < p->drop_before - 1000) {
 		p->n_early++;
 		return;
@@ -341,7 +388,12 @@ static void frame_out(void *ctx, const struct media_frame *f)
 			dst = s->rgba;
 			dstride = f->width * 4;
 		}
-		for (y = 0; y < f->height; y++) {
+		if (f->rgba == NULL) {
+			yuv420_to_rgba(f->yuv[0], f->stride, f->yuv[1],
+				       f->yuv[2], f->uv_stride, f->width,
+				       f->height, f->colour, dst, dstride);
+		}
+		for (y = 0; f->rgba != NULL && y < f->height; y++) {
 			memcpy(dst + (size_t)y * dstride,
 			       f->rgba + (size_t)y * f->stride,
 			       (size_t)f->width * 4);
@@ -359,12 +411,21 @@ static void frame_out(void *ctx, const struct media_frame *f)
 		if (t0 > p->copy_max_us) {
 			p->copy_max_us = t0;
 		}
-		if (f->width != p->vw || f->height != p->vh) {
-			if (p->vw != 0) {
-				p->events |= MPE_RESIZE;
+		{
+			/* one whose pixels are not square is the size they
+			 * make it, as its header says */
+			bool own = f->width == p->track_w &&
+				f->height == p->track_h;
+			int w = own ? p->shape_w : f->width;
+			int h = own ? p->shape_h : f->height;
+
+			if (w != p->vw || h != p->vh) {
+				if (p->vw != 0) {
+					p->events |= MPE_RESIZE;
+				}
+				p->vw = w;
+				p->vh = h;
 			}
-			p->vw = f->width;
-			p->vh = f->height;
 		}
 		media_unlock(&p->lock);
 	}
@@ -394,6 +455,17 @@ static int full_slots_locked(struct mplayer *p)
 		}
 	}
 	return n;
+}
+
+/* with the lock held */
+static void set_shape(struct mplayer *p, const struct media_track_info *t)
+{
+	bool said = t->display_width > 0 && t->display_height > 0;
+
+	p->track_w = t->width;
+	p->track_h = t->height;
+	p->shape_w = said ? t->display_width : t->width;
+	p->shape_h = said ? t->display_height : t->height;
 }
 
 static bool open_with(struct mplayer *p, const struct media_track_info **list,
@@ -454,8 +526,9 @@ static bool open_with(struct mplayer *p, const struct media_track_info **list,
 	p->has_video = vt != NULL;
 	p->has_audio = at != NULL;
 	if (vt != NULL) {
-		p->vw = vt->display_width > 0 ? vt->display_width : vt->width;
-		p->vh = vt->display_height > 0 ? vt->display_height : vt->height;
+		set_shape(p, vt);
+		p->vw = p->shape_w;
+		p->vh = p->shape_h;
 	}
 	if (p->mse != NULL) {
 		int64_t d = mse_duration(p->mse);
@@ -541,6 +614,9 @@ static void reconfigure(struct mplayer *p, bool video,
 			vdec_close(p->vdec);
 		}
 		p->vdec = vdec_open(cfg, why, sizeof(why));
+		media_lock(&p->lock);
+		set_shape(p, cfg);
+		media_unlock(&p->lock);
 		p->need_key = true;
 		p->v_len_size = cfg->codec == MC_H264 ?
 			h264_avcc_length_size(cfg->config, cfg->config_len) : 0;
@@ -578,8 +654,8 @@ static void do_seek(struct mplayer *p, int64_t t)
 	if (p->atrack >= 0 && p->mse == NULL) {
 		/* for a format with one place for every track, the audio
 		 * goes from where the video does */
-		demux_seek(p->dmx, p->atrack, v >= 0 && p->fmt != DF_MP4 ? v : t,
-			   &p->rd);
+		demux_seek(p->dmx, p->atrack, v >= 0 &&
+			   !demux_track_places(p->dmx) ? v : t, &p->rd);
 	}
 	p->vp.have = p->ap.have = false;
 	p->v_eof = p->a_eof = false;
@@ -597,6 +673,8 @@ static void do_seek(struct mplayer *p, int64_t t)
 		aout_voice_flush(p->voice);
 	}
 	p->ready_data = 0;
+	p->n_seen = 0;
+	p->shown_any = false;
 	p->end_seen = t;
 	media_unlock(&p->lock);
 }
@@ -684,8 +762,15 @@ static bool work_audio(struct mplayer *p)
 		if (p->pcm == NULL) {
 			continue;
 		}
+		if (p->dmx != NULL && demux_changed(p->dmx)) {
+			reconfigure(p, false, demux_track(p->dmx, p->atrack));
+			if (p->adec == NULL) {
+				return true;
+			}
+		}
 		n = adec_decode(p->adec, p->pkt_buf, p->ap.pkt.size, p->pcm,
 				&rate);
+		n -= (int)p->ap.pkt.end_trim;
 		if (n <= 0 || rate <= 0) {
 			continue;
 		}
@@ -743,13 +828,14 @@ static bool work_video(struct mplayer *p)
 		/* two decoded ahead and one free for the decoder, as with
 		 * four slots; held ones are no room (VitaSurf) */
 		if (free_slots_locked(p) < 2)
-			full = 2;
+			full = 2 + p->reorder;
 		clock = p->now_us;
 		run = p->running && !p->seeking;
-		media_unlock(&p->lock);
-		if (full >= 2 || p->v_eof) {
+		if (full >= 2 + p->reorder || p->v_eof) {
+			media_unlock(&p->lock);
 			break;
 		}
+		media_unlock(&p->lock);
 		ret = next_packet(p, p->vtrack, &p->vp);
 		if (ret == MR_WAIT) {
 			break;
@@ -1354,7 +1440,9 @@ static void clock_advance_locked(struct mplayer *p, int64_t now)
  * whether one waits beyond it */
 static int due_slot_locked(struct mplayer *p, bool *ahead)
 {
-	int i, best = -1;
+	int i, j, best = -1;
+	/* nothing to wait for at the end, or with no room to decode into */
+	bool all = p->v_eof || free_slots_locked(p) < 2;
 
 	*ahead = false;
 	for (i = 0; i < FRAME_SLOTS; i++) {
@@ -1363,7 +1451,21 @@ static int due_slot_locked(struct mplayer *p, bool *ahead)
 		if (!s->full || i == p->cur) {
 			continue;
 		}
+		/* too late: a later one has been shown */
+		if (p->shown_any && s->pts < p->shown_pts && !s->held) {
+			s->full = false;
+			continue;
+		}
 		if (s->pts <= p->now_us + 5000) {
+			int later = 0;
+
+			for (j = 0; j < FRAME_SLOTS; j++) {
+				later += j != p->cur && p->slots[j].full &&
+					p->slots[j].pts > s->pts;
+			}
+			if (!all && later < p->reorder) {
+				continue; /* an earlier one may yet come */
+			}
 			if (best < 0 || s->pts > p->slots[best].pts) {
 				best = i;
 			}
@@ -1390,6 +1492,8 @@ static void show_slot_locked(struct mplayer *p, int best)
 		p->slots[p->cur].full = false;
 	}
 	p->cur = best;
+	p->shown_any = true;
+	p->shown_pts = p->slots[best].pts;
 	p->cur_new = true;
 	p->events |= MPE_FRAME;
 	p->n_shown++;

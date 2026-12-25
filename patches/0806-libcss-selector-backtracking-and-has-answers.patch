@@ -1,0 +1,1545 @@
+diff --git a/include/libcss/select.h b/include/libcss/select.h
+index a564a24..1a5e68a 100644
+--- a/include/libcss/select.h
++++ b/include/libcss/select.h
+@@ -313,8 +313,35 @@ typedef struct css_select_handler {
+ 	 * does not ask.
+ 	 */
+ 	void (*note_has)(void *pw, void *node, bool siblings);
++
++	/**
++	 * What a :has() answered of \a node, an element other than the one
++	 * being selected for (VitaSurf): an ancestor or sibling that a
++	 * compound left of a combinator named, so the style selected may
++	 * rest on it. \a args says which :has() (it is what
++	 * css_has_asked gives css_stylesheet_has_outer_subjects_for's
++	 * caller), and css_select_has_answer asks it again. NULL when the
++	 * client does not ask.
++	 */
++	void (*note_has_answer)(void *pw, void *node, const void *args,
++			bool match);
+ } css_select_handler;
+ 
++/**
++ * Ask a :has() of an element again, with nothing noted (VitaSurf).
++ *
++ * \param ctx      Selection context
++ * \param node     The element
++ * \param args     Which :has(), as note_has_answer or css_has_asked gave
++ * \param handler  Handler
++ * \param pw       Client data for it
++ * \param match    Set to the answer
++ * \return CSS_OK on success, appropriate error otherwise
++ */
++css_error css_select_has_answer(css_select_ctx *ctx, void *node,
++		const void *args, css_select_handler *handler, void *pw,
++		bool *match);
++
+ /** How many attribute names a node can name before every bucket is
+  * searched instead. */
+ #define CSS_ATTRIBUTE_HASHES_MAX 32
+diff --git a/include/libcss/stylesheet.h b/include/libcss/stylesheet.h
+index b6e0718..b01188e 100644
+--- a/include/libcss/stylesheet.h
++++ b/include/libcss/stylesheet.h
+@@ -471,6 +471,14 @@ css_error css_stylesheet_order_outer_subjects(const css_stylesheet *sheet,
+ 		const css_order_element *e, css_dynamic_key **keys,
+ 		uint32_t *n, uint32_t *alloc, bool *any);
+ 
++/**
++ * Whether a :has() that can answer otherwise does (VitaSurf): \a args says
++ * which, as css_select_handler's note_has_answer does, and \a siblings
++ * that an argument of it looks at later siblings. A rule none of whose
++ * :has()s does is left out.
++ */
++typedef bool (*css_has_asked)(void *pw, const void *args, bool siblings);
++
+ /**
+  * As css_stylesheet_has_outer_subjects, for the rules alone whose :has()
+  * left of a combinator can answer otherwise for a change to a descendant
+@@ -487,12 +495,14 @@ css_error css_stylesheet_order_outer_subjects(const css_stylesheet *sheet,
+  * \param alloc      How many it has room for
+  * \param any        Set when every element counts
+  * \param hits       Set when any rule can answer otherwise
++ * \param asked      Asked of each :has() that can, or NULL for all do
++ * \param pw         Client data for it
+  * \return CSS_OK, or CSS_BADPARM
+  */
+ css_error css_stylesheet_has_outer_subjects_for(const css_stylesheet *sheet,
+ 		const css_dynamic_key *changed, uint32_t n_changed,
+ 		css_dynamic_key **keys, uint32_t *n, uint32_t *alloc, bool *any,
+-		bool *hits);
++		bool *hits, css_has_asked asked, void *pw);
+ 
+ /**
+  * As css_stylesheet_has_outer_subjects_for, for a subtree put in or taken
+@@ -504,7 +514,8 @@ css_error css_stylesheet_has_outer_subjects_for(const css_stylesheet *sheet,
+ css_error css_stylesheet_has_outer_subjects_present(
+ 		const css_stylesheet *sheet, const css_dynamic_key *present,
+ 		uint32_t n_present, css_dynamic_key **keys, uint32_t *n,
+-		uint32_t *alloc, bool *any, bool *hits);
++		uint32_t *alloc, bool *any, bool *hits,
++		css_has_asked asked, void *pw);
+ 
+ /**
+  * What a child put into or taken out of an element can change of any
+diff --git a/src/parse/language.c b/src/parse/language.c
+index 06d3474..00d542f 100644
+--- a/src/parse/language.c
++++ b/src/parse/language.c
+@@ -121,7 +121,7 @@ static css_error parseGroupChain(css_language *c,
+ 		css_selector **parent);
+ static void dropPrefixChain(css_language *c);
+ static css_error parseHasArgs(css_language *c,
+-		const parserutils_vector *vector, int32_t *ctx,
++		const parserutils_vector *vector, int32_t *ctx, bool relative,
+ 		css_selector **out);
+ static css_error splicePrefixChain(css_language *c, css_selector *before,
+ 		css_combinator comb, css_selector *subject);
+@@ -1286,6 +1286,8 @@ css_error css__language_create(css_stylesheet *sheet, css_parser *parser,
+ 	c->used_root_hints = 0;
+ 	c->prefix_n = 0;
+ 	c->in_has = 0;
++	c->in_neg = 0;
++	c->left_comb = CSS_COMBINATOR_NONE;
+ 	c->env_zero = NULL;
+ 	c->prop_rule = NULL;
+ 	c->prop_name = NULL;
+@@ -3426,7 +3428,7 @@ static css_error parseNthOf(css_language *c,
+ 	parserutils_vector_iterate(vector, ctx);
+ 	consumeWhitespace(vector, ctx);
+ 
+-	error = parseHasArgs(c, vector, ctx, &list);
++	error = parseHasArgs(c, vector, ctx, false, &list);
+ 	if (error != CSS_OK)
+ 		return error;
+ 
+@@ -3457,6 +3459,145 @@ static css_error parseNthOf(css_language *c,
+ 	return CSS_OK;
+ }
+ 
++/* how deep one :-vita-not() may be in another */
++#define NEG_DEPTH_MAX 6
++
++/**
++ * Parse one complex selector up to the ')' or ',' after it, its subject
++ * first and each compound to its left through the combinator chain, as
++ * :-vita-not() keeps its argument (VitaSurf).
++ */
++static css_error parseNegatedChain(css_language *c,
++		const parserutils_vector *vector, int32_t *ctx,
++		css_selector **out)
++{
++	css_selector *chain = NULL, *other;
++	const css_token *t;
++	int prefix_n = c->prefix_n;
++	css_error error;
++
++	*out = NULL;
++	c->in_has++;
++	c->in_neg++;
++	error = parseSimpleSelector(c, vector, ctx, &chain);
++	while (error == CSS_OK) {
++		css_combinator comb = CSS_COMBINATOR_NONE;
++
++		t = parserutils_vector_peek(vector, *ctx);
++		if (t == NULL) {
++			error = CSS_INVALID;
++			break;
++		}
++		if (tokenIsChar(t, ')') || tokenIsChar(t, ','))
++			break;
++		error = parseCombinator(c, vector, ctx, &comb);
++		if (error != CSS_OK)
++			break;
++		t = parserutils_vector_peek(vector, *ctx);
++		if (comb == CSS_COMBINATOR_ANCESTOR && t != NULL &&
++				(tokenIsChar(t, ')') || tokenIsChar(t, ',')))
++			break;
++		other = NULL;
++		error = parseSimpleSelector(c, vector, ctx, &other);
++		if (error != CSS_OK)
++			break;
++		error = css__stylesheet_selector_combine(c->sheet, comb,
++				chain, other);
++		if (error != CSS_OK) {
++			css__stylesheet_selector_destroy(c->sheet, other);
++			break;
++		}
++		chain = other;
++	}
++	c->in_neg--;
++	c->in_has--;
++	/* an :is() with combinators in it would leave its ancestors for the
++	 * enclosing selector, which is not this one */
++	if (error == CSS_OK && c->prefix_n != prefix_n)
++		error = CSS_INVALID;
++	if (error != CSS_OK) {
++		if (c->prefix_n != prefix_n)
++			dropPrefixChain(c);
++		if (chain != NULL)
++			css__stylesheet_selector_destroy(c->sheet, chain);
++		return error;
++	}
++	*out = chain;
++	return CSS_OK;
++}
++
++/** Add a :-vita-not() of a chain, which goes with it, to a compound. */
++static css_error appendNegated(css_language *c, css_selector **parent,
++		css_selector *chain)
++{
++	css_selector_detail_value value;
++	css_selector_detail det;
++	css_qname qname;
++	css_error error;
++
++	qname.ns = NULL;
++	if (lwc_intern_string("-vita-not", SLEN("-vita-not"), &qname.name) !=
++			lwc_error_ok) {
++		css__stylesheet_selector_destroy(c->sheet, chain);
++		return CSS_NOMEM;
++	}
++	value.selector = chain;
++	error = css__stylesheet_selector_detail_init(c->sheet,
++			CSS_SELECTOR_PSEUDO_CLASS, &qname, value,
++			CSS_SELECTOR_DETAIL_VALUE_SELECTOR, false, &det);
++	if (error == CSS_OK)
++		error = css__stylesheet_selector_append_specific(c->sheet,
++				parent, &det);
++	lwc_string_unref(qname.name);
++	if (error != CSS_OK)
++		css__stylesheet_selector_destroy(c->sheet, chain);
++	return error;
++}
++
++/**
++ * Parse the list of an :is() or :where() inside a :-vita-not(), from its
++ * first argument to its ')' (VitaSurf).
++ *
++ * Elsewhere such a selector is parsed once for each argument, and is any
++ * of what comes out; a :not() of it is none of them, so it is kept whole,
++ * as what is not none of its arguments: ":is(A, B)" is
++ * ":not(:not(A):not(B))". The caller sees to its specificity.
++ */
++static css_error parseNegatedGroup(css_language *c,
++		const parserutils_vector *vector, int32_t *ctx,
++		css_selector **parent)
++{
++	css_selector *none = NULL, *chain;
++	const css_token *t;
++	css_qname qname;
++	css_error error;
++
++	if (c->in_neg >= NEG_DEPTH_MAX)
++		return CSS_INVALID;
++	qname.ns = NULL;
++	qname.name = c->strings[UNIVERSAL];
++	error = css__stylesheet_selector_create(c->sheet, &qname, &none);
++	if (error != CSS_OK)
++		return error;
++	for (;;) {
++		consumeWhitespace(vector, ctx);
++		error = parseNegatedChain(c, vector, ctx, &chain);
++		if (error == CSS_OK)
++			error = appendNegated(c, &none, chain);
++		if (error == CSS_OK) {
++			t = parserutils_vector_iterate(vector, ctx);
++			if (tokenIsChar(t, ')'))
++				return appendNegated(c, parent, none);
++			if (!tokenIsChar(t, ','))
++				error = CSS_INVALID;
++		}
++		if (error != CSS_OK) {
++			css__stylesheet_selector_destroy(c->sheet, none);
++			return error;
++		}
++	}
++}
++
+ /**
+  * The pseudo-classes and pseudo-elements a browser knows that have no
+  * entry of their own here (VitaSurf).
+@@ -3546,7 +3687,7 @@ static css_error parsePseudoKnown(css_language *c,
+ 		if (in_not)
+ 			return CSS_INVALID;
+ 		consumeWhitespace(vector, ctx);
+-		error = parseHasArgs(c, vector, ctx, &list);
++		error = parseHasArgs(c, vector, ctx, false, &list);
+ 		if (error != CSS_OK)
+ 			return error;
+ 		t = parserutils_vector_iterate(vector, ctx);
+@@ -3579,63 +3720,23 @@ static css_error parsePseudoKnown(css_language *c,
+ 		 * one complex selector, its subject first and each compound
+ 		 * to its left through the combinator chain.
+ 		 */
+-		css_selector *chain = NULL, *other;
++		css_selector *chain = NULL;
+ 		const css_token *t;
+-		int prefix_n = c->prefix_n;
+ 		css_error error;
+ 
+-		if (in_not || c->in_has != 0)
++		/* one inside another, but not in a :has(), whose subject
++		 * a chain's compounds may be above */
++		if (in_not || c->in_has != c->in_neg ||
++				c->in_neg >= NEG_DEPTH_MAX)
+ 			return CSS_INVALID;
+ 		consumeWhitespace(vector, ctx);
+-		c->in_has++;
+-		error = parseSimpleSelector(c, vector, ctx, &chain);
+-		while (error == CSS_OK) {
+-			css_combinator comb = CSS_COMBINATOR_NONE;
+-
+-			t = parserutils_vector_peek(vector, *ctx);
+-			if (t == NULL) {
+-				error = CSS_INVALID;
+-				break;
+-			}
+-			if (tokenIsChar(t, ')'))
+-				break;
+-			error = parseCombinator(c, vector, ctx, &comb);
+-			if (error != CSS_OK)
+-				break;
+-			t = parserutils_vector_peek(vector, *ctx);
+-			if (comb == CSS_COMBINATOR_ANCESTOR && t != NULL &&
+-					tokenIsChar(t, ')'))
+-				break;
+-			other = NULL;
+-			error = parseSimpleSelector(c, vector, ctx, &other);
+-			if (error != CSS_OK)
+-				break;
+-			error = css__stylesheet_selector_combine(c->sheet, comb,
+-					chain, other);
+-			if (error != CSS_OK) {
+-				css__stylesheet_selector_destroy(c->sheet,
+-						other);
+-				break;
+-			}
+-			chain = other;
+-		}
+-		c->in_has--;
+-		/* an :is() with combinators in it would leave its ancestors
+-		 * for the enclosing selector, which is not this one */
+-		if (error == CSS_OK && c->prefix_n != prefix_n)
+-			error = CSS_INVALID;
+-		if (error == CSS_OK) {
+-			t = parserutils_vector_iterate(vector, ctx);
+-			if (t == NULL || !tokenIsChar(t, ')'))
+-				error = CSS_INVALID;
+-		}
+-		if (error != CSS_OK) {
+-			if (c->prefix_n != prefix_n)
+-				dropPrefixChain(c);
+-			if (chain != NULL)
+-				css__stylesheet_selector_destroy(c->sheet,
+-						chain);
++		error = parseNegatedChain(c, vector, ctx, &chain);
++		if (error != CSS_OK)
+ 			return error;
++		t = parserutils_vector_iterate(vector, ctx);
++		if (t == NULL || !tokenIsChar(t, ')')) {
++			css__stylesheet_selector_destroy(c->sheet, chain);
++			return CSS_INVALID;
+ 		}
+ 		qname.ns = NULL;
+ 		qname.name = token->idata;
+@@ -3894,11 +3995,12 @@ css_error parsePseudo(css_language *c, const parserutils_vector *vector,
+ 
+ 			consumeWhitespace(vector, ctx);
+ 		} else if (fun_type == HAS) {
+-			/* :has() inside :has() is invalid */
+-			if (c->in_has != 0)
++			/* :has() inside :has() is invalid; in_neg counts
++			 * the arguments of a :not() */
++			if (c->in_has != c->in_neg)
+ 				return CSS_INVALID;
+ 
+-			error = parseHasArgs(c, vector, ctx,
++			error = parseHasArgs(c, vector, ctx, true,
+ 					&detail_value.selector);
+ 			if (error != CSS_OK)
+ 				return error;
+@@ -3922,7 +4024,8 @@ css_error parsePseudo(css_language *c, const parserutils_vector *vector,
+ 				if (token == NULL) {
+ 					return CSS_INVALID;
+ 				}
+-				if (tokenIsChar(token, '(')) {
++				if (token->type == CSS_TOKEN_FUNCTION ||
++						tokenIsChar(token, '(')) {
+ 					nesting++;
+ 				} else if (tokenIsChar(token, ')')) {
+ 					if (nesting == 0) {
+@@ -4092,7 +4195,8 @@ static bool groupArgHasCombinator(const parserutils_vector *vector,
+ 	const css_token *t;
+ 
+ 	while ((t = parserutils_vector_peek(vector, i)) != NULL) {
+-		if (tokenIsChar(t, '(') || tokenIsChar(t, '[')) {
++		if (t->type == CSS_TOKEN_FUNCTION || tokenIsChar(t, '(') ||
++				tokenIsChar(t, '[')) {
+ 			depth++;
+ 		} else if (tokenIsChar(t, ']')) {
+ 			if (depth > 0) depth--;
+@@ -4270,89 +4374,151 @@ static css_error parseGroupChain(css_language *c,
+ 	return CSS_OK;
+ }
+ 
++/* the most compounds in one argument of a :has() */
++#define HAS_ARG_COMPOUNDS 16
++
++/**
++ * Parse one argument of a :has(), or of an "of S" (VitaSurf).
++ *
++ * An argument with combinators in it, where \a relative allows them, asks
++ * for what its first compound finds, that in its turn has the rest:
++ * ":has(ul > li)" is ":has(ul:has(> li))", which means the same, since
++ * every compound of the argument is below the subject or after it. So
++ * each compound carries the one to its right as a :-vita-has(), which
++ * match_has() answers as it does a :has(). The combinator that places the
++ * compound is in its data.comb (CSS_COMBINATOR_NONE for a descendant).
++ */
++static css_error parseHasArg(css_language *c,
++		const parserutils_vector *vector, int32_t *ctx, bool relative,
++		int depth, css_selector **out)
++{
++	css_selector *sub = NULL, *rest = NULL;
++	css_combinator comb = CSS_COMBINATOR_NONE;
++	const css_token *token;
++	css_selector_detail_value value;
++	css_selector_detail det;
++	css_qname qname;
++	css_error error;
++	int prefix_n = c->prefix_n;
++
++	*out = NULL;
++	if (depth > HAS_ARG_COMPOUNDS)
++		return CSS_INVALID;
++
++	token = parserutils_vector_peek(vector, *ctx);
++	if (token == NULL)
++		return CSS_INVALID;
++	if (tokenIsChar(token, '>')) {
++		comb = CSS_COMBINATOR_PARENT;
++	} else if (tokenIsChar(token, '+')) {
++		comb = CSS_COMBINATOR_SIBLING;
++	} else if (tokenIsChar(token, '~')) {
++		comb = CSS_COMBINATOR_GENERIC_SIBLING;
++	}
++	if (comb != CSS_COMBINATOR_NONE) {
++		parserutils_vector_iterate(vector, ctx);
++		consumeWhitespace(vector, ctx);
++	}
++
++	c->in_has++;
++	error = parseSimpleSelector(c, vector, ctx, &sub);
++	c->in_has--;
++	if (error != CSS_OK)
++		return error;
++
++	/* An :is() with a combinator in it leaves a prefix chain for the
++	 * enclosing selector to pick up, which would put the argument's
++	 * ancestors in front of the subject. */
++	if (c->prefix_n != prefix_n) {
++		css__stylesheet_selector_destroy(c->sheet, sub);
++		dropPrefixChain(c);
++		return CSS_INVALID;
++	}
++
++	consumeWhitespace(vector, ctx);
++	token = parserutils_vector_peek(vector, *ctx);
++	if (token == NULL) {
++		css__stylesheet_selector_destroy(c->sheet, sub);
++		return CSS_INVALID;
++	}
++	if (!tokenIsChar(token, ')') && !tokenIsChar(token, ',')) {
++		if (!relative) {
++			css__stylesheet_selector_destroy(c->sheet, sub);
++			return CSS_INVALID;
++		}
++		error = parseHasArg(c, vector, ctx, true, depth + 1, &rest);
++		if (error != CSS_OK) {
++			css__stylesheet_selector_destroy(c->sheet, sub);
++			return error;
++		}
++		qname.ns = NULL;
++		if (lwc_intern_string("-vita-has", SLEN("-vita-has"),
++				&qname.name) != lwc_error_ok) {
++			css__stylesheet_selector_destroy(c->sheet, rest);
++			css__stylesheet_selector_destroy(c->sheet, sub);
++			return CSS_NOMEM;
++		}
++		value.selector = rest;
++		error = css__stylesheet_selector_detail_init(c->sheet,
++				CSS_SELECTOR_PSEUDO_CLASS, &qname, value,
++				CSS_SELECTOR_DETAIL_VALUE_SELECTOR, false,
++				&det);
++		if (error == CSS_OK)
++			error = css__stylesheet_selector_append_specific(
++					c->sheet, &sub, &det);
++		lwc_string_unref(qname.name);
++		if (error != CSS_OK) {
++			css__stylesheet_selector_destroy(c->sheet, rest);
++			css__stylesheet_selector_destroy(c->sheet, sub);
++			return error;
++		}
++	}
++
++	sub->data.comb = comb;
++	*out = sub;
++	return CSS_OK;
++}
++
+ /**
+  * Parse the relative selector list inside :has() (VitaSurf).
+  *
+- * Each argument is one compound, optionally led by the combinator
+- * that places it relative to the subject: ":has(> img)" looks at the
+- * children, ":has(+ p)" at the next sibling, ":has(~ p)" at every
+- * later sibling and a bare ":has(img)" at every descendant. Those
+- * shapes are what sites write; an argument with a combinator in the
+- * middle, ":has(ul > li)", is not supported and drops the rule as it
+- * did before.
++ * Each argument may be led by the combinator that places it relative to
++ * the subject: ":has(> img)" looks at the children, ":has(+ p)" at the
++ * next sibling, ":has(~ p)" at every later sibling and a bare
++ * ":has(img)" at every descendant; parseHasArg() reads it. With
++ * \a relative false, each is a compound alone and no other shape is
++ * valid.
+  *
+- * The compounds come back chained through their combinator pointers,
+- * which is the chain css__stylesheet_selector_destroy() frees, with
+- * the relative combinator in each one's data.comb (CSS_COMBINATOR_NONE
+- * meaning descendant). select.c's match_has() walks them.
++ * The arguments come back chained through their combinator pointers,
++ * which is the chain css__stylesheet_selector_destroy() frees.
++ * select.c's match_has() walks them.
+  */
+ static css_error parseHasArgs(css_language *c,
+-		const parserutils_vector *vector, int32_t *ctx,
++		const parserutils_vector *vector, int32_t *ctx, bool relative,
+ 		css_selector **out)
+ {
+ 	css_selector *head = NULL, *tail = NULL;
+ 	const css_token *token;
+ 	css_error error;
+-	int prefix_n = c->prefix_n;
+ 
+ 	*out = NULL;
+ 
+ 	for (;;) {
+ 		css_selector *sub = NULL;
+-		css_combinator comb = CSS_COMBINATOR_NONE;
+-
+-		token = parserutils_vector_peek(vector, *ctx);
+-		if (token == NULL) {
+-			error = CSS_INVALID;
+-			goto fail;
+-		}
+-		if (tokenIsChar(token, '>')) {
+-			comb = CSS_COMBINATOR_PARENT;
+-		} else if (tokenIsChar(token, '+')) {
+-			comb = CSS_COMBINATOR_SIBLING;
+-		} else if (tokenIsChar(token, '~')) {
+-			comb = CSS_COMBINATOR_GENERIC_SIBLING;
+-		}
+-		if (comb != CSS_COMBINATOR_NONE) {
+-			parserutils_vector_iterate(vector, ctx);
+-			consumeWhitespace(vector, ctx);
+-		}
+ 
+-		c->in_has++;
+-		error = parseSimpleSelector(c, vector, ctx, &sub);
+-		c->in_has--;
++		error = parseHasArg(c, vector, ctx, relative, 0, &sub);
+ 		if (error != CSS_OK)
+ 			goto fail;
+-
+-		/* An :is() with a combinator in it leaves a prefix chain
+-		 * for the enclosing selector to pick up, which would put
+-		 * the argument's ancestors in front of the subject. */
+-		if (c->prefix_n != prefix_n) {
+-			css__stylesheet_selector_destroy(c->sheet, sub);
+-			dropPrefixChain(c);
+-			error = CSS_INVALID;
+-			goto fail;
+-		}
+-
+-		sub->data.comb = comb;
+ 		if (tail == NULL)
+ 			head = sub;
+ 		else
+ 			tail->combinator = sub;
+ 		tail = sub;
+ 
+-		consumeWhitespace(vector, ctx);
++		/* it ends at one of these */
+ 		token = parserutils_vector_peek(vector, *ctx);
+-		if (token == NULL) {
+-			error = CSS_INVALID;
+-			goto fail;
+-		}
+ 		if (tokenIsChar(token, ')'))
+ 			break;
+-		if (tokenIsChar(token, ',') == false) {
+-			error = CSS_INVALID;
+-			goto fail;
+-		}
+ 		parserutils_vector_iterate(vector, ctx);
+ 		consumeWhitespace(vector, ctx);
+ 	}
+@@ -4504,6 +4670,23 @@ static css_error parseAppendGroup(css_language *c,
+ 	most = (which == WHERE_FN) ? 0 :
+ 			groupMostSpecific(vector, *ctx, NULL);
+ 
++	if (c->in_neg != 0) {
++		int32_t at = *ctx;
++
++		/* one compound is as if it were written without it */
++		if (findAlternative(vector, &at, 0) != 1 ||
++				groupArgHasCombinator(vector, *ctx)) {
++			error = parseNegatedGroup(c, vector, ctx, parent);
++			if (error == CSS_OK) {
++				(*parent)->specificity = before;
++				if (which != WHERE_FN)
++					groupSpecificity(*parent, before,
++							most);
++			}
++			return error;
++		}
++	}
++
+ 	n = findAlternative(vector, ctx, want);
+ 	if (n < 0)
+ 		return CSS_INVALID;
+@@ -4518,9 +4701,55 @@ static css_error parseAppendGroup(css_language *c,
+ 
+ 	/* ":is(.a .b)": more than one compound, so not a detail chain */
+ 	if (groupArgHasCombinator(vector, *ctx)) {
+-		error = parseGroupChain(c, vector, ctx, parent);
+-		if (error != CSS_OK)
+-			return error;
++		int32_t arg = *ctx;
++		int prefix_n = c->prefix_n;
++
++		/* a second one's ancestors have no place to wait in */
++		if (prefix_n == 0) {
++			error = parseGroupChain(c, vector, ctx, parent);
++			if (error != CSS_OK)
++				return error;
++		}
++
++		/*
++		 * Its ancestors go between this compound and what is to
++		 * its left, which is right for a descendant of that alone
++		 * (VitaSurf): in ".a ~ .d:is(.k .d)" the .a is the .d's
++		 * sibling, not the .k's, and two of these each have their
++		 * own. There the argument is asked of the element whole,
++		 * as what is not not it, with what its last compound says
++		 * kept in this one for the rule to be found by.
++		 */
++		if (prefix_n > 0 || (c->left_comb != CSS_COMBINATOR_NONE &&
++				c->left_comb != CSS_COMBINATOR_ANCESTOR)) {
++			css_selector *none = NULL, *chain = NULL;
++			css_qname qname;
++
++			while (c->prefix_n > prefix_n) {
++				css__stylesheet_selector_destroy(c->sheet,
++						c->prefix[--c->prefix_n]);
++				c->prefix[c->prefix_n] = NULL;
++			}
++			qname.ns = NULL;
++			qname.name = c->strings[UNIVERSAL];
++			error = css__stylesheet_selector_create(c->sheet,
++					&qname, &none);
++			if (error == CSS_OK)
++				error = parseNegatedChain(c, vector, &arg,
++						&chain);
++			if (error == CSS_OK)
++				error = appendNegated(c, &none, chain);
++			if (error != CSS_OK) {
++				if (none != NULL)
++					css__stylesheet_selector_destroy(
++							c->sheet, none);
++				return error;
++			}
++			error = appendNegated(c, parent, none);
++			if (error != CSS_OK)
++				return error;
++			(*parent)->specificity = before;
++		}
+ 
+ 		skipToCloseParen(vector, ctx);
+ 		token = parserutils_vector_iterate(vector, ctx);
+@@ -4929,6 +5158,7 @@ css_error parseSelector(css_language *c, const parserutils_vector *vector,
+ 	 */
+ 
+ 	c->prefix_n = 0;
++	c->left_comb = CSS_COMBINATOR_NONE;
+ 
+ 	error = parseSimpleSelector(c, vector, ctx, &selector);
+ 	if (error != CSS_OK) {
+@@ -4973,6 +5203,7 @@ css_error parseSelector(css_language *c, const parserutils_vector *vector,
+ 				tokenIsChar(token, ',')))
+ 			continue;
+ 
++		c->left_comb = comb;
+ 		error = parseSimpleSelector(c, vector, ctx, &other);
+ 		if (error != CSS_OK) {
+ 			dropPrefixChain(c);
+@@ -5019,7 +5250,8 @@ static int findAlternative(const parserutils_vector *vector, int32_t *ctx,
+ 	starts[0] = i;
+ 	n = 1;
+ 	while ((t = parserutils_vector_peek(vector, i)) != NULL) {
+-		if (tokenIsChar(t, '(') || tokenIsChar(t, '[')) {
++		if (t->type == CSS_TOKEN_FUNCTION || tokenIsChar(t, '(') ||
++				tokenIsChar(t, '[')) {
+ 			depth++;
+ 		} else if (tokenIsChar(t, ']')) {
+ 			if (depth > 0) depth--;
+@@ -5052,7 +5284,8 @@ static void skipToCloseParen(const parserutils_vector *vector, int32_t *ctx)
+ 	const css_token *t;
+ 
+ 	while ((t = parserutils_vector_peek(vector, i)) != NULL) {
+-		if (tokenIsChar(t, '(') || tokenIsChar(t, '[')) {
++		if (t->type == CSS_TOKEN_FUNCTION || tokenIsChar(t, '(') ||
++				tokenIsChar(t, '[')) {
+ 			depth++;
+ 		} else if (tokenIsChar(t, ']')) {
+ 			if (depth > 0) depth--;
+diff --git a/src/parse/language.h b/src/parse/language.h
+index 6f26dd3..0c70846 100644
+--- a/src/parse/language.h
++++ b/src/parse/language.h
+@@ -108,6 +108,10 @@ typedef struct css_language {
+ 	int prefix_n;
+ 	/* Inside a :has() argument, where another :has() is invalid */
+ 	int in_has;
++	/** how many of those are a :-vita-not()'s */
++	int in_neg;
++	/** the css_combinator left of the compound being parsed */
++	int left_comb;
+ 	lwc_string *env_zero;		/**< "0", what an env() reads as */
+ 
+ 	/*
+diff --git a/src/parse/nesting.c b/src/parse/nesting.c
+index d14c105..19eccd1 100644
+--- a/src/parse/nesting.c
++++ b/src/parse/nesting.c
+@@ -828,6 +828,10 @@ static bool sel_is_compound(const char *s, size_t n)
+ 	size_t i;
+ 	int depth = 0, parts = 0;
+ 
++	/* nor can a :not() be in a plain one */
++	if ((n >= 5 && strncasecmp(s, ":not(", 5) == 0) ||
++			(n >= 11 && strncasecmp(s, ":-vita-not(", 11) == 0))
++		return true;
+ 	for (i = 0; i < n; i++) {
+ 		char c = s[i];
+ 
+diff --git a/src/select/select.c b/src/select/select.c
+index 427f99a..68af15f 100644
+--- a/src/select/select.c
++++ b/src/select/select.c
+@@ -4490,6 +4490,124 @@ static void update_reject_cache(css_select_state *state,
+ 	state->next_reject--;
+ }
+ 
++/** Find the element one combinator takes a chain to, further from \a node:
++ * from the element one of the same combinator found before, the next it
++ * would have found (VitaSurf). */
++static css_error match_one_combinator(css_select_ctx *ctx,
++		const css_selector *s, css_select_state *state, void *node,
++		bool may_optimise, bool *rejected, void **next_node)
++{
++	*rejected = false;
++	if (s->data.comb == CSS_COMBINATOR_PART)
++		return match_part_combinator(ctx, s, state, node, next_node);
++	if (s->combinator->data.qname.name != ctx->str.universal)
++		return match_named_combinator(ctx, s->data.comb,
++				s->combinator, state, node, next_node);
++	return match_universal_combinator(ctx, s->data.comb, s->combinator,
++			state, node, may_optimise, rejected, next_node);
++}
++
++/**
++ * Match the compounds left of a chain's first, whose own matches \a node.
++ *
++ * The nearest ancestor or sibling a compound matches is not always the one
++ * the rest of the chain is found from (VitaSurf): ".p > .q .r" took the
++ * nearest .q above the .r and gave up when that was no child of a .p, so
++ * an .r inside two of them had no style. Where a compound further left
++ * is not found, the search goes on from the last descendant combinator, or
++ * the last '~' where a sibling was looked for; past those, what would be
++ * found is among what has been tried: an ancestor's ancestors are the
++ * element's own, and siblings have one parent.
++ *
++ * \param own     Whether it is the element selected for, whose ancestors
++ *                that failed are remembered
++ * \param scoped  Set to the element of the rule's tree a ::part() leads to
++ * \param match   Set to whether every compound matched
++ */
++static css_error match_combinators(css_select_ctx *ctx,
++		const css_selector *selector, css_select_state *state,
++		void *node, bool own, void **scoped, bool *match)
++{
++	const css_selector *s = selector;
++	/* the compound a search left of goes on from, and the element it
++	 * found last, for each kind of combinator that has more than one */
++	const css_selector *up_s = NULL, *back_s = NULL;
++	void *up_node = NULL, *back_node = NULL;
++	bool may_optimise = own;
++	css_error error;
++
++	*match = false;
++	while (s->data.comb != CSS_COMBINATOR_NONE && s->combinator != NULL) {
++		css_combinator comb = s->data.comb;
++		void *next_node = NULL;
++		bool rejected;
++
++		if (comb != CSS_COMBINATOR_ANCESTOR &&
++				comb != CSS_COMBINATOR_PARENT)
++			may_optimise = false;
++		error = match_one_combinator(ctx, s, state, node,
++				may_optimise, &rejected, &next_node);
++		if (error != CSS_OK)
++			return error;
++
++		if (next_node == NULL && may_optimise && s == selector &&
++				!rejected &&
++				s->combinator->data.qname.name ==
++					ctx->str.universal)
++			update_reject_cache(state, comb, s->combinator);
++
++		if (next_node == NULL && comb == CSS_COMBINATOR_SIBLING &&
++				back_s != NULL) {
++			s = back_s;
++			comb = s->data.comb;
++			error = match_one_combinator(ctx, s, state, back_node,
++					false, &rejected, &next_node);
++			if (error != CSS_OK)
++				return error;
++		}
++		if (next_node == NULL && comb != CSS_COMBINATOR_ANCESTOR &&
++				comb != CSS_COMBINATOR_PART && up_s != NULL) {
++			s = up_s;
++			comb = s->data.comb;
++			error = match_one_combinator(ctx, s, state, up_node,
++					false, &rejected, &next_node);
++			if (error != CSS_OK)
++				return error;
++		}
++		if (next_node == NULL)
++			return CSS_OK;
++
++		switch (comb) {
++		case CSS_COMBINATOR_ANCESTOR:
++			/* one that crossed out of a shadow tree tried
++			 * every element there is */
++			up_s = s->combinator->data.cross ? NULL : s;
++			up_node = next_node;
++			back_s = NULL;
++			break;
++		case CSS_COMBINATOR_GENERIC_SIBLING:
++			back_s = s;
++			back_node = next_node;
++			break;
++		case CSS_COMBINATOR_SIBLING:
++			break;
++		case CSS_COMBINATOR_PART:
++			/* X::part(a): X is the one in the rule's tree */
++			*scoped = next_node;
++			up_s = NULL;
++			back_s = NULL;
++			break;
++		default:
++			back_s = NULL;
++			break;
++		}
++		s = s->combinator;
++		node = next_node;
++	}
++	*match = true;
++	return CSS_OK;
++}
++
+ css_error match_selector_chain(css_select_ctx *ctx,
+ 		const css_selector *selector, css_select_state *state)
+ {
+@@ -4497,8 +4615,7 @@ css_error match_selector_chain(css_select_ctx *ctx,
+ 	void *node = state->node;
+ 	void *scoped = state->node;
+ 	const css_selector_detail *detail = &s->data;
+-	bool match = false, may_optimise = true;
+-	bool rejected_by_cache;
++	bool match = false;
+ 	css_pseudo_element pseudo;
+ 	css_error error;
+ 
+@@ -4525,72 +4642,14 @@ css_error match_selector_chain(css_select_ctx *ctx,
+ 		return CSS_OK;
+ 	}
+ 
+-	/* Iterate up the selector chain, matching combinators */
+-	do {
+-		void *next_node = NULL;
+-
+-		/* Consider any combinator on this selector */
+-		if (s->data.comb == CSS_COMBINATOR_PART) {
+-			may_optimise = false;
+-			error = match_part_combinator(ctx, s, state, node,
+-					&next_node);
+-			if (error != CSS_OK)
+-				return error;
+-			if (next_node == NULL) {
+-				css_select_cand_comb_failed++;
+-				return CSS_OK;
+-			}
+-			/* X::part(a): X is the one in the rule's tree */
+-			scoped = next_node;
+-		} else if (s->data.comb != CSS_COMBINATOR_NONE &&
+-				s->combinator->data.qname.name !=
+-					ctx->str.universal) {
+-			/* Named combinator */
+-			may_optimise &=
+-				(s->data.comb == CSS_COMBINATOR_ANCESTOR ||
+-				 s->data.comb == CSS_COMBINATOR_PARENT);
+-
+-			error = match_named_combinator(ctx, s->data.comb,
+-					s->combinator, state, node, &next_node);
+-			if (error != CSS_OK)
+-				return error;
+-
+-			/* No match for combinator, so reject selector chain */
+-			if (next_node == NULL) {
+-				css_select_cand_comb_failed++;
+-				return CSS_OK;
+-			}
+-		} else if (s->data.comb != CSS_COMBINATOR_NONE) {
+-			/* Universal combinator */
+-			may_optimise &=
+-				(s->data.comb == CSS_COMBINATOR_ANCESTOR ||
+-				 s->data.comb == CSS_COMBINATOR_PARENT);
+-
+-			error = match_universal_combinator(ctx, s->data.comb,
+-					s->combinator, state, node,
+-					may_optimise, &rejected_by_cache,
+-					&next_node);
+-			if (error != CSS_OK)
+-				return error;
+-
+-			/* No match for combinator, so reject selector chain */
+-			if (next_node == NULL) {
+-				css_select_cand_comb_failed++;
+-
+-				if (may_optimise && s == selector &&
+-						rejected_by_cache == false) {
+-					update_reject_cache(state, s->data.comb,
+-							s->combinator);
+-				}
+-
+-				return CSS_OK;
+-			}
+-		}
+-
+-		/* Details matched, so progress to combining selector */
+-		s = s->combinator;
+-		node = next_node;
+-	} while (s != NULL);
++	error = match_combinators(ctx, selector, state, node, true, &scoped,
++			&match);
++	if (error != CSS_OK)
++		return error;
++	if (match == false) {
++		css_select_cand_comb_failed++;
++		return CSS_OK;
++	}
+ 
+ 	/*
+ 	 * A page's rule is for the elements of its own tree, and a rule
+@@ -5503,39 +5562,12 @@ static css_error match_chain_at(css_select_ctx *ctx, const css_selector *s,
+ {
+ 	css_error error;
+ 
++	void *scoped = node;
++
+ 	error = match_has_compound(ctx, node, s, state, match);
+ 	if (error != CSS_OK || *match == false)
+ 		return error;
+-
+-	while (s->data.comb != CSS_COMBINATOR_NONE && s->combinator != NULL) {
+-		void *next_node = NULL;
+-
+-		if (s->data.comb == CSS_COMBINATOR_PART) {
+-			error = match_part_combinator(ctx, s, state, node,
+-					&next_node);
+-		} else if (s->combinator->data.qname.name !=
+-				ctx->str.universal) {
+-			error = match_named_combinator(ctx, s->data.comb,
+-					s->combinator, state, node,
+-					&next_node);
+-		} else {
+-			bool rejected = false;
+-
+-			error = match_universal_combinator(ctx, s->data.comb,
+-					s->combinator, state, node, false,
+-					&rejected, &next_node);
+-		}
+-		if (error != CSS_OK)
+-			return error;
+-		if (next_node == NULL) {
+-			*match = false;
+-			return CSS_OK;
+-		}
+-		s = s->combinator;
+-		node = next_node;
+-	}
+-	*match = true;
+-	return CSS_OK;
++	return match_combinators(ctx, s, state, node, false, &scoped, match);
+ }
+ 
+ /**
+@@ -5609,7 +5641,8 @@ static css_error match_has(css_select_ctx *ctx, void *node,
+ 	if (h->first_child_node == NULL || h->next_sibling_node == NULL)
+ 		return CSS_OK;
+ 	note_order(state, node, CSS_ORDER_CHILDREN);
+-	note_has(state, node, false);
++	if (!state->in_has)
++		note_has(state, node, false);
+ 
+ 	for (; sub != NULL; sub = sub->combinator) {
+ 		void *n = NULL;
+@@ -5622,7 +5655,8 @@ static css_error match_has(css_select_ctx *ctx, void *node,
+ 						CSS_NODE_FLAGS_TAINT_SIBLING;
+ 			}
+ 			note_order(state, node, CSS_ORDER_FOLLOWING);
+-			note_has(state, node, true);
++			if (!state->in_has)
++				note_has(state, node, true);
+ 			error = h->next_sibling_node(state->pw, node, &n);
+ 			if (error != CSS_OK)
+ 				return error;
+@@ -5704,6 +5738,25 @@ static css_error match_has(css_select_ctx *ctx, void *node,
+ 	return CSS_OK;
+ }
+ 
++/* exported function documented in libcss/select.h */
++css_error css_select_has_answer(css_select_ctx *ctx, void *node,
++		const void *args, css_select_handler *handler, void *pw,
++		bool *match)
++{
++	css_select_state state;
++
++	if (ctx == NULL || node == NULL || args == NULL || handler == NULL ||
++			match == NULL)
++		return CSS_BADPARM;
++	/* selecting for no element: only the handler is asked */
++	memset(&state, 0, offsetof(css_select_state, props));
++	state.handler = handler;
++	state.pw = pw;
++	state.next_reject = state.reject_cache +
++			(N_ELEMENTS(state.reject_cache) - 1);
++	return match_has(ctx, node, args, &state, match);
++}
++
+ /**
+  * Answer a test of a node other than the one being selected for, such
+  * as an ancestor (VitaSurf).
+@@ -5972,6 +6025,25 @@ css_error match_detail(css_select_ctx *ctx, void *node,
+ 				CSS_SELECTOR_DETAIL_VALUE_SELECTOR) {
+ 			error = match_has(ctx, node, detail->value.selector,
+ 					state, match);
++			/* a style that rests on another element's answer
++			 * (VitaSurf) */
++			if (error == CSS_OK && node != state->node &&
++					state->handler->note_has_answer != NULL)
++				state->handler->note_has_answer(state->pw,
++						node, detail->value.selector,
++						*match);
++		} else if (detail->value_type ==
++				CSS_SELECTOR_DETAIL_VALUE_SELECTOR &&
++				lwc_is(detail->qname.name, "-vita-has")) {
++			/* the rest of a :has() argument with combinators
++			 * in it (VitaSurf): parseHasArg; the element the
++			 * :has() is asked of answers for it */
++			bool was = state->in_has;
++
++			state->in_has = true;
++			error = match_has(ctx, node, detail->value.selector,
++					state, match);
++			state->in_has = was;
+ 		} else if (detail->value_type ==
+ 				CSS_SELECTOR_DETAIL_VALUE_SELECTOR &&
+ 				lwc_is(detail->qname.name, "-vita-scope")) {
+diff --git a/src/select/select.h b/src/select/select.h
+index 7ad4df7..719e3ee 100644
+--- a/src/select/select.h
++++ b/src/select/select.h
+@@ -208,6 +208,8 @@ typedef struct css_select_state {
+ 
+ 	css_select_handler *handler;	/* Handler functions */
+ 	void *pw;			/* Client data for handlers */
++	bool in_has;			/* matching a :has()'s argument
++					 * right of its first compound */
+ 
+ 	const css_stylesheet *sheet;	/* Current sheet being processed */
+ 
+diff --git a/src/stylesheet.c b/src/stylesheet.c
+index 56e0a06..54861fa 100644
+--- a/src/stylesheet.c
++++ b/src/stylesheet.c
+@@ -2775,6 +2775,16 @@ static void reach_key_add_valued(css_stylesheet *sheet, int set,
+ 	dyn_key_index_last(sheet, set);
+ }
+ 
++/** Whether a detail is the rest of a :has() argument with combinators in
++ * it, right of the compound the detail is of (VitaSurf; parseHasArg in
++ * parse/language.c). */
++static bool is_rest_of_has(const css_selector_detail *d)
++{
++	return d->value_type == CSS_SELECTOR_DETAIL_VALUE_SELECTOR &&
++			strcasecmp(lwc_string_data(d->qname.name),
++					"-vita-has") == 0;
++}
++
+ /*
+  * The pseudo-classes whose answer for an element a child put in or taken
+  * out elsewhere can change: its place among its siblings, or whether it
+@@ -2860,7 +2870,21 @@ static void has_insert_key(css_stylesheet *sheet, const css_selector *arg)
+ 		case CSS_SELECTOR_PSEUDO_CLASS:
+ 			if (d->value_type ==
+ 					CSS_SELECTOR_DETAIL_VALUE_SELECTOR) {
+-				sheet->dynamic_keys[9].any = true;
++				const css_selector *rest = d->value.selector;
++
++				/* what goes in or out holds what the end of
++				 * an argument with combinators in it names,
++				 * whether or not it holds what is left of
++				 * that; not where a sibling is asked for,
++				 * which any element between two breaks */
++				if (is_rest_of_has(d) &&
++						rest->data.comb !=
++						CSS_COMBINATOR_SIBLING &&
++						rest->data.comb !=
++						CSS_COMBINATOR_GENERIC_SIBLING)
++					has_insert_key(sheet, rest);
++				else
++					sheet->dynamic_keys[9].any = true;
+ 				return;
+ 			}
+ 			if (has_structural(lwc_string_data(d->qname.name)))
+@@ -2947,7 +2971,7 @@ static const struct {
+ };
+ 
+ static void reach_compound(css_stylesheet *sheet,
+-		const css_selector *sel, int set);
++		const css_selector *sel, int set, bool in_neg);
+ 
+ /** Whether a compound reads its siblings: it follows a sibling
+  * combinator, or a pseudo-class of position asks about it, in its own
+@@ -3011,13 +3035,13 @@ static void reach_chain(css_stylesheet *sheet, const css_selector *selector)
+ 		if (deep && (sheet->has_shape & CSS_HAS_SHAPE_ORDER_OUTER) ==
+ 				0 && reach_reads_order(sel, 0))
+ 			sheet->has_shape |= CSS_HAS_SHAPE_ORDER_OUTER;
+-		reach_compound(sheet, sel, set);
++		reach_compound(sheet, sel, set, false);
+ 	}
+ }
+ 
+ /** Key a compound's details in one set, or only its arguments if -1. */
+ static void reach_compound(css_stylesheet *sheet,
+-		const css_selector *sel, int set)
++		const css_selector *sel, int set, bool in_neg)
+ {
+ 	const css_selector_detail *d = &sel->data;
+ 
+@@ -3037,9 +3061,10 @@ static void reach_compound(css_stylesheet *sheet,
+ 				for (alt = d->value.selector; alt != NULL;
+ 						alt = alt->combinator)
+ 					has_insert_key(sheet, alt);
+-				/* left of a combinator, its answer reaches
+-				 * past the element it is asked of */
+-				if (set >= 0)
++				/* left of a combinator, or in a :not() with
++				 * one, its answer reaches past the element
++				 * it is asked of */
++				if (set >= 0 || in_neg)
+ 					sheet->has_shape |= CSS_HAS_SHAPE_OUTER;
+ 				for (alt = d->value.selector; alt != NULL;
+ 						alt = alt->combinator) {
+@@ -3055,7 +3080,9 @@ static void reach_compound(css_stylesheet *sheet,
+ 				inner = 4 + CSS_REACH_SIBLINGS;
+ 			for (alt = d->value.selector; alt != NULL;
+ 					alt = alt->combinator)
+-				reach_compound(sheet, alt, inner);
++				reach_compound(sheet, alt, inner, in_neg ||
++						strcasecmp(n, "-vita-not") ==
++						0);
+ 		} else if (set >= 0) {
+ 			switch (d->type) {
+ 			case CSS_SELECTOR_CLASS:
+@@ -3880,18 +3907,45 @@ css_error css_stylesheet_reach_subjects(const css_stylesheet *sheet,
+ 	return CSS_OK;
+ }
+ 
+-/** Whether a compound has a :has(). */
+-static bool ho_compound_has(const css_selector *sel)
++/** What is asked of each :has() of a compound, by its arguments; true ends
++ * the walk. */
++typedef bool (*ho_visit)(const css_selector *args, void *pw);
++
++/**
++ * Visit the :has()s a compound holds, and those of the compounds of a
++ * :-vita-not() in it, which are asked of the element's ancestors and
++ * siblings (VitaSurf): with \a own false, only the latter.
++ */
++static bool ho_compound_walk(const css_selector *sel, bool own, int depth,
++		ho_visit visit, void *pw)
+ {
+ 	const css_selector_detail *d = &sel->data;
+ 
++	if (depth > 8)
++		return false;
+ 	for (;;) {
+ 		if (d->type == CSS_SELECTOR_PSEUDO_CLASS &&
+ 				d->value_type ==
+-				CSS_SELECTOR_DETAIL_VALUE_SELECTOR &&
+-				strcasecmp(lwc_string_data(d->qname.name),
+-					"has") == 0)
+-			return true;
++				CSS_SELECTOR_DETAIL_VALUE_SELECTOR) {
++			const char *n = lwc_string_data(d->qname.name);
++
++			if (strcasecmp(n, "has") == 0) {
++				if (own && visit(d->value.selector, pw))
++					return true;
++			} else if (strcasecmp(n, "-vita-not") == 0) {
++				const css_selector *c;
++
++				/* its first compound is asked of this
++				 * element */
++				for (c = d->value.selector; c != NULL;
++						c = c->combinator) {
++					if (ho_compound_walk(c, own || c !=
++							d->value.selector,
++							depth + 1, visit, pw))
++						return true;
++				}
++			}
++		}
+ 		if (d->next == 0)
+ 			break;
+ 		d++;
+@@ -3899,38 +3953,47 @@ static bool ho_compound_has(const css_selector *sel)
+ 	return false;
+ }
+ 
++static bool ho_visit_any(const css_selector *args, void *pw)
++{
++	(void) args;
++	(void) pw;
++	return true;
++}
++
++/** Whether a compound has a :has(). */
++static bool ho_compound_has(const css_selector *sel, bool own)
++{
++	return ho_compound_walk(sel, own, 0, ho_visit_any, NULL);
++}
++
+ /** Walk a list of rules for css_stylesheet_has_outer_subjects; false
+  * once any is set. */
+ /** Whether a :has() of a compound can answer otherwise for a change to
+  * an element it is asked about: one of its arguments asks about a changed
+  * class, id or attribute, or about what no attribute list covers. */
+-static bool ho_compound_hits(const css_selector *sel,
+-		const css_dynamic_key *changed, uint32_t n_changed)
+-{
+-	const css_selector_detail *d = &sel->data;
++struct ho_keys {
++	const css_dynamic_key *k;
++	uint32_t n;
++};
+ 
+-	for (;;) {
+-		if (d->type == CSS_SELECTOR_PSEUDO_CLASS &&
+-				d->value_type ==
+-				CSS_SELECTOR_DETAIL_VALUE_SELECTOR &&
+-				strcasecmp(lwc_string_data(d->qname.name),
+-					"has") == 0) {
+-			const css_selector *alt;
++static bool ho_visit_hits(const css_selector *args, void *pw)
++{
++	const struct ho_keys *keys = pw;
+ 
+-			for (alt = d->value.selector; alt != NULL;
+-					alt = alt->combinator) {
+-				if (rs_compound_hits(alt, changed,
+-						n_changed, 0))
+-					return true;
+-			}
+-		}
+-		if (d->next == 0)
+-			break;
+-		d++;
+-	}
++	for (; args != NULL; args = args->combinator)
++		if (rs_compound_hits(args, keys->k, keys->n, 0))
++			return true;
+ 	return false;
+ }
+ 
++static bool ho_compound_hits(const css_selector *sel, bool own,
++		const css_dynamic_key *changed, uint32_t n_changed)
++{
++	struct ho_keys keys = { changed, n_changed };
++
++	return ho_compound_walk(sel, own, 0, ho_visit_hits, &keys);
++}
++
+ /** Whether a :has() argument's compound may match an element of a subtree
+  * whose ids, classes, attribute names and element names are present: each
+  * of its details names one of them, or is one no list covers. One that
+@@ -3952,6 +4015,12 @@ static bool ho_alt_may_match(const css_selector *alt,
+ 		if (d->type == CSS_SELECTOR_PSEUDO_CLASS) {
+ 			const char *pn = lwc_string_data(d->qname.name);
+ 
++			/* what has the rest of the argument below it may be
++			 * outside the subtree, but not that rest */
++			if (is_rest_of_has(d) && !ho_alt_may_match(
++					d->value.selector, present,
++					n_present))
++				return false;
+ 			if (d->value_type ==
+ 					CSS_SELECTOR_DETAIL_VALUE_SELECTOR ||
+ 					strncasecmp(pn, "nth-", 4) == 0 ||
+@@ -4015,33 +4084,24 @@ static bool ho_alt_may_match(const css_selector *alt,
+ 
+ /** Whether a :has() of a compound may answer otherwise for a subtree put
+  * in or taken out, holding what is present. */
+-static bool ho_compound_present(const css_selector *sel,
+-		const css_dynamic_key *present, uint32_t n_present)
++static bool ho_visit_present(const css_selector *args, void *pw)
+ {
+-	const css_selector_detail *d = &sel->data;
++	const struct ho_keys *keys = pw;
+ 
+-	for (;;) {
+-		if (d->type == CSS_SELECTOR_PSEUDO_CLASS &&
+-				d->value_type ==
+-				CSS_SELECTOR_DETAIL_VALUE_SELECTOR &&
+-				strcasecmp(lwc_string_data(d->qname.name),
+-					"has") == 0) {
+-			const css_selector *alt;
+-
+-			for (alt = d->value.selector; alt != NULL;
+-					alt = alt->combinator) {
+-				if (ho_alt_may_match(alt, present,
+-						n_present))
+-					return true;
+-			}
+-		}
+-		if (d->next == 0)
+-			break;
+-		d++;
+-	}
++	for (; args != NULL; args = args->combinator)
++		if (ho_alt_may_match(args, keys->k, keys->n))
++			return true;
+ 	return false;
+ }
+ 
++static bool ho_compound_present(const css_selector *sel, bool own,
++		const css_dynamic_key *present, uint32_t n_present)
++{
++	struct ho_keys keys = { present, n_present };
++
++	return ho_compound_walk(sel, own, 0, ho_visit_present, &keys);
++}
++
+ 
+ 
+ /** A compound's first class, not under :not(), or NULL. */
+@@ -4093,35 +4153,79 @@ static bool rs_subject_under_key(const css_selector *sel,
+ 	return false;
+ }
+ 
++/** What asks a client of a :has(), or NULL for one that is not asked. */
++struct ho_ask {
++	css_has_asked asked;
++	void *pw;
++	bool any;
++};
++
++static bool ho_visit_asked(const css_selector *args, void *pw)
++{
++	struct ho_ask *ask = pw;
++	const css_selector *alt;
++	bool sib = false;
++
++	for (alt = args; alt != NULL; alt = alt->combinator)
++		if (alt->data.comb == CSS_COMBINATOR_SIBLING ||
++				alt->data.comb ==
++				CSS_COMBINATOR_GENERIC_SIBLING)
++			sib = true;
++	if (ask->asked(ask->pw, args, sib))
++		ask->any = true;
++	return false;
++}
++
++/** Whether one of a compound's :has()s answers otherwise, by the client
++ * that knows what each answered before; every one is asked. */
++static bool ho_compound_asked(const css_selector *sel, bool own,
++		const struct ho_ask *ask)
++{
++	struct ho_ask a = *ask;
++
++	a.any = false;
++	(void) ho_compound_walk(sel, own, 0, ho_visit_asked, &a);
++	return a.any;
++}
++
+ /** The compound right of a selector's first compound left of a
+  * combinator with a :has() that a change reaches (or any, with no
+  * change given), or NULL if there is none. */
+ static const css_selector *ho_hit_right(const css_selector *sel,
+ 		const css_dynamic_key *changed, uint32_t n_changed,
+-		bool subtree)
++		bool subtree, const struct ho_ask *ask)
+ {
+ 	const css_selector *right = sel, *at;
+ 
+-	for (at = sel->combinator; at != NULL;
+-			right = at, at = at->combinator) {
+-		if (ho_compound_has(at) &&
++	/* the subject's own :has() is no concern here, but what a :not() of
++	 * it asks above it is */
++	for (at = sel; at != NULL; right = at, at = at->combinator) {
++		bool own = at != sel;
++
++		if (ho_compound_has(at, own) &&
+ 				(changed == NULL ||
+ 				 (subtree ?
+-				  ho_compound_present(at, changed, n_changed) :
+-				  ho_compound_hits(at, changed, n_changed))))
++				  ho_compound_present(at, own, changed,
++						n_changed) :
++				  ho_compound_hits(at, own, changed,
++						n_changed))) &&
++				(ask == NULL || ask->asked == NULL ||
++				 ho_compound_asked(at, own, ask)))
+ 			return right;
+ 	}
+ 	return NULL;
+ }
+ static bool ho_rules(const css_rule *rule, const css_dynamic_key *changed,
+ 		uint32_t n_changed, bool subtree, css_dynamic_key **keys,
+-		uint32_t *n, uint32_t *alloc, bool *any, bool *hits)
++		uint32_t *n, uint32_t *alloc, bool *any, bool *hits,
++		const struct ho_ask *ask)
+ {
+ 	for (; rule != NULL; rule = rule->next) {
+ 		if (rule->type == CSS_RULE_MEDIA) {
+ 			if (!ho_rules(((const css_rule_media *) rule)->
+ 					first_child, changed, n_changed,
+-					subtree, keys, n, alloc, any, hits))
++					subtree, keys, n, alloc, any, hits,
++					ask))
+ 				return false;
+ 			continue;
+ 		}
+@@ -4133,7 +4237,8 @@ static bool ho_rules(const css_rule *rule, const css_dynamic_key *changed,
+ 			for (i = 0; i < rule->items; i++) {
+ 				const css_selector *sel = r->selectors[i];
+ 				const css_selector *right = ho_hit_right(sel,
+-						changed, n_changed, subtree);
++						changed, n_changed, subtree,
++						ask);
+ 
+ 				if (right == NULL)
+ 					continue;
+@@ -4155,8 +4260,8 @@ static bool ho_selector(const css_selector *sel)
+ {
+ 	const css_selector *at;
+ 
+-	for (at = sel->combinator; at != NULL; at = at->combinator)
+-		if (ho_compound_has(at))
++	for (at = sel; at != NULL; at = at->combinator)
++		if (ho_compound_has(at, at != sel))
+ 			return true;
+ 	return false;
+ }
+@@ -4213,7 +4318,8 @@ static bool ho_index_rules(css_stylesheet *sheet, const css_rule *rule,
+ static bool ho_walk(const css_stylesheet *sheet,
+ 		const css_dynamic_key *changed, uint32_t n_changed,
+ 		bool subtree, css_dynamic_key **keys, uint32_t *n,
+-		uint32_t *alloc, bool *any, bool *hits)
++		uint32_t *alloc, bool *any, bool *hits,
++		const struct ho_ask *ask)
+ {
+ 	css_stylesheet *s = (css_stylesheet *) sheet;
+ 	uint32_t i, ia = 0;
+@@ -4233,7 +4339,7 @@ static bool ho_walk(const css_stylesheet *sheet,
+ 	for (i = 0; i < s->ho_n; i++) {
+ 		const css_selector *sel = s->ho_index[i];
+ 		const css_selector *right = ho_hit_right(sel, changed,
+-				n_changed, subtree);
++				n_changed, subtree, ask);
+ 
+ 		if (right == NULL)
+ 			continue;
+@@ -4425,24 +4531,26 @@ css_error css_stylesheet_has_outer_subjects(const css_stylesheet *sheet,
+ 	bool hits = false;
+ 
+ 	return css_stylesheet_has_outer_subjects_for(sheet, NULL, 0, keys, n,
+-			alloc, any, &hits);
++			alloc, any, &hits, NULL, NULL);
+ }
+ 
+ /* exported function documented in libcss/stylesheet.h */
+ css_error css_stylesheet_has_outer_subjects_for(const css_stylesheet *sheet,
+ 		const css_dynamic_key *changed, uint32_t n_changed,
+ 		css_dynamic_key **keys, uint32_t *n, uint32_t *alloc, bool *any,
+-		bool *hits)
++		bool *hits, css_has_asked asked, void *pw)
+ {
++	struct ho_ask ask = { asked, pw, false };
++
+ 	if (sheet == NULL || keys == NULL || n == NULL || alloc == NULL ||
+ 			any == NULL || hits == NULL)
+ 		return CSS_BADPARM;
+ 	if ((sheet->has_shape & CSS_HAS_SHAPE_OUTER) == 0)
+ 		return CSS_OK;
+ 	if (!ho_walk(sheet, changed, n_changed, false, keys, n, alloc, any,
+-			hits))
++			hits, &ask))
+ 		(void) ho_rules(sheet->rule_list, changed, n_changed, false,
+-				keys, n, alloc, any, hits);
++				keys, n, alloc, any, hits, &ask);
+ 	return CSS_OK;
+ }
+ 
+@@ -4450,17 +4558,20 @@ css_error css_stylesheet_has_outer_subjects_for(const css_stylesheet *sheet,
+ css_error css_stylesheet_has_outer_subjects_present(
+ 		const css_stylesheet *sheet, const css_dynamic_key *present,
+ 		uint32_t n_present, css_dynamic_key **keys, uint32_t *n,
+-		uint32_t *alloc, bool *any, bool *hits)
++		uint32_t *alloc, bool *any, bool *hits,
++		css_has_asked asked, void *pw)
+ {
++	struct ho_ask ask = { asked, pw, false };
++
+ 	if (sheet == NULL || present == NULL || keys == NULL || n == NULL ||
+ 			alloc == NULL || any == NULL || hits == NULL)
+ 		return CSS_BADPARM;
+ 	if ((sheet->has_shape & CSS_HAS_SHAPE_OUTER) == 0)
+ 		return CSS_OK;
+ 	if (!ho_walk(sheet, present, n_present, true, keys, n, alloc, any,
+-			hits))
++			hits, &ask))
+ 		(void) ho_rules(sheet->rule_list, present, n_present, true,
+-				keys, n, alloc, any, hits);
++				keys, n, alloc, any, hits, &ask);
+ 	return CSS_OK;
+ }
+ 

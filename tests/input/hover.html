@@ -1,0 +1,20 @@
+<!DOCTYPE html><meta charset=utf-8><title>The pointer moving over a page</title>
+<!-- What a page hears as the pointer moves with no button down, and as a
+     finger taps (VitaSurf). For hover-test.sh; the answers are Chrome's. -->
+<style>body{margin:0}div{position:absolute;box-sizing:border-box}#menu{left:20px;top:20px;width:200px;height:200px;background:#ccc}#item{left:20px;top:20px;width:100px;height:50px;background:#888}#other{left:300px;top:20px;width:100px;height:100px;background:#aaa}#open{display:none}#menu.on #open{display:block;left:120px;top:20px;width:50px;height:50px;background:red}</style>
+<div id=menu><div id=item></div><div id=open></div></div><div id=other></div>
+<script>
+var line=[];
+function id(n){return n?(n.id||n.localName||'document'):'null';}
+['pointerover','pointerenter','pointermove','pointerout','pointerleave','mouseover','mouseenter','mousemove','mouseout','mouseleave'].forEach(function(t){
+ ['menu','item','other','open'].forEach(function(i){
+  var el=document.getElementById(i);
+  el.addEventListener(t,function(e){
+   if(e.target!==el)return;
+   line.push(t+' '+i+'<'+id(e.relatedTarget)+(e.bubbles?'':'!')+(e.isTrusted?'':'?')+(t.slice(-4)==='move'?'@'+e.clientX+','+e.clientY:''));
+   clearTimeout(window.w);window.w=setTimeout(function(){console.log('hover: '+line.join(' '));line=[];},150);});});});
+var m=document.getElementById('menu');
+m.addEventListener('mouseenter',function(){m.className='on';});
+m.addEventListener('mouseleave',function(){m.className='';});
+console.log('hover: ready');
+</script>

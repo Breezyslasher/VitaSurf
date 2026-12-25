@@ -1,0 +1,53 @@
+object [object CookieStore] function function
+constructor,delete,get,getAll,onchange,set | changed,constructor,deleted 1 0011
+function undefined true true
+change CookieChangeEvent [{"name":"a","value":"1"}] [] falsefalse true truetrue
+on a
+set undefined
+a=1
+{"name":"a","value":"1"}
+{"name":"a","value":"1"}
+null
+change CookieChangeEvent [{"name":"b","value":"x y"}] [] falsefalse true truetrue
+on b
+a=1; b=x y
+change CookieChangeEvent [{"name":"c","value":"z"}] [] falsefalse true truetrue
+on c
+[{"name":"a","value":"1"},{"name":"b","value":"x y"},{"name":"c","value":"z"}]
+[{"name":"b","value":"x y"}]
+[]
+change CookieChangeEvent [] [{"name":"a"}] falsefalse true truetrue
+on a
+del undefined b=x y; c=z
+change CookieChangeEvent [] [{"name":"b"}] falsefalse true truetrue
+on b
+c=z
+change CookieChangeEvent [{"name":"d","value":"5"}] [] falsefalse true truetrue
+on d
+change CookieChangeEvent [] [{"name":"c"}] falsefalse true truetrue
+on c
+get() TypeError
+get({}) TypeError
+semi TypeError
+val TypeError
+eq TypeError
+empty TypeError
+emptyeq TypeError
+noval TypeError
+noval2 TypeError
+dom TypeError
+dom2 TypeError
+path TypeError
+path2 ok undefined
+same TypeError
+ctl TypeError
+__Host TypeError
+change CookieChangeEvent [] [{"name":"d"}] falsefalse true truetrue
+on d
+past ok undefined
+
+url TypeError
+url2 ok null
+TypeError
+[{"name":"x","value":"y"}][]
+call TypeError

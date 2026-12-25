@@ -1,0 +1,11 @@
+<?xml version="1.0"?><!-- <symbol id="a"> not this one -->
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">
+<style>.st{fill:#a0f}</style>
+<defs><linearGradient id="g"><stop offset="0" stop-color="#f00"/><stop offset="1" stop-color="#00f"/></linearGradient><path id="p" d="M2 2h20v8h-20z"/>
+<clipPath id="k"><rect width="12" height="24"/></clipPath></defs>
+<symbol id="a" viewBox="0 0 24 24"><path style="fill:var(--primary, #000)" d="M0 0h24v24h-24z"/></symbol>
+<symbol id="b" viewBox="0 0 24 24"><title>x &amp; y</title><circle cx="12" cy="12" r="12" fill="currentColor"/></symbol>
+<symbol id="c" viewBox="0 0 24 24"><rect width="24" height="24" fill="url(#g)"/></symbol>
+<symbol id="d" viewBox="0 0 24 24"><use xlink:href="#p" fill="#0a0"/><g clip-path="url(#k)"><rect y="12" width="24" height="12" fill='#fa0'/></g></symbol>
+<g id="e"><rect class="st" width="24" height="24"/></g>
+</svg>

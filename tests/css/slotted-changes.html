@@ -1,0 +1,32 @@
+<!doctype html>
+<!-- What X::slotted(Y) matches follows the slot's class, name and place. -->
+<x-a id=h1><b id=l1 style='display:inline-block;width:20px;height:20px'>one</b><i id=l2 style='display:inline-block;width:20px;height:20px' slot=n class=k>two</i></x-a>
+<script>var out=[];function note(s){if(!/NOTHINGDROPPED/.test(s))out.push(s);}</script>
+<style>body{margin:0;font-size:0}x-a{display:block}</style><script>
+var T=['.f::slotted(*){margin-bottom:3px}','.on ::slotted(b){margin-right:6px}','.w > .g::slotted(i){padding-top:7px}','.z + .f::slotted(*){padding-left:8px}','slot[name=n][x]::slotted(*){margin-top:9px}'];
+var h=document.getElementById('h1'),r=h.attachShadow({mode:'open'});
+r.innerHTML='<style>'+T.join('')+'</style><div class=w id=d1><slot style=display:block id=s1></slot><u id=u1></u><slot name=n style=display:block id=s2></slot></div>';
+function P(e){var c=getComputedStyle(e);return [c.marginTop,c.marginRight,c.marginBottom,c.paddingTop,c.paddingLeft].map(parseFloat).join(' ')}
+function R(e){var b=e.getBoundingClientRect();return [b.left-h.getBoundingClientRect().left,b.top].map(Math.round).join(',')}
+function Q(n){note(''+n+' | '+R(l1)+' | '+R(l2))}
+var $=function(i){return r.getElementById(i)};
+var steps=[['start',function(){}],['s1 f',function(){$('s1').className='f'}],['d1 on',function(){$('d1').classList.add('on')}],['s2 f g',function(){$('s2').className='f g'}],
+['u1 z',function(){$('u1').className='z'}],['s2 x',function(){$('s2').setAttribute('x','')}],['l1 to n',function(){l1.slot='n'}],['s2 name off',function(){$('s2').name='q'}],['l2 out',function(){l2.slot=''}],['d1 off',function(){$('d1').className='';}],['s1 gone',function(){$('s1').remove()}],['s2 name none',function(){$('s2').removeAttribute('name')}]];
+addEventListener('load',function(){var i=0;(function go(){if(i==steps.length)return;steps[i][1]();var n=steps[i++][0];setTimeout(function(){Q(n);go()},60)})()});
+</script>
+<script>onload=function(){var tries=0,want=[
+ "start | 0,0 | 0,20",
+ "s1 f | 0,0 | 0,23",
+ "d1 on | 0,0 | 0,23",
+ "s2 f g | 0,0 | 0,23",
+ "u1 z | 0,0 | 0,23",
+ "s2 x | 0,0 | 0,32",
+ "l1 to n | 0,16 | 34,9",
+ "s2 name off | 0,0 | 0,0",
+ "l2 out | 0,0 | 0,0",
+ "d1 off | 0,0 | 0,0",
+ "s1 gone | 0,0 | 0,0",
+ "s2 name none | 0,0 | 0,0"
+ ];
+ (function look(){if(out.length<want.length&&++tries<60){setTimeout(look,100);return;}
+ for(var i=0;i<Math.max(out.length,want.length);i++)console.log((out[i]===want[i]?'PASS ':'FAIL ')+out[i]+(out[i]===want[i]?'':', Chrome: '+want[i]));})();};</script>

@@ -1,0 +1,85 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Compression and transform streams</title>
+<!-- CompressionStream, DecompressionStream and TransformStream (VitaSurf).
+     The expected values are Chrome's, which does not call a transformer's
+     cancel, as the standard has it and ours does. -->
+<pre id="log"></pre>
+<script>
+var steps=[],bad=0,LOG=[];
+function T(name,want,fn){steps.push([name,want,fn]);}
+function hex(u){return Array.prototype.map.call(new Uint8Array(u.buffer||u),function(b){return ('0'+b.toString(16)).slice(-2);}).join('');}
+function un(h){return new Uint8Array(h.match(/../g).map(function(x){return parseInt(x,16);}));}
+async function all(rs){var r=rs.getReader(),out=[];for(;;){var x=await r.read();if(x.done)break;out.push(x.value);}
+ var n=0;out.forEach(function(c){n+=c.length;});var u=new Uint8Array(n);n=0;out.forEach(function(c){u.set(c,n);n+=c.length;});return u;}
+function through(s,chunks){var w=s.writable.getWriter();chunks.forEach(function(c){w.write(c).catch(function(){});});w.close().catch(function(){});return all(s.readable);}
+function text(u){return new TextDecoder().decode(u);}
+function err(e){return e instanceof Error?e.name:String(e);}
+var HI=new TextEncoder().encode('hello hello hello hello');
+['gzip','deflate','deflate-raw'].forEach(function(f){
+ T(f+' and back','hello hello hello hello',async function(){
+  return text(await through(new DecompressionStream(f),[await through(new CompressionStream(f),[HI])]));});});
+T('gzip head','1f8b08',async function(){return hex(await through(new CompressionStream('gzip'),[HI])).slice(0,6);});
+T('deflate head','789c',async function(){return hex(await through(new CompressionStream('deflate'),[HI])).slice(0,4);});
+T('nothing in, gzip','20',async function(){return String((await through(new CompressionStream('gzip'),[])).length);});
+T('inflate a byte at a time','hello hello hello hello',async function(){
+ var z=await through(new CompressionStream('deflate'),[HI]),c=[];for(var i=0;i<z.length;i++)c.push(z.subarray(i,i+1));
+ return text(await through(new DecompressionStream('deflate'),c));});
+T('a large one','300000 true',async function(){
+ var u=new Uint8Array(300000);for(var i=0;i<u.length;i++)u[i]=(i*i>>7)&255;
+ var b=await through(new DecompressionStream('gzip'),[await through(new CompressionStream('gzip'),[u.subarray(0,1000),u.subarray(1000)])]);
+ return b.length+' '+b.every(function(v,i){return v===u[i];});});
+T('kinds of buffer','abcdefgh',async function(){
+ var e=new TextEncoder().encode('xxabcdxx');
+ var z=await through(new CompressionStream('gzip'),[e.buffer.slice(2,4),new DataView(e.buffer,4,2),new Uint16Array(new Uint8Array([101,102,103,104]).buffer)]);
+ return text(await through(new DecompressionStream('gzip'),[z]));});
+T('a bad kind','TypeError',async function(){try{new CompressionStream('zip');}catch(e){return err(e);}});
+T('no kind','TypeError',async function(){try{new DecompressionStream();}catch(e){return err(e);}});
+T('a string chunk','TypeError TypeError',async function(){var s=new CompressionStream('gzip'),w=s.writable.getWriter(),a;
+ var r=s.readable.getReader().read().catch(err);a=await w.write('x').catch(err);return a+' '+await r;});
+T('data that is not gzip','TypeError',async function(){try{await through(new DecompressionStream('gzip'),[HI]);return 'read';}catch(e){return err(e);}});
+T('data cut short','TypeError',async function(){var z=await through(new CompressionStream('gzip'),[HI]);
+ try{await through(new DecompressionStream('gzip'),[z.subarray(0,z.length-3)]);return 'read';}catch(e){return err(e);}});
+T('data and more after','TypeError',async function(){var z=await through(new CompressionStream('gzip'),[HI]);
+ try{await through(new DecompressionStream('gzip'),[z,new Uint8Array(3)]);return 'read';}catch(e){return err(e);}});
+T('pipeThrough a Blob\'s stream','hello hello hello hello',async function(){
+ return new Response(new Blob([HI]).stream().pipeThrough(new CompressionStream('gzip')).pipeThrough(new DecompressionStream('gzip'))).text();});
+T('its shape','[object CompressionStream] CompressionStream 1 readable,writable',async function(){var s=new CompressionStream('gzip'),k=[];
+ for(var i in s)k.push(i);return s+' '+CompressionStream.name+' '+CompressionStream.length+' '+k;});
+/* TransformStream */
+T('a write waits for a read','before after a',async function(){
+ var t=new TransformStream(),w=t.writable.getWriter(),done='before';
+ w.write('a').then(function(){done='after';});await new Promise(function(r){setTimeout(r,20);});
+ var b=done,x=await t.readable.getReader().read();await new Promise(function(r){setTimeout(r,20);});return b+' '+done+' '+x.value;});
+T('desiredSize','0 1 0 1',async function(){var c,t=new TransformStream({start:function(x){c=x;}}),r=c.desiredSize;
+ var c2,t2=new TransformStream({start:function(x){c2=x;}},undefined,{highWaterMark:1});r+=' '+c2.desiredSize;
+ c2.enqueue(1);r+=' '+c2.desiredSize;await t2.readable.getReader().read();return r+' '+c2.desiredSize;});
+T('a throw in transform','RangeError RangeError RangeError',async function(){
+ var t=new TransformStream({transform:function(){throw new RangeError('no');}}),w=t.writable.getWriter(),r=t.readable.getReader();
+ var p=r.read().catch(err),a=await w.write(1).catch(err);return a+' '+await p+' '+await w.closed.catch(err);});
+T('a throw in flush','URIError URIError',async function(){
+ var t=new TransformStream({flush:function(){throw new URIError('no');}}),w=t.writable.getWriter(),r=t.readable.getReader();
+ var p=r.read().catch(err);return await w.close().catch(err)+' '+await p;});
+T('a throw in start','EvalError',async function(){try{new TransformStream({start:function(){throw new EvalError('x');}});}catch(e){return err(e);}});
+T('error()','why why',async function(){var c,t=new TransformStream({start:function(x){c=x;}}),w=t.writable.getWriter(),r=t.readable.getReader();
+ c.error('why');return await r.read().catch(err)+' '+await w.write(1).catch(err);});
+T('terminate()','1 true TypeError',async function(){var t=new TransformStream({transform:function(x,c){c.enqueue(x);c.terminate();}}),w=t.writable.getWriter(),r=t.readable.getReader();
+ w.write(1).catch(function(){});var a=await r.read(),b=await r.read();return a.value+' '+b.done+' '+await w.write(2).catch(err);});
+T('enqueue after the end','TypeError',async function(){var c,t=new TransformStream({start:function(x){c=x;}});c.terminate();try{c.enqueue(1);return 'took it';}catch(e){return err(e);}});
+T('cancel of the readable side','gone',async function(){var t=new TransformStream(),w=t.writable.getWriter();
+ await t.readable.cancel('gone');return await w.write(1).catch(err);});
+T('abort of the writable side','off',async function(){var t=new TransformStream(),r=t.readable.getReader();
+ await t.writable.abort('off');return await r.read().catch(err);});
+T('flush puts the last in','1,2,end',async function(){var t=new TransformStream({flush:function(c){c.enqueue('end');}}),w=t.writable.getWriter(),r=t.readable.getReader(),o=[];
+ w.write(1);w.write(2);w.close();for(;;){var x=await r.read();if(x.done)break;o.push(x.value);}return o.join();});
+T('a readableType','RangeError',async function(){try{new TransformStream({readableType:'bytes'});return 'made';}catch(e){return err(e);}});
+T('a transform that waits','a!,b!',async function(){var t=new TransformStream({transform:function(x,c){return new Promise(function(r){setTimeout(function(){c.enqueue(x+'!');r();},5);});}});
+ var w=t.writable.getWriter(),r=t.readable.getReader();w.write('a');w.write('b');return (await r.read()).value+','+(await r.read()).value;});
+(async function(){
+ for(var i=0;i<steps.length;i++){var s=steps[i],v;
+  try{v=await Promise.race([s[2](),new Promise(function(r){setTimeout(function(){r('nothing in 2 s');},2000);})]);}catch(e){v='threw '+e;}
+  var ok=v===s[1];if(!ok)bad++;
+  var line=(ok?'PASS ':'FAIL ')+s[0]+(ok?'':': got '+v+', want '+s[1]);console.log(line);LOG.push(line);}
+ console.log(bad?'FAIL '+bad+' of '+steps.length:'PASS all '+steps.length);
+ document.getElementById('log').textContent=LOG.join('\n');})();
+</script>

@@ -1,0 +1,27 @@
+diff --git a/content/handlers/html/font.c b/content/handlers/html/font.c
+index e801f19..4aaf947 100644
+--- a/content/handlers/html/font.c
++++ b/content/handlers/html/font.c
+@@ -240,7 +240,7 @@ bool html_font_vertical_metrics(const plot_font_style_t *fstyle,
+ void html_font_content_area(const plot_font_style_t *fstyle, int *above,
+ 		int *below, int *middle)
+ {
+-	float ascent = 0.93f, descent = 0.24f, small = 0.5f, line, em;
++	float ascent = 0.93f, descent = 0.24f, xheight = 0.5f, line, em;
+ 
+ 	/* in pixels: the size is in points */
+ 	em = fstyle->size <= 0 ? 0 : (float) fstyle->size / PLOT_STYLE_SCALE *
+@@ -253,10 +253,10 @@ void html_font_content_area(const plot_font_style_t *fstyle, int *above,
+ 		*below = (int) lroundf(descent * em);
+ 	if (middle != NULL) {
+ 		if (guit->layout->aspect == NULL || em == 0 ||
+-				guit->layout->aspect(fstyle, 0, &small) !=
++				guit->layout->aspect(fstyle, 0, &xheight) !=
+ 				NSERROR_OK)
+-			small = 0.5f;
+-		*middle = (int) (small * em / 2);
++			xheight = 0.5f;
++		*middle = (int) (xheight * em / 2);
+ 	}
+ }
+ 

@@ -1,0 +1,183 @@
+diff --git a/content/handlers/html/box_construct.c b/content/handlers/html/box_construct.c
+index 9fdf507..7da830e 100644
+--- a/content/handlers/html/box_construct.c
++++ b/content/handlers/html/box_construct.c
+@@ -7606,7 +7606,16 @@ static enum box_restyle restyle_element(html_content *c, dom_node *n,
+ 	if (fresh != NULL)
+ 		box_note_neg_z(c, fresh);
+ 	if (fresh == NULL) {
+-		restyle_why = "its style could not be selected";
++		static char why[176];
++		char what[96];
++
++		rebuild_label(n, what, sizeof(what));
++		snprintf(why, sizeof(why), "the style of %.95s could not be "
++				"selected (%s, %s)", what, box != NULL ?
++				"with a box" : "with none",
++				html_node_detached(n) ? "in no document" :
++				"in the document");
++		restyle_why = why;
+ 		return BOX_RESTYLE_LAYOUT;
+ 	}
+ 
+diff --git a/content/handlers/html/html.c b/content/handlers/html/html.c
+index 0ae4424..7b549a2 100644
+--- a/content/handlers/html/html.c
++++ b/content/handlers/html/html.c
+@@ -6636,7 +6636,9 @@ void html_animation_frame(html_content *c, dom_node *const *nodes, unsigned n)
+ 	c->anim_restyling = true;
+ 	area_was = html_restyle_area_begin(&area);
+ 	for (i = 0; i < n && result != BOX_RESTYLE_LAYOUT; i++) {
+-		if (box_for_node(nodes[i]) == NULL)
++		/* one with no box may have it from its animation */
++		if (box_for_node(nodes[i]) == NULL &&
++				!html_motion_animates(c, nodes[i]))
+ 			continue;
+ 		r = box_restyle(c, nodes[i], false, &budget);
+ 		if (r > result)
+@@ -6690,7 +6692,7 @@ static bool html_animation_seen(html_content *c, dom_node *n,
+ 				CSS_POSITION_FIXED)
+ 			return true;
+ 	if (box == NULL)
+-		return false;
++		return html_motion_animates(c, n);
+ 	html_animation_area_of(c, box, &area);
+ 	/* one laid out to nothing may have a transform or a size to come */
+ 	return area.x0 >= area.x1 || (area.x0 < view->x1 &&
+diff --git a/content/handlers/html/layout.c b/content/handlers/html/layout.c
+index 67e6295..968554f 100644
+--- a/content/handlers/html/layout.c
++++ b/content/handlers/html/layout.c
+@@ -6718,6 +6718,28 @@ static bool layout_static_block(const struct box *box)
+ static int layout_line_less;
+ static int layout_lines_made;
+ 
++/** Whether a control's lines are as high as its text though they hold none
++ * (VitaSurf): a field's are, but a <button> is a block of what is in it. The
++ * lines before and after a block in its <span> each took one, and a button
++ * of React components was three lines high. */
++static bool layout_gadget_has_line(const struct box *box)
++{
++	dom_string *name = NULL;
++	bool button;
++
++	if (box->gadget == NULL)
++		return false;
++	if ((box->gadget->type != GADGET_SUBMIT &&
++			box->gadget->type != GADGET_RESET &&
++			box->gadget->type != GADGET_BUTTON) ||
++			box->node == NULL || dom_node_get_node_name(box->node,
++				&name) != DOM_NO_ERR || name == NULL)
++		return true;
++	button = strcasecmp(dom_string_data(name), "BUTTON") == 0;
++	dom_string_unref(name);
++	return !button;
++}
++
+ /**
+  * text-align-last (VitaSurf): how the last line of a block, and one a break
+  * ends, is set, where that is not as the lines before it are.
+@@ -6802,7 +6824,7 @@ layout_line(struct box *first,
+ 	/* get minimum line height from containing block.
+ 	 * this is the line-height if there are text children and also in the
+ 	 * case of an initially empty text input */
+-	if (has_text_children || first->parent->parent->gadget)
++	if (has_text_children || layout_gadget_has_line(first->parent->parent))
+ 		used_height = height = line_height(&content->unit_len_ctx,
+ 				first->parent->parent->style);
+ 	else
+diff --git a/content/handlers/html/motion.c b/content/handlers/html/motion.c
+index bea9aa7..faced0f 100644
+--- a/content/handlers/html/motion.c
++++ b/content/handlers/html/motion.c
+@@ -738,9 +738,25 @@ static bool node_within(dom_node *n, dom_node *root)
+ 	return false;
+ }
+ 
++static bool in_set(const css_prop_set *set, enum css_properties_e prop)
++{
++	return set != NULL && ((set->bits[prop / 32] >> (prop % 32)) & 1) != 0;
++}
++
++/* exported interface documented in html/motion.h */
++bool html_motion_animates(html_content *c, dom_node *node)
++{
++	struct motion *m = c->motions == NULL ? NULL :
++			motion_find(c, node, CSS_PSEUDO_ELEMENT_NONE, false);
++
++	return m != NULL && m->n_anims + m->n_effects > 0 &&
++			node_within(node, (dom_node *) c->document);
++}
++
+ /** An element is not displayed: everything on it and in it stops, but a
+- * script's animations, whose time goes on. */
+-static void motion_hidden(html_content *c, dom_node *node)
++ * script's animations, whose time goes on. One hidden by an animation of its
++ * own (self not set) goes on with it. */
++static void motion_hidden(html_content *c, dom_node *node, bool self)
+ {
+ 	double now = html_motion_now();
+ 	unsigned i;
+@@ -753,7 +769,8 @@ static void motion_hidden(html_content *c, dom_node *node)
+ 		for (m = c->motions->hash[i]; m != NULL; m = m->next) {
+ 			if (m->n_runs + m->n_anims == 0)
+ 				continue;
+-			if (!node_within(m->node, node))
++			if (!node_within(m->node, node) ||
++					(m->node == node && !self))
+ 				continue;
+ 			while (m->n_runs > 0) {
+ 				struct motion_run *r = &m->runs[0];
+@@ -803,8 +820,11 @@ bool html_motion_selected(html_content *c, dom_node *node,
+ 		return false;
+ 	now = html_motion_now();
+ 	if (!script && style_hidden(styles)) {
+-		motion_hidden(c, node);
+-		return false;
++		bool own = in_set(styles->animated, CSS_PROP_DISPLAY);
++
++		motion_hidden(c, node, !own);
++		if (!own)
++			return false;
+ 	}
+ 	for (pe = 0; pe < CSS_PSEUDO_ELEMENT_COUNT; pe++) {
+ 		struct motion *m = motion_find(c, node, pe, false);
+@@ -901,11 +921,6 @@ bool html_motion_selected(html_content *c, dom_node *node,
+ 	return moving && motion_drawn();
+ }
+ 
+-static bool in_set(const css_prop_set *set, enum css_properties_e prop)
+-{
+-	return set != NULL && ((set->bits[prop / 32] >> (prop % 32)) & 1) != 0;
+-}
+-
+ /** Whether a style has any transition that takes time. */
+ static bool style_transitions(const css_computed_style *style)
+ {
+@@ -952,7 +967,8 @@ void html_motion_restyled(html_content *c, dom_node *node,
+ 	if (style_hidden(old))
+ 		return;
+ 	if (style_hidden(fresh)) {
+-		motion_hidden(c, node);
++		motion_hidden(c, node, !in_set(fresh->animated,
++				CSS_PROP_DISPLAY));
+ 		return;
+ 	}
+ 	for (pe = 0; pe < CSS_PSEUDO_ELEMENT_COUNT; pe++) {
+diff --git a/content/handlers/html/motion.h b/content/handlers/html/motion.h
+index 04e36d5..98ea9fe 100644
+--- a/content/handlers/html/motion.h
++++ b/content/handlers/html/motion.h
+@@ -78,6 +78,12 @@ void html_motion_effects(struct html_content *c, struct dom_node *node,
+ /** An element is about to be selected for its boxes. */
+ void html_motion_selecting(struct html_content *c);
+ 
++/**
++ * Whether an animation is on an element of the document (VitaSurf), which may
++ * be what keeps it from being displayed, and will display it.
++ */
++bool html_motion_animates(struct html_content *c, struct dom_node *node);
++
+ /**
+  * An element was selected: put its transitions on its styles, and drop the
+  * CSS animations it no longer names.

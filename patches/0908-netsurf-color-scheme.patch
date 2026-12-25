@@ -1,0 +1,401 @@
+diff --git a/content/handlers/html/dom_event.c b/content/handlers/html/dom_event.c
+index f03e5dc..a85cdbd 100644
+--- a/content/handlers/html/dom_event.c
++++ b/content/handlers/html/dom_event.c
+@@ -640,6 +640,36 @@ static nserror html_process_inserted_meta(html_content *c, dom_node *n)
+ 	nsurl *nsurl;
+ 	nserror error = NSERROR_OK;
+ 
++	/* <meta name="color-scheme"> (VitaSurf): what the page can be drawn
++	 * in, which the root's color-scheme is where no rule sets one; the
++	 * first such decides */
++	{
++		dom_string *name = NULL;
++		bool scheme;
++
++		exc = dom_element_get_attribute(n, corestring_dom_name, &name);
++		scheme = exc == DOM_NO_ERR && name != NULL &&
++				strcasecmp(dom_string_data(name),
++					"color-scheme") == 0;
++		if (exc == DOM_NO_ERR && name != NULL)
++			dom_string_unref(name);
++		if (scheme) {
++			if (c->media.color_scheme == NULL &&
++					dom_element_get_attribute(n,
++						corestring_dom_content,
++						&content) == DOM_NO_ERR &&
++					content != NULL) {
++				if (lwc_intern_string(dom_string_data(content),
++						dom_string_byte_length(content),
++						&c->media.color_scheme) !=
++						lwc_error_ok)
++					c->media.color_scheme = NULL;
++				dom_string_unref(content);
++			}
++			return NSERROR_OK;
++		}
++	}
++
+ 	/* <meta name="viewport"> (VitaSurf) */
+ 	{
+ 		dom_string *name = NULL;
+diff --git a/content/handlers/html/html.c b/content/handlers/html/html.c
+index 68406e6..f894267 100644
+--- a/content/handlers/html/html.c
++++ b/content/handlers/html/html.c
+@@ -3698,6 +3698,9 @@ static void html_destroy(struct content *c)
+ 
+ 	lwc_string_unref(html->media.prefers_color_scheme);
+ 	html->media.prefers_color_scheme = NULL;
++	if (html->media.color_scheme != NULL)
++		lwc_string_unref(html->media.color_scheme);
++	html->media.color_scheme = NULL;
+ 
+ 	/* Free stylesheets */
+ 	html_css_free_stylesheets(html);
+diff --git a/content/handlers/html/redraw.c b/content/handlers/html/redraw.c
+index ab4812a..f272f50 100644
+--- a/content/handlers/html/redraw.c
++++ b/content/handlers/html/redraw.c
+@@ -452,6 +452,11 @@ text_redraw(const char *utf8_text,
+ #define CONTROL_ACCENT 0xff7500
+ #define CONTROL_EDGE 0x767676
+ #define CONTROL_FACE 0xefefef
++/** and in a dark color-scheme, as Chrome has them there */
++#define CONTROL_DARK_ACCENT 0xffc899
++#define CONTROL_DARK_EDGE 0x858585
++#define CONTROL_DARK_FACE 0x3b3b3b
++#define CONTROL_DARK_BUTTON 0x6b6b6b
+ /** the same, three tenths there, on a disabled one */
+ #define CONTROL_DIM_EDGE (0xb3000000 | CONTROL_EDGE)
+ #define CONTROL_DIM_FACE (0xb3000000 | CONTROL_FACE)
+@@ -579,7 +584,9 @@ static bool html_control_native(const struct box *box, int *radius)
+ 		return false;
+ 	}
+ 	for (k = 0; k < 4; k++) {
+-		if ((b[k].c & 0xffffff) != CONTROL_EDGE || b[k].width < 1 ||
++		if (((b[k].c & 0xffffff) != CONTROL_EDGE &&
++				(b[k].c & 0xffffff) != CONTROL_DARK_EDGE) ||
++				b[k].width < 1 ||
+ 				b[k].width != b[0].width ||
+ 				b[k].style != b[0].style || (b[k].style !=
+ 				(b[k].width == 1 ? CSS_BORDER_STYLE_SOLID :
+@@ -648,7 +655,10 @@ static colour html_accent_mark(colour c)
+ static bool html_redraw_range(const struct box *box, int x, int y,
+ 		int width, int height, const struct redraw_context *ctx)
+ {
+-	colour accent = CONTROL_ACCENT, rest = CONTROL_FACE, edge = 0xb2b2b2;
++	bool dark = css_computed_dark(box->style);
++	colour accent = dark ? CONTROL_DARK_ACCENT : CONTROL_ACCENT;
++	colour rest = dark ? CONTROL_DARK_FACE : CONTROL_FACE;
++	colour edge = dark ? CONTROL_DARK_EDGE : 0xb2b2b2;
+ 	double lo, hi, v, f;
+ 	int th, ty;
+ 	float r, cx;
+@@ -656,9 +666,9 @@ static bool html_redraw_range(const struct box *box, int x, int y,
+ 	if (box->gadget->node == NULL || width <= 0 || height <= 0)
+ 		return true;
+ 	if (html_control_off(box)) {
+-		accent = 0xcbcbcb;
+-		rest = 0xfafafa;
+-		edge = 0xd1d1d1;
++		accent = dark ? CONTROL_DARK_BUTTON : 0xcbcbcb;
++		rest = dark ? 0x202020 : 0xfafafa;
++		edge = dark ? CONTROL_DARK_FACE : 0xd1d1d1;
+ 	} else {
+ 		(void) html_accent(box, &accent);
+ 	}
+@@ -717,7 +727,8 @@ static bool html_redraw_meter(const struct box *box, int x, int y,
+ 		int width, int height, const struct redraw_context *ctx)
+ {
+ 	plot_style_t fill = { .fill_type = PLOT_OP_TYPE_SOLID };
+-	colour paint = CONTROL_ACCENT;
++	bool dark = css_computed_dark(box->style);
++	colour paint = dark ? CONTROL_DARK_ACCENT : CONTROL_ACCENT;
+ 	int round = 0;
+ 	dom_html_element_type type = DOM_HTML_ELEMENT_TYPE__UNKNOWN;
+ 	css_color bg = 0;
+@@ -775,9 +786,10 @@ static bool html_redraw_meter(const struct box *box, int x, int y,
+ 		rect.y1 = y + height - height / 4;
+ 		round = (rect.y1 - rect.y0) / 2;
+ 		if (!html_control_fill(rect.x0, rect.y0, rect.x1, rect.y1,
+-				round, CONTROL_FACE, ctx) ||
+-				!html_control_ring(rect.x0, rect.y0, rect.x1,
+-				rect.y1, round, 0xb2b2b2, ctx))
++				round, dark ? CONTROL_DARK_FACE : CONTROL_FACE,
++				ctx) || !html_control_ring(rect.x0, rect.y0,
++				rect.x1, rect.y1, round, dark ?
++				CONTROL_DARK_EDGE : 0xb2b2b2, ctx))
+ 			return false;
+ 	}
+ 	if (!started) {
+@@ -908,29 +920,44 @@ static bool html_redraw_colour_well(const struct box *box, int x, int y,
+  * \param  indeterminate  a script made it neither, drawn as a bar
+  * \param  disabled  it cannot be selected
+  * \param  accent    the page's accent colour, or NULL
++ * \param  dark      it is in a dark color-scheme
+  * \param  ctx	     current redraw context
+  * \return true if successful, false otherwise
+  */
+ static bool html_redraw_checkbox(int x, int y, int width, int height,
+ 		bool selected, bool indeterminate, bool disabled,
+-		const colour *accent, const struct redraw_context *ctx)
++		const colour *accent, bool dark,
++		const struct redraw_context *ctx)
+ {
+-	int x1 = x + width, y1 = y + height;
++	int x1, y1;
+ 	colour face, mark;
+ 
++	/* square, in the middle of a box that is not (VitaSurf) */
++	if (width > height) {
++		x += (width - height) / 2;
++		width = height;
++	} else {
++		y += (height - width) / 2;
++		height = width;
++	}
++	x1 = x + width;
++	y1 = y + height;
+ 	if (width < 1 || height < 1)
+ 		return true;
+ 	if (!selected && !indeterminate)
+ 		return html_control_fill(x, y, x1, y1, 2, disabled ?
+-				CONTROL_DIM_FACE : 0xffffff, ctx) &&
++				CONTROL_DIM_FACE : dark ? CONTROL_DARK_FACE :
++				0xffffff, ctx) &&
+ 				html_control_ring(x, y, x1, y1, 2, disabled ?
+-				CONTROL_DIM_EDGE : CONTROL_EDGE, ctx);
++				CONTROL_DIM_EDGE : dark ? CONTROL_DARK_EDGE :
++				CONTROL_EDGE, ctx);
+ 
+ 	/* in the page's accent colour, the mark in white or black */
+ 	face = disabled ? CONTROL_DIM_EDGE : accent != NULL ? *accent :
+-			CONTROL_ACCENT;
++			dark ? CONTROL_DARK_ACCENT : CONTROL_ACCENT;
+ 	mark = disabled ? CONTROL_FACE : accent != NULL ?
+-			html_accent_mark(*accent) : 0xffffff;
++			html_accent_mark(*accent) : dark ? CONTROL_DARK_FACE :
++			0xffffff;
+ 	if (!html_control_fill(x, y, x1, y1, 2, face, ctx))
+ 		return false;
+ 	if (indeterminate) {
+@@ -966,22 +993,26 @@ static bool html_redraw_checkbox(int x, int y, int width, int height,
+  * \param  selected  the radio icon is selected
+  * \param  disabled  it cannot be
+  * \param  accent    the page's accent colour, or NULL
++ * \param  dark      it is in a dark color-scheme
+  * \param  ctx	     current redraw context
+  * \return true if successful, false otherwise
+  */
+ static bool html_redraw_radio(int x, int y, int width, int height,
+-		bool selected, bool disabled, const colour *accent,
++		bool selected, bool disabled, const colour *accent, bool dark,
+ 		const struct redraw_context *ctx)
+ {
+ 	float cx = x + width / 2.0f, cy = y + height / 2.0f;
+ 	float r = (width < height ? width : height) / 2.0f;
+-	colour c = disabled ? CONTROL_DIM_EDGE : !selected ? CONTROL_EDGE :
+-			accent != NULL ? *accent : CONTROL_ACCENT;
++	colour c = disabled ? CONTROL_DIM_EDGE : !selected ?
++			(dark ? CONTROL_DARK_EDGE : CONTROL_EDGE) :
++			accent != NULL ? *accent :
++			dark ? CONTROL_DARK_ACCENT : CONTROL_ACCENT;
+ 
+ 	if (r < 1)
+ 		return true;
+ 	return html_control_disc(cx, cy, r - 0.5f, disabled ?
+-			CONTROL_DIM_FACE : 0xffffff, c, 1, ctx) &&
++			CONTROL_DIM_FACE : dark ? CONTROL_DARK_FACE :
++			0xffffff, c, 1, ctx) &&
+ 			(!selected || html_control_disc(cx, cy, r * 0.6f, c, 0,
+ 				0, ctx));
+ }
+@@ -1045,7 +1076,7 @@ static bool html_redraw_file(int x, int y, int width, int height,
+ {
+ 	plot_font_style_t fstyle;
+ 	const char *text = NULL;
+-	bool several = false;
++	bool several = false, dark = css_computed_dark(box->style);
+ 	struct rect rect;
+ 	int wide = 0, pad = 8 * scale, base = y + height * 0.72;
+ 
+@@ -1079,13 +1110,15 @@ static bool html_redraw_file(int x, int y, int width, int height,
+ 		if (rect.x1 > x + width)
+ 			rect.x1 = x + width;
+ 		if (!html_control_fill(rect.x0, rect.y0, rect.x1, rect.y1, 3,
+-				CONTROL_FACE, ctx) || !html_control_ring(
++				dark ? CONTROL_DARK_BUTTON : CONTROL_FACE, ctx) ||
++				!html_control_ring(
+ 				rect.x0, rect.y0, rect.x1, rect.y1, 3,
+ 				html_control_off(box) ? CONTROL_DIM_EDGE :
+-				CONTROL_EDGE, ctx))
++				dark ? CONTROL_DARK_EDGE : CONTROL_EDGE, ctx))
+ 			return false;
+-		bstyle.background = 0xefefef;
+-		bstyle.foreground = html_control_off(box) ? 0xa9a9a9 : 0;
++		bstyle.background = dark ? CONTROL_DARK_BUTTON : CONTROL_FACE;
++		bstyle.foreground = html_control_off(box) ? 0xa9a9a9 :
++				dark ? 0xffffff : 0;
+ 		if (!html_redraw_file_text(&bstyle, x + pad, base,
+ 				rect.x1 - x - pad, label, &wide, ctx))
+ 			return false;
+@@ -13509,7 +13542,7 @@ static bool html_redraw_box_inner(const html_content *html, struct box *box,
+ 		if (!html_redraw_checkbox(x + padding_left, y + padding_top,
+ 				width, height, box->gadget->selected, neither,
+ 				html_control_off(box), has ? &accent : NULL,
+-				ctx))
++				css_computed_dark(box->style), ctx))
+ 			return false;
+ 
+ 	} else if (box->gadget && box->gadget->type == GADGET_RADIO) {
+@@ -13519,7 +13552,7 @@ static bool html_redraw_box_inner(const html_content *html, struct box *box,
+ 		if (!html_redraw_radio(x + padding_left, y + padding_top,
+ 				width, height, box->gadget->selected,
+ 				html_control_off(box), has ? &accent : NULL,
+-				ctx))
++				css_computed_dark(box->style), ctx))
+ 			return false;
+ 
+ 	} else if (box->gadget && box->gadget->type == GADGET_RANGE) {
+@@ -14126,6 +14159,10 @@ static bool html_redraw_content(struct content *c,
+ 
+ 		if (html->background_colour != NS_TRANSPARENT)
+ 			pstyle_fill_bg.fill_colour = html->background_colour;
++		/* a dark page's canvas, as Chrome has it (VitaSurf) */
++		else if (box->children != NULL &&
++				css_computed_dark(box->children->style))
++			pstyle_fill_bg.fill_colour = 0x121212;
+ 
+ 		/* a frame with no background of its own shows the page behind
+ 		 * it (VitaSurf); what is drawn over it takes it for white */
+diff --git a/resources/default.css b/resources/default.css
+index d2d5487..6328c16 100644
+--- a/resources/default.css
++++ b/resources/default.css
+@@ -91,8 +91,10 @@ tr { display: table-row; vertical-align: inherit; }
+ td, th { display: table-cell; vertical-align: inherit; padding: 1px; }
+ th { font-weight: bold; text-align: center; }
+ 
+-a:link { color: #0000ee; text-decoration: underline; }
+-a:visited { color: #551a8b; }
++/* the page's text, and links, in a dark color-scheme (VitaSurf) */
++:root { color: light-dark(#000, #fff); }
++a:link { color: light-dark(#0000ee, #9e9eff); text-decoration: underline; }
++a:visited { color: light-dark(#551a8b, #d0adf0); }
+ 
+ 
+ 
+@@ -122,9 +124,11 @@ input, button, select, textarea { font-size: 13.3333px; font-weight: normal;
+ 	font-style: normal; letter-spacing: normal; word-spacing: normal;
+ 	text-transform: none; text-indent: 0; font-variant: normal;
+ 	line-height: normal; text-align: start; }
+-input, button { background-color: #fff; color: #000;
++input, button { background-color: light-dark(#fff, #3b3b3b);
++	color: light-dark(#000, #fff);
+ 	font-family: sans-serif; width: auto; height: auto;
+-	border: 2px inset #767676; padding: 1px 2px; margin: 0; }
++	border: 2px inset light-dark(#767676, #858585); padding: 1px 2px;
++	margin: 0; }
+ input, textarea { cursor: text; }
+ input[type=checkbox], input[type=radio], input[type=range],
+ input[type=color], input[type=file] { cursor: default; }
+@@ -137,49 +141,60 @@ input[type=radio] { box-sizing: border-box; }
+  * off (VitaSurf) */
+ input { overflow: hidden; }
+ input[type=range] { overflow: visible; }
+-input:disabled { background-color: rgba(239,239,239,.3); color: #545454;
++input:disabled { color: light-dark(#545454, #aaa);
++	background-color: light-dark(rgba(239,239,239,.3), rgba(59,59,59,.3));
+ 	border-color: rgba(118,118,118,.3); }
+ input[type=button], input[type=reset], input[type=submit], button {
+-	background-color: #efefef; color: #000; text-align: center;
+-	border: 2px outset #767676; padding: 1px 6px; cursor: default; }
++	background-color: light-dark(#efefef, #6b6b6b);
++	color: light-dark(#000, #fff); text-align: center;
++	border: 2px outset light-dark(#767676, #858585); padding: 1px 6px; cursor: default; }
+ /* an input button's value is one line, as browsers set it (VitaSurf) */
+ input[type=button], input[type=reset], input[type=submit] {
+ 	white-space: pre; }
+-input[type=image] { background-color: transparent; color: #000;
++input[type=image] { background-color: transparent;
++	color: light-dark(#000, #fff);
+ 	border: none; padding: 0 2px; }
+ input[type=checkbox], input[type=radio] { background-color: transparent;
+ 	border: none; padding: 0; margin: 3px 3px 3px 4px; }
+ input[type=radio] { margin: 3px 3px 0 5px; }
+ input[type=button]:disabled, input[type=reset]:disabled,
+ input[type=submit]:disabled, button:disabled {
+-	background-color: #efefef; color: rgba(16,16,16,.3);
++	background-color: light-dark(#efefef, rgba(19,1,1,.3));
++	color: light-dark(rgba(16,16,16,.3), rgba(255,255,255,.3));
+ 	border-color: rgba(118,118,118,.3); }
+ /* a slider and a colour well, at Chrome's sizes (VitaSurf) */
+ input[type=range] { width: 129px; height: 16px; margin: 2px;
+ 	border: none; padding: 0; background-color: transparent;
+ 	color: #101010; }
+-input[type=color] { width: 50px; height: 27px; border: 1px solid #767676;
+-	padding: 1px 2px; background-color: #efefef; }
+-input[type=file] { background-color: transparent; color: #000;
++input[type=color] { width: 50px; height: 27px; padding: 1px 2px;
++	border: 1px solid light-dark(#767676, #858585);
++	background-color: light-dark(#efefef, #6b6b6b); }
++input[type=file] { background-color: transparent;
++	color: light-dark(#000, #fff);
+ 	border: none; padding: 0; }
+ input[align=left] { float: left; }
+ input[align=right] { float: right; }
+ 
+-select { background-color: #efefef; color: #000; cursor: default;
++select { background-color: light-dark(#efefef, #6b6b6b);
++	color: light-dark(#000, #fff); cursor: default;
+ 	font-family: sans-serif; width: auto; height: auto; overflow: hidden;
+-	border: 1px solid #767676; padding: 1px 0; box-sizing: border-box;
++	border: 1px solid light-dark(#767676, #858585);
++	padding: 1px 0; box-sizing: border-box;
+ 	white-space: nowrap; margin: 0; }
+ 
+-textarea { background-color: #fff; color: #000;
++textarea { background-color: light-dark(#fff, #3b3b3b);
++	color: light-dark(#000, #fff);
+ 	font-family: monospace; width: auto; height: auto; overflow: auto;
+-	margin: 0; border: 1px solid #767676; padding: 2px;
++	margin: 0; border: 1px solid light-dark(#767676, #858585); padding: 2px;
+ 	white-space: pre-wrap; }
+-textarea:disabled { background-color: rgba(239,239,239,.3); color: #545454;
++textarea:disabled { color: light-dark(#545454, #aaa);
++	background-color: light-dark(rgba(239,239,239,.3), rgba(59,59,59,.3));
++	border-color: rgba(118,118,118,.3); }
++select:disabled { color: light-dark(rgba(16,16,16,.3), #aaa);
++	background-color: light-dark(rgba(239,239,239,.3), rgba(107,107,107,.3));
+ 	border-color: rgba(118,118,118,.3); }
+-select:disabled { background-color: rgba(239,239,239,.3);
+-	color: rgba(16,16,16,.3); border-color: rgba(118,118,118,.3); }
+ 
+-fieldset { display: block; border: 2px groove #efefef; margin: 0 2px;
++fieldset { display: block; border: 2px groove light-dark(#efefef, #6b6b6b); margin: 0 2px;
+ 	padding: .35em .75em .625em; min-width: min-content; }
+ legend { display: block; padding: 0 2px; width: fit-content; }
+ legend[align=center i] { margin-inline: auto; }
+@@ -235,8 +250,8 @@ dialog {
+ 	margin: auto;
+ 	border: solid;
+ 	padding: 1em;
+-	background-color: Canvas;
+-	color: CanvasText;
++	background-color: light-dark(#fff, #121212);
++	color: light-dark(#000, #fff);
+ }
+ dialog:modal {
+ 	position: fixed;
+@@ -273,8 +288,8 @@ dialog:modal {
+ 	border: solid;
+ 	padding: 0.25em;
+ 	overflow: auto;
+-	color: CanvasText;
+-	background-color: Canvas;
++	color: light-dark(#000, #fff);
++	background-color: light-dark(#fff, #121212);
+ }
+ [popover]:not(:popover-open):not(dialog[open]) { display: none; }
+ datalist { display: none; }

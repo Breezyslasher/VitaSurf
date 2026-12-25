@@ -1,0 +1,20 @@
+<!doctype html>
+<!-- What is in a slot has the tree the slot is in around it for :focus-within, and a rule for it keeps what is before a named slot. -->
+<x-a id=h><input id=i slot=s></x-a><a href=# id=a>l</a><input id=o>
+<script>var out=[];function note(s){if(!/NOTHINGDROPPED/.test(s))out.push(s);}</script>
+<script>
+var r=h.attachShadow({mode:'open'});r.innerHTML='<style>.g:focus-within slot[name="s"]::slotted(input){margin-left:3px}.g:focus-within::before{content:""}.g:focus-within{padding-top:4px}.g slot::slotted(input:focus){margin-right:5px}.k:hover slot::slotted(input){margin-top:6px}.g:not(:focus-within) slot::slotted(input){margin-bottom:7px}:host(:focus-within) slot::slotted(input){padding-left:8px}</style><div class="g k" id=g><slot name=s></slot></div>';
+function P(n){var c=getComputedStyle(i),d=getComputedStyle(r.getElementById('g'));note(''+n+' ml='+c.marginLeft+' mr='+c.marginRight+' mt='+c.marginTop+' mb='+c.marginBottom+' pl='+c.paddingLeft+' g='+d.paddingTop+' m='+[r.getElementById('g').matches(':focus-within'),h.matches(':focus-within'),i.matches(':focus')])}
+addEventListener('load',function(){P('none');a.focus();P('link');i.focus();P('field');o.focus();P('other');i.focus();P('f2');i.blur();P('blurred');setTimeout(function(){P('later')},300)})
+</script>
+<script>onload=function(){var tries=0,want=[
+ "none ml=0px mr=0px mt=0px mb=7px pl=2px g=0px m=false,false,false",
+ "link ml=0px mr=0px mt=0px mb=7px pl=2px g=0px m=false,false,false",
+ "field ml=3px mr=5px mt=0px mb=0px pl=8px g=4px m=true,true,true",
+ "other ml=0px mr=0px mt=0px mb=7px pl=2px g=0px m=false,false,false",
+ "f2 ml=3px mr=5px mt=0px mb=0px pl=8px g=4px m=true,true,true",
+ "blurred ml=0px mr=0px mt=0px mb=7px pl=2px g=0px m=false,false,false",
+ "later ml=0px mr=0px mt=0px mb=7px pl=2px g=0px m=false,false,false"
+ ];
+ (function look(){if(out.length<want.length&&++tries<60){setTimeout(look,100);return;}
+ for(var i=0;i<Math.max(out.length,want.length);i++)console.log((out[i]===want[i]?'PASS ':'FAIL ')+out[i]+(out[i]===want[i]?'':', Chrome: '+want[i]));})();};</script>

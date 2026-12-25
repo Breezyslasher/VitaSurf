@@ -1,0 +1,15 @@
+<!doctype html>
+<!-- The selectors of nested and scoped rules as script reads them. The expected lines are Chrome's. -->
+<script>var out=[];function note(s){if(!/NOTHINGDROPPED/.test(s))out.push(s);}</script>
+<style id=s>.a{b{top:0}+ i,.c:is(&){top:1px}:hover{top:0;color:red}}
+@scope(.x){> b{top:0}b{top:1px}}</style>
+<script>function L(s){note(''+s);}var r=document.getElementById('s').sheet.cssRules;
+[].forEach.call(r[0].cssRules,function(q){L(JSON.stringify([q.selectorText,q.cssText]));});[].forEach.call(r[1].cssRules,function(q){L(JSON.stringify([q.selectorText,q.cssText]));});</script>
+<script>onload=function(){var want=[
+ "[\"& b\",\"& b { top: 0px; }\"]",
+ "[\"& + i, .c:is(&)\",\"& + i, .c:is(&) { top: 1px; }\"]",
+ "[\"& :hover\",\"& :hover { top: 0px; color: red; }\"]",
+ "[\"> b\",\"> b { top: 0px; }\"]",
+ "[\"b\",\"b { top: 1px; }\"]"
+ ];
+ for(var i=0;i<Math.max(out.length,want.length);i++)console.log((out[i]===want[i]?'PASS ':'FAIL ')+out[i]+(out[i]===want[i]?'':', Chrome: '+want[i]));};</script>

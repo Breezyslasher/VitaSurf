@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<!-- Boxes that come to display: contents by a style sheet put in after they were laid out, or by script. bbc.com's do, and the browser ended on the Vita. The expected lines are Chrome's. -->
+
+<script>var out=[];function note(s){out.push(s);}</script>
+<style>body{margin:0;width:400px;font:16px/20px monospace}.g{display:grid;grid-template-columns:100px 100px 100px}.f{display:flex}b{display:block;width:30px;height:10px}i{display:inline-block;width:20px;height:10px}</style>
+<article class=w id=a><section class=c><b></b><b></b></section><section class=c><b></b></section></article>
+<article class="w g" id=b><section class=c><b></b><b></b></section><b></b></article>
+<article class="w f" id=c><section class=c><b></b><b></b></section><b></b></article>
+<article class=w id=d><i></i><span class=c><i></i><i></i></span><i></i></article>
+<article class=w id=f><section class=c><section class=c><b></b></section></section></article>
+<div class=w id=g><section class=c id=gc><b></b><p>x</p></section></div>
+<script>
+function say(n){note(''+n+' '+[].map.call(document.querySelectorAll('.w'),function(w){var a=w.getBoundingClientRect();return w.id+a.height+':'+[].map.call(w.querySelectorAll('b,i'),function(e){var r=e.getBoundingClientRect();return Math.round(r.left-a.left)+','+Math.round(r.top-a.top)}).join(' ')}).join(' | '))}
+onload=function(){say('plain');var s=document.createElement('style');s.textContent='.c{display:contents}';
+document.head.appendChild(s);setTimeout(function(){say('contents');s.textContent='.c{display:grid}';setTimeout(function(){say('grid');s.textContent='.c{display:contents;color:red}';setTimeout(function(){say('contents again');s.remove();setTimeout(function(){say('gone');
+[].forEach.call(document.querySelectorAll('.c'),function(e){e.style.display='contents'});say('by script');gc.style.display='flex';say('one flex');},120)},120)},120)},120)};
+</script>
+<script>setTimeout(function(){var want=[
+ "plain a30:0,0 0,10 0,20 | b20:0,0 0,10 100,0 | c20:0,0 0,10 30,0 | d20:0,5 20,5 40,5 60,5 | f10:0,0 | g46:0,0",
+ "contents a30:0,0 0,10 0,20 | b10:0,0 100,0 200,0 | c10:0,0 30,0 60,0 | d20:0,5 20,5 40,5 60,5 | f10:0,0 | g46:0,0",
+ "grid a30:0,0 0,10 0,20 | b20:0,0 0,10 100,0 | c20:0,0 0,10 30,0 | d60:0,5 0,20 0,30 0,45 | f10:0,0 | g62:0,0",
+ "contents again a30:0,0 0,10 0,20 | b10:0,0 100,0 200,0 | c10:0,0 30,0 60,0 | d20:0,5 20,5 40,5 60,5 | f10:0,0 | g46:0,0",
+ "gone a30:0,0 0,10 0,20 | b20:0,0 0,10 100,0 | c20:0,0 0,10 30,0 | d20:0,5 20,5 40,5 60,5 | f10:0,0 | g46:0,0",
+ "by script a30:0,0 0,10 0,20 | b10:0,0 100,0 200,0 | c10:0,0 30,0 60,0 | d20:0,5 20,5 40,5 60,5 | f10:0,0 | g46:0,0",
+ "one flex a30:0,0 0,10 0,20 | b10:0,0 100,0 200,0 | c10:0,0 30,0 60,0 | d20:0,5 20,5 40,5 60,5 | f10:0,0 | g52:0,0"
+ ];
+ for(var i=0;i<Math.max(out.length,want.length);i++)console.log((out[i]===want[i]?'PASS ':'FAIL ')+out[i]+(out[i]===want[i]?'':', Chrome: '+want[i]));},1800);</script>

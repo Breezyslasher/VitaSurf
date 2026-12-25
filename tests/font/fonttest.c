@@ -17,13 +17,14 @@
 #include "frontends/framebuffer/font_freetype.h"
 
 extern struct gui_layout_table *framebuffer_layout_table;
-void fontstubs_init(void);
+void fontstubs_init(const char *dir);
 
 static double now(void){struct timespec t;clock_gettime(CLOCK_MONOTONIC,&t);
  return t.tv_sec*1000.0+t.tv_nsec/1e6;}
 
 /* the uncached width, exactly as the code read before the change */
 #include "utils/utf8.h"
+#include "utils/cjk_break.h"
 static int width_uncached(const plot_font_style_t *f, const char *s, size_t n)
 {
 	size_t nxt = 0; int w = 0;
@@ -67,7 +68,7 @@ static void ref_split(const plot_font_style_t *f, const char *string,
 		ucs4 = utf8_to_ucs4(string + nxtchr, length - nxtchr);
 		glyph = fb_getglyph(f, ucs4);
 		if (glyph == NULL) { nxtchr = utf8_next(string, length, nxtchr); continue; }
-		if (ucs4 == 0x20) { last_space_x = *actual_x; last_space_idx = nxtchr; }
+		if (ucs4 == 0x20 || cjk_break_before(string, length, nxtchr, false)) { last_space_x = *actual_x; last_space_idx = nxtchr; }
 		*actual_x += glyph->advance.x >> 16;
 		if (*actual_x > x && last_space_idx != 0) {
 			*actual_x = last_space_x;
@@ -93,14 +94,16 @@ static const char *corpus[] = {
 };
 #define NCORPUS (sizeof(corpus)/sizeof(corpus[0]))
 
-int main(void)
+int main(int argc, char **argv)
 {
 	plot_font_style_t f;
 	int sizes[] = {8, 10, 12, 14, 16, 20, 24};
 	unsigned i, si;
 	int bad = 0;
 
-	fontstubs_init();
+	if (argc < 2)
+		return 2;
+	fontstubs_init(argv[1]);
 	if (!fb_font_init()) { printf("font init failed\n"); return 1; }
 
 	memset(&f, 0, sizeof f);
@@ -196,6 +199,96 @@ int main(void)
 		framebuffer_layout_table->split(&f, corpus[i], n, 40, &off, &ax);
 	}
 	printf("   returned from every call (a hang would not reach here)\n\n");
+
+	printf("2c. a soft hyphen shows only where a line ends with it\n");
+	{
+		const char *soft = "ab\xc2\xad" "cd";
+		int whole = 0, plain = 0, ends = 0, hyphen = 0, w = 0;
+		size_t off = 0;
+
+		framebuffer_layout_table->width(&f, soft, 6, &whole);
+		framebuffer_layout_table->width(&f, "abcd", 4, &plain);
+		framebuffer_layout_table->width(&f, soft, 4, &ends);
+		framebuffer_layout_table->width(&f, "ab-", 3, &hyphen);
+		if (whole != plain || ends != hyphen) {
+			printf("   FAIL %d for %d, %d for %d\n", whole, plain,
+					ends, hyphen);
+			bad = 1;
+		}
+		framebuffer_layout_table->split(&f, soft, 6, hyphen, &off, &w);
+		if (off != 4 || w != hyphen) {
+			printf("   FAIL split at %d, %d wide\n", (int) off, w);
+			bad = 1;
+		}
+		/* the word before goes where the hyphen does not fit */
+		framebuffer_layout_table->width(&f, "x ab", 4, &ends);
+		framebuffer_layout_table->split(&f, "x ab\xc2\xad" "cd", 8, ends,
+				&off, &w);
+		if (off != 1) {
+			printf("   FAIL split at %d for 1\n", (int) off);
+			bad = 1;
+		}
+		f.flags = FONTF_BREAK_ALL;
+		framebuffer_layout_table->split(&f, "ab.cd", 5, 1, &off, &w);
+		if (off != 1) {
+			printf("   FAIL break-all at %d for 1\n", (int) off);
+			bad = 1;
+		}
+		f.flags = FONTF_NONE;
+	}
+	printf("2d. letter-spacing, word-spacing and justified text\n");
+	{
+		const char *text = "one two three";
+		int plain = 0, w = 0, at = 0, end = 0;
+		size_t off = 0;
+
+		framebuffer_layout_table->width(&f, text, 13, &plain);
+		f.letter_space = 1536;	/* a pixel and a half */
+		framebuffer_layout_table->width(&f, text, 13, &w);
+		if (w != plain + 20) {	/* 19.5, rounded once */
+			printf("   FAIL letters %d for %d\n", w, plain + 20);
+			bad = 1;
+		}
+		f.letter_space = 0;
+		f.word_space = 5 * 1024;
+		f.justify_space = 2 * 1024;
+		framebuffer_layout_table->width(&f, text, 13, &w);
+		if (w != plain + 14) {
+			printf("   FAIL words %d for %d\n", w, plain + 14);
+			bad = 1;
+		}
+		/* each way of asking where a character is agrees */
+		framebuffer_layout_table->width(&f, text, 7, &w);
+		framebuffer_layout_table->position(&f, text, 13, w, &off, &at);
+		framebuffer_layout_table->split(&f, text, 13, w + 1, &off,
+				&end);
+		if (at != w || off != 7 || end != w) {
+			printf("   FAIL %d, %d at %d for %d\n", at, end,
+					(int) off, w);
+			bad = 1;
+		}
+		/* closer than their widths is nothing, not less */
+		f.word_space = f.justify_space = 0;
+		f.letter_space = -100 * 1024;
+		framebuffer_layout_table->width(&f, text, 13, &w);
+		if (w != 0) {
+			printf("   FAIL %d for 0\n", w);
+			bad = 1;
+		}
+		/* a justified line stretches about ideographs, not in words */
+		f.letter_space = 0;
+		framebuffer_layout_table->width(&f, "a\xe6\xbc\xa2" "b", 5,
+				&plain);
+		f.justify_space = 3 * 1024;
+		framebuffer_layout_table->width(&f, "a\xe6\xbc\xa2" "b", 5,
+				&w);
+		if (w != plain + 3) {
+			printf("   FAIL ideograph %d for %d\n", w, plain + 3);
+			bad = 1;
+		}
+		f.justify_space = 0;
+	}
+	printf("%s\n\n", bad ? "   -> FAILURES" : "   measured and split");
 
 	printf("3. speed, measuring a paragraph 20000 times\n");
 	{

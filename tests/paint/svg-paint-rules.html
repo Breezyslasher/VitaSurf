@@ -1,0 +1,28 @@
+<!DOCTYPE html><meta charset=utf-8><title>Paint servers in style sheets</title>
+<!-- fill, stroke, clip-path and mask with a url() in a rule, of the page's sheet
+     and of a style in the graphic, and what is painted where there is none.
+     The points and colours are Chrome's. -->
+<!-- painted: 149,26=#edd3d3 104,87=#b34949 26,87=#f5e8e8 130,43=#fffefe 69,34=#d19090 131,60=#fefcfc
+  48,39=#e3bbbb 109,104=#af3f3f 26,30=#f5e7e7 20,48=#faf3f3 17,115=#fdfafa 78,70=#c97d7d
+  188,45=#c87a7a 278,43=#3366cc 180,55=#cf8d8d 179,22=#d18f8f 168,61=#dba8a8 216,33=#ad3b3b
+  170,32=#d8a3a3 289,39=#3366cc 296,48=#3366cc 202,68=#ba5a5a 294,25=#3366cc 283,61=#3366cc
+  349,65=#3366cc 377,63=#3366cc 363,23=#3366cc 350,19=#3366cc 385,33=#3366cc 369,73=#3366cc
+  350,44=#3366cc 375,49=#3366cc 391,66=#3366cc 379,20=#3366cc 393,48=#3366cc 362,37=#3366cc
+  595,57=#00aa00 586,22=#00aa00 581,59=#00aa00 567,68=#00aa00 573,41=#00aa00 589,37=#00aa00
+  572,25=#00aa00 592,72=#00aa00 598,29=#00aa00 598,45=#00aa00 583,46=#00aa00 569,55=#00aa00
+  730,18=#cf8d8d 714,31=#deafaf 703,25=#e7c5c5 613,53=#00aa00 643,21=#00aa00 662,21=#00aa00
+  738,35=#c97e7e 615,19=#00aa00 702,63=#e8c7c7 619,31=#00aa00 713,58=#dfb1b1 693,47=#efd9d9
+  772,65=#ac3838 773,25=#ab3636 766,46=#b14444 764,16=#b34848 760,73=#b65151 760,29=#b65151
+  762,57=#b54d4d 66,141=#d39696 33,141=#efd9d9 46,143=#e4bfbf 91,143=#be6363 19,143=#fbf6f6
+  108,140=#af4040 -->
+<style>body{font:0/0 a;margin:10px}svg,img{margin:5px}.ext{fill:url(#g1);stroke:url(#g1) red;stroke-width:4}.cl{clip-path:url(#c1)}.ms{mask:url(#m1)}.nf{fill:url(#nope)}.nf2{fill:url(#nope) #0a0}</style>
+<svg width="100" height="60"><defs><style>.c1{fill:url(#g1)}</style><linearGradient id="g1"><stop offset="0" stop-color="#fff"/><stop offset="1" stop-color="#a33"/></linearGradient><clipPath id="c1"><circle cx="50" cy="30" r="25"/></clipPath><mask id="m1"><rect width="50" height="60" fill="#fff"/></mask></defs><rect class="c1" width="100" height="60"/></svg>
+<svg width="100" height="60"><rect class="ext" x="5" y="5" width="90" height="50"/></svg>
+<svg width="100" height="60"><rect class="cl" width="100" height="60" fill="#36c"/></svg>
+<svg width="100" height="60"><rect class="ms" width="100" height="60" fill="#36c"/></svg>
+<svg width="100" height="60"><rect class="nf" width="100" height="60" stroke="#000"/></svg>
+<svg width="100" height="60"><rect class="nf2" width="100" height="60" stroke="#000"/></svg>
+<svg width="100" height="60" style="fill:url(#g1)"><rect width="100" height="60"/></svg><br><script>
+var u='data:image/svg+xml,'+encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="100" height="60"><defs><style>.c1{fill:url(#g1)}</style><linearGradient id="g1"><stop offset="0" stop-color="#fff"/><stop offset="1" stop-color="#a33"/></linearGradient></defs><rect class="c1" width="100" height="60"/></svg>');
+document.write('<img src="'+u+'">');
+</script>

@@ -1,0 +1,77 @@
+<!DOCTYPE html><meta charset=utf-8><title>More shadows than are kept</title>
+<!-- Each box's round shadow is a kept picture. A page with more of them than are kept let go of ones still waiting to be drawn, and they came out as whichever took their place in memory.
+     The points and colours are Chrome's. -->
+<!-- painted: 70,85=#eeeeff 149,26=#eeeeff 104,87=#ffffdd 131,90=#eeeeff 26,87=#ffffdd 13,117=#eeeeff
+  130,43=#eeeeff 69,34=#eeeeff 131,60=#eeeeff 48,76=#ffffdd 109,104=#229922 26,30=#ffffdd
+  180,98=#ffffdd 188,45=#995500 206,114=#eeeeff 278,43=#eeeeff 180,55=#eeeeff 179,22=#ffffdd
+  198,86=#ffffdd 286,95=#eeeeff 168,61=#eeeeff 241,110=#eeeeff 191,77=#ffffdd 174,118=#eeeeff
+  417,116=#eeeeff 377,91=#992399 338,29=#ffffdd 386,75=#ffffdd 358,62=#eeeeff 350,81=#ffffdd
+  442,91=#eeeeff 416,17=#ffffdd 439,29=#eeeeff 367,101=#eeeeff 322,90=#ffffdd 377,63=#eeeeff
+  514,46=#eeeeff 569,90=#ffffdd 595,57=#eeeeff 488,52=#eeeeff 586,22=#eeeeff 542,113=#eeeeff
+  469,118=#eeeeff 531,51=#eeeeff 498,16=#ffffdd 513,96=#eeeeff 547,92=#ffffdd 581,59=#eeeeff
+  706,106=#9a5602 730,18=#eeeeff 645,105=#2424cc 672,106=#eeeeff 714,31=#ffffdd 745,119=#eeeeff
+  700,95=#ffffdd 703,25=#ffffdd 613,53=#eeeeff 622,90=#ffffdd 643,21=#ffffdd 662,21=#eeeeff
+  879,61=#eeeeff 863,35=#ffffdd 860,118=#eeeeff 898,54=#eeeeff 837,14=#ffffdd 798,44=#249a24
+  822,91=#eeeeff 855,64=#eeeeff 790,15=#ffffdd 807,104=#eeeeff 869,83=#ffffdd 829,110=#eeeeff
+  54,151=#353535 53,239=#eeeeff 118,219=#ffffdd 98,164=#ffffdd 33,175=#353535 102,200=#0357bc
+  17,209=#ffffdd 66,141=#eeeeff 72,227=#eeeeff 122,181=#eeeeff 139,184=#eeeeff 77,196=#eeeeff
+  177,168=#ffffdd 181,145=#ffffdd 279,204=#eeeeff 238,216=#ffffdd 168,218=#ffffdd 291,140=#eeeeff
+  223,175=#eeeeff 287,242=#eeeeff 273,219=#037979 289,160=#eeeeff 298,229=#eeeeff 216,151=#eeeeff
+  366,209=#eeeeff 398,170=#ffffdd 332,228=#ffffdd 323,152=#ffffdd 387,246=#eeeeff 400,187=#eeeeff
+  414,186=#eeeeff 420,152=#ffffdd 430,226=#eeeeff 369,147=#eeeeff 362,170=#eeeeff 320,221=#ffffdd
+  567,206=#ffffdd 549,206=#ffffdd 579,141=#eeeeff 528,248=#eeeeff 514,245=#eeeeff 558,154=#ffffdd
+  474,244=#eeeeff 549,147=#ffffdd 462,233=#9b259b 479,157=#ffffdd 493,160=#ffffdd 490,185=#eeeeff
+  647,159=#ffffdd 689,207=#ffffdd 622,180=#eeeeff 610,209=#cd2626 744,176=#eeeeff 619,218=#ffffdd
+  659,220=#eeeeff 738,239=#eeeeff 660,180=#eeeeff 711,144=#ffffdd 697,156=#ffffdd 638,245=#eeeeff
+  852,229=#ffffdd 804,210=#9b5805 835,173=#2626cd 870,157=#ffffdd 766,213=#ffffdd 813,204=#eeeeff
+  882,218=#eeeeff 760,159=#0558bc 773,174=#0558bc 784,221=#ffffdd 815,177=#eeeeff 836,145=#ffffdd
+  91,309=#eeeeff 50,315=#eeeeff 23,313=#eeeeff 91,273=#ffffdd 131,368=#eeeeff 47,330=#2727cd
+  36,376=#eeeeff 70,312=#eeeeff 43,277=#ffffdd 23,370=#eeeeff 149,327=#eeeeff 79,378=#eeeeff
+  239,354=#ffffdd 184,274=#ffffdd 194,293=#ffffdd 161,362=#0659bd 221,372=#eeeeff 249,329=#2727cd
+  217,315=#eeeeff 207,326=#eeeeff 169,345=#ffffdd 269,271=#067a7a 230,344=#2727cd 264,305=#067a7a
+  337,337=#ffffdd 423,379=#eeeeff 429,315=#eeeeff 338,375=#eeeeff 322,313=#eeeeff 319,355=#ffffdd
+  446,336=#eeeeff 402,348=#ffffdd 405,282=#ffffdd 434,325=#eeeeff 355,278=#393939 422,302=#289c28
+  472,282=#ffffdd 517,330=#eeeeff 567,304=#393939 573,335=#077b7b 539,365=#077b7b 486,297=#ffffdd
+  591,362=#eeeeff 581,277=#eeeeff 561,273=#ffffdd 505,376=#eeeeff 493,364=#289c28 499,283=#ffffdd
+  697,281=#ffffdd 662,360=#eeeeff 699,373=#eeeeff 610,338=#393939 678,345=#299c29 645,277=#ffffdd
+  745,279=#eeeeff 649,377=#eeeeff 742,332=#eeeeff 745,354=#eeeeff 695,351=#ffffdd 712,330=#299c29
+  829,352=#393939 821,339=#eeeeff 839,288=#ffffdd 764,329=#9c299c 823,297=#eeeeff 892,341=#eeeeff
+  806,347=#9c299c 776,274=#ffffdd 797,309=#eeeeff 789,360=#ffffdd 860,286=#ffffdd 815,280=#eeeeff
+  116,478=#ffffdd 100,477=#ffffdd 31,501=#eeeeff 24,403=#ffffdd 16,472=#ffffdd 67,496=#eeeeff
+  49,441=#eeeeff 142,427=#eeeeff 46,424=#ffffdd 14,434=#2a2ace 62,412=#eeeeff 129,508=#eeeeff
+  252,426=#ffffdd 248,505=#eeeeff 221,460=#eeeeff 179,482=#ffffdd 212,430=#eeeeff 253,405=#ffffdd
+  288,450=#eeeeff 200,477=#ffffdd 240,408=#ffffdd 185,413=#ffffdd 265,428=#ffffdd 164,459=#9d5b09
+  394,404=#ffffdd 417,426=#ffffdd 347,435=#0a7c7c 444,476=#eeeeff 362,431=#eeeeff 436,461=#eeeeff
+  417,506=#eeeeff 338,451=#eeeeff 362,474=#eeeeff 316,485=#ffffdd 369,449=#eeeeff 386,475=#ffffdd
+  558,430=#ffffdd 501,498=#eeeeff 507,459=#eeeeff 598,435=#eeeeff 533,432=#0a7c7c 551,451=#eeeeff
+  599,462=#eeeeff 523,419=#eeeeff 582,456=#eeeeff 475,507=#eeeeff 481,479=#ffffdd 467,411=#ffffdd
+  662,448=#eeeeff 699,440=#eeeeff 720,446=#eeeeff 645,485=#ffffdd 668,495=#eeeeff 747,437=#eeeeff
+  680,490=#0b5cbe 711,464=#ffffdd 706,502=#eeeeff 676,445=#eeeeff 617,406=#ffffdd 740,428=#eeeeff
+  782,400=#9d2c9d 882,501=#eeeeff 840,494=#0b7d7d 800,420=#ffffdd 839,426=#ffffdd 895,453=#eeeeff
+  862,496=#0b7d7d 850,436=#3c3c3c 890,488=#eeeeff 790,408=#ffffdd 764,483=#ffffdd 884,420=#eeeeff -->
+
+<style>body{margin:0;background:#eef}.g{display:grid;grid-template-columns:repeat(6,150px)}.c{height:130px;position:relative}i{position:absolute;width:40px;height:30px;border-radius:8px;background:#ffd}</style>
+<div class=g><div class=c><i style="left:12px;top:12px;box-shadow:0 0 0 6px #cc2222ff"></i><i style="left:82px;top:12px;box-shadow:0 0 0 6px #992299ff"></i><i style="left:12px;top:72px;box-shadow:0 0 0 6px #333333ff"></i><i style="left:82px;top:72px;box-shadow:0 0 0 6px #229922ff"></i></div>
+<div class=c><i style="left:12px;top:12px;box-shadow:0 0 0 6px #995500ff"></i><i style="left:82px;top:12px;box-shadow:0 0 0 6px #cc2222ff"></i><i style="left:12px;top:72px;box-shadow:0 0 0 6px #992299ff"></i><i style="left:82px;top:72px;box-shadow:0 0 0 6px #333333ff"></i></div>
+<div class=c><i style="left:12px;top:12px;box-shadow:0 0 0 6px #2222ccfe"></i><i style="left:82px;top:12px;box-shadow:0 0 0 6px #995500fe"></i><i style="left:12px;top:72px;box-shadow:0 0 0 6px #cc2222fe"></i><i style="left:82px;top:72px;box-shadow:0 0 0 6px #992299fe"></i></div>
+<div class=c><i style="left:12px;top:12px;box-shadow:0 0 0 6px #0055bbfe"></i><i style="left:82px;top:12px;box-shadow:0 0 0 6px #2222ccfe"></i><i style="left:12px;top:72px;box-shadow:0 0 0 6px #995500fe"></i><i style="left:82px;top:72px;box-shadow:0 0 0 6px #cc2222fe"></i></div>
+<div class=c><i style="left:12px;top:12px;box-shadow:0 0 0 6px #007777fd"></i><i style="left:82px;top:12px;box-shadow:0 0 0 6px #0055bbfd"></i><i style="left:12px;top:72px;box-shadow:0 0 0 6px #2222ccfd"></i><i style="left:82px;top:72px;box-shadow:0 0 0 6px #995500fd"></i></div>
+<div class=c><i style="left:12px;top:12px;box-shadow:0 0 0 6px #229922fd"></i><i style="left:82px;top:12px;box-shadow:0 0 0 6px #007777fd"></i><i style="left:12px;top:72px;box-shadow:0 0 0 6px #0055bbfd"></i><i style="left:82px;top:72px;box-shadow:0 0 0 6px #2222ccfd"></i></div>
+<div class=c><i style="left:12px;top:12px;box-shadow:0 0 0 6px #333333fc"></i><i style="left:82px;top:12px;box-shadow:0 0 0 6px #229922fc"></i><i style="left:12px;top:72px;box-shadow:0 0 0 6px #007777fc"></i><i style="left:82px;top:72px;box-shadow:0 0 0 6px #0055bbfc"></i></div>
+<div class=c><i style="left:12px;top:12px;box-shadow:0 0 0 6px #992299fc"></i><i style="left:82px;top:12px;box-shadow:0 0 0 6px #333333fc"></i><i style="left:12px;top:72px;box-shadow:0 0 0 6px #229922fc"></i><i style="left:82px;top:72px;box-shadow:0 0 0 6px #007777fc"></i></div>
+<div class=c><i style="left:12px;top:12px;box-shadow:0 0 0 6px #cc2222fb"></i><i style="left:82px;top:12px;box-shadow:0 0 0 6px #992299fb"></i><i style="left:12px;top:72px;box-shadow:0 0 0 6px #333333fb"></i><i style="left:82px;top:72px;box-shadow:0 0 0 6px #229922fb"></i></div>
+<div class=c><i style="left:12px;top:12px;box-shadow:0 0 0 6px #995500fb"></i><i style="left:82px;top:12px;box-shadow:0 0 0 6px #cc2222fb"></i><i style="left:12px;top:72px;box-shadow:0 0 0 6px #992299fb"></i><i style="left:82px;top:72px;box-shadow:0 0 0 6px #333333fb"></i></div>
+<div class=c><i style="left:12px;top:12px;box-shadow:0 0 0 6px #2222ccfa"></i><i style="left:82px;top:12px;box-shadow:0 0 0 6px #995500fa"></i><i style="left:12px;top:72px;box-shadow:0 0 0 6px #cc2222fa"></i><i style="left:82px;top:72px;box-shadow:0 0 0 6px #992299fa"></i></div>
+<div class=c><i style="left:12px;top:12px;box-shadow:0 0 0 6px #0055bbfa"></i><i style="left:82px;top:12px;box-shadow:0 0 0 6px #2222ccfa"></i><i style="left:12px;top:72px;box-shadow:0 0 0 6px #995500fa"></i><i style="left:82px;top:72px;box-shadow:0 0 0 6px #cc2222fa"></i></div>
+<div class=c><i style="left:12px;top:12px;box-shadow:0 0 0 6px #007777f9"></i><i style="left:82px;top:12px;box-shadow:0 0 0 6px #0055bbf9"></i><i style="left:12px;top:72px;box-shadow:0 0 0 6px #2222ccf9"></i><i style="left:82px;top:72px;box-shadow:0 0 0 6px #995500f9"></i></div>
+<div class=c><i style="left:12px;top:12px;box-shadow:0 0 0 6px #229922f9"></i><i style="left:82px;top:12px;box-shadow:0 0 0 6px #007777f9"></i><i style="left:12px;top:72px;box-shadow:0 0 0 6px #0055bbf9"></i><i style="left:82px;top:72px;box-shadow:0 0 0 6px #2222ccf9"></i></div>
+<div class=c><i style="left:12px;top:12px;box-shadow:0 0 0 6px #333333f8"></i><i style="left:82px;top:12px;box-shadow:0 0 0 6px #229922f8"></i><i style="left:12px;top:72px;box-shadow:0 0 0 6px #007777f8"></i><i style="left:82px;top:72px;box-shadow:0 0 0 6px #0055bbf8"></i></div>
+<div class=c><i style="left:12px;top:12px;box-shadow:0 0 0 6px #992299f8"></i><i style="left:82px;top:12px;box-shadow:0 0 0 6px #333333f8"></i><i style="left:12px;top:72px;box-shadow:0 0 0 6px #229922f8"></i><i style="left:82px;top:72px;box-shadow:0 0 0 6px #007777f8"></i></div>
+<div class=c><i style="left:12px;top:12px;box-shadow:0 0 0 6px #cc2222f7"></i><i style="left:82px;top:12px;box-shadow:0 0 0 6px #992299f7"></i><i style="left:12px;top:72px;box-shadow:0 0 0 6px #333333f7"></i><i style="left:82px;top:72px;box-shadow:0 0 0 6px #229922f7"></i></div>
+<div class=c><i style="left:12px;top:12px;box-shadow:0 0 0 6px #995500f7"></i><i style="left:82px;top:12px;box-shadow:0 0 0 6px #cc2222f7"></i><i style="left:12px;top:72px;box-shadow:0 0 0 6px #992299f7"></i><i style="left:82px;top:72px;box-shadow:0 0 0 6px #333333f7"></i></div>
+<div class=c><i style="left:12px;top:12px;box-shadow:0 0 0 6px #2222ccf6"></i><i style="left:82px;top:12px;box-shadow:0 0 0 6px #995500f6"></i><i style="left:12px;top:72px;box-shadow:0 0 0 6px #cc2222f6"></i><i style="left:82px;top:72px;box-shadow:0 0 0 6px #992299f6"></i></div>
+<div class=c><i style="left:12px;top:12px;box-shadow:0 0 0 6px #0055bbf6"></i><i style="left:82px;top:12px;box-shadow:0 0 0 6px #2222ccf6"></i><i style="left:12px;top:72px;box-shadow:0 0 0 6px #995500f6"></i><i style="left:82px;top:72px;box-shadow:0 0 0 6px #cc2222f6"></i></div>
+<div class=c><i style="left:12px;top:12px;box-shadow:0 0 0 6px #007777f5"></i><i style="left:82px;top:12px;box-shadow:0 0 0 6px #0055bbf5"></i><i style="left:12px;top:72px;box-shadow:0 0 0 6px #2222ccf5"></i><i style="left:82px;top:72px;box-shadow:0 0 0 6px #995500f5"></i></div>
+<div class=c><i style="left:12px;top:12px;box-shadow:0 0 0 6px #229922f5"></i><i style="left:82px;top:12px;box-shadow:0 0 0 6px #007777f5"></i><i style="left:12px;top:72px;box-shadow:0 0 0 6px #0055bbf5"></i><i style="left:82px;top:72px;box-shadow:0 0 0 6px #2222ccf5"></i></div>
+<div class=c><i style="left:12px;top:12px;box-shadow:0 0 0 6px #333333f4"></i><i style="left:82px;top:12px;box-shadow:0 0 0 6px #229922f4"></i><i style="left:12px;top:72px;box-shadow:0 0 0 6px #007777f4"></i><i style="left:82px;top:72px;box-shadow:0 0 0 6px #0055bbf4"></i></div>
+<div class=c><i style="left:12px;top:12px;box-shadow:0 0 0 6px #992299f4"></i><i style="left:82px;top:12px;box-shadow:0 0 0 6px #333333f4"></i><i style="left:12px;top:72px;box-shadow:0 0 0 6px #229922f4"></i><i style="left:82px;top:72px;box-shadow:0 0 0 6px #007777f4"></i></div></div>

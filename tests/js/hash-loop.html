@@ -1,0 +1,30 @@
+<!DOCTYPE html><meta charset="utf-8"><title>The string hash of styled-components</title>
+<!-- for(i=s.length;i;)h=33*h^s.charCodeAt(--i), which the interpreter runs
+     whole (js_hash_loop), and loops that are nearly it, against the same hash
+     written so that it does not. -->
+<script>
+function say(){console.log([].map.call(arguments,String).join(' '));}
+function A(e,t){for(var r=t.length;r;)e=33*e^t.charCodeAt(--r);return e}
+var B=(e,n)=>{let t=n.length;for(;t;)e=33*e^n.charCodeAt(--t);return e};
+function C(h,x){var i=x.length;while(i){h=(h*33)^x.charCodeAt(--i);}return h;}
+function D(h,x){var i=x.length;while(i){h=(h*-7)^x.charCodeAt(--i);}return [h,i];}
+function E(h,x){var i=x.length+2;while(i){h=(h*33)^x.charCodeAt(--i);}return h;}
+function F(h,x){var i=x.length;while(i){x=(x.length)&&x;h=(h*33)^x.charCodeAt(--i);}return h;}
+function G(h,x){var g=function(){return h};var i=x.length;while(i){h=(h*33)^x.charCodeAt(--i);}return [h,g()];}
+function H(h,x){var i=x.length;while(i){i=(i*33)^x.charCodeAt(--i);if(i>1e6||i<0)return i}return h;}
+function I(x){for(var a,b,c,d,h=5381,i=x.length;i;)h=33*h^x.charCodeAt(--i);return [a,b,c,d,h>>>0,i]}
+function R(h,x){for(var i=x.length;i;){h=33*h;h=h^x.charCodeAt(--i)}return h}
+var s=['','a','ab','hello world','\u4e2d\u6587abc','x'.repeat(1000)+'é','\uffff\u0000z'];
+var rope='';for(var q=0;q<3000;q++)rope+=String.fromCharCode(97+q%26);s.push(rope);
+var hs=[5381,0,-1,2147483647,-2147483648,1.5,1e10,-1e15,1e300,NaN,Infinity,undefined,null,'12','zz',true,{valueOf(){return 7}},-0];
+var fail=0;s.forEach(function(x){hs.forEach(function(h){var w=''+R(h,x);[A,B,C].forEach(function(f){if(''+f(h,x)!==w){fail++;say('FAIL',f.name,String(h),x.length,f(h,x),w)}});
+ function RD(h,x){for(var i=x.length;i;){h=h*-7;h=h^x.charCodeAt(--i)}return [h,i]}
+ if(''+D(h,x)!==''+RD(h,x)){fail++;say('FAIL D',String(h),x.length,D(h,x),RD(h,x))}
+ if(''+F(h,x)!==w){fail++;say('FAIL F')} if(''+G(h,x)!==[JSON.stringify(1)&&R(h,x),R(h,x)]+''){fail++;say('FAIL G',G(h,x),w)}
+ E(h,x);H(h,x);});
+ var w=R(5381,x)>>>0;if(''+I(x)!==',,,,'+w+',0'){fail++;say('FAIL I',I(x),w)}});
+var old=String.prototype.charCodeAt;String.prototype.charCodeAt=function(i){return 1};var m=A(5381,'abc');String.prototype.charCodeAt=old;
+if(m!==((((5381*33^1)*33^1)*33)^1)){fail++;say('FAIL replaced',m)}
+var o={length:3,charCodeAt:function(i){return i}};if(A(1,o)!==(((33^2)*33^1)*33^0)){fail++;say('FAIL object')}
+say((fail?'FAIL ':'PASS ')+'every string and seed, '+fail+' wrong');
+</script>

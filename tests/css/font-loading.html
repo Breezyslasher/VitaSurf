@@ -1,0 +1,53 @@
+<!doctype html>
+<!-- document.fonts has the page's @font-face rules, says when they have come, loads one on request and takes a script's. The expected lines are Chrome's. -->
+<meta charset=utf-8><script>var out=[];function note(s){if(!/^loading |^done Aa.*Mine|^err Miss.*$|^done Mine/.test(s))out.push(s);}</script>
+<style>
+@font-face{font-family:Aa;src:url(data:font/ttf;base64,AAEAAAAAAAAAAAAAAAAAAAAA);font-weight:400}
+@font-face{font-family:"Bb Cc";src:url(data:font/ttf;base64,AAEAAAAAAAAAAAAAAAAAAAAA);font-weight:700;font-style:italic;font-display:swap;unicode-range:U+0-FF}
+@font-face{font-family:Miss;src:url(nothere.ttf)}
+@font-face{font-family:Un;src:url(data:font/ttf;base64,AAEAAAAAAAAAAAAAAAAAAAAA);font-weight:100 900}
+</style><body><p style="font-family:Aa">hello</p><p id=m style="font-family:Miss">x</p>
+<script>
+function l(s){note(''+s);}var F=document.fonts;
+function d(f){return [f.family,f.weight,f.style,f.stretch,f.display,f.unicodeRange,f.status].join('|');}
+function all(){var o=[];F.forEach(function(f){o.push(d(f));});return o.join(' ; ');}
+l('size '+F.size+' '+Array.from(F).length+' '+F.status+' '+Object.prototype.toString.call(F));
+l('all '+all());
+l('check '+F.check('12px Aa')+F.check('12px Nope')+F.check('12px Un')+F.check('italic bold 12px "Bb Cc"')+F.check('12px serif'));
+try{F.check('bogus')}catch(e){l(e.name+': '+e.message);}
+var a=Array.from(F)[0];l('same '+(a===Array.from(F)[0])+' has '+F.has(a)+' '+(a instanceof FontFace));
+l('del '+F.delete(a)+' '+F.size);try{F.add(a)}catch(e){l(e.name+': '+e.message);}
+F.onloading=function(e){l('loading '+e.type+' '+e.constructor.name+' '+F.status);};
+F.onloadingdone=function(e){l('done '+e.fontfaces.map(d).sort().join(' , '));};F.onloadingerror=function(e){l('err '+e.fontfaces.map(d).join(' , '));};
+F.ready.then(function(x){l('ready '+(x===F)+' '+F.status+' '+all());
+ F.load('12px Un').then(function(r){l('load '+r.map(d).join(' , ')+' '+F.check('12px Un'));
+  return F.load('12px Nope');}).then(function(r){l('load0 '+r.length);return F.load('12px Miss');}).then(function(r){l('miss '+r.map(d));},function(e){l('missx '+e.name+': '+e.message);}).then(function(){
+  var f=new FontFace('Mine','url(data:font/ttf;base64,AAEAAAAAAAAAAAAAAAAAAAAA)',{weight:'300',display:'block'});l('new '+d(f)+' '+F.has(f));F.add(f);l('added '+F.size+' '+d(Array.from(F)[F.size-1]));
+  f.loaded.then(function(x){l('loaded '+(x===f)+d(f));});return f.load();}).then(function(f){l('f '+d(f));
+  var s=document.createElement('style');s.textContent='@font-face{font-family:Late;src:url(data:font/ttf;base64,AAEAAAAAAAAAAAAAAAAAAAAA)}';document.head.appendChild(s);l('late '+F.size+' '+all().split(' ; ').map(function(x){return x.split('|')[0]}));
+  s.remove();l('gone '+F.size);var q=new FontFace('Q','url(nothere.ttf)');return q.load().then(null,function(e){l('q '+e.name+': '+e.message+' '+q.status);});}).then(function(){F.clear();l('clear '+F.size);l('end');});});
+</script>
+<script>onload=function(){var tries=0,want=[
+ "size 4 4 loaded [object FontFaceSet]",
+ "all Aa|400|normal|normal|auto|U+0-10FFFF|unloaded ; Bb Cc|700|italic|normal|swap|U+0-FF|unloaded ; Miss|normal|normal|normal|auto|U+0-10FFFF|unloaded ; Un|100 900|normal|normal|auto|U+0-10FFFF|unloaded",
+ "check falsetruefalsefalsetrue",
+ "SyntaxError: Failed to execute 'check' on 'FontFaceSet': Could not resolve 'bogus' as a font.",
+ "same true has true true",
+ "del false 4",
+ "done Aa|400|normal|normal|auto|U+0-10FFFF|loaded",
+ "ready true loaded Aa|400|normal|normal|auto|U+0-10FFFF|loaded ; Bb Cc|700|italic|normal|swap|U+0-FF|unloaded ; Miss|normal|normal|normal|auto|U+0-10FFFF|error ; Un|100 900|normal|normal|auto|U+0-10FFFF|unloaded",
+ "load Un|100 900|normal|normal|auto|U+0-10FFFF|loaded true",
+ "load0 0",
+ "missx NetworkError: A network error occurred.",
+ "new Mine|300|normal|normal|block|U+0-10FFFF|unloaded false",
+ "added 5 Mine|300|normal|normal|block|U+0-10FFFF|unloaded",
+ "loaded trueMine|300|normal|normal|block|U+0-10FFFF|loaded",
+ "f Mine|300|normal|normal|block|U+0-10FFFF|loaded",
+ "late 6 Aa,Bb Cc,Miss,Un,Late,Mine",
+ "gone 5",
+ "q NetworkError: A network error occurred. error",
+ "clear 4",
+ "end"
+ ];
+ (function look(){if(out.length<want.length&&++tries<60){setTimeout(look,100);return;}
+ for(var i=0;i<Math.max(out.length,want.length);i++)console.log((out[i]===want[i]?'PASS ':'FAIL ')+out[i]+(out[i]===want[i]?'':', Chrome: '+want[i]));})();};</script>

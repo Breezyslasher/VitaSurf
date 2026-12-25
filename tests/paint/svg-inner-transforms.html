@@ -1,0 +1,73 @@
+<!DOCTYPE html><meta charset=utf-8><title>CSS transforms inside an svg</title>
+<!-- The page's rules move the shapes inside a graphic, about transform-origin in the box transform-box says, and so do animations.
+     The points and colours are Chrome's. -->
+<!-- painted: 149,26=#eeeeee 131,90=#eeeeee 26,87=#eeeeee 13,117=#eeeeee 130,43=#eeeeee 131,60=#eeeeee
+  48,39=#cccccc 109,104=#eeeeee 13,95=#eeeeee 26,30=#eeeeee 20,48=#eeeeee 123,27=#eeeeee
+  272,25=#eeeeee 180,98=#eeeeee 188,45=#eeeeee 206,114=#eeeeee 278,43=#eeeeee 180,55=#eeeeee
+  179,22=#eeeeee 286,95=#eeeeee 168,61=#eeeeee 263,102=#eeeeee 241,110=#eeeeee 174,118=#eeeeee
+  417,116=#eeeeee 338,29=#eeeeee 315,38=#eeeeee 442,91=#eeeeee 416,17=#eeeeee 439,29=#eeeeee
+  367,101=#eeeeee 322,90=#eeeeee 363,23=#cccccc 335,87=#eeeeee 434,41=#eeeeee 337,56=#eeeeee
+  514,46=#cccccc 569,106=#eeeeee 595,57=#eeeeee 488,52=#eeeeee 586,22=#eeeeee 542,113=#eeeeee
+  469,118=#eeeeee 531,51=#007800 498,16=#eeeeee 493,40=#cccccc 581,59=#eeeeee 480,96=#eeeeee
+  706,106=#eeeeee 629,107=#eeeeee 730,18=#eeeeee 645,105=#eeeeee 672,106=#eeeeee 717,14=#eeeeee
+  745,119=#eeeeee 613,53=#eeeeee 622,90=#eeeeee 643,21=#cccccc 662,21=#cccccc 738,35=#eeeeee
+  879,61=#eeeeee 860,118=#eeeeee 898,54=#eeeeee 837,14=#eeeeee 798,44=#cccccc 790,15=#eeeeee
+  807,104=#eeeeee 829,110=#eeeeee 897,108=#eeeeee 802,57=#cccccc 815,43=#cccccc 773,74=#eeeeee
+  84,171=#c80000 54,151=#cccccc 53,239=#eeeeee 33,175=#eeeeee 17,209=#eeeeee 66,141=#eeeeee
+  122,181=#eeeeee 139,184=#eeeeee 25,149=#eeeeee 129,199=#eeeeee 43,156=#cccccc 33,141=#eeeeee
+  177,168=#eeeeee 181,145=#eeeeee 279,204=#eeeeee 269,238=#eeeeee 168,218=#eeeeee 291,140=#eeeeee
+  192,238=#eeeeee 223,175=#c80000 203,172=#cccccc 287,242=#eeeeee 207,144=#eeeeee 273,219=#eeeeee
+  312,158=#eeeeee 332,228=#eeeeee 323,152=#eeeeee 387,246=#eeeeee 430,226=#eeeeee 369,147=#eeeeee
+  362,170=#cccccc 320,221=#eeeeee 336,161=#eeeeee 410,248=#eeeeee 422,233=#eeeeee 449,150=#eeeeee
+  579,141=#eeeeee 526,144=#eeeeee 528,248=#eeeeee 514,245=#eeeeee 474,244=#eeeeee 549,147=#eeeeee
+  462,233=#eeeeee 479,157=#eeeeee 493,160=#cccccc 536,202=#c80000 532,235=#eeeeee 576,225=#eeeeee
+  647,159=#cccccc 622,180=#eeeeee 610,209=#eeeeee 744,176=#eeeeee 619,218=#eeeeee 738,239=#eeeeee
+  660,180=#cccccc 711,144=#eeeeee 638,245=#eeeeee 613,164=#eeeeee 709,236=#eeeeee 745,220=#eeeeee
+  835,173=#c80000 766,213=#eeeeee 882,218=#eeeeee 760,159=#eeeeee 773,174=#eeeeee 784,221=#eeeeee
+  815,177=#c80000 836,145=#eeeeee 782,184=#eeeeee 796,231=#eeeeee 856,234=#eeeeee 774,230=#eeeeee
+  23,313=#eeeeee 91,273=#eeeeee 131,368=#eeeeee 36,376=#eeeeee 70,312=#eeb2b2 43,277=#eeeeee
+  23,370=#eeeeee 149,327=#eeeeee 79,378=#eeeeee 59,318=#eeb2b2 28,292=#eeeeee 130,282=#eeeeee
+  184,274=#eeeeee 161,362=#eeeeee 221,372=#eeeeee 217,315=#0066cc 207,326=#0066cc 234,362=#eeeeee
+  169,345=#eeeeee 168,326=#eeeeee 269,271=#eeeeee 170,270=#eeeeee 178,317=#eeeeee 277,353=#eeeeee
+  337,337=#eeeeee 423,379=#eeeeee 429,315=#eeeeee 338,375=#eeeeee 322,313=#eeeeee 319,355=#eeeeee
+  446,336=#eeeeee 434,325=#eeeeee 355,278=#eeeeee 422,302=#eeeeee 406,364=#eeeeee 432,291=#eeeeee
+  472,282=#eeeeee 573,335=#eeeeee 486,297=#eeeeee 591,362=#eeeeee 581,277=#eeeeee 561,273=#eeeeee
+  505,376=#eeeeee 493,364=#eeeeee 499,283=#eeeeee 467,369=#eeeeee 590,313=#eeeeee 571,284=#eeeeee
+  697,281=#eeeeee 662,360=#eeeeee 699,373=#eeeeee 610,338=#eeeeee 678,345=#eeeeee 645,277=#eeeeee
+  710,271=#eeeeee 745,279=#eeeeee 649,377=#eeeeee 722,328=#eeeeee 742,332=#eeeeee 726,293=#eeeeee
+  829,352=#eeeeee 842,307=#eeeeee 821,339=#eeeeee 839,288=#eeeeee 764,329=#eeeeee 876,296=#eeeeee
+  823,297=#eeeeee 892,341=#eeeeee 806,347=#eeeeee 776,274=#eeeeee 797,309=#eeeeee 789,360=#eeeeee
+  116,478=#eeeeee 100,477=#eeeeee 31,501=#eeeeee 122,416=#eeeeee 24,403=#eeeeee 83,458=#eeeeee
+  16,472=#eeeeee 67,496=#eeeeee 49,441=#eeeeee 142,427=#eeeeee 46,424=#eeeeee 14,434=#eeeeee
+  253,431=#eeeeee 248,505=#eeeeee 221,460=#eeeeee 179,482=#eeeeee 212,430=#eeeeee 253,405=#eeeeee
+  288,450=#eeeeee 200,477=#eeeeee 240,408=#eeeeee 249,416=#eeeeee 185,413=#eeeeee 265,428=#eeeeee
+  394,404=#eeeeee 417,426=#eeeeee 337,438=#eeeeee 444,476=#eeeeee 355,405=#eeeeee 362,431=#eeeeee
+  436,461=#eeeeee 417,506=#eeeeee 362,474=#eeeeee 316,485=#eeeeee 369,449=#eeeeee 386,475=#eeeeee
+  558,430=#eeeeee 501,498=#eeeeee 507,459=#eeeeee 598,435=#eeeeee 533,432=#eeeeee 551,451=#eeeeee
+  548,498=#eeeeee 599,462=#eeeeee 523,419=#eeeeee 582,456=#eeeeee 480,456=#eeeeee 475,507=#eeeeee
+  612,483=#eeeeee 662,448=#eeeeee 699,440=#eeeeee 684,463=#eeeeee 720,446=#eeeeee 645,485=#eeeeee
+  668,495=#eeeeee 747,437=#eeeeee 680,490=#eeeeee 711,464=#eeeeee 706,502=#eeeeee 676,445=#eeeeee
+  847,491=#eeeeee 782,400=#eeeeee 882,501=#eeeeee 800,420=#eeeeee 839,426=#eeeeee 895,453=#eeeeee
+  863,463=#eeeeee 862,496=#eeeeee 850,436=#eeeeee 890,488=#eeeeee 790,408=#eeeeee 764,483=#eeeeee -->
+<style>body{margin:0;background:#eeeeee}.c{position:absolute;width:140px;height:110px;font-size:0}.p{padding:10px 30px}svg{width:80px;height:80px;background:#fff}
+.a{transform:rotate(45deg);transform-origin:center}.b{transform:rotate(90deg);transform-origin:50% 50%}.d{transform:rotate(45deg);transform-box:fill-box;transform-origin:center}.e{transform:translate(20px,10px)}.f{transform:scale(.5);transform-origin:top left}.g{transform:translateX(50%);transform-box:fill-box}.h{transform:rotate(90deg);transform-origin:50px 50px}.i{rotate:90deg;transform-origin:center}.j{scale:.5;transform-origin:center}.k{translate:10px 20px}.l{transform:rotate(30deg) scale(.5);transform-origin:right bottom}@keyframes r{from{transform:rotate(45deg)}to{transform:rotate(45deg)}}
+@keyframes o{from{opacity:.3}to{opacity:.3}}
+@keyframes f{from{fill:#06c}to{fill:#06c}}
+@keyframes d{from{stroke-dashoffset:60}to{stroke-dashoffset:60}}
+.A{animation:r 100s infinite;transform-origin:center}.B{animation:o 100s infinite}.D{animation:f 100s infinite}.E{fill:none;stroke:#c00;stroke-width:8;stroke-dasharray:100;animation:d 100s infinite}</style>
+<div class="c p" style="left:10px;top:10px;width:80px;height:90px"><svg viewBox="0 0 100 100"><path fill="#ccc" d="M0 0h50v50h-50z"/><g class=a><rect x=20 y=20 width=30 height=40 fill="#c80000"/><rect x=20 y=20 width=15 height=20 fill="#007800"/></g></svg></div>
+<div class="c p" style="left:160px;top:10px;width:80px;height:90px"><svg viewBox="0 0 100 100"><path fill="#ccc" d="M0 0h50v50h-50z"/><g class=b><rect x=20 y=20 width=30 height=40 fill="#c80000"/><rect x=20 y=20 width=15 height=20 fill="#007800"/></g></svg></div>
+<div class="c p" style="left:310px;top:10px;width:80px;height:90px"><svg viewBox="0 0 100 100"><path fill="#ccc" d="M0 0h50v50h-50z"/><g class=d><rect x=20 y=20 width=30 height=40 fill="#c80000"/><rect x=20 y=20 width=15 height=20 fill="#007800"/></g></svg></div>
+<div class="c p" style="left:460px;top:10px;width:80px;height:90px"><svg viewBox="0 0 100 100"><path fill="#ccc" d="M0 0h50v50h-50z"/><g class=e><rect x=20 y=20 width=30 height=40 fill="#c80000"/><rect x=20 y=20 width=15 height=20 fill="#007800"/></g></svg></div>
+<div class="c p" style="left:610px;top:10px;width:80px;height:90px"><svg viewBox="0 0 100 100"><path fill="#ccc" d="M0 0h50v50h-50z"/><g class=f><rect x=20 y=20 width=30 height=40 fill="#c80000"/><rect x=20 y=20 width=15 height=20 fill="#007800"/></g></svg></div>
+<div class="c p" style="left:760px;top:10px;width:80px;height:90px"><svg viewBox="0 0 100 100"><path fill="#ccc" d="M0 0h50v50h-50z"/><g class=g><rect x=20 y=20 width=30 height=40 fill="#c80000"/><rect x=20 y=20 width=15 height=20 fill="#007800"/></g></svg></div>
+<div class="c p" style="left:10px;top:140px;width:80px;height:90px"><svg viewBox="0 0 100 100"><path fill="#ccc" d="M0 0h50v50h-50z"/><g class=h><rect x=20 y=20 width=30 height=40 fill="#c80000"/><rect x=20 y=20 width=15 height=20 fill="#007800"/></g></svg></div>
+<div class="c p" style="left:160px;top:140px;width:80px;height:90px"><svg viewBox="0 0 100 100"><path fill="#ccc" d="M0 0h50v50h-50z"/><g class=i><rect x=20 y=20 width=30 height=40 fill="#c80000"/><rect x=20 y=20 width=15 height=20 fill="#007800"/></g></svg></div>
+<div class="c p" style="left:310px;top:140px;width:80px;height:90px"><svg viewBox="0 0 100 100"><path fill="#ccc" d="M0 0h50v50h-50z"/><g class=j><rect x=20 y=20 width=30 height=40 fill="#c80000"/><rect x=20 y=20 width=15 height=20 fill="#007800"/></g></svg></div>
+<div class="c p" style="left:460px;top:140px;width:80px;height:90px"><svg viewBox="0 0 100 100"><path fill="#ccc" d="M0 0h50v50h-50z"/><g class=k><rect x=20 y=20 width=30 height=40 fill="#c80000"/><rect x=20 y=20 width=15 height=20 fill="#007800"/></g></svg></div>
+<div class="c p" style="left:610px;top:140px;width:80px;height:90px"><svg viewBox="0 0 100 100"><path fill="#ccc" d="M0 0h50v50h-50z"/><g class=l><rect x=20 y=20 width=30 height=40 fill="#c80000"/><rect x=20 y=20 width=15 height=20 fill="#007800"/></g></svg></div>
+<div class="c p" style="left:760px;top:140px;width:80px;height:90px"><svg viewBox="0 0 100 100"><g class=A><rect x=20 y=20 width=30 height=40 fill="#c80000"/></g></svg></div>
+<div class="c p" style="left:10px;top:270px;width:80px;height:90px"><svg viewBox="0 0 100 100"><g class=B><rect x=20 y=20 width=30 height=40 fill="#c80000"/></g></svg></div>
+<div class="c p" style="left:160px;top:270px;width:80px;height:90px"><svg viewBox="0 0 100 100"><rect class=D x=20 y=20 width=30 height=40 fill="#c80000"/></svg></div>
+<div class="c p" style="left:310px;top:270px;width:80px;height:90px"><svg viewBox="0 0 100 100"><circle class=E cx=50 cy=50 r=30 /></svg></div>
+<div class="c p" style="left:460px;top:270px;width:80px;height:90px"><svg class=A viewBox="0 0 100 100"><rect x=20 y=20 width=30 height=40 fill="#c80000"/></svg></div>

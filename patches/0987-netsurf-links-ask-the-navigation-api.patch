@@ -1,0 +1,75 @@
+diff --git a/content/handlers/html/interaction.c b/content/handlers/html/interaction.c
+index 9625656..f0d8e2d 100644
+--- a/content/handlers/html/interaction.c
++++ b/content/handlers/html/interaction.c
+@@ -2724,18 +2724,21 @@ mouse_action_drag_none(html_content *html,
+ 				  mas.gadget.control);
+ 		break;
+ 
+-	case ACTION_NAVIGATE:
+-		res = browser_window_navigate(
+-				browser_window_find_target(bw,
+-							   mas.link.target,
+-							   mouse),
+-				mas.link.url,
+-				content_get_url(c),
+-				BW_NAVIGATE_HISTORY,
+-				NULL,
+-				NULL,
+-				NULL);
++	case ACTION_NAVIGATE: {
++		struct browser_window *to = browser_window_find_target(bw,
++				mas.link.target, mouse);
++		nsurl *url = nsurl_ref(mas.link.url);
++
++		/* a page that routes by the Navigation API has it first, and
++		 * may change its boxes, the link's among them (VitaSurf) */
++		if (to != bw || !js_navigating(html->jsthread,
++				nsurl_access(url), mas.node))
++			res = browser_window_navigate(to, url,
++					content_get_url(c),
++					BW_NAVIGATE_HISTORY, NULL, NULL, NULL);
++		nsurl_unref(url);
+ 		break;
++	}
+ 
+ 	case ACTION_JS:
+ 		path = nsurl_get_component(mas.link.url, NSURL_PATH);
+diff --git a/content/handlers/javascript/js.h b/content/handlers/javascript/js.h
+index 9da6494..6c8e984 100644
+--- a/content/handlers/javascript/js.h
++++ b/content/handlers/javascript/js.h
+@@ -268,6 +268,17 @@ void js_activate(jsthread *thread, struct dom_node *target, int x, int y);
+  */
+ bool js_fragment_navigated(jsthread *thread, const char *href, bool replace);
+ 
++/**
++ * A link the user followed is to move the document (VitaSurf): a page with
++ * the Navigation API's listeners may take it over or refuse it.
++ *
++ * \param thread The script thread of the document.
++ * \param href   Where to.
++ * \param node   The link, or NULL.
++ * \return whether the page has dealt with it, and nothing is to be loaded.
++ */
++bool js_navigating(jsthread *thread, const char *href, struct dom_node *node);
++
+ /**
+  * The pointer is over an element, with no button down (VitaSurf): the page
+  * hears what it left, what it came to and the move, where it asked to.
+diff --git a/content/handlers/javascript/none/none.c b/content/handlers/javascript/none/none.c
+index 3a149a7..09d94e6 100644
+--- a/content/handlers/javascript/none/none.c
++++ b/content/handlers/javascript/none/none.c
+@@ -130,6 +130,11 @@ bool js_fragment_navigated(jsthread *thread, const char *href, bool replace)
+ 	return false;
+ }
+ 
++bool js_navigating(jsthread *thread, const char *href, struct dom_node *node)
++{
++	return false;
++}
++
+ void js_hover(jsthread *thread, struct dom_node *node, int x, int y, bool tap)
+ {
+ }

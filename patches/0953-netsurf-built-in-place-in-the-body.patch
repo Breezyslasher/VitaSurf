@@ -1,0 +1,256 @@
+diff --git a/content/handlers/html/box_construct.c b/content/handlers/html/box_construct.c
+index 262d335..0dddbd1 100644
+--- a/content/handlers/html/box_construct.c
++++ b/content/handlers/html/box_construct.c
+@@ -4681,6 +4681,7 @@ static bool show_place(html_content *c, dom_node *n, struct box *pb,
+ 
+ static bool box_show_in_inline(html_content *c, dom_node *n,
+ 		const css_select_results *fresh, struct box *pinl);
++static bool show_text_collapses(dom_node *t, const css_computed_style *ps);
+ 
+ /**
+  * Let go of boxes built for a place they could not be put in (VitaSurf).
+@@ -4702,6 +4703,60 @@ static void show_let_go(struct box *first, struct box *parent)
+ 	html_clear_box_nodes(first);
+ }
+ 
++/**
++ * The line an absolutely positioned block goes after, whose parent is an
++ * inline that ends that line, or NULL (VitaSurf): box construction ends the
++ * line where it meets the block and has nothing to put after it. Next.js
++ * keeps a hidden <p> in the <next-route-announcer> it appends to the body,
++ * and every site made with it had its page built again for that.
++ */
++static struct box *show_after_line(html_content *c, dom_node *n,
++		const css_computed_style *style, const struct box *inl,
++		const struct box *pb)
++{
++	const struct box *end = inl->inline_end != NULL ? inl->inline_end : inl;
++	struct box *line = inl->parent;
++	dom_node *sib = NULL;
++
++	if (css_computed_position(style) != CSS_POSITION_ABSOLUTE)
++		return NULL;
++	switch (ns_computed_display_static(style)) {
++	case CSS_DISPLAY_BLOCK:
++	case CSS_DISPLAY_FLEX:
++	case CSS_DISPLAY_GRID:
++		break;
++	default:
++		return NULL;
++	}
++	if ((inl->flags & DISPLAY_CONTENTS) != 0 || line == NULL ||
++			line->type != BOX_INLINE_CONTAINER ||
++			line->parent != pb || end->parent != line ||
++			end->next != NULL || (inl->styles != NULL &&
++			 pseudo_generates(inl->styles->styles[
++				CSS_PSEUDO_ELEMENT_AFTER])))
++		return NULL;
++	/* the last thing in the inline */
++	if (composed_next_sibling(c, n, &sib) != DOM_NO_ERR)
++		return NULL;
++	while (sib != NULL) {
++		dom_node *next = NULL;
++		dom_node_type type = DOM_COMMENT_NODE;
++
++		dom_node_get_node_type(sib, &type);
++		if ((type == DOM_ELEMENT_NODE && box_for_node(sib) != NULL) ||
++				(type == DOM_TEXT_NODE &&
++				 !show_text_collapses(sib, inl->style))) {
++			dom_node_unref(sib);
++			return NULL;
++		}
++		if (composed_next_sibling(c, sib, &next) != DOM_NO_ERR)
++			next = NULL;
++		dom_node_unref(sib);
++		sib = next;
++	}
++	return line;
++}
++
+ /** Build the boxes of an element that has just been shown, in place.
+  * False, with nothing changed, if it cannot be done safely. */
+ static bool box_show_element(html_content *c, dom_node *n,
+@@ -4710,7 +4765,7 @@ static bool box_show_element(html_content *c, dom_node *n,
+ 	struct box_construct_props props;
+ 	struct box_construct_ctx ctx;
+ 	struct box holder, *pb, *next_box = NULL, *old_last, *first, *b;
+-	struct box *line = NULL, *line_last = NULL;
++	struct box *line = NULL, *line_last = NULL, *line_end = NULL;
+ 	struct content_html_iframe *iframes_before;
+ 	dom_node *parent = NULL;
+ 	const css_computed_style *style = fresh->styles[CSS_PSEUDO_ELEMENT_NONE];
+@@ -4735,11 +4790,15 @@ static bool box_show_element(html_content *c, dom_node *n,
+ 	b = box_for_node(parent);
+ 	dom_node_unref(parent);
+ 	show_why = "its parent has no box of its own";
+-	/* or an inline's, in the middle of its line (VitaSurf) */
+-	if (b != NULL && b != pb && b->type == BOX_INLINE)
+-		return box_show_in_inline(c, n, fresh, b);
+-	if (b != pb)
++	/* or an inline's, in the middle of its line (VitaSurf); a positioned
++	 * block goes after the line */
++	if (b != NULL && b != pb && b->type == BOX_INLINE) {
++		line_end = show_after_line(c, n, style, b, pb);
++		if (line_end == NULL)
++			return box_show_in_inline(c, n, fresh, b);
++	} else if (b != pb) {
+ 		return false;
++	}
+ 
+ 	/* and itself block-level there, or a flex item */
+ 	flex = pb->type == BOX_FLEX || pb->type == BOX_INLINE_FLEX;
+@@ -4778,7 +4837,9 @@ static bool box_show_element(html_content *c, dom_node *n,
+ 			css_computed_float(style) != CSS_FLOAT_NONE))
+ 		return false;
+ 
+-	if (!show_place(c, n, pb, &next_box))
++	if (line_end != NULL)
++		next_box = line_end->next;
++	else if (!show_place(c, n, pb, &next_box))
+ 		return false;
+ 	if (inline_level) {
+ 		/* or it would join a line that positioned blocks are after,
+@@ -6152,6 +6213,16 @@ static bool rebuild_root_ok(html_content *c, dom_node *e, struct box *b,
+ 	if (composed_parent(c, e, &parent) != DOM_NO_ERR || parent == NULL)
+ 		return false;
+ 	same = box_for_node(parent) == pb;
++	if (!same && b->prev != NULL && b->prev->type ==
++			BOX_INLINE_CONTAINER && box_for_node(parent) != NULL &&
++			box_for_node(parent)->type == BOX_INLINE &&
++			show_after_line(c, e, style, box_for_node(parent),
++				pb) == b->prev) {
++		/* a positioned block after its parent's line (VitaSurf) */
++		dom_node_unref(parent);
++		*next_box = b->next;
++		return true;
++	}
+ 	dom_node_unref(parent);
+ 	if (!same)
+ 		return false;
+@@ -7817,28 +7888,58 @@ static bool text_blank(dom_node *n)
+  * nytimes.com's body still had the page built again, 3.4 s on the Vita
+  * in build 878's log.
+  */
+-static bool element_not_displayed(html_content *c, dom_node *n)
++/** What an element with no box will be, once it is built. */
++enum pending_kind {
++	PENDING_UNKNOWN,	/**< something in a line, or it cannot be told */
++	PENDING_NONE,		/**< nothing */
++	PENDING_BLOCK		/**< a block in the flow, which ends a line */
++};
++
++static enum pending_kind element_pending(html_content *c, dom_node *n)
+ {
+ 	struct box_construct_props props;
+ 	const css_computed_style *root_style, *style;
+ 	css_select_results *fresh;
+-	bool none;
++	enum pending_kind kind = PENDING_UNKNOWN;
+ 
+ 	if (box_for_node(n) != NULL)
+-		return false;
++		return PENDING_UNKNOWN;
+ 	box_extract_properties(c, n, &props);
+ 	if (props.parent_style == NULL)
+-		return false;
++		return PENDING_UNKNOWN;
+ 	root_style = props.node_is_root ? NULL : c->layout->style;
+ 	nscss_clear_node_data(n);
+ 	fresh = box_get_style(c, props.parent_style, root_style, n);
+ 	if (fresh == NULL)
+-		return false;
++		return PENDING_UNKNOWN;
+ 	style = fresh->styles[CSS_PSEUDO_ELEMENT_NONE];
+-	none = style != NULL && ns_computed_display(style,
+-			props.node_is_root) == CSS_DISPLAY_NONE;
++	if (style != NULL) {
++		switch (ns_computed_display(style, props.node_is_root)) {
++		case CSS_DISPLAY_NONE:
++			kind = PENDING_NONE;
++			break;
++		case CSS_DISPLAY_BLOCK:
++		case CSS_DISPLAY_FLEX:
++		case CSS_DISPLAY_GRID:
++		case CSS_DISPLAY_TABLE:
++			if (css_computed_float(style) == CSS_FLOAT_NONE &&
++					css_computed_position(style) !=
++						CSS_POSITION_ABSOLUTE &&
++					css_computed_position(style) !=
++						CSS_POSITION_FIXED)
++				kind = PENDING_BLOCK;
++			break;
++		default:
++			break;
++		}
++	}
+ 	css_select_results_destroy(fresh);
+-	return none;
++	return kind;
++}
++
++static bool element_not_displayed(html_content *c, dom_node *n)
++{
++	return element_pending(c, n) == PENDING_NONE;
+ }
+ 
+ static bool text_child_quiet(html_content *c, dom_node *e, dom_node *child)
+@@ -8379,6 +8480,14 @@ static bool box_child_taken(html_content *c, dom_node *e, dom_node *child,
+ 		for (op = b->parent; op != NULL && op->node == NULL;
+ 				op = op->parent)
+ 			;
++		if (op != NULL && op != box_for_node(e) &&
++				box_for_node(e) != NULL &&
++				box_for_node(e)->type == BOX_INLINE &&
++				b->parent == op && b->style != NULL &&
++				css_computed_position(b->style) ==
++					CSS_POSITION_ABSOLUTE &&
++				box_for_node(e)->parent == b->prev)
++			op = box_for_node(e);	/* after its line */
+ 		if (op == NULL || op != box_for_node(e)) {
+ 			child_why_set(child, "was taken out, and its boxes are "
+ 					"not in its parent's");
+@@ -8527,6 +8636,7 @@ static struct box *text_tail_box(html_content *c, dom_node *child,
+ {
+ 	dom_node *sib = NULL;
+ 	struct box *tail = NULL;
++	bool ended = false;
+ 
+ 	*ok = false;
+ 	if (composed_next_sibling(c, child, &sib) != DOM_NO_ERR)
+@@ -8553,10 +8663,21 @@ static struct box *text_tail_box(html_content *c, dom_node *child,
+ 				*ok = tail != NULL;
+ 				return tail;
+ 			}
+-			if (!element_not_displayed(c, sib)) {
++			switch (element_pending(c, sib)) {
++			case PENDING_NONE:
++				break;
++			case PENDING_BLOCK:
++				/* put in with the text and built after it: the
++				 * text's line ends here whatever follows, and
++				 * the block goes after that */
++				ended = true;
++				break;
++			default:
+ 				dom_node_unref(sib);
+ 				return NULL;
+ 			}
++		} else if (ended && t == DOM_TEXT_NODE && text_blank(sib)) {
++			/* after a block, where no line is open */
+ 		} else if (t != DOM_COMMENT_NODE &&
+ 				t != DOM_PROCESSING_INSTRUCTION_NODE) {
+ 			/* text after it, whose space a line before may
+diff --git a/content/handlers/html/private.h b/content/handlers/html/private.h
+index 97b013c..f0517cd 100644
+--- a/content/handlers/html/private.h
++++ b/content/handlers/html/private.h
+@@ -906,6 +906,8 @@ struct html_attr_change {
+ 	/** whether child was among node's children when the first change
+ 	 * since the last layout was noted, so after says where (VitaSurf) */
+ 	bool out;
++	/** whether child is a script or its like, which draws nothing */
++	bool quiet;
+ };
+ 
+ /**

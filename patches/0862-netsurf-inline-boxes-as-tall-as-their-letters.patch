@@ -1,0 +1,201 @@
+diff --git a/content/handlers/html/box_inspect.c b/content/handlers/html/box_inspect.c
+index 9e96cd4..a046e95 100644
+--- a/content/handlers/html/box_inspect.c
++++ b/content/handlers/html/box_inspect.c
+@@ -41,6 +41,7 @@
+ #include "html/box.h"
+ #include "html/box_inspect.h"
+ #include "html/layout.h"
++#include "html/font.h"
+ 
+ /**
+  * Direction to move in a box-tree walk
+@@ -1767,3 +1768,71 @@ box_pick_text_box(struct html_content *html,
+ 
+ 	return text_box;
+ }
++
++
++/* exported interface documented in html/box_inspect.h */
++void box_text_letters(const css_unit_ctx *unit_len_ctx, const struct box *box,
++		int *top, int *height)
++{
++	plot_font_style_t fs;
++	int above, below;
++
++	*top = 0;
++	*height = box->height;
++	if (box->style == NULL || box->height <= 0)
++		return;
++	font_plot_style_from_css(unit_len_ctx, box->style, &fs);
++	html_font_content_area(&fs, &above, &below, NULL);
++	*top = (int) lroundf(html_text_baseline(&fs, box->height)) - above;
++	*height = above + below;
++}
++
++
++/* exported interface documented in html/box_inspect.h */
++void box_inline_letters(const css_unit_ctx *unit_len_ctx,
++		const struct box *inl, const struct box *from, int *top,
++		int *height)
++{
++	const struct box *b, *line = NULL, *other = NULL;
++	plot_font_style_t fs;
++	int above, below, base;
++
++	/* what is on its own baseline: itself, its end, or text straight in
++	 * it; else what else there is */
++	for (b = from; b != NULL && line == NULL; b = b->next) {
++		if (b != from && (b->flags & NEW_LINE))
++			break;
++		if (b == inl || b == inl->inline_end || ((b->type == BOX_TEXT ||
++				b->type == BOX_BR) && b->style == inl->style))
++			line = b;
++		else if (other == NULL && b->type != BOX_FLOAT_LEFT &&
++				b->type != BOX_FLOAT_RIGHT)
++			other = b;
++		if (b == inl->inline_end)
++			break;
++	}
++	if (line == NULL && other == NULL)
++		other = from;
++	b = line != NULL ? line : other;
++	if (inl->style == NULL || b->height <= 0) {
++		*top = b->y + b->padding[TOP];
++		*height = b->height > 0 ? b->height : 0;
++		return;
++	}
++	font_plot_style_from_css(unit_len_ctx, inl->style, &fs);
++	html_font_content_area(&fs, &above, &below, NULL);
++	if (line != NULL) {
++		base = (int) lroundf(html_text_baseline(&fs, b->height));
++	} else if (b->type == BOX_TEXT || b->type == BOX_BR) {
++		plot_font_style_t its;
++
++		font_plot_style_from_css(unit_len_ctx, b->style, &its);
++		base = (int) lroundf(html_text_baseline(&its, b->height));
++	} else {
++		/* a picture or an inline-block stands on it */
++		base = b->height + b->padding[BOTTOM] +
++				b->border[BOTTOM].width + b->margin[BOTTOM];
++	}
++	*top = b->y + b->padding[TOP] + base - above;
++	*height = above + below;
++}
+diff --git a/content/handlers/html/box_inspect.h b/content/handlers/html/box_inspect.h
+index 1cd1bb1..1c32345 100644
+--- a/content/handlers/html/box_inspect.h
++++ b/content/handlers/html/box_inspect.h
+@@ -397,4 +397,31 @@ bool box_clip_path_inside(const struct box *box);
+  */
+ extern struct box *box_at_point_limit;
+ 
++/**
++ * Where a text box's letters are in its line height (VitaSurf): what a range's
++ * rectangles are of.
++ *
++ * \param unit_len_ctx  length conversion context
++ * \param box           a text box
++ * \param top           set to their top, from the box's
++ * \param height        set to how tall they are
++ */
++void box_text_letters(const css_unit_ctx *unit_len_ctx, const struct box *box,
++		int *top, int *height);
++
++/**
++ * Where an inline's own letters are on one of its lines (VitaSurf), which its
++ * background, border and rectangles go round, whatever is in it: they had
++ * gone round the line height.
++ *
++ * \param unit_len_ctx  length conversion context
++ * \param inl           the inline's first box, of type BOX_INLINE
++ * \param from          the first of its boxes on that line
++ * \param top           set to their top, as from->y is
++ * \param height        set to how tall they are
++ */
++void box_inline_letters(const css_unit_ctx *unit_len_ctx,
++		const struct box *inl, const struct box *from, int *top,
++		int *height);
++
+ #endif
+diff --git a/content/handlers/html/font.c b/content/handlers/html/font.c
+index 594b5ae..e801f19 100644
+--- a/content/handlers/html/font.c
++++ b/content/handlers/html/font.c
+@@ -240,7 +240,7 @@ bool html_font_vertical_metrics(const plot_font_style_t *fstyle,
+ void html_font_content_area(const plot_font_style_t *fstyle, int *above,
+ 		int *below, int *middle)
+ {
+-	float ascent = 0.8f, descent = 0.2f, small = 0.5f, line, em;
++	float ascent = 0.93f, descent = 0.24f, small = 0.5f, line, em;
+ 
+ 	/* in pixels: the size is in points */
+ 	em = fstyle->size <= 0 ? 0 : (float) fstyle->size / PLOT_STYLE_SCALE *
+diff --git a/content/handlers/html/layout.c b/content/handlers/html/layout.c
+index 3d0ac16..b6ec4db 100644
+--- a/content/handlers/html/layout.c
++++ b/content/handlers/html/layout.c
+@@ -9756,6 +9756,23 @@ layout_get_box_bbox(
+ 	*desc_y1 = box->padding[TOP] + box->height + box->padding[BOTTOM] +
+ 			box->border[BOTTOM].width;
+ 
++	/* an inline's background is as tall as its letters, which a tight line
++	 * height is not (VitaSurf) */
++	if (box->type == BOX_INLINE && box->inline_end != NULL &&
++			box->style != NULL && box->height > 0) {
++		int top, letters;
++
++		box_text_letters(unit_len_ctx, box, &top, &letters);
++		if (top < 0)
++			*desc_y0 += top;
++		if (*desc_y1 < box->padding[TOP] + top + letters +
++				box->padding[BOTTOM] +
++				box->border[BOTTOM].width)
++			*desc_y1 = box->padding[TOP] + top + letters +
++					box->padding[BOTTOM] +
++					box->border[BOTTOM].width;
++	}
++
+ 	/* A shadow lies outside the border box, and a redraw of the region
+ 	 * a box covers has to include it or a scroll leaves it behind
+ 	 * (VitaSurf). */
+diff --git a/content/handlers/html/redraw.c b/content/handlers/html/redraw.c
+index 2ae24c6..43a714e 100644
+--- a/content/handlers/html/redraw.c
++++ b/content/handlers/html/redraw.c
+@@ -10382,11 +10382,16 @@ outline_done:
+ 		int ib_y = y;
+ 		int ib_p_width;
+ 		int ib_b_left, ib_b_right;
++		int top, letters;
+ 
++		/* round its letters, not its line height (VitaSurf) */
++		box_inline_letters(&html->unit_len_ctx, box, box, &top,
++				&letters);
+ 		b.x0 = x - border_left;
+ 		b.x1 = x + padding_width + border_right;
+-		b.y0 = y - border_top;
+-		b.y1 = y + padding_height + border_bottom;
++		b.y0 = (y_parent + top) * scale - padding_top - border_top;
++		b.y1 = (y_parent + top + letters) * scale + padding_height -
++				padding_top - height + border_bottom;
+ 
+ 		p.x0 = b.x0 < r.x0 ? r.x0 : b.x0;
+ 		p.x1 = b.x1 < r.x1 ? b.x1 : r.x1;
+@@ -10432,9 +10437,13 @@ outline_done:
+ 					return false;
+ 				/* reset coords */
+ 				b.x0 = ib_x - ib_b_left;
+-				b.y0 = ib_y - border_top - padding_top;
+-				b.y1 = ib_y + padding_height - padding_top +
+-						border_bottom;
++				box_inline_letters(&html->unit_len_ctx, box,
++						ib, &top, &letters);
++				b.y0 = (y_parent + top) * scale -
++						padding_top - border_top;
++				b.y1 = (y_parent + top + letters) * scale +
++						padding_height - padding_top -
++						height + border_bottom;
+ 
+ 				p.x0 = b.x0 < r.x0 ? r.x0 : b.x0;
+ 				p.y0 = b.y0 < r.y0 ? r.y0 : b.y0;

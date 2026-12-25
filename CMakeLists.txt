@@ -77,10 +77,6 @@ set(NETSURF_STAGE "${CMAKE_SOURCE_DIR}/out/netsurf" CACHE PATH
 # the heap takes whatever budget the system actually grants, so a build
 # that asks and is refused starts with the ordinary heap.
 option(VITASURF_EXTENDED_MEMORY "Request the extended memory budget" ON)
-# CSS animations run, rather than showing where they come to rest. CI
-# builds it as a second VPK (VitaSurf-anim) while its cost is measured on
-# hardware; the log's "anim:" lines give the frame rate.
-option(VITASURF_ANIMATIONS "Run CSS animations" OFF)
 set(VITA_MKSFOEX_FLAGS "${VITA_MKSFOEX_FLAGS} -d PARENTAL_LEVEL=1")
 if(VITASURF_EXTENDED_MEMORY)
     set(VITA_MKSFOEX_FLAGS "${VITA_MKSFOEX_FLAGS} -d ATTRIBUTE2=12")
@@ -104,6 +100,8 @@ add_executable(${PROJECT_NAME}
     # Names the failing assertion in the log; without it a failed assert
     # reaches the dump as an undefined instruction inside newlib.
     vita/platform/vita_assert.c
+    # Writes down where a fault was, where the user has kubridge.
+    vita/platform/vita_crash.c
     # newlib's iconv_open() fails for every charset; this replaces it.
     vita/platform/vita_iconv.c
     # NetSurf file table: drive prefixes inside file: URLs.
@@ -112,6 +110,8 @@ add_executable(${PROJECT_NAME}
     vita/platform/vita_net.c
     vita/platform/vita_clipboard.c
     vita/platform/vita_picture.c
+    # the console's fonts for what the bundled ones lack
+    vita/platform/vita_sysfont.c
     # Host name lookups on threads of their own, for the fetcher and
     # WebSockets, so that no lookup holds the browser up.
     vita/platform/vita_resolve.c
@@ -123,6 +123,11 @@ add_executable(${PROJECT_NAME}
     vita/surface/vita.c
     vita/input/vita_input.c
     vita/input/vita_ime.c
+    vita/input/vita_dialog.c
+    vita/input/vita_picker.c
+    # saved logins and form entries
+    vita/input/vita_autofill.c
+    vita/platform/vita_logins.c
     vita/input/vita_menu.c
     vita/input/vita_settings.c
     vita/input/vita_sitetest.c
@@ -183,6 +188,27 @@ if(VITASURF_JS_ENGINE STREQUAL "quickjs")
         vita/js/natives-close.js)
     set(PRELUDE_CACHE_PARTS vita/js/natives-open.js vita/js/cache.js
         vita/js/natives-close.js)
+    # text tracks: TextTrack, VTTCue, <track> and WebVTT
+    set(PRELUDE_CAPTIONS_PARTS vita/js/natives-open.js vita/js/captions.js
+        vita/js/natives-close.js)
+    # geolocation, mediaDevices, credentials, wakeLock, speechSynthesis
+    set(PRELUDE_DEVICES_PARTS vita/js/natives-open.js vita/js/devices.js
+        vita/js/natives-close.js)
+    # MathMLElement
+    set(PRELUDE_MATHML_PARTS vita/js/natives-open.js vita/js/mathml.js
+        vita/js/natives-close.js)
+    # the Navigation API, window.navigation
+    set(PRELUDE_NAVIGATION_PARTS vita/js/natives-open.js vita/js/navigation.js
+        vita/js/natives-close.js)
+    # custom properties of a type, CSS.registerProperty
+    set(PRELUDE_CSSPROPS_PARTS vita/js/natives-open.js vita/js/cssprops.js
+        vita/js/natives-close.js)
+    # document.fonts and FontFace
+    set(PRELUDE_FONTS_PARTS vita/js/natives-open.js vita/js/fonts.js
+        vita/js/natives-close.js)
+    # Web Locks, navigator.locks
+    set(PRELUDE_LOCKS_PARTS vita/js/natives-open.js vita/js/locks.js
+        vita/js/natives-close.js)
     set(PRELUDE_WASM_PARTS vita/js/natives-open.js vita/js/wasm.js
         vita/js/natives-close.js)
     set(PRELUDE_WEBAUDIO_PARTS vita/js/natives-open.js vita/js/webaudio.js
@@ -190,10 +216,23 @@ if(VITASURF_JS_ENGINE STREQUAL "quickjs")
     # Encrypted Media Extensions with Clear Key (vita/media/cenc.c decrypts)
     set(PRELUDE_EME_PARTS vita/js/natives-open.js vita/js/eme.js
         vita/js/natives-close.js)
+    # XPath 1.0, for document.evaluate
+    set(PRELUDE_XPATH_PARTS vita/js/natives-open.js vita/js/xpath.js
+        vita/js/natives-close.js)
+    # the 2D canvas, drawn by vita/js/canvas.c
+    set(PRELUDE_CANVAS_PARTS vita/js/natives-open.js vita/js/canvas.js
+        vita/js/natives-close.js)
+    # Web Animations, whose frames the browser draws (html/motion.c)
+    set(PRELUDE_ANIMATION_PARTS vita/js/natives-open.js vita/js/webanim.js
+        vita/js/natives-close.js)
     # the AudioWorkletGlobalScope's own script, run in its own runtime
     set(PRELUDE_WORKLET_PARTS vita/js/worklet.js)
     set(PRELUDE_UNITS PRELUDE PRELUDE_INTL PRELUDE_STREAMS PRELUDE_IDB
         PRELUDE_CACHE PRELUDE_WASM PRELUDE_WEBAUDIO PRELUDE_EME
+        PRELUDE_XPATH PRELUDE_CANVAS PRELUDE_ANIMATION PRELUDE_LOCKS
+        PRELUDE_MATHML PRELUDE_DEVICES PRELUDE_NAVIGATION PRELUDE_CSSPROPS
+        PRELUDE_FONTS
+        PRELUDE_CAPTIONS
         PRELUDE_WORKLET)
     foreach(unit ${PRELUDE_UNITS})
         set(${unit}_BYTES "")
@@ -229,10 +268,15 @@ if(VITASURF_JS_ENGINE STREQUAL "quickjs")
     # intl.c reads the locale data Intl is built on, resources/intl.pak
     # url.c is the URL Standard's parser, which URL is built on
     # ifaces.c gives the interfaces their WebIDL shapes for the prelude
+    # xmldoc.c parses XML documents for script, with expat
+    # zstream.c is zlib for script's CompressionStream
+    # blobfetch.c fetches blob: addresses, the names of script's Blobs
     target_sources(${PROJECT_NAME} PRIVATE vita/js/qjs.c vita/js/qjs_alloc.c
+        vita/js/qjs_jit.c
         vita/js/canvas.c vita/js/subtle.c vita/js/wasm.c vita/js/websocket.c
         vita/js/intl.c vita/js/url.c vita/js/ifaces.c vita/js/precompile.c
-        vita/js/worklet.c
+        vita/js/worklet.c vita/js/xmldoc.c
+        vita/js/blobfetch.c vita/js/zstream.c
         vita/js/precompile_alloc.c
         vita/js/precompile2_alloc.c)
     # audio and video: containers, the system's decoders, the mixer and
@@ -242,7 +286,9 @@ if(VITASURF_JS_ENGINE STREQUAL "quickjs")
         vita/media/audio_demux.c vita/media/demux.c vita/media/h264.c
         vita/media/codec.c vita/media/codec_vita.c vita/media/audio_out.c
         vita/media/bytestore.c vita/media/player.c vita/media/media_fetch.c
-        vita/media/mse.c vita/media/cenc.c vita/media/webaudio.c)
+        vita/media/mse.c vita/media/cenc.c vita/media/webaudio.c
+        vita/media/webm.c vita/media/ogg.c vita/media/yuv.c
+        vita/media/codec_soft.c vita/media/avif.c)
     # subtle.c takes Ed25519 and X25519 from Monocypher, which mbedTLS
     # does not have
     target_sources(${PROJECT_NAME} PRIVATE
@@ -253,7 +299,9 @@ if(VITASURF_JS_ENGINE STREQUAL "quickjs")
         deps/monocypher/src deps/monocypher/src/optional
         # WebAssembly: WAMR's interpreter and vita/wasm/glue.h, built by
         # scripts/build-wamr.sh
-        "${SYSROOT}/include/wamr")
+        "${SYSROOT}/include/wamr"
+        # vita/media/codec_soft.c's decoders (scripts/build-av-codecs.sh)
+        "${SYSROOT}/include/vitaav")
     # canvas.c draws text with the glyphs the framebuffer frontend's font
     # engine has, so it needs FreeType's headers. NetSurf asks pkg-config
     # for them; here the sysroot is searched directly, because which of
@@ -289,7 +337,8 @@ target_compile_options(vitasurf_linux_files PRIVATE
 set(VITASURF_KUBRIDGE_LIBS "")
 if(EXISTS "${SYSROOT}/lib/libkubridge_stub_weak.a")
     list(APPEND VITASURF_KUBRIDGE_LIBS kubridge_stub_weak)
-    set_source_files_properties(vita/cdm/elf_arm.c PROPERTIES
+    set_source_files_properties(vita/cdm/elf_arm.c
+        vita/platform/vita_crash.c PROPERTIES
         COMPILE_DEFINITIONS "VITASURF_KUBRIDGE=1")
     message(STATUS "kubridge: its weak stubs are linked")
 else()
@@ -330,9 +379,6 @@ target_compile_definitions(${PROJECT_NAME} PRIVATE
 )
 if(VITASURF_EXTENDED_MEMORY)
     target_compile_definitions(${PROJECT_NAME} PRIVATE VITASURF_EXTENDED_MEMORY=1)
-endif()
-if(VITASURF_ANIMATIONS)
-    target_compile_definitions(${PROJECT_NAME} PRIVATE VITASURF_ANIMATIONS=1)
 endif()
 if(VITASURF_DEBUG)
     target_compile_definitions(${PROJECT_NAME} PRIVATE VITASURF_DEBUG=1)
@@ -430,6 +476,10 @@ target_link_libraries(${PROJECT_NAME}
     # libvita2d (MIT) puts the page on screen through the GPU so that the
     # system IME dialog can draw over it.
     vita2d png jpeg freetype z bz2 pthread m
+    # shapes Hindi, Bengali, Thai and the like (scripts/build-harfbuzz.sh)
+    harfbuzz-small
+    # Opus, Vorbis, VP8, VP9 and AV1 (scripts/build-av-codecs.sh)
+    vitaopus vitavorbis vitavpx vitadav1d
     ${VITASURF_FONT_LIBS}
     ${VITASURF_IMAGE_LIBS}
     ${VITASURF_KUBRIDGE_LIBS}
@@ -442,6 +492,7 @@ target_link_libraries(${PROJECT_NAME}
     ScePhotoExport_stub
     ScePower_stub
     SceSysmodule_stub
+    ScePvf_stub
     SceNet_stub
     SceNetCtl_stub
     SceCommonDialog_stub
@@ -479,10 +530,10 @@ endforeach()
 vita_create_vpk(${PROJECT_NAME}.vpk ${VITA_TITLEID} eboot.bin
     VERSION ${VITA_VERSION}
     NAME    ${VITA_APP_NAME}
-    FILE sce_sys/icon0.png                        sce_sys/icon0.png
-    FILE sce_sys/pic0.png                         sce_sys/pic0.png
-    FILE sce_sys/livearea/contents/bg.png         sce_sys/livearea/contents/bg.png
-    FILE sce_sys/livearea/contents/startup.png    sce_sys/livearea/contents/startup.png
+    FILE out/sce_sys/icon0.png                    sce_sys/icon0.png
+    FILE out/sce_sys/pic0.png                     sce_sys/pic0.png
+    FILE out/sce_sys/livearea/contents/bg.png     sce_sys/livearea/contents/bg.png
+    FILE out/sce_sys/livearea/contents/startup.png sce_sys/livearea/contents/startup.png
     FILE sce_sys/livearea/contents/template.xml   sce_sys/livearea/contents/template.xml
     # VitaSurf resources override nothing in NetSurf's set; Choices and the
     # home page are ours, cacert.pem is the Mozilla CA bundle for phase 2.
@@ -495,5 +546,14 @@ vita_create_vpk(${PROJECT_NAME}.vpk ${VITA_TITLEID} eboot.bin
     FILE resources/cacert.pem                     resources/cacert.pem
     # Intl.NumberFormat's locale data, scripts/gen-intl-numbers.mjs
     FILE resources/intl.pak                       resources/intl.pak
+    # ICU's word lists for lines of Thai, Lao, Burmese and Khmer (Unicode
+    # License), scripts/gen-script-text.py
+    FILE resources/breaks.pak                     resources/breaks.pak
+    FILE resources/fonts/LICENSE-scripts          resources/fonts/LICENSE-scripts
+    # Noto Color Emoji's pictures (SIL OFL 1.1), scripts/gen-emoji.py
+    FILE resources/emoji.pak                      resources/emoji.pak
+    FILE resources/fonts/LICENSE-emoji            resources/fonts/LICENSE-emoji
+    # what scripts/build-av-codecs.sh and build-harfbuzz.sh link in
+    FILE resources/LICENSES-libraries             resources/LICENSES-libraries
     ${VPK_FILES}
 )

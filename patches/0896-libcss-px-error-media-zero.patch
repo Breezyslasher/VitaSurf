@@ -1,0 +1,109 @@
+diff --git a/include/libcss/computed.h b/include/libcss/computed.h
+index c49eb52..2f3e99c 100644
+--- a/include/libcss/computed.h
++++ b/include/libcss/computed.h
+@@ -944,6 +944,13 @@ uint8_t css_computed_width_px(
+ 		int available_px,
+ 		int *px_out);
+ 
++/**
++ * What the last length resolved by a css_computed_*_px() call was more than
++ * the whole pixels it gave, or less if negative (VitaSurf): what a row of
++ * boxes is out by when each of its widths is rounded on its own.
++ */
++css_fixed css_computed_px_error(void);
++
+ /**
+  * Read a length property, resolved to pixels.
+  *
+diff --git a/src/select/computed.c b/src/select/computed.c
+index b5208a3..084c52d 100644
+--- a/src/select/computed.c
++++ b/src/select/computed.c
+@@ -2061,6 +2061,15 @@ uint8_t css_computed_max_width(const css_computed_style *style,
+ 	return get_max_width_fixed(style, length, unit);
+ }
+ 
++/** What the last length resolved was more than the pixels given for it. */
++static css_fixed css__px_error;
++
++/* exported function documented in public libcss/computed.h */
++css_fixed css_computed_px_error(void)
++{
++	return css__px_error;
++}
++
+ /**
+  * Resolve a computed length to device pixels.
+  *
+@@ -2080,6 +2089,8 @@ static bool css__length_to_px(
+ 		css_unit unit,
+ 		int *px_out)
+ {
++	css__px_error = 0;
++
+ 	switch (unit) {
+ 	case CSS_UNIT_CALC:
+ 		if (css_calculator_calculate(style->calc, unit_ctx,
+@@ -2099,14 +2110,17 @@ static bool css__length_to_px(
+ 		/* to the nearest pixel, as a browser's boxes are drawn
+ 		 * (VitaSurf): 6% of 280, 16.8, had been 16 */
+ 		*px_out = FIXTOINT(value.value + (1 << (CSS_RADIX_POINT - 1)));
++		css__px_error = value.value - INTTOFIX(*px_out);
+ 		break;
+ 
+ 	case CSS_UNIT_PCT:
+ 		if (available_px < 0) {
+ 			return false;
+ 		}
+-		*px_out = FIXTOINT(FDIV((value.value * available_px), F_100) +
+-				(1 << (CSS_RADIX_POINT - 1)));
++		value.value = (css_fixed) (((int64_t) value.value *
++				available_px) / 100);
++		*px_out = FIXTOINT(value.value + (1 << (CSS_RADIX_POINT - 1)));
++		css__px_error = value.value - INTTOFIX(*px_out);
+ 		break;
+ 
+ 	default:
+diff --git a/src/select/mq.h b/src/select/mq.h
+index 6edf3f6..1fc8410 100644
+--- a/src/select/mq.h
++++ b/src/select/mq.h
+@@ -21,11 +21,14 @@ static inline bool mq_match_feature_range_length_op1(
+ {
+ 	css_fixed v;
+ 
+-	if (value->type != CSS_MQ_VALUE_TYPE_DIM) {
++	if (value->type == CSS_MQ_VALUE_TYPE_NUM &&
++			value->data.num_or_ratio == 0) {
++		/* 0 is a length with no unit too (VitaSurf): nothing in
++		 * @media (min-width: 0) had applied */
++		v = 0;
++	} else if (value->type != CSS_MQ_VALUE_TYPE_DIM) {
+ 		return false;
+-	}
+-
+-	if (value->data.dim.unit != UNIT_PX) {
++	} else if (value->data.dim.unit != UNIT_PX) {
+ 		v = css_unit_len2px_mq(unit_ctx,
+ 				value->data.dim.len,
+ 				css__to_css_unit(value->data.dim.unit));
+@@ -56,11 +59,14 @@ static inline bool mq_match_feature_range_length_op2(
+ 	if (op == CSS_MQ_FEATURE_OP_UNUSED) {
+ 		return true;
+ 	}
+-	if (value->type != CSS_MQ_VALUE_TYPE_DIM) {
++	if (value->type == CSS_MQ_VALUE_TYPE_NUM &&
++			value->data.num_or_ratio == 0) {
++		/* 0 is a length with no unit too (VitaSurf): nothing in
++		 * @media (min-width: 0) had applied */
++		v = 0;
++	} else if (value->type != CSS_MQ_VALUE_TYPE_DIM) {
+ 		return false;
+-	}
+-
+-	if (value->data.dim.unit != UNIT_PX) {
++	} else if (value->data.dim.unit != UNIT_PX) {
+ 		v = css_unit_len2px_mq(unit_ctx,
+ 				value->data.dim.len,
+ 				css__to_css_unit(value->data.dim.unit));

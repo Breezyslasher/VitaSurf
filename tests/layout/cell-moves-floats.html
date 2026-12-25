@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<!-- Floats in a table cell set in the middle, at the bottom or on the baseline of its row. The expected lines are Chrome's. -->
+<script>var out=[];function note(s){if(!/NOTHINGDROPPED/.test(s))out.push(s);}</script>
+<style>body{margin:8px;font:0/0 a}u{display:inline-block;width:10px;height:20px}table,.t{border-spacing:0}td,.c{height:200px;width:150px;padding:0;vertical-align:middle;background:#eee}.f{float:left;width:40px;height:30px;background:#c33}.r{float:right}.b{vertical-align:bottom}.t{display:table}.c{display:table-cell}</style>
+<table><tr><td><u></u><div><div class=f></div><div class="f r"></div><u></u></div><p style="margin:16px 0"><u></u></p></td><td class=b><span class=f></span><u></u><br><u></u></td>
+<td style="vertical-align:baseline"><div class=f></div><u></u></td><td style="vertical-align:baseline"><u style="height:50px"></u></td></tr></table>
+<div class=t><div class=c><ul style="margin:0;padding:0;list-style:none"><li class=f><u></u><li class=f><u></u></ul><div style="clear:both"><u></u></div></div><div class="c b"><div class=f><div class=f style="background:#3c3;margin:5px;width:9px"></div></div><div style="overflow:hidden"><div class="f"></div><u></u></div></div></div>
+<script>onload=function(){setTimeout(function(){[].forEach.call(document.querySelectorAll('.f,u'),function(s,i){var r=s.getBoundingClientRect();note(''+i+' '+[r.x,r.y,r.width,r.height].map(Math.round))})},100)}</script>
+<script>setTimeout(function(){var want=[
+ "0 8,62,10,20",
+ "1 8,82,40,30",
+ "2 118,82,40,30",
+ "3 48,82,10,20",
+ "4 8,118,10,20",
+ "5 158,168,40,30",
+ "6 198,168,10,20",
+ "7 198,188,10,20",
+ "8 308,38,40,30",
+ "9 348,38,10,20",
+ "10 458,8,10,50",
+ "11 8,283,40,30",
+ "12 8,283,10,20",
+ "13 48,283,40,30",
+ "14 48,283,10,20",
+ "15 8,313,10,20",
+ "16 158,378,40,30",
+ "17 163,383,9,30",
+ "18 198,378,40,30",
+ "19 238,378,10,20"
+ ];
+ for(var i=0;i<Math.max(out.length,want.length);i++)console.log((out[i]===want[i]?'PASS ':'FAIL ')+out[i]+(out[i]===want[i]?'':', Chrome: '+want[i]));},900);</script>

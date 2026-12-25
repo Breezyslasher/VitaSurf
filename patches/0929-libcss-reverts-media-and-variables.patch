@@ -1,0 +1,2442 @@
+diff --git a/include/libcss/stylesheet.h b/include/libcss/stylesheet.h
+index 7054fb7..cfaa298 100644
+--- a/include/libcss/stylesheet.h
++++ b/include/libcss/stylesheet.h
+@@ -573,41 +573,6 @@ css_error css_stylesheet_get_gap(const css_stylesheet *sheet, uint32_t index,
+ const char *css_stylesheet_get_gap_sample(const css_stylesheet *sheet,
+ 		uint32_t index);
+ 
+-/**
+- * One attribute of the document's root element (VitaSurf).
+- *
+- * class and id count as attributes here, spelled exactly that way.
+- */
+-typedef struct css_root_hint_attr {
+-	const char *name;		/**< Attribute name, ASCII */
+-	const char *value;		/**< Attribute value, ASCII */
+-} css_root_hint_attr;
+-
+-/**
+- * Tell the parser about the document's root element (VitaSurf).
+- *
+- * Custom properties are substituted as the sheet is parsed, long before
+- * any element exists, so a --name declaration is only collected when its
+- * selector can be recognised as addressing the root. Sites do not write
+- * their palettes on a bare :root: they hang them off an attribute or a
+- * class on <html> and switch theme by changing it, and github.com ships
+- * sixteen mutually exclusive blocks of 959 colours each, with no
+- * unconditional fallback. Without knowing which one applies, every
+- * colour on the page resolves to nothing.
+- *
+- * These hints are global to the library and describe whichever document
+- * is being laid out. Pass NULL to clear them, which restores the
+- * behaviour of collecting only unconditional root declarations.
+- *
+- * \param element  Root element name (normally "html"), or NULL to clear
+- * \param attrs    Its attributes, or NULL
+- * \param n_attrs  Number of entries in attrs
+- * 
+-eturn CSS_OK on success, CSS_NOMEM on memory exhaustion.
+- */
+-css_error css_set_root_hints(const char *element,
+-		const css_root_hint_attr *attrs, uint32_t n_attrs);
+-
+ /**
+  * Whether any sheet parsed so far reads an attribute (VitaSurf), in a
+  * selector or in content's attr(). Only data-* and aria-* names are kept
+@@ -621,14 +586,6 @@ css_error css_set_root_hints(const char *element,
+  */
+ bool css_attribute_read(const char *name, size_t len);
+ 
+-/**
+- * A value identifying the hints currently set (VitaSurf).
+- *
+- * Equal signatures mean equal hints, so a sheet parsed under one can be
+- * reused under the other. Zero means no hints are set.
+- */
+-uint32_t css_root_hints_signature(void);
+-
+ /**
+  * Parse a sheet's source as it comes (VitaSurf).
+  *
+@@ -646,17 +603,6 @@ css_error css_stylesheet_set_progressive(css_stylesheet *sheet, bool on);
+ css_error css_stylesheet_progress(const css_stylesheet *sheet,
+ 		size_t *fed, uint32_t *pieces);
+ 
+-/**
+- * The root hints this sheet's parse depended on (VitaSurf).
+- *
+- * Zero means it never consulted them, so the sheet parses the same for
+- * any document and a cache is free to hand it to another one. Anything
+- * else must be compared with css_root_hints_signature() before reuse:
+- * the same sheet under a different theme is a different sheet.
+- */
+-css_error css_stylesheet_used_root_hints(css_stylesheet *sheet,
+-		uint32_t *sig);
+-
+ #ifdef __cplusplus
+ }
+ #endif
+diff --git a/src/bytecode/bytecode.h b/src/bytecode/bytecode.h
+index 030e73d..7e2f3b1 100644
+--- a/src/bytecode/bytecode.h
++++ b/src/bytecode/bytecode.h
+@@ -26,6 +26,7 @@ enum flag_value {
+ 	FLAG_VALUE_INITIAL = 2,
+ 	FLAG_VALUE_REVERT  = 3,
+ 	FLAG_VALUE_UNSET   = 4,
++	FLAG_VALUE_REVERT_LAYER = 5,	/* (VitaSurf) */
+ };
+ 
+ enum flag {
+diff --git a/src/parse/language.c b/src/parse/language.c
+index 9d16dd3..4fa3d97 100644
+--- a/src/parse/language.c
++++ b/src/parse/language.c
+@@ -136,52 +136,12 @@ static css_error parseProperty(css_language *c,
+  ******************************************************************************/
+ 
+ /*
+- * libcss compiles declarations to bytecode as it parses, so var() cannot be
+- * resolved during the cascade the way a browser does. This is the practical
+- * subset instead: --name declarations in top-level rules that address the
+- * document root (:root, html, body or *) are kept as token lists for the
+- * rest of the stylesheet, and any later declaration in the same sheet that
+- * uses var() is parsed with those tokens substituted (fallbacks honoured,
+- * nested references resolved to a fixed depth). Sites keep their design
+- * tokens on :root at the top of their sheets, which is what this covers;
+- * per-element custom properties and theme overrides are not resolved.
++ * Custom properties (VitaSurf). A --name declaration and one that uses
++ * var() are kept as tokens on their rule and resolved for each element while
++ * the cascade runs; see deferDeclaration and css__language_compile_deferred.
+  */
+-
+-struct css_custom_prop {
+-	lwc_string *name;
+-	css_token *tokens;
+-	uint32_t n;
+-	struct css_custom_prop *next;		/**< Next in the sheet */
+-	struct css_custom_prop *hnext;		/**< Next in the same bucket */
+-};
+-
+ #define CUSTOM_PROP_MAX_DEPTH 16
+ 
+-/*
+- * A sheet that hangs its palette off the root can define a great many
+- * properties -- github.com's is 959 colours -- and every var() in the
+- * rest of the sheet looks one up, so a list walk is O(n*m) over numbers
+- * that are both in the thousands. Bucket them by interned name instead.
+- * The count is capped as well: the table lives as long as the sheet, and
+- * a sheet is not allowed to make the browser spend without limit.
+- */
+-#define CUSTOM_PROP_BUCKETS 256
+-#define CUSTOM_PROP_MAX 8192
+-
+-/*
+- * The table is per document, not per stylesheet.
+- *
+- * A site splits its CSS: the theme sheet defines the colour tokens and
+- * the component sheets spend them, so github.com has six sheets using
+- * --bgColor-default and none of them declares it. Keeping the table on
+- * the sheet meant every one of those uses failed. css_set_root_hints()
+- * empties it when the document changes, which is the only notion of
+- * "a new document" this library has.
+- */
+-static struct css_custom_prop *custom_list;
+-static struct css_custom_prop **custom_buckets;
+-static uint32_t n_custom;
+-
+ static bool isCustomPropertyName(lwc_string *s)
+ {
+ 	return s != NULL && lwc_string_length(s) > 2 &&
+@@ -205,310 +165,6 @@ static bool nameIs(lwc_string *s, const char *what)
+ 	return true;
+ }
+ 
+-/**
+- * True for the always-matching media rule that @layer and @supports are
+- * carried as (VitaSurf). Their contents are meant to read as though they
+- * had been written where the at-rule was, so a rule inside one is still
+- * a top-level rule for the purposes below. A real @media is not: what it
+- * holds depends on the query, and taking it unconditionally would apply
+- * a dark theme's colours to a light page.
+- */
+-static bool ruleIsTransparent(const css_rule *rule)
+-{
+-	const css_rule_media *m = (const css_rule_media *) rule;
+-
+-	if (rule == NULL || rule->type != CSS_RULE_MEDIA || m->media == NULL)
+-		return false;
+-	return m->media->next == NULL && m->media->negate_type == 1 &&
+-			m->media->type == 0 && m->media->cond == NULL;
+-}
+-
+-/** Whitespace as the HTML attribute grammar counts it. */
+-static bool isSpace(char c)
+-{
+-	return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f';
+-}
+-
+-/** Interned string equality, without the out-parameter dance. */
+-static bool strEq(lwc_string *a, lwc_string *b)
+-{
+-	bool match = false;
+-
+-	if (a == NULL || b == NULL)
+-		return false;
+-	return lwc_string_isequal(a, b, &match) == lwc_error_ok && match;
+-}
+-
+-/** The value of a root attribute named by the hints, or NULL. */
+-static lwc_string *rootHintValue(lwc_string *name)
+-{
+-	uint32_t i;
+-
+-	if (name == NULL)
+-		return NULL;
+-	for (i = 0; i < css__n_root_hints; i++) {
+-		if (strEq(css__root_hints[i].name, name))
+-			return css__root_hints[i].value;
+-	}
+-	return NULL;
+-}
+-
+-/** The same, for an attribute this file names itself. */
+-static lwc_string *rootHintNamed(const char *what)
+-{
+-	uint32_t i;
+-
+-	for (i = 0; i < css__n_root_hints; i++) {
+-		if (nameIs(css__root_hints[i].name, what))
+-			return css__root_hints[i].value;
+-	}
+-	return NULL;
+-}
+-
+-/** Case-sensitive substring search, as attribute selectors do it. */
+-static bool haveSubstring(lwc_string *haystack, lwc_string *needle,
+-		bool at_start, bool at_end)
+-{
+-	const char *h, *n;
+-	size_t hlen, nlen, i;
+-
+-	if (haystack == NULL || needle == NULL)
+-		return false;
+-	h = lwc_string_data(haystack);
+-	n = lwc_string_data(needle);
+-	hlen = lwc_string_length(haystack);
+-	nlen = lwc_string_length(needle);
+-
+-	/* [attr*=""], [attr^=""] and [attr$=""] match nothing. */
+-	if (nlen == 0 || nlen > hlen)
+-		return false;
+-	if (at_start)
+-		return memcmp(h, n, nlen) == 0;
+-	if (at_end)
+-		return memcmp(h + hlen - nlen, n, nlen) == 0;
+-	for (i = 0; i + nlen <= hlen; i++) {
+-		if (memcmp(h + i, n, nlen) == 0)
+-			return true;
+-	}
+-	return false;
+-}
+-
+-/** True if word appears in a whitespace-separated list. */
+-static bool haveWord(lwc_string *list, lwc_string *word)
+-{
+-	const char *l, *w;
+-	size_t llen, wlen, i = 0;
+-
+-	if (list == NULL || word == NULL)
+-		return false;
+-	l = lwc_string_data(list);
+-	w = lwc_string_data(word);
+-	llen = lwc_string_length(list);
+-	wlen = lwc_string_length(word);
+-	if (wlen == 0)
+-		return false;
+-
+-	while (i < llen) {
+-		size_t start;
+-		while (i < llen && isSpace(l[i]))
+-			i++;
+-		start = i;
+-		while (i < llen && !isSpace(l[i]))
+-			i++;
+-		if (i - start == wlen && memcmp(l + start, w, wlen) == 0)
+-			return true;
+-	}
+-	return false;
+-}
+-
+-/** True if value is word, or begins with word followed by '-'. */
+-static bool haveDashMatch(lwc_string *value, lwc_string *word)
+-{
+-	const char *v, *w;
+-	size_t vlen, wlen;
+-
+-	if (value == NULL || word == NULL)
+-		return false;
+-	v = lwc_string_data(value);
+-	w = lwc_string_data(word);
+-	vlen = lwc_string_length(value);
+-	wlen = lwc_string_length(word);
+-	if (wlen == 0 || wlen > vlen)
+-		return false;
+-	if (memcmp(v, w, wlen) != 0)
+-		return false;
+-	return vlen == wlen || v[wlen] == '-';
+-}
+-
+-/**
+- * Can this selector detail be decided against the root element alone,
+- * and if so does it hold? (VitaSurf)
+- *
+- * Anything this does not understand is refused rather than guessed at:
+- * collecting a block that does not apply would paint a light page in a
+- * dark theme's colours, which is worse than the colours being missing.
+- *
+- * \param detail  The detail to test
+- * \param ok      Set false if the detail is not decidable here
+- * \return Whether the detail holds for the root element
+- */
+-static bool detailMatchesRoot(css_language *c,
+-		const css_selector_detail *detail, bool *ok)
+-{
+-	bool match = false;
+-
+-	/*
+-	 * Everything below but :root reads the hints, so the sheet's
+-	 * parse depends on the document it was parsed for, and a cache
+-	 * must not hand it to another one. What was read is noted first,
+-	 * as the signature covers only that.
+-	 */
+-	switch (detail->type) {
+-	case CSS_SELECTOR_ELEMENT:
+-		break;
+-	case CSS_SELECTOR_CLASS:
+-		css__root_hint_note_class(detail->qname.name);
+-		break;
+-	case CSS_SELECTOR_ID:
+-		css__root_hint_note_id();
+-		break;
+-	case CSS_SELECTOR_ATTRIBUTE:
+-	case CSS_SELECTOR_ATTRIBUTE_EQUAL:
+-	case CSS_SELECTOR_ATTRIBUTE_DASHMATCH:
+-	case CSS_SELECTOR_ATTRIBUTE_INCLUDES:
+-	case CSS_SELECTOR_ATTRIBUTE_PREFIX:
+-	case CSS_SELECTOR_ATTRIBUTE_SUFFIX:
+-	case CSS_SELECTOR_ATTRIBUTE_SUBSTRING:
+-		css__root_hint_note_attr(detail->qname.name);
+-		break;
+-	default:
+-		break;
+-	}
+-	if (detail->type != CSS_SELECTOR_PSEUDO_CLASS) {
+-		c->used_root_hints = css__root_hints_sig;
+-		c->sheet->used_root_hints = css__root_hints_sig;
+-	}
+-
+-	switch (detail->type) {
+-	case CSS_SELECTOR_PSEUDO_CLASS:
+-		/* :root is the only one that is a property of being root. */
+-		if (!nameIs(detail->qname.name, "root")) {
+-			*ok = false;
+-			return false;
+-		}
+-		match = true;
+-		break;
+-	case CSS_SELECTOR_CLASS:
+-		match = haveWord(rootHintNamed("class"), detail->qname.name);
+-		break;
+-	case CSS_SELECTOR_ID:
+-		match = strEq(rootHintNamed("id"), detail->qname.name);
+-		break;
+-	case CSS_SELECTOR_ATTRIBUTE:
+-		match = rootHintValue(detail->qname.name) != NULL;
+-		break;
+-	case CSS_SELECTOR_ATTRIBUTE_EQUAL:
+-		match = strEq(rootHintValue(detail->qname.name),
+-				detail->value.string);
+-		break;
+-	case CSS_SELECTOR_ATTRIBUTE_DASHMATCH:
+-		match = haveDashMatch(rootHintValue(detail->qname.name),
+-				detail->value.string);
+-		break;
+-	case CSS_SELECTOR_ATTRIBUTE_INCLUDES:
+-		match = haveWord(rootHintValue(detail->qname.name),
+-				detail->value.string);
+-		break;
+-	case CSS_SELECTOR_ATTRIBUTE_PREFIX:
+-		match = haveSubstring(rootHintValue(detail->qname.name),
+-				detail->value.string, true, false);
+-		break;
+-	case CSS_SELECTOR_ATTRIBUTE_SUFFIX:
+-		match = haveSubstring(rootHintValue(detail->qname.name),
+-				detail->value.string, false, true);
+-		break;
+-	case CSS_SELECTOR_ATTRIBUTE_SUBSTRING:
+-		match = haveSubstring(rootHintValue(detail->qname.name),
+-				detail->value.string, false, false);
+-		break;
+-	default:
+-		*ok = false;
+-		return false;
+-	}
+-
+-	return detail->negate ? !match : match;
+-}
+-
+-/**
+- * True for a top-level rule that addresses the document root.
+- *
+- * Every selector has to be one that can only reach the root, and at
+- * least one of them has to actually hold. A theme is written as a list
+- * of alternatives -- github.com's dark block is
+- * "[data-color-mode=dark][data-dark-theme=dark],
+- *  [data-color-mode=auto][data-light-theme=dark]" -- so requiring all
+- * of them to hold would reject every theme the page ships.
+- */
+-static bool ruleIsRootLike(css_language *c, css_rule *rule)
+-{
+-	css_rule_selector *rs = (css_rule_selector *) rule;
+-	const css_rule *up = rule;
+-	bool any = false;
+-	uint32_t i;
+-
+-	if (rule->type != CSS_RULE_SELECTOR || rule->items == 0)
+-		return false;
+-
+-	/* A style="" attribute belongs to its element, not the document. */
+-	if (c->sheet == NULL || c->sheet->inline_style)
+-		return false;
+-
+-	/*
+-	 * Reach the stylesheet through nothing but @layer and @supports.
+-	 * A stylesheet that defines its design tokens in
+-	 * "@layer base { :root { --fg: ... } }" -- which is how GitHub's
+-	 * is written -- would otherwise have its variables ignored while
+-	 * every var() that uses them is read, and the page comes out
+-	 * with no colours at all.
+-	 */
+-	while (up->ptype == CSS_RULE_PARENT_RULE) {
+-		if (!ruleIsTransparent((const css_rule *) up->parent))
+-			return false;
+-		up = (const css_rule *) up->parent;
+-	}
+-	if (up->ptype != CSS_RULE_PARENT_STYLESHEET)
+-		return false;
+-
+-	for (i = 0; i < rule->items; i++) {
+-		const css_selector *sel = rs->selectors[i];
+-		const css_selector_detail *detail;
+-		bool ok = true;
+-		bool holds = true;
+-
+-		if (sel == NULL || sel->combinator != NULL)
+-			return false;
+-		detail = &sel->data;
+-		if (detail->type != CSS_SELECTOR_ELEMENT || detail->negate)
+-			return false;
+-		if (!nameIs(detail->qname.name, "*") &&
+-				!nameIs(detail->qname.name, "html") &&
+-				!nameIs(detail->qname.name, "body"))
+-			return false;
+-
+-		while (detail->next) {
+-			detail++;
+-			if (!detailMatchesRoot(c, detail, &ok))
+-				holds = false;
+-			if (!ok)
+-				return false;
+-		}
+-		if (holds)
+-			any = true;
+-	}
+-
+-	return any;
+-}
+-
+ static void freeCustomTokens(css_token *tokens, uint32_t n)
+ {
+ 	uint32_t i;
+@@ -520,23 +176,6 @@ static void freeCustomTokens(css_token *tokens, uint32_t n)
+ 	free(tokens);
+ }
+ 
+-void css__free_custom_props(void)
+-{
+-	struct css_custom_prop *p = custom_list;
+-
+-	while (p != NULL) {
+-		struct css_custom_prop *next = p->next;
+-		lwc_string_unref(p->name);
+-		freeCustomTokens(p->tokens, p->n);
+-		free(p);
+-		p = next;
+-	}
+-	custom_list = NULL;
+-	free(custom_buckets);
+-	custom_buckets = NULL;
+-	n_custom = 0;
+-}
+-
+ /** Copy a token so that it outlives the declaration it came from. */
+ static void copyToken(css_token *dst, const css_token *src)
+ {
+@@ -549,50 +188,6 @@ static void copyToken(css_token *dst, const css_token *src)
+ 	dst->line = src->line;
+ }
+ 
+-/*
+- * Bucket for an interned name. libwapcaplet interns, so two equal names
+- * are the same pointer and the pointer is all the hash needs.
+- */
+-static unsigned int customPropBucket(lwc_string *name)
+-{
+-	uintptr_t v = (uintptr_t) name;
+-
+-	return (unsigned int) ((v >> 4) ^ (v >> 12)) & (CUSTOM_PROP_BUCKETS - 1);
+-}
+-
+-static struct css_custom_prop *findCustomProp(lwc_string *name)
+-{
+-	struct css_custom_prop *p;
+-
+-	if (custom_buckets == NULL)
+-		return NULL;
+-
+-	for (p = custom_buckets[customPropBucket(name)]; p != NULL;
+-			p = p->hnext) {
+-		bool match = false;
+-		if (lwc_string_isequal(p->name, name, &match) == lwc_error_ok &&
+-				match)
+-			return p;
+-	}
+-	return NULL;
+-}
+-
+-
+-/* exported interface documented in parse/language.h */
+-bool css__custom_root_get(lwc_string *name, const css_token **tokens,
+-		uint32_t *n_tokens)
+-{
+-	struct css_custom_prop *p = findCustomProp(name);
+-
+-	if (p == NULL || css__custom_wide(p->tokens, p->n) !=
+-			CSS__CUSTOM_VALUE)
+-		return false;
+-	*tokens = p->tokens;
+-	*n_tokens = p->n;
+-	return true;
+-}
+-
+-
+ /*
+  * Custom properties registered by @property (VitaSurf).
+  *
+@@ -951,79 +546,6 @@ static css_error deferDeclaration(css_rule *rule, lwc_string *property,
+ }
+ 
+ 
+-/**
+- * Place the declaration just held over after whatever was compiled for
+- * it against the root table (VitaSurf), so that in the cascade it
+- * replaces that, and the declarations written after it still win.
+- */
+-static void deferredEndsHere(css_rule *rule)
+-{
+-	css_rule_selector *rs = (css_rule_selector *) rule;
+-
+-	if (rule->type == CSS_RULE_SELECTOR && rs->n_deferred > 0) {
+-		rs->deferred[rs->n_deferred - 1].at =
+-				(rs->style != NULL) ? rs->style->used : 0;
+-	}
+-}
+-
+-/** Keep the value tokens of a --name declaration; a later one replaces it. */
+-static css_error storeCustomProperty(lwc_string *name,
+-		const parserutils_vector *vector, int32_t ctx)
+-{
+-	struct css_custom_prop *p;
+-	const css_token *token;
+-	css_token *tokens;
+-	int32_t end = ctx, i;
+-	uint32_t n = 0;
+-
+-	/* extent, without trailing whitespace */
+-	while ((token = parserutils_vector_peek(vector, end)) != NULL)
+-		end++;
+-	while (end > ctx && ((token = parserutils_vector_peek(vector, end - 1)) == NULL ||
+-			token->type == CSS_TOKEN_S))
+-		end--;
+-	n = (uint32_t)(end - ctx);
+-
+-	/* never NULL: a value of no tokens is a value (VitaSurf) */
+-	tokens = malloc((n > 0 ? n : 1) * sizeof(css_token));
+-	if (tokens == NULL)
+-		return CSS_NOMEM;
+-	for (i = 0; i < (int32_t) n; i++)
+-		copyToken(&tokens[i], parserutils_vector_peek(vector, ctx + i));
+-
+-	p = findCustomProp(name);
+-	if (p != NULL) {
+-		freeCustomTokens(p->tokens, p->n);
+-	} else {
+-		if (n_custom >= CUSTOM_PROP_MAX) {
+-			freeCustomTokens(tokens, n);
+-			return CSS_OK; /* silently dropped, see the cap */
+-		}
+-		if (custom_buckets == NULL) {
+-			custom_buckets = calloc(CUSTOM_PROP_BUCKETS,
+-					sizeof(*custom_buckets));
+-			if (custom_buckets == NULL) {
+-				freeCustomTokens(tokens, n);
+-				return CSS_NOMEM;
+-			}
+-		}
+-		p = malloc(sizeof(*p));
+-		if (p == NULL) {
+-			freeCustomTokens(tokens, n);
+-			return CSS_NOMEM;
+-		}
+-		p->name = lwc_string_ref(name);
+-		p->next = custom_list;
+-		custom_list = p;
+-		p->hnext = custom_buckets[customPropBucket(name)];
+-		custom_buckets[customPropBucket(name)] = p;
+-		n_custom++;
+-	}
+-	p->tokens = tokens;
+-	p->n = n;
+-	return CSS_OK;
+-}
+-
+ static bool tokenIsVar(const css_token *t)
+ {
+ 	return t != NULL && t->type == CSS_TOKEN_FUNCTION &&
+@@ -1100,7 +622,7 @@ css_error css__color_scheme_set(css_custom_map **map, lwc_string *value,
+ 	dark = dark && (prefer_dark || !light);
+ 	scheme_dark_met |= dark;
+ 	return css__custom_map_set(map, scheme_name,
+-			&scheme_word[dark ? 1 : 0], 1, 0, false, false);
++			&scheme_word[dark ? 1 : 0], 1, 0, 0, false, false);
+ }
+ 
+ /* exported interface documented in language.h */
+@@ -1145,7 +667,6 @@ static css_error appendSubstituted(css_language *c, const css_token *tokens,
+ 		bool has_fb = false;
+ 		const css_custom_entry *ent;
+ 		const css_registered_prop *reg;
+-		struct css_custom_prop *p;
+ 		css_error error;
+ 		bool is_env;
+ 
+@@ -1233,57 +754,33 @@ static css_error appendSubstituted(css_language *c, const css_token *tokens,
+ 			continue;
+ 		}
+ 
+-		/*
+-		 * What the element itself was given first, and only then
+-		 * what the document root declared (VitaSurf).
+-		 */
+ 		reg = findRegistered(c, tokens[name_at].idata);
+ 		if (reg != NULL && reg->inherits == false) {
+ 			/*
+ 			 * Not passed down: only what this element declared
+ 			 * itself, and an element still on its parent's map
+-			 * declared nothing. The root table is the root's
+-			 * own, not this element's.
++			 * declared nothing.
+ 			 */
+ 			ent = (subst_scoped && map != subst_inherited) ?
+ 				css__custom_map_get_own(map,
+ 						tokens[name_at].idata) :
+ 				NULL;
+-			p = NULL;
+ 		} else {
+ 			ent = css__custom_map_get(map, tokens[name_at].idata);
+-			p = (ent == NULL) ?
+-				findCustomProp(tokens[name_at].idata) : NULL;
+ 		}
+ 		/* set to initial, it is as if it had never been: Bootstrap's
+ 		 * tables have each of their colours so, for the fallbacks
+ 		 * to say (VitaSurf) */
+ 		if (ent != NULL && ent->wide != CSS__CUSTOM_VALUE)
+ 			ent = NULL;
+-		if (p != NULL && css__custom_wide(p->tokens, p->n) !=
+-				CSS__CUSTOM_VALUE)
+-			p = NULL;
+ 		/* what this var() resolved to, for the compile cache */
+-		substNote(c, (p != NULL) ? (p->n > 0 ?
+-					(uintptr_t) p->tokens : 2) :
+-				(ent != NULL) ? (ent->key != 0 ? ent->key :
++		substNote(c, (ent != NULL) ? (ent->key != 0 ? ent->key :
+ 					(uintptr_t) ent->tokens) :
+ 				(reg != NULL && reg->n_initial > 0) ?
+ 					(uintptr_t) reg->initial :
+ 				has_fb ? (uintptr_t) &tokens[fb_from] :
+ 				(uintptr_t) 1);
+-		if (p != NULL) {
+-			/*
+-			 * The value came from the document's table, so
+-			 * this sheet now reads differently under another
+-			 * document and must not be shared with one.
+-			 */
+-			c->used_root_hints = css__root_hints_sig;
+-			c->sheet->used_root_hints = css__root_hints_sig;
+-
+-			error = appendSubstituted(c, p->tokens, p->n, out,
+-					depth + 1, map);
+-		} else if (ent != NULL) {
++		if (ent != NULL) {
+ 			size_t before = 0, after = 0;
+ 
+ 			if (out != NULL)
+@@ -1318,43 +815,6 @@ static css_error appendSubstituted(css_language *c, const css_token *tokens,
+ 	return CSS_OK;
+ }
+ 
+-/** Build the declaration's value tokens with every var() resolved. */
+-static css_error substituteVars(css_language *c, const parserutils_vector *vector,
+-		int32_t ctx, parserutils_vector **out)
+-{
+-	parserutils_vector *result;
+-	css_token *tokens;
+-	const css_token *t;
+-	int32_t end = ctx, i;
+-	uint32_t n;
+-	css_error error;
+-
+-	while (parserutils_vector_peek(vector, end) != NULL)
+-		end++;
+-	n = (uint32_t)(end - ctx);
+-	tokens = malloc((n + 1) * sizeof(css_token));
+-	if (tokens == NULL)
+-		return CSS_NOMEM;
+-	for (i = 0; i < (int32_t) n; i++) {
+-		t = parserutils_vector_peek(vector, ctx + i);
+-		tokens[i] = *t;
+-	}
+-
+-	if (parserutils_vector_create(sizeof(css_token), 32, &result) !=
+-			PARSERUTILS_OK) {
+-		free(tokens);
+-		return CSS_NOMEM;
+-	}
+-	error = appendSubstituted(c, tokens, n, result, 0, NULL);
+-	free(tokens);
+-	if (error != CSS_OK) {
+-		parserutils_vector_destroy(result);
+-		return error;
+-	}
+-	*out = result;
+-	return CSS_OK;
+-}
+-
+ /**
+  * Create a CSS language parser
+  *
+@@ -1398,7 +858,6 @@ css_error css__language_create(css_stylesheet *sheet, css_parser *parser,
+ 
+ 	c->sheet = sheet;
+ 	c->state = CHARSET_PERMITTED;
+-	c->used_root_hints = 0;
+ 	c->prefix_n = 0;
+ 	c->in_has = 0;
+ 	c->in_neg = 0;
+@@ -1466,6 +925,10 @@ static bool keeps_text_too(lwc_string *property)
+ 	}
+ }
+ 
++static css_error handleValue(css_language *c, css_prop_handler handler,
++		const parserutils_vector *vector, int32_t *ctx,
++		css_style *style);
++
+ static css_error keep_declaration(css_language *c, css_style *style,
+ 		const parserutils_vector *vector, int32_t at, int32_t end,
+ 		lwc_string *property);
+@@ -1609,7 +1072,7 @@ css_error css__language_compile_deferred(css_language *c,
+ 	}
+ 
+ 	c->dark = dark;
+-	error = handler(c, subst, &sctx, style);
++	error = handleValue(c, handler, subst, &sctx, style);
+ 	c->dark = false;
+ 	if (error == CSS_OK && (style->used == 0 || keeps_text_too(
+ 			c->strings[FIRST_PROP + decl->prop_index - 1])))
+@@ -1996,6 +1459,59 @@ static void supportsSkipGroup(const parserutils_vector *vector, int32_t *ctx)
+ }
+ 
+ /** Whether "property: value", read up to the closing bracket, parses. */
++/**
++ * Read a property's value (VitaSurf). One that is unset, revert or
++ * revert-layer is read as inherit, which every property and shorthand takes
++ * for each property it sets, and what comes of it is marked as the word that
++ * was there: border: revert had been a border of no style.
++ */
++static css_error handleValue(css_language *c, css_prop_handler handler,
++		const parserutils_vector *vector, int32_t *ctx,
++		css_style *style)
++{
++	const css_token *t = parserutils_vector_peek(vector, *ctx);
++	enum flag_value flag = FLAG_VALUE__NONE;
++	parserutils_vector *one = NULL;
++	uint32_t i, from = style->used;
++	int32_t at = 0;
++	css_token word;
++	css_error error;
++
++	if (t != NULL && t->type == CSS_TOKEN_IDENT) {
++		if (nameIs(t->idata, "unset"))
++			flag = FLAG_VALUE_UNSET;
++		else if (nameIs(t->idata, "revert"))
++			flag = FLAG_VALUE_REVERT;
++		else if (nameIs(t->idata, "revert-layer"))
++			flag = FLAG_VALUE_REVERT_LAYER;
++	}
++	if (flag == FLAG_VALUE__NONE)
++		return handler(c, vector, ctx, style);
++
++	if (parserutils_vector_create(sizeof(css_token), 1, &one) !=
++			PARSERUTILS_OK)
++		return CSS_NOMEM;
++	word = *t;
++	word.idata = c->strings[INHERIT];
++	word.data.data = (uint8_t *) lwc_string_data(word.idata);
++	word.data.len = lwc_string_length(word.idata);
++	error = parserutils_vector_append(one, &word) == PARSERUTILS_OK ?
++			handler(c, one, &at, style) : CSS_NOMEM;
++	parserutils_vector_destroy(one);
++	if (error != CSS_OK)
++		return error;
++	parserutils_vector_iterate(vector, ctx);
++
++	for (i = from; i < style->used; i++) {
++		css_code_t opv = style->bytecode[i];
++
++		if (isInherit(opv))
++			style->bytecode[i] = buildOPV(getOpcode(opv),
++					flag << 1, getValue(opv));
++	}
++	return CSS_OK;
++}
++
+ static bool supportsDeclaration(css_language *c,
+ 		const parserutils_vector *vector, int32_t *ctx)
+ {
+@@ -2072,7 +1588,7 @@ static bool supportsDeclaration(css_language *c,
+ 		return false;
+ 	}
+ 	inner = 0;
+-	if (handler(c, value, &inner, style) == CSS_OK) {
++	if (handleValue(c, handler, value, &inner, style) == CSS_OK) {
+ 		consumeWhitespace(value, &inner);
+ 		ok = parserutils_vector_peek(value, inner) == NULL;
+ 	}
+@@ -2996,46 +2512,23 @@ css_error handleDeclaration(css_language *c, const parserutils_vector *vector)
+ 	} else if (isCustomPropertyName(ident->idata)) {
+ 		/*
+ 		 * A variable belongs to the elements its rule matches, so
+-		 * it is held over for the cascade. The root table is kept
+-		 * as well, because it still answers a var() that could be
+-		 * resolved when it was read, which is the fallback if the
+-		 * cascade cannot place one (VitaSurf).
++		 * it is held over for the cascade (VitaSurf).
+ 		 */
+-		error = deferDeclaration(rule, NULL, ident->idata,
++		return deferDeclaration(rule, NULL, ident->idata,
+ 				vector, ctx);
+-		if (error != CSS_OK)
+-			return error;
+-		if (ruleIsRootLike(c, rule))
+-			return storeCustomProperty(ident->idata, vector, ctx);
+-		return CSS_OK;
+ 	} else if (rule->type == CSS_RULE_SELECTOR &&
+ 			(vectorHasVar(vector, ctx) ||
+ 			 vectorHasLightDark(vector, ctx))) {
+-		parserutils_vector *subst = NULL;
+-		int32_t sctx = 0;
+-
+ 		/*
+-		 * Held over so the element's own variables can be used;
+-		 * also compiled here against the root table, which stands
+-		 * if the cascade finds nothing better (VitaSurf).
++		 * Held over so the element's own variables can be used. It
++		 * was also compiled here, against a table of what rules for
++		 * the root had declared in any sheet of the document: work
++		 * thrown away when the cascade came to it, and a variable
++		 * of a sheet or an @media that does not apply was read from
++		 * it (VitaSurf).
+ 		 */
+-		error = deferDeclaration(rule, ident->idata, NULL,
++		return deferDeclaration(rule, ident->idata, NULL,
+ 				vector, ctx);
+-		if (error != CSS_OK)
+-			return error;
+-
+-		error = substituteVars(c, vector, ctx, &subst);
+-		if (error == CSS_NOMEM)
+-			return error;
+-		if (error != CSS_OK)
+-			return CSS_OK; /* the cascade may still resolve it */
+-		error = parseProperty(c, ident, subst, &sctx, rule);
+-		parserutils_vector_destroy(subst);
+-		/* the held-over declaration replaces what was compiled
+-		 * here, so it comes after it in the cascade */
+-		deferredEndsHere(rule);
+-		if (error != CSS_OK)
+-			return CSS_OK;
+ 	} else {
+ 		error = parseProperty(c, ident, vector, &ctx, rule);
+ 	}
+@@ -5976,7 +5469,7 @@ css_error parseProperty(css_language *c, const css_token *property,
+ 
+ 	/* Call the handler */
+ 	value_at = *ctx;
+-	error = handler(c, vector, ctx, style);
++	error = handleValue(c, handler, vector, ctx, style);
+ 	if (error != CSS_OK) {
+ 		/* the property is known and the value was not (VitaSurf) */
+ 		css__stylesheet_note_gap(c->sheet, c->strings[i], 1);
+diff --git a/src/parse/language.h b/src/parse/language.h
+index 76157ef..17d66c1 100644
+--- a/src/parse/language.h
++++ b/src/parse/language.h
+@@ -47,7 +47,6 @@ typedef struct css_language {
+ 	/** Interned strings */
+ 	lwc_string **strings;
+ 
+-	uint32_t used_root_hints;	/**< Root hints this parse asked for */
+ 
+ 	/*
+ 	 * What the var() lookups of the declaration being compiled found
+@@ -134,12 +133,6 @@ typedef struct css_language {
+ css_error css__language_create(css_stylesheet *sheet, css_parser *parser,
+ 		void **language);
+ 
+-/**
+- * Empty the document-wide custom property table (VitaSurf).
+- *
+- * Called when the document changes; see css_set_root_hints().
+- */
+-void css__free_custom_props(void);
+ /**
+  * Compile a declaration held over for the cascade (VitaSurf).
+  *
+@@ -226,15 +219,5 @@ static inline bool tokenIsChar(const css_token *token, uint8_t c)
+ 	return result;
+ }
+ 
+-/**
+- * The value the document's root table holds for a custom property
+- * (VitaSurf), which var() falls back to when the element's own map
+- * does not declare it.
+- *
+- * \return true, with the tokens as declared, if the table has it
+- */
+-bool css__custom_root_get(lwc_string *name, const css_token **tokens,
+-		uint32_t *n_tokens);
+-
+ #endif
+ 
+diff --git a/src/parse/properties/border.c b/src/parse/properties/border.c
+index be269ab..f2de2ce 100644
+--- a/src/parse/properties/border.c
++++ b/src/parse/properties/border.c
+@@ -56,6 +56,24 @@ css_error css__parse_border(css_language *c,
+ 
+ 	*ctx = orig_ctx;
+ 	error = css__parse_border_side(c, vector, ctx, result, BORDER_SIDE_LEFT);
++	if (error != CSS_OK) {
++		*ctx = orig_ctx;
++		return error;
++	}
++
++	/* it says there is no border-image too (VitaSurf): one from an earlier
++	 * rule was drawn over the border. With no source the rest of it does
++	 * nothing, and is left as it was but for a word of them all. */
++	if (is_css_inherit(c, parserutils_vector_peek(vector, orig_ctx))) {
++		opcode_t op;
++
++		for (op = CSS_PROP_BORDER_IMAGE_SOURCE; error == CSS_OK &&
++				op <= CSS_PROP_BORDER_IMAGE_OUTSET; op++)
++			error = css_stylesheet_style_inherit(result, op);
++	} else {
++		error = css_stylesheet_style_initial(result,
++				CSS_PROP_BORDER_IMAGE_SOURCE);
++	}
+ 	if (error != CSS_OK)
+ 		*ctx = orig_ctx;
+ 
+diff --git a/src/select/computed.c b/src/select/computed.c
+index fbfed8d..cdc0986 100644
+--- a/src/select/computed.c
++++ b/src/select/computed.c
+@@ -4687,8 +4687,6 @@ static bool custom_emit(const css_computed_style *style,
+ 			} else if (ent != NULL) {
+ 				vt = ent->tokens;
+ 				vn = ent->n_tokens;
+-			} else if (!css__custom_root_get(name, &vt, &vn)) {
+-				vt = NULL;
+ 			}
+ 			if (vt != NULL) {
+ 				if (!custom_emit(style, vt, vn, buffer,
+@@ -4803,7 +4801,7 @@ css_error css_computed_custom_property(const css_computed_style *style,
+ 	} else if (ent != NULL) {
+ 		t = ent->tokens;
+ 		n = ent->n_tokens;
+-	} else if (!css__custom_root_get(name, &t, &n)) {
++	} else {
+ 		return CSS_PROPERTY_NOT_SET;
+ 	}
+ 
+diff --git a/src/select/custom.c b/src/select/custom.c
+index e55c061..c0c89ac 100644
+--- a/src/select/custom.c
++++ b/src/select/custom.c
+@@ -357,7 +357,8 @@ static css_error _grow_to(css_custom_map *map, uint32_t want)
+ 
+ css_error css__custom_map_set(css_custom_map **map, lwc_string *name,
+ 		css_token *tokens, uint32_t n_tokens,
+-		uint32_t specificity, bool important, bool copy)
++		uint32_t specificity, uint32_t rank, bool important,
++		bool copy)
+ {
+ 	css_custom_entry *e;
+ 	struct css_custom_inline *inl = NULL;
+@@ -376,14 +377,17 @@ css_error css__custom_map_set(css_custom_map **map, lwc_string *name,
+ 	}
+ 
+ 	/*
+-	 * Importance is settled among this element's own declarations:
+-	 * the rules are offered in cascade order, so a later one
+-	 * overwrites unless the earlier was !important and it is not.
++	 * Importance, origin, layer and specificity are settled among this
++	 * element's own declarations: the rules are offered in cascade
++	 * order, so a later one overwrites unless the earlier is stronger.
++	 * It went by specificity alone, so a layer's variable lost to one of
++	 * an earlier layer whose rule was more specific.
+ 	 * What an ancestor declared does not enter into it; a child's
+ 	 * own declaration always shadows an inherited value.
+ 	 */
+ 	e = _find_own(*map, name);
+-	if (e != NULL && e->important && !important) {
++	if (e != NULL && (e->rank > rank || (e->rank == rank &&
++			e->specificity > specificity))) {
+ 		return CSS_OK;
+ 	}
+ 
+@@ -420,6 +424,7 @@ css_error css__custom_map_set(css_custom_map **map, lwc_string *name,
+ 	e->tokens = (inl != NULL) ? inl->tokens : tokens;
+ 	e->n_tokens = n_tokens;
+ 	e->specificity = specificity;
++	e->rank = rank;
+ 	e->important = important;
+ 	e->wide = css__custom_wide(e->tokens, n_tokens);
+ 	(*map)->sig_valid = false;
+diff --git a/src/select/custom.h b/src/select/custom.h
+index 02ffeed..3322799 100644
+--- a/src/select/custom.h
++++ b/src/select/custom.h
+@@ -33,6 +33,8 @@ typedef struct css_custom_entry {
+ 	css_token *tokens;		/**< the declared value */
+ 	uint32_t n_tokens;
+ 	uint32_t specificity;		/**< of the rule that declared it */
++	uint32_t rank;			/**< its origin and layer, the later
++					 * greater (VitaSurf) */
+ 	bool important;
+ 	/** A style attribute's value, interned (VitaSurf): tokens are
+ 	 * the shared copy, and key names its content for the compile
+@@ -69,6 +71,8 @@ void css__custom_map_unref(css_custom_map *map);
+  * \param tokens       its value as written, owned by the declaring rule
+  * \param n_tokens     how many
+  * \param specificity  of the rule that declared it
++ * \param rank         its importance, origin and layer as one number, the
++ *                     stronger greater
+  * \param important    whether it was declared !important
+  * \param copy         keep a copy of the tokens: a style attribute's
+  *                     sheet is freed once the element's style is
+@@ -76,7 +80,8 @@ void css__custom_map_unref(css_custom_map *map);
+  */
+ css_error css__custom_map_set(css_custom_map **map, lwc_string *name,
+ 		css_token *tokens, uint32_t n_tokens,
+-		uint32_t specificity, bool important, bool copy);
++		uint32_t specificity, uint32_t rank, bool important,
++		bool copy);
+ 
+ /**
+  * Find a variable, in this element's map or an ancestor's.
+diff --git a/src/select/mq.h b/src/select/mq.h
+index 799cb46..2afa962 100644
+--- a/src/select/mq.h
++++ b/src/select/mq.h
+@@ -13,6 +13,29 @@
+ #include "select/strings.h"
+ #include "select/unit.h"
+ 
++/**
++ * What a condition comes to (VitaSurf). One this browser does not know, a
++ * feature or a value for it, is neither true nor false, and neither is its
++ * opposite: "not (foo)" had matched. A whole query that comes to it does not
++ * match, whatever "not" is before it.
++ */
++typedef enum mq_answer {
++	MQ_FALSE = 0,
++	MQ_TRUE = 1,
++	MQ_UNKNOWN = 2
++} mq_answer;
++
++/** Whether a feature that is a length is given one, or nothing. */
++static inline bool mq_length_value(css_mq_feature_op op,
++		const css_mq_value *value)
++{
++	return op == CSS_MQ_FEATURE_OP_BOOL ||
++			op == CSS_MQ_FEATURE_OP_UNUSED ||
++			value->type == CSS_MQ_VALUE_TYPE_DIM ||
++			(value->type == CSS_MQ_VALUE_TYPE_NUM &&
++			 value->data.num_or_ratio == 0);
++}
++
+ static inline bool mq_match_feature_range_length_op1(
+ 		css_mq_feature_op op,
+ 		const css_mq_value *value,
+@@ -120,9 +143,9 @@ static inline bool mq_match_feature_eq_ident_op1(
+  * \param[in] feat      Condition to match.
+  * \param[in] unit_ctx  Current unit conversion context.
+  * \param[in] media     Current media spec, to check against feat.
+- * \return true if condition matches, otherwise false.
++ * \return whether it matches, or that it is not known.
+  */
+-static inline bool mq_match_feature(
++static inline mq_answer mq_match_feature(
+ 		const css_mq_feature *feat,
+ 		const css_unit_ctx *unit_ctx,
+ 		const css_media *media,
+@@ -137,6 +160,9 @@ static inline bool mq_match_feature(
+ 	    (lwc_string_isequal(feat->name,
+ 			str->inline_size, &match) == lwc_error_ok &&
+ 			match == true)) {
++		if (!mq_length_value(feat->op, &feat->value) ||
++				!mq_length_value(feat->op2, &feat->value2))
++			return MQ_UNKNOWN;
+ 		if (!mq_match_feature_range_length_op1(feat->op, &feat->value,
+ 					media->width, unit_ctx)) {
+ 			return false;
+@@ -150,6 +176,9 @@ static inline bool mq_match_feature(
+ 		   (lwc_string_isequal(feat->name,
+ 			str->block_size, &match) == lwc_error_ok &&
+ 			match == true)) {
++		if (!mq_length_value(feat->op, &feat->value) ||
++				!mq_length_value(feat->op2, &feat->value2))
++			return MQ_UNKNOWN;
+ 		if (!mq_match_feature_range_length_op1(feat->op, &feat->value,
+ 				media->height, unit_ctx)) {
+ 			return false;
+@@ -288,7 +317,7 @@ static inline bool mq_match_feature(
+ 		if (feat->op == CSS_MQ_FEATURE_OP_BOOL)
+ 			return v != 0;
+ 		if (feat->value.type != CSS_MQ_VALUE_TYPE_NUM)
+-			return false;
++			return MQ_UNKNOWN;
+ 		return feat->value.data.num_or_ratio == v;
+ 	}
+ 
+@@ -298,7 +327,7 @@ static inline bool mq_match_feature(
+ 		if (feat->op == CSS_MQ_FEATURE_OP_BOOL)
+ 			return media->color != 0;
+ 		if (feat->value.type != CSS_MQ_VALUE_TYPE_NUM)
+-			return false;
++			return MQ_UNKNOWN;
+ 		switch (feat->op) {
+ 		case CSS_MQ_FEATURE_OP_LT:  return v <  media->color;
+ 		case CSS_MQ_FEATURE_OP_LTE: return v <= media->color;
+@@ -324,7 +353,7 @@ static inline bool mq_match_feature(
+ 		if (feat->op == CSS_MQ_FEATURE_OP_BOOL)
+ 			return true;
+ 		if (feat->value.type != CSS_MQ_VALUE_TYPE_DIM)
+-			return false;
++			return MQ_UNKNOWN;
+ 		want = feat->value.data.dim.len;
+ 		switch (feat->value.data.dim.unit) {
+ 		case UNIT_DPPX: want = FMUL(want, INTTOFIX(96)); break;
+@@ -353,7 +382,7 @@ static inline bool mq_match_feature(
+ 			return true;
+ 		if (feat->value.type != CSS_MQ_VALUE_TYPE_RATIO &&
+ 				feat->value.type != CSS_MQ_VALUE_TYPE_NUM)
+-			return false;
++			return MQ_UNKNOWN;
+ 		want = feat->value.data.num_or_ratio;
+ 		switch (feat->op) {
+ 		case CSS_MQ_FEATURE_OP_LT:  return want <  have;
+@@ -367,7 +396,7 @@ static inline bool mq_match_feature(
+ #undef MQ_NAME
+ #undef MQ_IS
+ 
+-	return false;
++	return MQ_UNKNOWN;
+ }
+ 
+ /**
+@@ -376,49 +405,44 @@ static inline bool mq_match_feature(
+  * \param[in] cond      Condition to match.
+  * \param[in] unit_ctx  Current unit conversion context.
+  * \param[in] media     Current media spec, to check against cond.
+- * \return true if condition matches, otherwise false.
++ * \return whether it matches, or that it is not known (VitaSurf).
+  */
+-static inline bool mq_match_condition(
++static inline mq_answer mq_match_condition(
+ 		const css_mq_cond *cond,
+ 		const css_unit_ctx *unit_ctx,
+ 		const css_media *media,
+ 		const css_select_strings *str)
+ {
+-	bool matched = !cond->op;
++	mq_answer matched = cond->op ? MQ_FALSE : MQ_TRUE;
+ 
+ 	for (uint32_t i = 0; i < cond->nparts; i++) {
+-		bool part_matched;
++		mq_answer part;
++
+ 		if (cond->parts[i] == NULL) {
+-			/* not known, so not matched, nor its opposite, which
+-			 * a "not" is read as here (VitaSurf) */
+-			part_matched = cond->negate;
++			part = MQ_UNKNOWN;
+ 		} else if (cond->parts[i]->type == CSS_MQ_FEATURE) {
+-			part_matched = mq_match_feature(
++			part = mq_match_feature(
+ 					cond->parts[i]->data.feat,
+ 					unit_ctx, media, str);
+ 		} else {
+ 			assert(cond->parts[i]->type == CSS_MQ_COND);
+-			part_matched = mq_match_condition(
++			part = mq_match_condition(
+ 					cond->parts[i]->data.cond,
+ 					unit_ctx, media, str);
+ 		}
+ 
+-		if (cond->op) {
+-			/* OR */
+-			matched |= part_matched;
+-			if (matched) {
+-				break; /* Short-circuit */
+-			}
+-		} else {
+-			/* AND */
+-			matched &= part_matched;
+-			if (!matched) {
+-				break; /* Short-circuit */
+-			}
++		if (part == (cond->op ? MQ_TRUE : MQ_FALSE)) {
++			/* settles an "or", or an "and" */
++			matched = part;
++			break;
+ 		}
++		if (part == MQ_UNKNOWN)
++			matched = MQ_UNKNOWN;
+ 	}
+ 
+-	return matched != cond->negate;
++	if (matched == MQ_UNKNOWN || !cond->negate)
++		return matched;
++	return matched == MQ_TRUE ? MQ_FALSE : MQ_TRUE;
+ }
+ 
+ /**
+@@ -441,11 +465,13 @@ static inline bool mq__list_match(
+ 	for (; m != NULL; m = m->next) {
+ 		/* a "not" is of the whole query, its condition with its type
+ 		 * (VitaSurf) */
+-		bool match = (m->type & media->type) != 0 &&
+-				(m->cond == NULL || mq_match_condition(m->cond,
+-						unit_ctx, media, str));
++		mq_answer match = (m->type & media->type) == 0 ? MQ_FALSE :
++				m->cond == NULL ? MQ_TRUE :
++				mq_match_condition(m->cond, unit_ctx, media,
++						str);
+ 
+-		if (match != m->negate_type) {
++		if (match != MQ_UNKNOWN &&
++				(match == MQ_TRUE) != m->negate_type) {
+ 			/* We have a match, no need to look further. */
+ 			return true;
+ 		}
+diff --git a/src/select/select.c b/src/select/select.c
+index 66995fc..336598f 100644
+--- a/src/select/select.c
++++ b/src/select/select.c
+@@ -74,7 +74,6 @@ struct css_select_ctx {
+ 
+ 	void *pw;	/**< Client's private selection context */
+ 
+-	bool uses_revert;  /**< A sheet used revert property value */
+ 
+ 	css_select_strings str;
+ 
+@@ -390,6 +389,7 @@ static css_error match_detail(css_select_ctx *ctx, void *node,
+ static void finish_kept(css_select_state *state);
+ static bool outranks(prop_state *existing, bool important,
+ 		css_select_state *state, enum flag_value explicit_default);
++static int kept_reverts(lwc_string *value);
+ static css_error cascade_style(const css_style *style,
+ 		css_select_state *state);
+ static css_error self_same(css_select_state *state,
+@@ -483,6 +483,89 @@ static void subst_scope(css_select_ctx *ctx,
+ 	css__language_subst_scope(registered, n, ctx->parent_custom);
+ }
+ 
++/** The importance, origin and layer of a declaration held over, as one number
++ * that is the greater the stronger they are (VitaSurf). */
++static uint32_t deferred_rank(const css_deferred_match *m)
++{
++	uint32_t layer = m->layer == CSS_LAYER_INLINE ? 0x10000u : m->layer;
++	uint32_t origin = m->origin;
++
++	if (!m->decl->important)
++		return origin << 17 | layer;
++	if (m->layer != CSS_LAYER_INLINE)
++		layer = 0xffffu - layer;
++	return 1u << 19 | (CSS_ORIGIN_AUTHOR - origin) << 17 | layer;
++}
++
++/** Whether a variable's value is revert-layer (VitaSurf). */
++static bool deferred_goes_back(const css_deferred_match *m)
++{
++	const css_deferred_decl *d = m->decl;
++
++	return d->custom != NULL && d->n_tokens == 1 &&
++			d->tokens[0].type == CSS_TOKEN_IDENT &&
++			d->tokens[0].idata != NULL &&
++			lwc_string_length(d->tokens[0].idata) == 12 &&
++			strncasecmp(lwc_string_data(d->tokens[0].idata),
++				"revert-layer", 12) == 0;
++}
++
++/**
++ * Take out the variables of each layer that a revert-layer won in, as if they
++ * had not been declared (VitaSurf).
++ */
++static void deferred_layers_back(css_select_state *state)
++{
++	css_deferred_match *d = state->deferred;
++	uint32_t i, j, n = 0;
++	bool again = true;
++
++	while (again) {
++		again = false;
++		for (i = 0; i < state->n_deferred && !again; i++) {
++			if (!deferred_goes_back(&d[i]))
++				continue;
++			/* does it win? */
++			for (j = 0; j < state->n_deferred; j++) {
++				uint32_t a, b;
++
++				if (j == i || d[j].decl->custom !=
++						d[i].decl->custom ||
++						d[j].pseudo != d[i].pseudo)
++					continue;
++				a = deferred_rank(&d[j]);
++				b = deferred_rank(&d[i]);
++				if (a > b || (a == b && (d[j].specificity >
++						d[i].specificity ||
++						(d[j].specificity ==
++						d[i].specificity && j > i))))
++					break;
++			}
++			if (j < state->n_deferred)
++				continue;
++			/* its layer's go, itself among them */
++			{
++				const css_deferred_match won = d[i];
++
++				for (j = n = 0; j < state->n_deferred; j++) {
++					if (d[j].decl->custom ==
++							won.decl->custom &&
++							d[j].pseudo ==
++							won.pseudo &&
++							d[j].layer ==
++							won.layer &&
++							d[j].origin ==
++							won.origin)
++						continue;
++					d[n++] = d[j];
++				}
++				state->n_deferred = n;
++			}
++			again = true;
++		}
++	}
++}
++
+ static css_error apply_deferred(css_select_ctx *ctx, css_select_state *state)
+ {
+ 	const css_stylesheet *registered[REGISTERED_SHEETS_MAX];
+@@ -497,6 +580,13 @@ static css_error apply_deferred(css_select_ctx *ctx, css_select_state *state)
+ 	uint32_t i;
+ 	css_error result = CSS_OK;
+ 
++	for (i = 0; i < state->n_deferred; i++) {
++		if (deferred_goes_back(&state->deferred[i])) {
++			deferred_layers_back(state);
++			break;
++		}
++	}
++
+ 	/* room for them all at once, not a doubling at a time */
+ 	{
+ 		uint32_t n_custom = 0;
+@@ -527,7 +617,8 @@ static css_error apply_deferred(css_select_ctx *ctx, css_select_state *state)
+ 		 * style is selected, and the map outlives it: copy */
+ 		error = css__custom_map_set(&state->custom, m->decl->custom,
+ 				m->decl->tokens, m->decl->n_tokens,
+-				m->specificity, m->decl->important,
++				m->specificity, deferred_rank(m),
++				m->decl->important,
+ 				m->sheet != NULL && m->sheet->inline_style);
+ 		if (error != CSS_OK) {
+ 			return error;
+@@ -586,7 +677,8 @@ static css_error apply_deferred(css_select_ctx *ctx, css_select_state *state)
+ 		}
+ 		error = css__custom_map_set(pm, m->decl->custom,
+ 				m->decl->tokens, m->decl->n_tokens,
+-				m->specificity, m->decl->important,
++				m->specificity, deferred_rank(m),
++				m->decl->important,
+ 				m->sheet != NULL && m->sheet->inline_style);
+ 		if (error != CSS_OK)
+ 			return error;
+@@ -1145,7 +1237,7 @@ static css_error apply_animations(css_select_ctx *ctx, css_select_state *state,
+ 		state->computed = style;
+ 		state->current_origin = CSS_ORIGIN_AUTHOR;
+ 		state->current_specificity = UINT32_MAX;
+-		state->current_layer = CSS_LAYER_NONE;
++		state->current_layer = CSS_LAYER_INLINE;
+ 		state->current_order = UINT32_MAX;
+ 
+ 		for (i = 0; i < n && error == CSS_OK; i++) {
+@@ -1457,8 +1549,6 @@ css_error css_select_ctx_insert_sheet(css_select_ctx *ctx,
+ 	ctx->sheets[index].media = mq;
+ 	ctx->sheets[index].scope = NULL;
+ 
+-	ctx->uses_revert |= sheet->uses_revert;
+-
+ 	ctx->n_sheets++;
+ 
+ 	css__select_ctx_drop_index(ctx);
+@@ -2511,19 +2601,6 @@ static void css_select__finalise_selection_state(
+ 	lwc_string_unref(state->id);
+ 	lwc_string_unref(state->element.ns);
+ 	lwc_string_unref(state->element.name);
+-
+-	if (state->revert != NULL) {
+-		for (size_t i = 0; i < CSS_ORIGIN_AUTHOR; i++) {
+-			for (size_t j = 0; j < CSS_PSEUDO_ELEMENT_COUNT; j++) {
+-				if (state->revert[i].style[j] == NULL) {
+-					continue;
+-				}
+-				css_computed_style_destroy(
+-						state->revert[i].style[j]);
+-			}
+-		}
+-		free(state->revert);
+-	}
+ }
+ 
+ 
+@@ -2705,71 +2782,96 @@ failed:
+ 	return error;
+ }
+ 
+-static css_error css__select_revert_property_to_origin(
+-		css_select_state *select_state,
+-		prop_state *prop_state,
+-		css_origin origin,
+-		enum css_pseudo_element pseudo,
+-		enum css_properties_e property)
++/** Whether a revert took the current declaration out (VitaSurf). */
++static bool gone_back_from(const css_select_state *state, uint16_t op)
+ {
+-	css_error error;
+-
+-	if (select_state->results->styles[pseudo] == NULL) {
+-		return CSS_OK;
+-	}
++	uint32_t i;
+ 
+-	if (select_state->revert[origin].style[pseudo] == NULL) {
+-		return prop_dispatch[property].initial(select_state);
+-	}
++	for (i = 0; i < state->backs->n; i++) {
++		const css_revert *b = &state->backs->b[i];
+ 
+-	error = prop_dispatch[property].copy(
+-			select_state->revert[origin].style[pseudo],
+-			select_state->results->styles[pseudo]);
+-	if (error != CSS_OK) {
+-		return error;
++		if ((b->whole || b->layer == state->current_layer) &&
++				b->origin == state->current_origin &&
++				b->pseudo == state->current_pseudo &&
++				(b->props[op / 32] >> (op % 32) & 1) != 0)
++			return true;
+ 	}
+-
+-	*prop_state = select_state->revert[origin].props[property][pseudo];
+-	return CSS_OK;
++	return false;
+ }
+ 
+-static css_error css__select_revert_property(
+-		css_select_state *select_state,
+-		prop_state *prop_state,
+-		enum css_pseudo_element pseudo,
+-		enum css_properties_e property)
++/**
++ * Note the origin of each property a revert won, or the layer of one a
++ * revert-layer did (VitaSurf).
++ *
++ * \return whether there is one to select again without; one there is no room
++ * to note, and one of the UA's, is as unset
++ */
++static bool note_reverts(const css_select_state *state,
++		css_reverts *backs)
+ {
+-	css_error error;
++	bool noted = false;
++	uint32_t i, op;
++	int p;
+ 
+-	switch (prop_state->origin) {
+-	case CSS_ORIGIN_AUTHOR:
+-		error = css__select_revert_property_to_origin(
+-				select_state, prop_state, CSS_ORIGIN_USER,
+-				pseudo, property);
+-		if (error != CSS_OK) {
+-			return error;
+-		}
+-		if (prop_state->explicit_default != FLAG_VALUE_REVERT) {
+-			break;
+-		}
+-		/* Fall-through */
+-	case CSS_ORIGIN_USER:
+-		error = css__select_revert_property_to_origin(
+-				select_state, prop_state, CSS_ORIGIN_UA,
+-				pseudo, property);
+-		if (error != CSS_OK) {
+-			return error;
+-		}
+-		if (prop_state->explicit_default != FLAG_VALUE_REVERT) {
+-			break;
++	for (p = 0; p < CSS_PSEUDO_ELEMENT_COUNT; p++) {
++		if (state->results->styles[p] == NULL)
++			continue;
++		for (op = 0; op < CSS_N_PROPERTIES; op++) {
++			const prop_state *s = &state->props[op][p];
++			css_revert *b;
++			bool whole;
++
++			if (s->set == 0)
++				continue;
++			whole = s->explicit_default == FLAG_VALUE_REVERT &&
++					s->origin != CSS_ORIGIN_UA;
++			if (!whole && s->explicit_default !=
++					FLAG_VALUE_REVERT_LAYER)
++				continue;
++			for (i = 0; i < backs->n; i++) {
++				b = &backs->b[i];
++				if (b->pseudo == p && b->whole == whole &&
++						(whole ||
++						b->layer == s->layer) &&
++						b->origin == s->origin)
++					break;
++			}
++			if (i == CSS_REVERT_MAX)
++				continue;
++			b = &backs->b[i];
++			if (i == backs->n) {
++				memset(b, 0, sizeof(*b));
++				b->pseudo = (uint8_t) p;
++				b->origin = s->origin;
++				b->layer = s->layer;
++				b->whole = whole;
++				backs->n++;
++			}
++			/* only what is new is worth another try */
++			if ((b->props[op / 32] >> (op % 32) & 1) == 0) {
++				b->props[op / 32] |= (uint32_t) 1 << (op % 32);
++				noted = true;
++			}
+ 		}
+-		/* Fall-through */
+-	case CSS_ORIGIN_UA:
+-		prop_state->explicit_default = FLAG_VALUE_UNSET;
+-		break;
+ 	}
++	/* and those kept as they were written */
++	for (i = 0; i < state->n_kept; i++) {
++		const struct kept_won *w = &state->kept[i];
++		int how = w->value != NULL ? kept_reverts(w->value) : 0;
++		css_revert_kept *b;
+ 
+-	return CSS_OK;
++		if (how == 0 || backs->n_kept == CSS_REVERT_MAX ||
++				w->won.set == 0)
++			continue;
++		b = &backs->kept[backs->n_kept++];
++		b->name = w->name;
++		b->pseudo = (uint8_t) w->pseudo;
++		b->origin = w->won.origin;
++		b->layer = w->won.layer;
++		b->whole = how == 1;
++		noted = true;
++	}
++	return noted;
+ }
+ 
+ /*
+@@ -3359,7 +3461,8 @@ static css_error select_style(css_select_ctx *ctx, void *node,
+ 		const css_unit_ctx *unit_ctx,
+ 		const css_media *media, const css_stylesheet *inline_style,
+ 		css_select_handler *handler, void *pw,
+-		css_select_results **result, bool track_revert, bool *again)
++		css_select_results **result, css_reverts *backs,
++		bool *again)
+ {
+ 	/* phase clock (VitaSurf); see css_select_clock_us */
+ 	uint64_t (*const clk)(void) = css_select_clock_us;
+@@ -3372,8 +3475,6 @@ static css_error select_style(css_select_ctx *ctx, void *node,
+ 		} \
+ 	} while (0)
+ 
+-	css_origin origin = CSS_ORIGIN_UA;
+-
+ 	css_select_calls++;
+ 	uint32_t i, j, nhints;
+ 	css_error error;
+@@ -3400,6 +3501,8 @@ static css_error select_style(css_select_ctx *ctx, void *node,
+ 	if (error != CSS_OK)
+ 		return error;
+ 
++	state.backs = backs;
++
+ 	/* @container asks about this element's containers (VitaSurf) */
+ 	css_select_container_ctx.node = node;
+ 	css_select_container_ctx.handler = handler;
+@@ -3490,18 +3593,6 @@ static css_error select_style(css_select_ctx *ctx, void *node,
+ 
+ 	/* Not sharing; need to select. */
+ 	SELECT_PHASE(css_select_us_setup);
+-	if (track_revert ||
+-			(inline_style != NULL && inline_style->uses_revert)) {
+-		/* Need to track UA and USER origin styles for revert. */
+-		state.revert = calloc(CSS_ORIGIN_AUTHOR, sizeof(*state.revert));
+-		if (state.revert == NULL) {
+-			error = CSS_NOMEM;
+-			goto cleanup;
+-		}
+-		/* revert copies the whole table, so all of it is cleared */
+-		memset(state.props, 0, sizeof(state.props));
+-	}
+-
+ 	/* Base element style is guaranteed to exist
+ 	 */
+ 	error = css__computed_style_create(
+@@ -3533,10 +3624,6 @@ static css_error select_style(css_select_ctx *ctx, void *node,
+ 	/* Iterate through the top-level stylesheets, selecting styles
+ 	 * from those which apply to our current media requirements and
+ 	 * are not disabled */
+-	if (ctx->n_sheets > 0) {
+-		origin = ctx->sheets[0].origin;
+-	}
+-
+ 	/*
+ 	 * Through the merged index when there is one: one visit per
+ 	 * origin instead of one per sheet (VitaSurf). Without the memory
+@@ -3556,8 +3643,6 @@ static css_error select_style(css_select_ctx *ctx, void *node,
+ 	}
+ 	if (ctx->index_valid) {
+ 		css_origin o;
+-		bool first = true;
+-
+ 		error = css__select_ctx_refresh_active(ctx, unit_ctx, media);
+ 		if (error != CSS_OK)
+ 			goto cleanup;
+@@ -3566,27 +3651,6 @@ static css_error select_style(css_select_ctx *ctx, void *node,
+ 			if (ctx->index[o] == NULL)
+ 				continue;
+ 
+-			if (first) {
+-				origin = o;
+-				first = false;
+-			} else if (state.revert != NULL && o != origin) {
+-				for (j = 0; j < CSS_PSEUDO_ELEMENT_COUNT; j++) {
+-					if (state.results->styles[j] == NULL) {
+-						continue;
+-					}
+-					error = css__computed_style_clone(
+-						state.results->styles[j],
+-						&state.revert[origin].style[j]);
+-					if (error != CSS_OK) {
+-						goto cleanup;
+-					}
+-					memcpy(state.revert[origin].props,
+-					       state.props,
+-					       sizeof(state.props));
+-				}
+-				origin = o;
+-			}
+-
+ 			state.sheet = NULL;
+ 			state.current_origin = o;
+ 			state.seq_scope = ctx->seq_scope;
+@@ -3600,23 +3664,6 @@ static css_error select_style(css_select_ctx *ctx, void *node,
+ 	for (i = 0; ctx->index_valid == false && i < ctx->n_sheets; i++) {
+ 		const css_select_sheet s = ctx->sheets[i];
+ 
+-		if (state.revert != NULL && s.origin != origin) {
+-			for (j = 0; j < CSS_PSEUDO_ELEMENT_COUNT; j++) {
+-				if (state.results->styles[j] == NULL) {
+-					continue;
+-				}
+-				error = css__computed_style_clone(
+-						state.results->styles[j],
+-						&state.revert[origin].style[j]);
+-				if (error != CSS_OK) {
+-					goto cleanup;
+-				}
+-				memcpy(state.revert[origin].props,
+-				       state.props, sizeof(state.props));
+-			}
+-			origin = s.origin;
+-		}
+-
+ 		if (mq__list_match(s.media, unit_ctx, media, &ctx->str) &&
+ 				s.sheet->disabled == false) {
+ 			state.rule_scope = s.scope;
+@@ -3651,7 +3698,7 @@ static css_error select_style(css_select_ctx *ctx, void *node,
+ 		if (sel->style != NULL) {
+ 			/* Inline style applies to base element only */
+ 			state.current_pseudo = CSS_PSEUDO_ELEMENT_NONE;
+-			state.current_layer = CSS_LAYER_NONE;
++			state.current_layer = CSS_LAYER_INLINE;
+ 			state.computed = state.results->styles[
+ 					CSS_PSEUDO_ELEMENT_NONE];
+ 
+@@ -3667,7 +3714,7 @@ static css_error select_style(css_select_ctx *ctx, void *node,
+ 		 * --column-size in its style attribute, put every card in
+ 		 * one column of twelve */
+ 		if (sel->n_deferred > 0) {
+-			state.current_layer = CSS_LAYER_NONE;
++			state.current_layer = CSS_LAYER_INLINE;
+ 			error = record_deferred(&state, sel,
+ 					CSS_PSEUDO_ELEMENT_NONE, inline_base);
+ 			if (error != CSS_OK)
+@@ -3698,8 +3745,9 @@ static css_error select_style(css_select_ctx *ctx, void *node,
+ 	if (error != CSS_OK)
+ 		goto cleanup;
+ 
+-	/* a 'revert' with nothing kept to go back to: start again */
+-	if (state.revert_missed) {
++	/* a 'revert' or a 'revert-layer' won: start again, without what it
++	 * goes back from */
++	if (state.reverted && note_reverts(&state, backs)) {
+ 		*again = true;
+ 		goto cleanup;
+ 	}
+@@ -3761,15 +3809,10 @@ static css_error select_style(css_select_ctx *ctx, void *node,
+ 				prop->explicit_default == FLAG_VALUE__NONE)
+ 			continue;
+ 
+-		if (prop->explicit_default == FLAG_VALUE_REVERT) {
+-			error = css__select_revert_property(&state, prop,
+-					CSS_PSEUDO_ELEMENT_NONE, i);
+-			if (error != CSS_OK) {
+-				goto cleanup;
+-			}
+-		}
+-
+-		if (prop->explicit_default == FLAG_VALUE_UNSET) {
++		if (prop->explicit_default == FLAG_VALUE_UNSET ||
++				prop->explicit_default == FLAG_VALUE_REVERT ||
++				prop->explicit_default ==
++				FLAG_VALUE_REVERT_LAYER) {
+ 			if (prop_dispatch[i].inherited == true) {
+ 				prop->explicit_default = FLAG_VALUE_INHERIT;
+ 			} else {
+@@ -3809,15 +3852,11 @@ static css_error select_style(css_select_ctx *ctx, void *node,
+ 					FLAG_VALUE__NONE)
+ 				continue;
+ 
+-			if (prop->explicit_default == FLAG_VALUE_REVERT) {
+-				error = css__select_revert_property(&state,
+-						prop, j, i);
+-				if (error != CSS_OK) {
+-					goto cleanup;
+-				}
+-			}
+-
+-			if (prop->explicit_default == FLAG_VALUE_UNSET) {
++			if (prop->explicit_default == FLAG_VALUE_UNSET ||
++					prop->explicit_default ==
++					FLAG_VALUE_REVERT ||
++					prop->explicit_default ==
++					FLAG_VALUE_REVERT_LAYER) {
+ 				if (prop_dispatch[i].inherited == true) {
+ 					prop->explicit_default = FLAG_VALUE_INHERIT;
+ 				} else {
+@@ -3887,15 +3926,13 @@ cleanup:
+ /*
+  * Select an element's style (VitaSurf).
+  *
+- * 'revert' goes back to what the UA and user styles gave, so those are
+- * kept while the author's are matched: a copy of the property table and
+- * of the styles at each change of origin, 40 KB written for every
+- * element. A sheet that says 'revert' anywhere had every element pay
+- * for it, and Stack Overflow's three focus outlines were a third of the
+- * time each of its elements took. They are kept now only for an
+- * element where a user or author 'revert' wins, which is selected a
+- * second time with them; a 'revert' that loses to a later declaration
+- * costs nothing.
++ * 'revert' is what the property has with the declarations of its own origin
++ * for it left out, and 'revert-layer' with those of its own layer, so where
++ * one wins the element is selected again without them, and again while that
++ * lets another win. One that loses to a later declaration costs nothing. The
++ * UA's and user's styles had been copied as the author's began, 40 KB an
++ * element, and what a var() or light-dark() held over was not in the copy:
++ * a fieldset's border reverted to none.
+  */
+ css_error css_select_style(css_select_ctx *ctx, void *node,
+ 		const css_unit_ctx *unit_ctx,
+@@ -3903,16 +3940,16 @@ css_error css_select_style(css_select_ctx *ctx, void *node,
+ 		css_select_handler *handler, void *pw,
+ 		css_select_results **result)
+ {
+-	bool again = false;
+-	css_error error = select_style(ctx, node, unit_ctx, media,
+-			inline_style, handler, pw, result, false, &again);
++	css_reverts backs;
++	bool again;
++	css_error error;
+ 
+-	if (error == CSS_OK && again) {
++	backs.n = backs.n_kept = 0;
++	do {
+ 		again = false;
+-		error = select_style(ctx, node, unit_ctx, media,
+-				inline_style, handler, pw, result, true,
+-				&again);
+-	}
++		error = select_style(ctx, node, unit_ctx, media, inline_style,
++				handler, pw, result, &backs, &again);
++	} while (error == CSS_OK && again);
+ 	return error;
+ }
+ 
+@@ -4977,8 +5014,7 @@ css_error match_selector_chain(css_select_ctx *ctx,
+ 			state->results->styles[pseudo]->i = initial_block;
+ 		}
+ 		/* its column of the property table, not cleared till now */
+-		if (pseudo != CSS_PSEUDO_ELEMENT_NONE &&
+-				state->revert == NULL) {
++		if (pseudo != CSS_PSEUDO_ELEMENT_NONE) {
+ 			uint32_t i;
+ 
+ 			for (i = 0; i < CSS_N_PROPERTIES; i++) {
+@@ -6441,6 +6477,17 @@ css_error match_detail(css_select_ctx *ctx, void *node,
+ }
+ 
+ 
++/** 1 for a kept value that is revert, 2 for revert-layer, else 0. */
++static int kept_reverts(lwc_string *value)
++{
++	const char *v = lwc_string_data(value);
++	size_t len = lwc_string_length(value);
++
++	if (len == 6 && strncasecmp(v, "revert", 6) == 0)
++		return 1;
++	return len == 12 && strncasecmp(v, "revert-layer", 12) == 0 ? 2 : 0;
++}
++
+ /* A property nothing computes (VitaSurf; see kept.h): what wins of each is
+  * noted by name, for the pseudo-element the rule is of. */
+ static css_error cascade_kept(uint32_t opv, css_style *style,
+@@ -6481,9 +6528,21 @@ static css_error cascade_kept(uint32_t opv, css_style *style,
+ 		state->n_kept++;
+ 	}
+ 	w = &state->kept[i];
++	for (i = 0; i < state->backs->n_kept; i++) {
++		const css_revert_kept *b = &state->backs->kept[i];
++
++		/* taken out by a revert */
++		if (b->name == name && b->pseudo == state->current_pseudo &&
++				b->origin == state->current_origin &&
++				(b->whole || b->layer == state->current_layer))
++			return CSS_OK;
++	}
+ 	/* the style keeps references: an inline sheet goes before it does */
+-	if (outranks(&w->won, isImportant(opv), state, FLAG_VALUE__NONE))
++	if (outranks(&w->won, isImportant(opv), state, FLAG_VALUE__NONE)) {
+ 		w->value = value;
++		if (kept_reverts(value) != 0)
++			state->reverted = true;
++	}
+ 
+ 	return CSS_OK;
+ }
+@@ -6499,7 +6558,9 @@ static void finish_kept(css_select_state *state)
+ 		if (state->results->styles[p] == NULL)
+ 			continue;
+ 		for (i = n = 0; i < state->n_kept && n < CSS_KEPT_MAX; i++) {
+-			if (state->kept[i].pseudo != (css_pseudo_element) p)
++			/* one whose every value was reverted has none */
++			if (state->kept[i].pseudo != (css_pseudo_element) p ||
++					state->kept[i].value == NULL)
+ 				continue;
+ 			e[n].name = state->kept[i].name;
+ 			e[n++].value = state->kept[i].value;
+@@ -6600,7 +6661,15 @@ static bool outranks(prop_state *existing, bool important,
+ 			wins = (existing->origin < state->current_origin) !=
+ 					important;
+ 		} else {
+-			if (state->current_layer != existing->layer) {
++			if (state->current_layer != existing->layer &&
++					(state->current_layer ==
++					 CSS_LAYER_INLINE || existing->layer ==
++					 CSS_LAYER_INLINE)) {
++				/* a style attribute, over every rule of the
++				 * same importance (VitaSurf) */
++				wins = state->current_layer ==
++						CSS_LAYER_INLINE;
++			} else if (state->current_layer != existing->layer) {
+ 				/*
+ 				 * Different cascade layers (VitaSurf): a later
+ 				 * layer wins, and a rule in none beats them
+@@ -6639,10 +6708,6 @@ static bool outranks(prop_state *existing, bool important,
+ 		existing->origin = state->current_origin;
+ 		existing->important = important;
+ 		existing->explicit_default = explicit_default;
+-		if (explicit_default == FLAG_VALUE_REVERT &&
+-				state->revert == NULL &&
+-				state->current_origin != CSS_ORIGIN_UA)
+-			state->revert_missed = true;
+ 	}
+ 
+ 	return wins;
+@@ -6654,8 +6719,16 @@ bool css__outranks_existing(uint16_t op, bool important, css_select_state *state
+ 	/* a keyframe's declarations, those asked for alone (VitaSurf) */
+ 	if (state->only != NULL && (important || !prop_in(state->only, op)))
+ 		return false;
+-	return outranks(&state->props[op][state->current_pseudo], important,
+-			state, explicit_default);
++	if (state->backs != NULL && state->backs->n > 0 &&
++			gone_back_from(state, op))
++		return false;
++	if (!outranks(&state->props[op][state->current_pseudo], important,
++			state, explicit_default))
++		return false;
++	if (explicit_default == FLAG_VALUE_REVERT_LAYER ||
++			explicit_default == FLAG_VALUE_REVERT)
++		state->reverted = true;
++	return true;
+ }
+ 
+ /******************************************************************************
+diff --git a/src/select/select.h b/src/select/select.h
+index 19f8882..0bc39c8 100644
+--- a/src/select/select.h
++++ b/src/select/select.h
+@@ -37,6 +37,37 @@ typedef struct prop_state {
+ } prop_state;
+ 
+ 
++/** Most origins and layers one element's properties revert from (VitaSurf) */
++#define CSS_REVERT_MAX 16
++
++/**
++ * The declarations a revert or a revert-layer takes out of an element's
++ * cascade (VitaSurf): those of one origin, or of one layer of it, for some
++ * properties of one of its styles.
++ */
++typedef struct css_revert {
++	uint8_t pseudo;
++	uint8_t origin;
++	uint16_t layer;
++	bool whole;		/**< the origin's, whatever their layer */
++	uint32_t props[(CSS_N_PROPERTIES + 31) / 32];
++} css_revert;
++
++/** The same of a property kept as it was written (kept.h). */
++typedef struct css_revert_kept {
++	lwc_string *name;
++	uint8_t pseudo;
++	uint8_t origin;
++	uint16_t layer;
++	bool whole;
++} css_revert_kept;
++
++typedef struct css_reverts {
++	uint32_t n, n_kept;
++	css_revert b[CSS_REVERT_MAX];
++	css_revert_kept kept[CSS_REVERT_MAX];
++} css_reverts;
++
+ typedef enum css_node_flags {
+ 	CSS_NODE_FLAGS_NONE                 = 0,
+ 	CSS_NODE_FLAGS_HAS_HINTS            = (1 <<  0),
+@@ -150,11 +181,6 @@ struct css_node_data {
+ 	css_attr_bloom attr_bloom;
+ };
+ 
+-struct revert_data {
+-	prop_state props[CSS_N_PROPERTIES][CSS_PSEUDO_ELEMENT_COUNT];
+-	css_computed_style *style[CSS_PSEUDO_ELEMENT_COUNT];
+-};
+-
+ /**
+  * Selection state
+  */
+@@ -191,14 +217,10 @@ typedef struct css_select_state {
+ 	const css_unit_ctx *unit_ctx;	/* Unit conversion context. */
+ 	css_select_results *results;	/* Result set to populate */
+ 
+-	/** UA and user styles for handling revert property value. */
+-	struct revert_data *revert; /* Length: CSS_ORIGIN_AUTHOR */
+-	/*
+-	 * A user or author 'revert' won a property while nothing was
+-	 * kept to revert to (VitaSurf): the element is selected again
+-	 * with the UA and user styles kept. See css_select_style.
+-	 */
+-	bool revert_missed;
++	/* what its reverts have taken out so far, and whether one won a
++	 * property this time (VitaSurf) */
++	const css_reverts *backs;
++	bool reverted;
+ 	/* The parent's bloom, which node_data borrows until the node is
+ 	 * given its own (VitaSurf) */
+ 	css_bloom *parent_bloom;
+diff --git a/src/stylesheet.c b/src/stylesheet.c
+index da67cc0..3f114f5 100644
+--- a/src/stylesheet.c
++++ b/src/stylesheet.c
+@@ -931,205 +931,6 @@ css_error css_stylesheet_size(css_stylesheet *sheet, size_t *size)
+ 	return CSS_OK;
+ }
+ 
+-/*
+- * Document root hints (VitaSurf). See css_set_root_hints() in the public
+- * header for why the parser needs them at all.
+- */
+-lwc_string *css__root_hint_element;
+-css_root_hint *css__root_hints;
+-uint32_t css__n_root_hints;
+-uint32_t css__root_hints_sig;
+-
+-static void css__clear_root_hints(void)
+-{
+-	uint32_t i;
+-
+-	for (i = 0; i < css__n_root_hints; i++) {
+-		lwc_string_unref(css__root_hints[i].name);
+-		lwc_string_unref(css__root_hints[i].value);
+-	}
+-	free(css__root_hints);
+-	css__root_hints = NULL;
+-	css__n_root_hints = 0;
+-	if (css__root_hint_element != NULL) {
+-		lwc_string_unref(css__root_hint_element);
+-		css__root_hint_element = NULL;
+-	}
+-	css__root_hints_sig = 0;
+-}
+-
+-/** Intern a string, lowercasing ASCII letters if asked. */
+-static lwc_string *css__intern_hint(const char *s, bool lower)
+-{
+-	lwc_string *out = NULL;
+-	size_t len = strlen(s);
+-	char *buf;
+-	size_t i;
+-
+-	/* Hints are set once per document, so a copy costs nothing here. */
+-	if (lower == false || len == 0) {
+-		if (lwc_intern_string(s, len, &out) != lwc_error_ok)
+-			return NULL;
+-		return out;
+-	}
+-
+-	buf = malloc(len);
+-	if (buf == NULL)
+-		return NULL;
+-	for (i = 0; i < len; i++) {
+-		char c = s[i];
+-		buf[i] = ('A' <= c && c <= 'Z') ? (char) (c + 'a' - 'A') : c;
+-	}
+-	if (lwc_intern_string(buf, len, &out) != lwc_error_ok)
+-		out = NULL;
+-	free(buf);
+-	return out;
+-}
+-
+-/*
+- * What the parser has asked of the root (VitaSurf): the attributes a
+- * root selector tested, and the class names, each kept once for the
+- * life of the library. The signature covers these alone. It had covered
+- * every attribute of <html>, so a script adding a class nothing tests,
+- * or setting a property in its style attribute, as cnn.com does as it
+- * loads, made the document a new one: the custom property table was
+- * emptied, and an early style read's parse of a 2.9 MB STYLE could not
+- * be handed to its content, which parsed it again (2.9 s on the Vita).
+- * Past ROOT_HINT_SEEN_MAX of either, every attribute counts, as before.
+- */
+-#define ROOT_HINT_SEEN_MAX 64
+-static lwc_string *seen_attr[ROOT_HINT_SEEN_MAX];
+-static uint32_t n_seen_attr;
+-static lwc_string *seen_class[ROOT_HINT_SEEN_MAX];
+-static uint32_t n_seen_class;
+-static bool seen_all;
+-static lwc_string *hint_name_id;
+-static lwc_string *hint_name_class;
+-
+-/** FNV-1a over len bytes, folded into a running signature, with a
+-    separator so ("ab","c") and ("a","bc") differ. */
+-static uint32_t css__hint_hash_n(uint32_t h, const char *s, size_t len)
+-{
+-	size_t i;
+-
+-	for (i = 0; i < len; i++) {
+-		h ^= (uint32_t) (unsigned char) s[i];
+-		h *= 0x01000193u;
+-	}
+-	h ^= 0xffu;
+-	h *= 0x01000193u;
+-	return h;
+-}
+-
+-static uint32_t css__hint_hash_lwc(uint32_t h, lwc_string *s)
+-{
+-	return css__hint_hash_n(h, lwc_string_data(s), lwc_string_length(s));
+-}
+-
+-/** The root's value for an attribute name, or NULL. */
+-static lwc_string *css__root_hint_get(lwc_string *name)
+-{
+-	uint32_t i;
+-	bool match;
+-
+-	for (i = 0; i < css__n_root_hints; i++) {
+-		match = false;
+-		if (lwc_string_isequal(css__root_hints[i].name, name,
+-				&match) == lwc_error_ok && match)
+-			return css__root_hints[i].value;
+-	}
+-	return NULL;
+-}
+-
+-/** Whether word is one of the space-separated words of list. */
+-static bool css__hint_has_word(lwc_string *list, lwc_string *word)
+-{
+-	const char *l, *w;
+-	size_t llen, wlen, i = 0, start;
+-
+-	if (list == NULL)
+-		return false;
+-	l = lwc_string_data(list);
+-	w = lwc_string_data(word);
+-	llen = lwc_string_length(list);
+-	wlen = lwc_string_length(word);
+-	while (i < llen) {
+-		while (i < llen && (l[i] == ' ' || l[i] == '\t' ||
+-				l[i] == '\n' || l[i] == '\r' || l[i] == '\f'))
+-			i++;
+-		start = i;
+-		while (i < llen && !(l[i] == ' ' || l[i] == '\t' ||
+-				l[i] == '\n' || l[i] == '\r' || l[i] == '\f'))
+-			i++;
+-		if (i - start == wlen && wlen > 0 &&
+-				memcmp(l + start, w, wlen) == 0)
+-			return true;
+-	}
+-	return false;
+-}
+-
+-/** The signature of the hints as set, over what has been asked. */
+-static uint32_t css__root_hints_compute(void)
+-{
+-	uint32_t sig = 0x811c9dc5u;
+-	lwc_string *v;
+-	uint32_t i;
+-
+-	if (css__root_hint_element == NULL)
+-		return 0;
+-	sig = css__hint_hash_lwc(sig, css__root_hint_element);
+-	if (seen_all) {
+-		for (i = 0; i < css__n_root_hints; i++) {
+-			sig = css__hint_hash_lwc(sig, css__root_hints[i].name);
+-			sig = css__hint_hash_lwc(sig,
+-					css__root_hints[i].value);
+-		}
+-	} else {
+-		for (i = 0; i < n_seen_attr; i++) {
+-			v = css__root_hint_get(seen_attr[i]);
+-			sig = css__hint_hash_lwc(sig, seen_attr[i]);
+-			sig = (v != NULL) ? css__hint_hash_lwc(sig, v) :
+-					css__hint_hash_n(sig, "\x01", 1);
+-		}
+-		v = (n_seen_class > 0 && hint_name_class != NULL) ?
+-				css__root_hint_get(hint_name_class) : NULL;
+-		for (i = 0; i < n_seen_class; i++) {
+-			sig = css__hint_hash_lwc(sig, seen_class[i]);
+-			sig = css__hint_hash_n(sig,
+-					css__hint_has_word(v, seen_class[i]) ?
+-					"\x02" : "\x03", 1);
+-		}
+-	}
+-	/* Zero means "no hints", so never let a real set land on it. */
+-	return sig != 0 ? sig : 1;
+-}
+-
+-/** Add a key to a seen list, recomputing the signature if it is new. */
+-static void css__root_hint_note(lwc_string **list, uint32_t *n,
+-		lwc_string *key)
+-{
+-	uint32_t i;
+-
+-	if (seen_all || key == NULL)
+-		return;
+-	for (i = 0; i < *n; i++) {
+-		if (list[i] == key)
+-			return;
+-	}
+-	if (*n == ROOT_HINT_SEEN_MAX) {
+-		seen_all = true;
+-	} else {
+-		list[(*n)++] = lwc_string_ref(key);
+-	}
+-	/*
+-	 * A key asked about for the first time: the hints are the same,
+-	 * so the custom property table stays, but the signature now
+-	 * covers the key. A sheet parsed under the old one is not
+-	 * handed on, which is safe.
+-	 */
+-	css__root_hints_sig = css__root_hints_compute();
+-}
+-
+ /*
+  * The data-* and aria-* names sheets read (VitaSurf; css_attribute_read),
+  * lower-cased, in an open-addressed table that is never emptied: a name is
+@@ -1217,116 +1018,6 @@ bool css_attribute_read(const char *name, size_t len)
+ 			attr_read[css__attribute_slot(name, len)] != NULL;
+ }
+ 
+-/* exported internal interface documented in stylesheet.h */
+-void css__root_hint_note_attr(lwc_string *name)
+-{
+-	css__root_hint_note(seen_attr, &n_seen_attr, name);
+-}
+-
+-/* exported internal interface documented in stylesheet.h */
+-void css__root_hint_note_id(void)
+-{
+-	if (hint_name_id == NULL &&
+-			lwc_intern_string("id", 2, &hint_name_id) !=
+-			lwc_error_ok)
+-		hint_name_id = NULL;
+-	if (hint_name_id == NULL)
+-		seen_all = true;
+-	css__root_hint_note(seen_attr, &n_seen_attr, hint_name_id);
+-}
+-
+-/* exported internal interface documented in stylesheet.h */
+-void css__root_hint_note_class(lwc_string *word)
+-{
+-	if (hint_name_class == NULL &&
+-			lwc_intern_string("class", 5, &hint_name_class) !=
+-			lwc_error_ok)
+-		hint_name_class = NULL;
+-	if (hint_name_class == NULL)
+-		seen_all = true;
+-	css__root_hint_note(seen_class, &n_seen_class, word);
+-}
+-
+-/* exported interface documented in libcss/stylesheet.h */
+-css_error css_set_root_hints(const char *element,
+-		const css_root_hint_attr *attrs, uint32_t n_attrs)
+-{
+-	uint32_t old_sig;
+-	uint32_t i;
+-
+-	/*
+-	 * The custom property table belongs to the document these hints
+-	 * describe, so it goes when they do. Setting the same hints
+-	 * again -- which happens on every <link> of a page -- must not
+-	 * throw away what earlier sheets of that page put there, so the
+-	 * table is only emptied when the signature actually changes.
+-	 */
+-	old_sig = css__root_hints_sig;
+-
+-	css__clear_root_hints();
+-
+-	if (element == NULL) {
+-		css__free_custom_props();
+-		return CSS_OK;
+-	}
+-
+-	css__root_hint_element = css__intern_hint(element, true);
+-	if (css__root_hint_element == NULL)
+-		return CSS_NOMEM;
+-
+-	if (n_attrs > 0) {
+-		css__root_hints = calloc(n_attrs, sizeof(*css__root_hints));
+-		if (css__root_hints == NULL) {
+-			css__clear_root_hints();
+-			return CSS_NOMEM;
+-		}
+-	}
+-	for (i = 0; i < n_attrs; i++) {
+-		if (attrs[i].name == NULL || attrs[i].value == NULL)
+-			continue;
+-		css__root_hints[css__n_root_hints].name =
+-				css__intern_hint(attrs[i].name, true);
+-		css__root_hints[css__n_root_hints].value =
+-				css__intern_hint(attrs[i].value, false);
+-		if (css__root_hints[css__n_root_hints].name == NULL ||
+-		    css__root_hints[css__n_root_hints].value == NULL) {
+-			if (css__root_hints[css__n_root_hints].name != NULL)
+-				lwc_string_unref(css__root_hints[
+-						css__n_root_hints].name);
+-			if (css__root_hints[css__n_root_hints].value != NULL)
+-				lwc_string_unref(css__root_hints[
+-						css__n_root_hints].value);
+-			css__clear_root_hints();
+-			return CSS_NOMEM;
+-		}
+-		css__n_root_hints++;
+-	}
+-
+-	css__root_hints_sig = css__root_hints_compute();
+-
+-	if (css__root_hints_sig != old_sig)
+-		css__free_custom_props();
+-
+-	return CSS_OK;
+-}
+-
+-/* exported interface documented in libcss/stylesheet.h */
+-uint32_t css_root_hints_signature(void)
+-{
+-	return css__root_hints_sig;
+-}
+-
+-/* exported interface documented in libcss/stylesheet.h */
+-css_error css_stylesheet_used_root_hints(css_stylesheet *sheet, uint32_t *sig)
+-{
+-	if (sheet == NULL || sig == NULL)
+-		return CSS_BADPARM;
+-
+-	*sig = sheet->used_root_hints;
+-
+-	return CSS_OK;
+-}
+-
+ /******************************************************************************
+  * Library-private API below here					      *
+  ******************************************************************************/
+diff --git a/src/stylesheet.h b/src/stylesheet.h
+index d3ee218..eab9fe6 100644
+--- a/src/stylesheet.h
++++ b/src/stylesheet.h
+@@ -159,6 +159,9 @@ struct css_rule {
+ 
+ /** The layer rank of a rule in no layer (VitaSurf) */
+ #define CSS_LAYER_NONE 0xffffu
++/** That of a style attribute's declarations, over them all whether they are
++ * !important or not (VitaSurf) */
++#define CSS_LAYER_INLINE 0xfffeu
+ 
+ /**
+  * A declaration kept as tokens because it could not be compiled when it
+@@ -432,21 +435,12 @@ struct css_stylesheet {
+ 	bool quirks_allowed;			/**< Quirks permitted */
+ 	bool quirks_used;			/**< Quirks actually used */
+ 
+-	/**
+-	 * The root hints this sheet's parse depended on (VitaSurf).
+-	 *
+-	 * Zero if it never asked, which is the usual case and means the
+-	 * sheet is the same whatever document it is used in.
+-	 */
+-	uint32_t used_root_hints;
+-
+ 	/* custom properties registered by @property, open addressed by
+ 	 * interned name (VitaSurf) */
+ 	css_registered_prop *registered;
+ 	uint32_t n_registered_slots;		/**< a power of two, or 0 */
+ 	uint32_t n_registered;
+ 
+-	bool uses_revert;			/**< Uses 'revert' property value */
+ 
+ 	bool inline_style;			/**< Is an inline style */
+ 
+@@ -491,9 +485,6 @@ css_error css__stylesheet_merge_style(css_style *target, css_style *style);
+ static inline css_error css__stylesheet_style_appendOPV(css_style *style,
+ 		opcode_t opcode, uint8_t flags, uint16_t value)
+ {
+-	if ((flags & (0x7 << 1)) == FLAG_REVERT) {
+-		style->sheet->uses_revert = true;
+-	}
+ 	return css__stylesheet_style_append(style,
+ 			buildOPV(opcode, flags, value));
+ }
+@@ -518,7 +509,6 @@ static inline css_error css_stylesheet_style_initial(css_style *style,
+ static inline css_error css_stylesheet_style_revert(css_style *style,
+ 		opcode_t opcode)
+ {
+-	style->sheet->uses_revert = true;
+ 	return css__stylesheet_style_append(style,
+ 			buildOPV(opcode, FLAG_REVERT, 0));
+ }
+@@ -536,9 +526,6 @@ static inline css_error css_stylesheet_style_flag_value(css_style *style,
+ 		enum flag_value flag_value, opcode_t opcode)
+ {
+ 	enum flag flag = flag_value << 1;
+-	if (flag == FLAG_REVERT) {
+-		style->sheet->uses_revert = true;
+-	}
+ 	return css__stylesheet_style_append(style,
+ 			buildOPV(opcode, flag, 0));
+ }
+@@ -607,32 +594,6 @@ css_error css__stylesheet_string_get(css_stylesheet *sheet,
+ css_error css__stylesheet_string_add(css_stylesheet *sheet,
+ 		lwc_string *string, uint32_t *string_number);
+ 
+-/**
+- * The document root hints set by css_set_root_hints() (VitaSurf).
+- *
+- * Global to the library: they describe whichever document is being laid
+- * out, and the parser reads them while deciding whether a rule's
+- * --name declarations belong to the root. See the public header.
+- */
+-typedef struct css_root_hint {
+-	lwc_string *name;		/**< Attribute name, lowercased */
+-	lwc_string *value;		/**< Attribute value, as written */
+-} css_root_hint;
+-
+-extern lwc_string *css__root_hint_element;
+-extern css_root_hint *css__root_hints;
+-extern uint32_t css__n_root_hints;
+-extern uint32_t css__root_hints_sig;
+-
+-/**
+- * Note that a root selector tested an attribute, the id or a class
+- * name (VitaSurf): the hints' signature covers only what was tested,
+- * so a change to anything else on the root leaves sheets reusable.
+- */
+-void css__root_hint_note_attr(lwc_string *name);
+-void css__root_hint_note_id(void);
+-void css__root_hint_note_class(lwc_string *word);
+-
+ /** Note that a sheet reads an attribute (VitaSurf; css_attribute_read) */
+ void css__attribute_note(lwc_string *name);
+ 

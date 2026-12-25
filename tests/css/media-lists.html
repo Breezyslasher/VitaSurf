@@ -1,0 +1,145 @@
+<!DOCTYPE html>
+<!-- Media query lists, asked by matchMedia and by an @media rule of each
+     (VitaSurf): after a type alone, as in "print, screen and (min-width:
+     40em)", the rest of the list had been dropped, which is Foundation's whole
+     desktop layout; a "not" was of the type alone; calc(), "or", brackets in
+     brackets and the device's own size were not read by one or the other.
+     What matches is Chrome's at 960 by 544, less what a touch screen answers
+     otherwise. Expected: every line PASS. -->
+<html><head><meta charset="utf-8"></head><body>
+<script>
+var YES = [
+  "",
+  "all",
+  "screen",
+  "not print",
+  "only screen",
+  "screen and (min-width:100px)",
+  "(min-width:0)",
+  "(min-width:0px)",
+  "(max-width: 960px)",
+  "(min-width:960px)",
+  "(width:960px)",
+  "(min-height:544px)",
+  "(min-width:60em)",
+  "(min-width:60rem)",
+  "(orientation:landscape)",
+  "(orientation)",
+  "(aspect-ratio: 960/544)",
+  "(min-aspect-ratio: 1/1)",
+  "(prefers-color-scheme)",
+  "(prefers-color-scheme: light)",
+  "(prefers-reduced-motion: no-preference)",
+  "(prefers-contrast:no-preference)",
+  "(forced-colors:none)",
+  "(display-mode:browser)",
+  "(display-mode)",
+  "(resolution:1dppx)",
+  "(min-resolution:1dppx)",
+  "(max-resolution:1dppx)",
+  "(-webkit-min-device-pixel-ratio:1)",
+  "(-webkit-max-device-pixel-ratio:1)",
+  "(-webkit-min-device-pixel-ratio:0)",
+  "(color)",
+  "(min-color:8)",
+  "(grid:0)",
+  "(scripting)",
+  "(scripting:enabled)",
+  "(update)",
+  "(update:fast)",
+  "(width)",
+  "(height)",
+  "(aspect-ratio)",
+  "(resolution)",
+  "(device-width)",
+  "(min-device-width:100px)",
+  "(device-width:960px)",
+  "(min-device-height:544px)",
+  "(color-gamut:srgb)",
+  "(dynamic-range:standard)",
+  "not (min-width:9999px)",
+  "not screen and (min-width:9999px)",
+  "screen, print",
+  "print, (min-width:1px)",
+  "(min-width:1px) or (max-width:5px)",
+  "(400px <= width <= 1000px)",
+  "(width >= 400px)",
+  "(min-width:1px),(foo)",
+  "(min-width:calc(1px + 1em))",
+  "SCREEN AND (MIN-WIDTH:1PX)",
+  "((min-width:1px) and (max-width:9999px))",
+  "(not (min-width:9999px))",
+  "(-webkit-transform-3d)",
+  "(min-width:1px)and (max-width:9999px)"
+], NO = [
+  "print",
+  "not screen",
+  "(max-width: 959px)",
+  "(max-height:543.9px)",
+  "(min-width:60.01em)",
+  "(orientation: portrait)",
+  "(min-aspect-ratio:16/9)",
+  "(max-aspect-ratio:1/1)",
+  "(prefers-color-scheme:dark)",
+  "(prefers-color-scheme: no-preference)",
+  "(prefers-reduced-motion)",
+  "(prefers-reduced-motion:reduce)",
+  "(prefers-contrast)",
+  "(prefers-contrast:more)",
+  "(prefers-reduced-transparency)",
+  "(prefers-reduced-transparency:reduce)",
+  "(forced-colors)",
+  "(forced-colors:active)",
+  "(inverted-colors)",
+  "(display-mode:standalone)",
+  "(display-mode:fullscreen)",
+  "(min-resolution:2dppx)",
+  "(min-resolution:1.5dppx)",
+  "(min-resolution: 192dpi)",
+  "(-webkit-min-device-pixel-ratio:2)",
+  "(min--moz-device-pixel-ratio:1)",
+  "(color-index)",
+  "(monochrome)",
+  "(grid)",
+  "(scripting:none)",
+  "(update:slow)",
+  "(max-device-width:480px)",
+  "(color-gamut:p3)",
+  "(dynamic-range:high)",
+  "(video-dynamic-range:high)",
+  "(prefers-reduced-data:reduce)",
+  "not (min-width:0px)",
+  "not all and (min-width:0px)",
+  "(min-width:1px) and (max-width:5px)",
+  "(width < 400px)",
+  "foo",
+  "(foo)",
+  "(foo:bar)",
+  "(min-width:1px) and (foo)",
+  "only screen and (max-width: 47.9375em)",
+  "(-ms-high-contrast:none)",
+  "(-ms-high-contrast:active)",
+  "(transform-3d)",
+  "speech",
+  "tv",
+  "(max-width:none)"
+];
+/* sizes said of 960 by 544, at any other */
+function fits(q) { return (innerWidth === 960 && innerHeight === 544) || !/960|959|544|543|60(\.01)?r?em/.test(q); }
+var sheet = document.createElement('style');
+document.head.appendChild(sheet);
+var probe = document.createElement('p');
+document.body.appendChild(probe);
+function ruled(q) {
+  sheet.textContent = '@media ' + q + ' { p { width: 77px } }';
+  return getComputedStyle(probe).width === '77px';
+}
+onload = function () {
+  [[YES, true], [NO, false]].forEach(function (t) {
+    t[0].filter(fits).forEach(function (q) {
+      var a = matchMedia(q).matches, b = ruled(q);
+      console.log((a === t[1] && b === t[1] ? 'PASS ' : 'FAIL ') + (q || '(empty)') + ': ' + a + ', in a sheet ' + b);
+    });
+  });
+};
+</script></body></html>

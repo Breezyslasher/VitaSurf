@@ -164,6 +164,7 @@ static void give_frames(struct backend_vdec *v, vdec_out_fn out, void *cbctx)
 		struct media_frame mf;
 		size_t need;
 
+		memset(&mf, 0, sizeof(mf));
 		if (v->frame->format != AV_PIX_FMT_YUV420P &&
 		    v->frame->format != AV_PIX_FMT_YUVJ420P) {
 			av_frame_unref(v->frame);

@@ -1,0 +1,59 @@
+diff --git a/content/handlers/html/layout.c b/content/handlers/html/layout.c
+index d355a35..67e6295 100644
+--- a/content/handlers/html/layout.c
++++ b/content/handlers/html/layout.c
+@@ -9649,6 +9649,7 @@ layout_absolute(struct box *box,
+ 	int space;
+ 	int size_x, size_y;
+ 	bool from_height = false;
++	bool of_content = false;
+ 	enum layout_abs_place place_x, place_y, own;
+ 	bool rtl = containing_block->style != NULL &&
+ 			css_computed_direction(containing_block->style) ==
+@@ -10002,6 +10003,18 @@ layout_absolute(struct box *box,
+ 				containing_block);
+ 		height = box->height;
+ 	}
++	/* a height of its content's is not made by its top and bottom, and
++	 * its margins have the rest (VitaSurf): what centres a dialog, and
++	 * linear.app's panel */
++	if (height == AUTO && box->style != NULL && !layout_has_intrinsic(box)) {
++		css_fixed hv = 0;
++		css_unit hu = CSS_UNIT_PX;
++		uint8_t ht = css_computed_height(box->style, &hv, &hu);
++
++		of_content = ht == CSS_HEIGHT_FIT_CONTENT ||
++				ht == CSS_HEIGHT_MIN_CONTENT ||
++				ht == CSS_HEIGHT_MAX_CONTENT;
++	}
+ 
+ 	if (box->type == BOX_BLOCK || box->type == BOX_INLINE_BLOCK ||
+ 			box->object || box->flags & IFRAME) {
+@@ -10020,7 +10033,7 @@ layout_absolute(struct box *box,
+ 		 */
+ 		box->flags &= ~ABS_HEIGHT;
+ 		if (height == AUTO && top != AUTO && bottom != AUTO &&
+-				own == ABS_PLACE_NONE &&
++				own == ABS_PLACE_NONE && !of_content &&
+ 				containing_block->height != AUTO) {
+ 			int h = containing_block->height - top - bottom -
+ 					(margin[TOP] == AUTO ? 0 : margin[TOP]) -
+@@ -10091,7 +10104,7 @@ layout_absolute(struct box *box,
+ 		 * Bubble Card button's icon sat at its top.
+ 		 */
+ 		if (height == AUTO && top != AUTO && bottom != AUTO &&
+-				own == ABS_PLACE_NONE &&
++				own == ABS_PLACE_NONE && !of_content &&
+ 				containing_block->height != AUTO) {
+ 			int h = containing_block->height - top - bottom -
+ 					(margin[TOP] == AUTO ? 0 : margin[TOP]) -
+@@ -10120,6 +10133,9 @@ layout_absolute(struct box *box,
+ 		box->float_container = NULL;
+ 	}
+ 
++	if (of_content && height == AUTO)
++		height = box->height;
++
+ 	/* 10.6.4 */
+ 	NSLOG(layout, DEBUG,
+ 	      "%i + %i + %i + %i + %i + %i + %i + %i + %i = %i",

@@ -1,0 +1,21 @@
+<!doctype html>
+<!-- The first letter comes after floats and empty inlines. -->
+<script>var out=[];function note(s){out.push(s);}</script>
+<style>body{margin:0;font:16px/28px serif}#o>div{display:flow-root;width:454px}i{float:left;width:50px;height:40px}.l::first-letter{float:left;font-size:72px;line-height:90px}</style><div id=o></div><script>addEventListener('load',function(){['A bc','<i></i>A bc',' <i></i> A bc','<i></i><i></i>A bc','<span><i></i>A</span> bc','<i style="float:none;position:absolute"></i>A bc','<i></i><i style="width:399px"></i>A bc','<i style="width:420px"></i>A bc','<img style="float:left" width=30 height=30>A bc','<div style="float:left;width:30px;height:30px"></div>A bc','<div style="float:left;width:30px;height:30px">Z</div>A bc','<span></span>A bc','<span style="display:inline-block"></span>A bc','<!-- x -->A bc'].forEach(function(h){o.innerHTML='<div class=l>'+h+'</div>';note(''+o.firstChild.offsetHeight+' '+h)})})</script>
+<script>onload=function(){var want=[
+ "90 A bc",
+ "90 <i><\/i>A bc",
+ "90  <i><\/i> A bc",
+ "90 <i><\/i><i><\/i>A bc",
+ "90 <span><i><\/i>A<\/span> bc",
+ "90 <i style=\"float:none;position:absolute\"><\/i>A bc",
+ "130 <i><\/i><i style=\"width:399px\"><\/i>A bc",
+ "130 <i style=\"width:420px\"><\/i>A bc",
+ "90 <img style=\"float:left\" width=30 height=30>A bc",
+ "90 <div style=\"float:left;width:30px;height:30px\"><\/div>A bc",
+ "90 <div style=\"float:left;width:30px;height:30px\">Z<\/div>A bc",
+ "90 <span><\/span>A bc",
+ "28 <span style=\"display:inline-block\"><\/span>A bc",
+ "90 <!-- x -->A bc"
+ ];
+ for(var i=0;i<Math.max(out.length,want.length);i++)console.log((out[i]===want[i]?'PASS ':'FAIL ')+out[i]+(out[i]===want[i]?'':', Chrome: '+want[i]));};</script>

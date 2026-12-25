@@ -75,6 +75,19 @@ struct vita_input_state {
 void vita_surface_read_input(struct vita_input_state *out);
 
 /**
+ * Give the buttons and sticks to the page, or take them back: while it has
+ * them only Start is the browser's, and the sticks neither scroll nor point.
+ */
+void vita_surface_give_buttons(bool given);
+
+/**
+ * What is held now, in the Gamepad API's standard order, a bit a button from
+ * bit 0 for the lowest of the four on the right; Start is left out. The axes
+ * are the left stick's across and down and the right's, -127 to 127.
+ */
+void vita_surface_gamepad(unsigned int *buttons, int axes[4]);
+
+/**
  * Put a finger on the screen, as the panel would report it, from x0,y0 to
  * x1,y1 over ms and lift it there: a tap when they are the same place. For
  * vita/input/vita_remote.c, on the main thread (VitaSurf).
@@ -86,6 +99,12 @@ void vita_surface_inject_touch(int x0, int y0, int x1, int y1, int ms);
  * loop for a minute and a half, for the dump that leaves (VitaSurf).
  */
 void vita_surface_crash_on_hang(void);
+
+/**
+ * How long the main thread has been away from the input loop, in ms, while
+ * the browser is tested from a PC; 0 when it is not.
+ */
+unsigned int vita_surface_watched_away(void);
 
 /**
  * While a pinch is under way, draw the area x0,y0 to x1,y1 (the page)
@@ -108,6 +127,12 @@ void vita_surface_preview_zoom_end(bool at_once);
  * the controls, which the dialog owns.
  */
 void vita_surface_set_dialog(bool active);
+
+/**
+ * Put up one frame of the page as it was last drawn with a system dialog
+ * over it, for a dialog the main thread waits on (vita_dialog.c).
+ */
+void vita_surface_dialog_frame(void);
 
 /**
  * While held, the surface presents only between event polls, never part
@@ -266,6 +291,10 @@ int vita_surface_video_take_released(int id, int *slots, int max);
 
 /** Video id has gone: its placing, overlay and slots are forgotten. */
 void vita_surface_video_close(int id);
+
+/** Keep videos off a part of the screen, where a menu lies over the page;
+ * NULL for none. */
+void vita_surface_video_cover(const nsfb_bbox_t *area);
 
 /**
  * Where video id's picture goes, pic, and what of it shows, clip, in

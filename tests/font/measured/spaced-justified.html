@@ -1,0 +1,101 @@
+<!doctype html><meta charset=utf-8><title>Spaced and justified text</title>
+<!-- letter-spacing, word-spacing and text-align: justify: where each word is
+and how wide, Chrome's with the same font, whose widths have fractions these
+do not. Then that a line stays as it was laid out when something in it that is
+no part of it changes, and has the spaces it should when something goes. -->
+<style>body{margin:0;font:16px "DejaVu Sans",sans-serif}p{margin:0;width:200px}.j{text-align:justify}i{font-style:normal}b{font-weight:normal}u{display:inline-block;width:20px;height:10px;text-decoration:none}s{display:block;text-decoration:none}button{border:0;padding:0;font:inherit;margin:0}</style><body><div id=t></div><script>
+var CASES = [
+ ["letter-spacing","<p style=\"width:400px;letter-spacing:3px\">Hello wide world</p>",[0,56,64,50,121,59]],
+ ["a fraction of a pixel","<p style=\"width:400px;letter-spacing:.05em\">Hello wide world</p>",[0,45,50,41,97,48]],
+ ["closer letters","<p style=\"width:400px;letter-spacing:-1px\">Hello wide world</p>",[0,36,40,34,77,39]],
+ ["word-spacing","<p style=\"width:400px;word-spacing:10px\">Hello <b>wide</b> world</p>",[0,41,56,38,108,44]],
+ ["a spaced line that wraps","<p style=\"letter-spacing:2px\">one two three four five six seven eight nine</p>",[0,36,43,35,85,52,145,40,0,37,44,28,80,58,145,51,0,43]],
+ ["a field takes none","<p style=\"letter-spacing:9px\">a <button id=e>ok</button></p>",[0,19,33,19]],
+ ["justified","<p class=j>one two three four five six seven eight nine</p>",[0,30,39,29,78,42,129,32,171,29,0,22,27,48,80,41,126,35]],
+ ["justified past elements","<p class=j>one <i>two</i> <i>three</i> four five six seven eight nine</p>",[0,30,39,29,78,42,129,32,171,29,0,22,27,48,80,41,126,35]],
+ ["justified about boxes","<p class=j>one <u></u> <u></u> three four five six seven eight nine</p>",[0,30,86,42,133,32,171,29,0,22,27,48,80,41,126,35]],
+ ["nothing between boxes that touch","<p class=j>one <u></u><u></u> three four five six seven eight nine</p>",[0,30,83,42,132,32,171,29,0,22,27,48,80,41,126,35]],
+ ["a no-break space is stretched","<p class=j>one&nbsp;two &nbsp;three four five six seven</p>",[0,30,37,29,81,42,131,32,171,29,0,22,27,48]],
+ ["a line a br ends is not","<p class=j>one two three four<br>five</p>",[0,30,35,29,69,42,117,32,0,29]],
+ ["a line before a block is not","<p class=j>one two three four <i><s>block</s></i></p>",[0,30,35,29,69,42,117,32,0,42]],
+ ["both spaces that are kept","<p class=j style=\"white-space:pre-wrap\">one  two three four five six</p>",[0,30,45,29,81,42,131,32,171,29,0,22]],
+ ["an indented line","<p class=j style=\"text-indent:30px\">one two three four five six seven eight nine</p>",[30,30,72,29,113,42,168,32,0,29,34,22,62,48,115,41,160,35]],
+ ["right to left","<p class=j dir=rtl>one two three four five six seven eight nine</p>",[0,30,39,29,78,42,129,32,171,29,39,22,67,48,119,41,165,35]],
+ ["padding is not stretched","<p class=j>one <i style=\"padding:0 5px\">two</i> <i style=\"padding:0 5px;margin-left:4px\">three</i> four five six seven</p>",[0,30,49,29,106,42,168,32,0,29,34,22,62,48]],
+ ["one space where two elements have one","<p>a<i> two </i> three</p>",[0,10,15,29,49,42]],
+ ["nor one after a space in a tag","<p>a <b> </b> two</p>",[0,10,15,29]]
+];
+var t = document.getElementById('t');
+function words(sel) {
+ var g = [], w = document.createTreeWalker(sel || t, 4), r = document.createRange(), n, m, re;
+ while ((n = w.nextNode())) {
+  re = /[A-Za-z]+/g;
+  while ((m = re.exec(n.data))) {
+   r.setStart(n, m.index);
+   r.setEnd(n, m.index + m[0].length);
+   var b = r.getBoundingClientRect();
+   g.push(Math.round(b.left), Math.round(b.width));
+  }
+ }
+ return g;
+}
+function near(a, b, by) {
+ return a.length === b.length && a.every(function(v, i) { return Math.abs(v - b[i]) <= by; });
+}
+function same(name, a, b) {
+ console.log(near(a, b, 0) ? 'PASS ' + name : 'FAIL ' + name + ': ' + a + ' for ' + b);
+}
+function change(name, html, what) {
+ t.innerHTML = html;
+ words();
+ what();
+ var got = words();
+ var fresh = t.firstChild.cloneNode(true);
+ t.innerHTML = '';
+ t.appendChild(fresh);
+ same(name, got, words());
+}
+function gone(sel) {
+ return function() { var e = t.querySelector(sel); e.parentNode.removeChild(e); };
+}
+onload = function() { setTimeout(function() {
+ CASES.forEach(function(c) {
+  t.innerHTML = c[1];
+  var g = words();
+  console.log(near(g, c[2], 5) ? 'PASS ' + c[0] : 'FAIL ' + c[0] + ': ' + g + ' for ' + c[2]);
+ });
+ var long = 'one two three four five six seven <a style="position:absolute;display:inline-block;top:0">x</a>eight nine ten';
+ ['', 'j'].forEach(function(k) {
+  t.innerHTML = '<p style="position:relative" class="' + k + '">' + long + '</p>';
+  var was = words(t.querySelector('p').firstChild.parentNode);
+  t.querySelector('a').style.cssText = 'position:absolute;display:inline-block;top:3px;padding:1px';
+  was = was.slice(0, 14);
+  same('lines about a positioned box restyled' + (k && ', justified'), words().slice(0, 14), was);
+ });
+ t.innerHTML = '<p class=j>one two three four five six seven eight nine</p>';
+ var j = words(), p = t.firstChild;
+ p.style.textAlign = 'left';
+ words();
+ p.style.textAlign = 'justify';
+ same('justified again', words(), j);
+ p.style.width = '150px';
+ words();
+ p.style.width = '200px';
+ same('as wide again', words(), j);
+ change('one space where a box went', '<p>a <u></u> c</p>', gone('u'));
+ change('the space after a box that went', '<p>a<u></u> c</p>', gone('u'));
+ change('one space where a tag went', '<p>a <b>b</b> c</p>', gone('b'));
+ change('the space after a tag that went', '<p>a<b>b</b> c</p>', gone('b'));
+ change('the space it hid', '<p>a<i>x <b>b </b></i> c</p>', gone('b'));
+ change('a space its own went with', '<p>a<b>b </b> c</p>', gone('b'));
+ change('no space where there was none', '<p>a<b>b </b>c</p>', gone('b'));
+ change('no space at the start', '<p><b>b</b> c</p>', gone('b'));
+ t.innerHTML = '<div style="margin:9px 0"><u style="position:relative"></u></div><p>after</p>';
+ var at = t.lastChild.offsetTop;
+ gone('u')();
+ var up = t.lastChild.offsetTop;
+ console.log((at === 28 || at === 37 || at > up) && up === 9 ? 'PASS a block with nothing left in it' :
+  'FAIL a block with nothing left in it: ' + at + ' ' + up);
+ console.log('spaced-justified: done');
+}, 100); };
+</script>

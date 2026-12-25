@@ -1,0 +1,23 @@
+diff --git a/src/stylesheet.c b/src/stylesheet.c
+index edb8d21..5823d27 100644
+--- a/src/stylesheet.c
++++ b/src/stylesheet.c
+@@ -5162,6 +5162,18 @@ css_error css_parse_colour(const char *text, size_t len, css_color *colour,
+ 				getValue(rule->style->bytecode[0]) == COLOR_SET) {
+ 			*colour = (css_color) rule->style->bytecode[1];
+ 			*ok = true;
++		} else if (rule != NULL && rule->base.type ==
++					CSS_RULE_SELECTOR &&
++				rule->style != NULL &&
++				rule->style->used == 1 &&
++				getOpcode(rule->style->bytecode[0]) ==
++					CSS_PROP_COLOR &&
++				!hasFlagValue(rule->style->bytecode[0]) &&
++				getValue(rule->style->bytecode[0]) ==
++					COLOR_TRANSPARENT) {
++			/* a word of its own to the property */
++			*colour = 0;
++			*ok = true;
+ 		}
+ 	}
+ 	if (sheet != NULL)

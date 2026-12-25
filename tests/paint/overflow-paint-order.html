@@ -1,0 +1,20 @@
+<!DOCTYPE html><title>painting: overflow on one axis, positioned order, fixed backdrop</title>
+<!-- paint: 200,60=#ccffcc 200,130=#ddddff 300,30=#ccffcc 300,72=#ccffcc 60,275=#ffffff 60,290=#ffffff -->
+<!-- the first box's scrolled column stops at the blue bar, a later
+     positioned box is over an earlier one, and a fixed box is over its
+     own backdrop -->
+<style>
+body{margin:0;font:14px sans-serif}
+.box{position:relative;width:240px;height:150px;margin:4px;border:1px solid #000;overflow:hidden;float:left}
+.wr{position:absolute;top:30px;bottom:60px;width:100%;overflow-x:auto}
+.tall{position:relative;height:300px;background:#cfc}
+.nav{position:absolute;bottom:0;height:60px;width:100%;background:#ddf}
+.p{position:relative;width:240px;height:60px}
+#d{position:fixed;left:0;top:240px;width:100%;height:120px;z-index:10}
+#b{position:fixed;left:0;top:240px;width:100%;height:120px;z-index:-1;background:rgba(0,0,0,.5)}
+.w{background:#fff;margin:20px 40px;padding:10px}
+</style>
+<div class=box><div class=wr><div class=tall>green stops above the blue bar</div></div><div class=nav>blue bar, fully visible</div></div>
+<div class=box><div class=p><div class=p style="height:80px;background:#f00">&nbsp;</div></div>
+<div class=p style="background:#cfc;height:90px;margin-top:-60px">later positioned box, on top: no red anywhere</div></div>
+<div id=d><div id=b></div><div class=w>white, not dimmed: the backdrop is behind</div></div>

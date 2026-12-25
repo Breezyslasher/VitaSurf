@@ -1,0 +1,75 @@
+<!doctype html>
+<!-- A rule's declarations as script reads and writes them: values in their one form, a shorthand's longhands, and rules nested among them. The expected lines are Chrome's. -->
+<script>var out=[];function note(s){if(!/NOTHINGDROPPED/.test(s))out.push(s);}</script>
+<style id=s>
+.a{background:url(x) RED;color:#F00;margin:0px 1.50px;font-family:Foo,"Bar";transition-duration:0s;--v: a  b;content:'q';display:FLEX;color:notacolour}
+.b{font:bold 12px/1.5 x !important;border:1px solid rgba(0,0,0,.5);--j:{a:b};padding:1px}
+#t{color:rgb(1,2,3);width:10px;/* c */height:20px}
+#t:hover{color:red}
+@media all{#t{opacity:.5}}
+</style><div id=t class=a>x</div><div id=u></div>
+<script>function L(s){note(''+s);}
+var sh=document.getElementById('s').sheet,R=sh.cssRules,s=R[0].style,b=R[1].style,t=R[2].style,T=document.getElementById('t');
+L(s.cssText);['background','background-color','backgroundImage','color','margin','margin-top','marginLeft','font-family','transition','transition-duration','--v','content','display','width'].forEach(function(k){L(k+' '+(/[A-Z]/.test(k)?s[k]:s.getPropertyValue(k)));});
+L(b.fontSize+b.lineHeight+b.fontWeight+b.getPropertyPriority('font-size')+b.getPropertyPriority('padding')+'|'+b.getPropertyValue('--j')+'|'+b.borderTopWidth+b.borderLeftColor+b.paddingLeft);
+L(Object.prototype.toString.call(s)+(s instanceof CSSStyleDeclaration)+(s===R[0].style)+(s.parentRule===R[0])+T.style.parentRule+(s.zzz===undefined)+('color' in s)+Object.prototype.hasOwnProperty.call(R[0],'style'));
+L(getComputedStyle(T).color);
+t.color='BLUE';t.width='30px';t.setProperty('margin-left','4px','important');L(t.cssText+R[2].cssText);
+var c=getComputedStyle(T);L(c.color+c.width+c.marginLeft+c.height+c.opacity);
+L(t.removeProperty('width')+'|'+t.width+'|'+t.removeProperty('width')+'|');
+t.color='nonsense';L(t.color);t.color='';L(t.color+'|'+t.length+[].join.call(t));
+t.cssText='color:GREEN;height:5PX;width:6px';L(t.cssText+t.length+c.color+c.height);
+R[2].style='color:red';L(t.cssText+(R[2].style===t)+c.color);
+R[4].cssRules[0].style.opacity=.25;L(c.opacity+R[4].cssRules[0].style.cssText);
+R[2].selectorText='#u';L(c.color+getComputedStyle(document.getElementById('u')).color+R[2].cssText);
+sh.insertRule('#t{color:rgb(9,9,9);font:12px/24px serif}',R.length);L(R[R.length-1].style.lineHeight+c.color+c.lineHeight);
+sh.deleteRule(R.length-1);L(c.color);
+var n=new CSSStyleSheet();n.replaceSync('#u{color:Lime;margin:1px}');n.cssRules[0].style.marginTop='7px';L(n.cssRules[0].style.margin+n.cssRules[0].style.cssText);
+document.adoptedStyleSheets=[n];n.cssRules[0].style.color='rgb(4,5,6)';var U=getComputedStyle(document.getElementById('u'));L(U.color+U.marginTop+U.marginLeft);
+L(JSON.stringify(Object.keys(R[0]))+T.style.cssText+typeof s.setProperty+s.item(0)+s[0]+s.item(99));
+</script>
+<style id=nest>
+.n{color:red;--x:{y:z};width:10px;& b{color:rgb(1,1,1)}height:4px;&:hover{color:blue}}
+</style><div class=n id=nt>x<b id=nb>y</b></div>
+<script>
+var nr=document.getElementById('nest').sheet.cssRules[0],g=getComputedStyle,NT=document.getElementById('nt'),B=document.getElementById('nb');
+L(nr.style.color+nr.style.length+g(NT).width+g(NT).height+g(B).color);nr.style.color='rgb(7,7,7)';L(g(NT).color+g(NT).width+g(NT).height+g(B).color);nr.style.minWidth='9px';L(g(NT).minWidth+g(B).color+nr.style.color+g(NT).height);
+</script>
+<script>onload=function(){var want=[
+ "background: url(\"x\") red; color: rgb(255, 0, 0); margin: 0px 1.5px; font-family: Foo, Bar; transition-duration: 0s; --v: a  b; content: \"q\"; display: flex;",
+ "background url(\"x\") red",
+ "background-color red",
+ "backgroundImage url(\"x\")",
+ "color rgb(255, 0, 0)",
+ "margin 0px 1.5px",
+ "margin-top 0px",
+ "marginLeft 1.5px",
+ "font-family Foo, Bar",
+ "transition ",
+ "transition-duration 0s",
+ "--v a  b",
+ "content \"q\"",
+ "display flex",
+ "width ",
+ "12px1.5boldimportant|{a:b}|1pxrgba(0, 0, 0, 0.5)1px",
+ "[object CSSStyleDeclaration]truetruetruenulltruetruefalse",
+ "rgb(1, 2, 3)",
+ "color: blue; width: 30px; height: 20px; margin-left: 4px !important;#t { color: blue; width: 30px; height: 20px; margin-left: 4px !important; }",
+ "rgb(0, 0, 255)30px4px20px0.5",
+ "30px|||",
+ "blue",
+ "|2height,margin-left",
+ "color: green; height: 5px; width: 6px;3rgb(0, 128, 0)5px",
+ "color: red;truergb(255, 0, 0)",
+ "0.25opacity: 0.25;",
+ "rgb(255, 0, 0)rgb(255, 0, 0)#u { color: red; }",
+ "24pxrgb(9, 9, 9)24px",
+ "rgb(255, 0, 0)",
+ "7px 1px 1pxcolor: lime; margin: 7px 1px 1px;",
+ "rgb(4, 5, 6)7px1px",
+ "[]functionbackground-imagebackground-image",
+ "red310px4pxrgb(1, 1, 1)",
+ "rgb(7, 7, 7)10px4pxrgb(1, 1, 1)",
+ "9pxrgb(1, 1, 1)rgb(7, 7, 7)4px"
+ ];
+ for(var i=0;i<Math.max(out.length,want.length);i++)console.log((out[i]===want[i]?'PASS ':'FAIL ')+out[i]+(out[i]===want[i]?'':', Chrome: '+want[i]));};</script>

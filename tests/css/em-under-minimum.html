@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<!-- An em and a rem are of the font size the page set, under the size text is drawn at least at (11 pixels here) too: a page whose root is 62.5% had every length in rem an eighth too large. The expected lines are Chrome's. -->
+
+<html style="font-size:62.5%"><body style="margin:0;font-size:1.5rem"><div id=d style="position:relative;width:960px"></div><script>var out=[];function note(s){if(!/NOTHINGDROPPED/.test(s))out.push(s);}</script>
+<script>
+onload=function(){
+function box(css,h){var e=document.createElement('div');e.style.cssText=css;if(h)e.innerHTML=h;d.appendChild(e);return e;}
+var e=box('width:30rem;height:5rem;padding:1rem;margin-top:2rem');note('rem '+[e.offsetWidth,e.offsetHeight,e.offsetTop,getComputedStyle(e).fontSize].join(' '));
+e=box('font-size:1rem;width:20em');note('em '+e.offsetWidth);
+e=box('width:min(50rem,90%)');note('min '+e.offsetWidth);
+e=box('width:calc(100% - 20rem)');note('calc '+e.offsetWidth);
+e=box('display:grid;width:60rem;grid-template-columns:10rem 1fr;gap:2rem','<i>a</i><i>b</i>');note('grid '+e.children[1].offsetLeft);
+e=box('border-radius:1rem;transform:translate(5rem,0);width:1rem;height:1rem');note('tr '+e.getBoundingClientRect().left);
+e=box('font-size:10px;line-height:2em;width:300px','x');note('lh '+e.offsetHeight);
+[4,6,8,10,12].forEach(function(f){
+var e=document.createElement('div');e.style.cssText='font-size:'+f+'px;width:10em;height:5em;border:1em solid;padding:.5em;margin:2em;line-height:1.5;position:absolute;left:3em;box-sizing:content-box';d.appendChild(e);
+var c=getComputedStyle(e);note(''+f+' '+[c.fontSize,c.width,c.height,c.borderTopWidth,c.paddingLeft,c.marginLeft,c.left,c.lineHeight,e.offsetWidth,e.offsetHeight,e.offsetLeft].join(' '));
+var i=document.createElement('div');i.style.cssText='width:10ch;font-size:'+f+'px';e.appendChild(i);var j=document.createElement('div');j.style.cssText='font-size:.5em;width:10em';e.appendChild(j);
+note(''+f+' in '+getComputedStyle(j).fontSize+' '+j.offsetWidth);
+});
+};</script>
+<script>setTimeout(function(){var want=[
+ "rem 320 70 0 15px",
+ "em 200",
+ "min 500",
+ "calc 760",
+ "grid 120",
+ "tr 50",
+ "lh 20",
+ "4 4px 40px 20px 4px 2px 8px 12px 6px 52 32 20",
+ "4 in 2px 20",
+ "6 6px 60px 30px 6px 3px 12px 18px 9px 78 48 30",
+ "6 in 3px 30",
+ "8 8px 80px 40px 8px 4px 16px 24px 12px 104 64 40",
+ "8 in 4px 40",
+ "10 10px 100px 50px 10px 5px 20px 30px 15px 130 80 50",
+ "10 in 5px 50",
+ "12 12px 120px 60px 12px 6px 24px 36px 18px 156 96 60",
+ "12 in 6px 60"
+ ];
+ for(var i=0;i<Math.max(out.length,want.length);i++)console.log((out[i]===want[i]?'PASS ':'FAIL ')+out[i]+(out[i]===want[i]?'':', Chrome: '+want[i]));},1800);</script>

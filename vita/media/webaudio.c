@@ -3318,12 +3318,31 @@ int wa_decode(const uint8_t *data, uint32_t len, float rate, float ***out,
 	while (demux_next(d, track, &r, &pkt) == MR_OK) {
 		int k, fr = 0;
 
-		if (pkt.offset < 0 || (uint64_t)pkt.offset + pkt.size > len) {
+		if (pkt.offset < 0 || (pkt.data == NULL &&
+				       (uint64_t)pkt.offset + pkt.size > len)) {
 			break;
 		}
-		k = adec_decode(a, data + pkt.offset, pkt.size, pcm, &fr);
+		if (demux_changed(d)) {
+			/* a chain's next stream is not joined on */
+			break;
+		}
+		k = adec_decode(a, pkt.data != NULL ? pkt.data :
+				data + pkt.offset, pkt.size, pcm, &fr);
+		k -= (int)pkt.end_trim;
 		if (k <= 0) {
 			continue;
+		}
+		/* what comes before the start is only for the decoder to
+		 * settle in */
+		if (pkt.pts_us < 0 && (info->codec == MC_OPUS ||
+				       info->codec == MC_VORBIS)) {
+			int64_t cut = (-pkt.pts_us * fr + 500000) / 1000000;
+
+			if (cut >= k) {
+				continue;
+			}
+			k -= (int)cut;
+			memmove(pcm, pcm + 2 * cut, (size_t)k * 4);
 		}
 		src_rate = fr;
 		if (fr < DECODE_RATE_MIN || fr > DECODE_RATE_MAX) {
@@ -3549,7 +3568,7 @@ struct wa_decode_job *wa_decode_start(const uint8_t *data, uint32_t len,
 		/* below the page's thread: a long file decodes as it runs */
 		SceUID thid = sceKernelCreateThread("vitasurf_wadecode",
 						    job_thread, 0x10000100 + 20,
-						    128 * 1024, 0,
+						    256 * 1024, 0,
 						    SCE_KERNEL_CPU_MASK_USER_1 |
 						    SCE_KERNEL_CPU_MASK_USER_2,
 						    NULL);

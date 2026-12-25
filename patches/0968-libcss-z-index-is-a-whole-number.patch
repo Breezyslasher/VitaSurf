@@ -1,0 +1,156 @@
+diff --git a/src/parse/properties/css_property_parser_gen.c b/src/parse/properties/css_property_parser_gen.c
+index 3c5c6dd..184f285 100644
+--- a/src/parse/properties/css_property_parser_gen.c
++++ b/src/parse/properties/css_property_parser_gen.c
+@@ -259,18 +259,22 @@ void output_number(FILE *outputf, struct keyval *parseid, struct keyval_list *kv
+ {
+ 	struct keyval *ckv = kvlist->item[0];
+ 	int ident_count;
++	/* a whole number kept as one, not in fixed point (VitaSurf) */
++	bool whole = strcmp(ckv->key, "whole") == 0;
+ 
+ 	fprintf(outputf,
+ 		"if (token->type == CSS_TOKEN_NUMBER) {\n"
+-		"\t\tcss_fixed num = 0;\n"
++		"\t\t%s num = 0;\n"
+ 		"\t\tsize_t consumed = 0;\n\n"
+-		"\t\tnum = css__number_from_lwc_string(token->idata, %s, &consumed);\n"
++		"\t\tnum = css__%s_from_lwc_string(token->idata, %s&consumed);\n"
+ 		"\t\t/* Invalid if there are trailing characters */\n"
+ 		"\t\tif (consumed != lwc_string_length(token->idata)) {\n"
+ 		"\t\t\t*ctx = orig_ctx;\n"
+ 		"\t\t\treturn CSS_INVALID;\n"
+ 		"\t\t}\n",
+-		ckv->key);
++		whole ? "int32_t" : "css_fixed", whole ? "whole" : "number",
++		whole ? "" : strcmp(ckv->key, "true") == 0 ? "true, " :
++			"false, ");
+ 
+ 	for (ident_count = 1 ; ident_count < kvlist->count; ident_count++) {
+ 		struct keyval *ulkv = kvlist->item[ident_count];
+diff --git a/src/parse/properties/properties.gen b/src/parse/properties/properties.gen
+index 0c55847..0c8c1b4 100644
+--- a/src/parse/properties/properties.gen
++++ b/src/parse/properties/properties.gen
+@@ -194,7 +194,7 @@ width_base:CSS_PROP_WIDTH IDENT:( INHERIT: INITIAL: REVERT: UNSET: AUTO:0,WIDTH_
+ 
+ word_spacing:CSS_PROP_WORD_SPACING IDENT:( INHERIT: INITIAL: REVERT: UNSET: NORMAL:0,WORD_SPACING_NORMAL IDENT:) LENGTH_UNIT:( UNIT_PX:WORD_SPACING_SET MASK:UNIT_MASK_WORD_SPACING LENGTH_UNIT:) CALC:( UNIT_PX:WORD_SPACING_CALC CALC:)
+ 
+-z_index:CSS_PROP_Z_INDEX IDENT:( INHERIT: INITIAL: REVERT: UNSET: AUTO:0,Z_INDEX_AUTO IDENT:) NUMBER:( true:Z_INDEX_SET NUMBER:) CALC:( NUMBER:Z_INDEX_CALC CALC:)
++z_index:CSS_PROP_Z_INDEX IDENT:( INHERIT: INITIAL: REVERT: UNSET: AUTO:0,Z_INDEX_AUTO IDENT:) NUMBER:( whole:Z_INDEX_SET NUMBER:) CALC:( NUMBER:Z_INDEX_CALC CALC:)
+ 
+ break_after:CSS_PROP_BREAK_AFTER IDENT:( INHERIT: INITIAL: REVERT: UNSET: AUTO:0,BREAK_AFTER_AUTO ALWAYS:0,BREAK_AFTER_ALWAYS AVOID:0,BREAK_AFTER_AVOID LEFT:0,BREAK_AFTER_LEFT RIGHT:0,BREAK_AFTER_RIGHT PAGE:0,BREAK_AFTER_PAGE COLUMN:0,BREAK_AFTER_COLUMN AVOID_PAGE:0,BREAK_AFTER_AVOID_PAGE AVOID_COLUMN:0,BREAK_AFTER_AVOID_COLUMN IDENT:)
+ 
+diff --git a/src/select/blend.c b/src/select/blend.c
+index ba80eb6..a713e3e 100644
+--- a/src/select/blend.c
++++ b/src/select/blend.c
+@@ -1361,15 +1361,17 @@ static void blend_one(struct blend *c, enum css_properties_e prop)
+ 		break;
+ 	}
+ 	case CSS_PROP_Z_INDEX: {
+-		int32_t a = 0, b = 0, v;
++		int32_t a = 0, b = 0;
++		double v;
+ 
+ 		if (get_z_index(c->a, &a) != CSS_Z_INDEX_SET ||
+ 				get_z_index(c->b, &b) != CSS_Z_INDEX_SET)
+ 			break;
+-		/* a whole number, kept in fixed point */
+-		v = mix(a, b, c->f) + (1 << (CSS_RADIX_POINT - 1));
+-		v &= ~((1 << CSS_RADIX_POINT) - 1);
+-		c->error = set_z_index(c->out, CSS_Z_INDEX_SET, v);
++		/* the nearest whole number, up from half way */
++		v = floor(a + ((double) b - a) * (double) c->f + 0.5);
++		c->error = set_z_index(c->out, CSS_Z_INDEX_SET,
++				v >= INT32_MAX ? INT32_MAX :
++				v <= INT32_MIN ? INT32_MIN : (int32_t) v);
+ 		c->ok = true;
+ 		break;
+ 	}
+diff --git a/src/select/properties/z_index.c b/src/select/properties/z_index.c
+index 23d0402..3f47cba 100644
+--- a/src/select/properties/z_index.c
++++ b/src/select/properties/z_index.c
+@@ -18,14 +18,14 @@ css_error css__cascade_z_index(uint32_t opv, css_style *style,
+ 		css_select_state *state)
+ {
+ 	uint16_t value = CSS_Z_INDEX_INHERIT;
+-	css_fixed index = 0;
++	int32_t index = 0;
+ 
+ 	if (hasFlagValue(opv) == false) {
+ 		switch (getValue(opv)) {
+ 		case Z_INDEX_SET:
+ 			value = CSS_Z_INDEX_SET;
+ 
+-			index = *((css_fixed *) style->bytecode);
++			index = *((int32_t *) style->bytecode);
+ 			advance_bytecode(style, sizeof(index));
+ 			break;
+ 		case Z_INDEX_AUTO:
+diff --git a/src/utils/utils.c b/src/utils/utils.c
+index e67bea8..d0e1192 100644
+--- a/src/utils/utils.c
++++ b/src/utils/utils.c
+@@ -21,6 +21,30 @@ css_fixed css__number_from_lwc_string(lwc_string *string,
+ 			consumed);
+ }
+ 
++int32_t css__whole_from_lwc_string(lwc_string *string, size_t *consumed)
++{
++	const char *s = string != NULL ? lwc_string_data(string) : NULL;
++	size_t len = string != NULL ? lwc_string_length(string) : 0, i = 0;
++	bool minus = false;
++	int64_t v = 0;
++
++	*consumed = 0;
++	if (len > 0 && (s[0] == '-' || s[0] == '+')) {
++		minus = s[0] == '-';
++		i = 1;
++	}
++	if (i == len || s[i] < '0' || s[i] > '9')
++		return 0;
++	for (; i < len && s[i] >= '0' && s[i] <= '9'; i++) {
++		if (v <= INT32_MAX)
++			v = v * 10 + (s[i] - '0');
++	}
++	*consumed = i;
++	if (minus)
++		return v > INT32_MAX ? INT32_MIN : (int32_t) -v;
++	return v > INT32_MAX ? INT32_MAX : (int32_t) v;
++}
++
+ css_fixed css__number_from_string(const uint8_t *data, size_t len,
+ 		bool int_only, size_t *consumed)
+ {
+diff --git a/src/utils/utils.h b/src/utils/utils.h
+index 854273a..4db4bf8 100644
+--- a/src/utils/utils.h
++++ b/src/utils/utils.h
+@@ -36,6 +36,9 @@
+ 
+ css_fixed css__number_from_lwc_string(lwc_string *string, bool int_only,
+ 		size_t *consumed);
++/** A whole number, held to what 32 bits have; \a consumed is where one ends
++ * (VitaSurf). */
++int32_t css__whole_from_lwc_string(lwc_string *string, size_t *consumed);
+ css_fixed css__number_from_string(const uint8_t *data, size_t len,
+ 		bool int_only, size_t *consumed);
+ 
+diff --git a/test/dump.h b/test/dump.h
+index 845b9bf..afd65c6 100644
+--- a/test/dump.h
++++ b/test/dump.h
+@@ -4113,9 +4113,9 @@ void dump_bytecode(css_style *style, char **ptr, uint32_t depth)
+ 				switch (value) {
+ 				case Z_INDEX_SET:
+ 				{
+-					css_fixed val = *((css_fixed *) bytecode);
++					int32_t val = *((int32_t *) bytecode);
+ 					ADVANCE(sizeof(val));
+-					dump_number(val, ptr);
++					*ptr += sprintf(*ptr, "%d", (int) val);
+ 				}
+ 					break;
+ 				case Z_INDEX_AUTO:

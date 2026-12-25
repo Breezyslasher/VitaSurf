@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<title>Boxes on a line</title>
+<style>
+body{margin:0;font-size:0;line-height:0}
+#w{width:200px;display:flow-root}
+i{display:inline-block;width:50px;height:10px}
+u{text-decoration:none}
+.f{display:inline-flex}.g{display:inline-grid}.k{display:inline-block}
+.t{line-height:20px}
+p{margin:16px 0}
+</style>
+<div id=w></div>
+<script>
+/* Where boxes on a line are: the left, top, width and height of the ones
+ * lettered, and the height of it all. The numbers are Chrome's. */
+var CASES = [
+ ['text-top', '<i id=a></i><i id=b style="height:30px;vertical-align:text-top;"></i>', '0,0,50,10 50,10,50,30 40'],
+ ['text-bottom', '<i id=a></i><i id=b style="height:30px;vertical-align:text-bottom;"></i>', '0,20,50,10 50,0,50,30 30'],
+ ['top, taller than the rest', '<i id=a></i><i id=b style="height:30px;vertical-align:top;"></i>', '0,0,50,10 50,0,50,30 30'],
+ ['bottom, taller than the rest', '<i id=a></i><i id=b style="height:30px;vertical-align:bottom;"></i>', '0,20,50,10 50,0,50,30 30'],
+ ['middle', '<i id=a></i><i id=b style="height:30px;vertical-align:middle;"></i>', '0,5,50,10 50,0,50,30 30'],
+ ['a line of 40 pixels', '<div style="line-height:40px"><i id=a></i><i id=b style="height:20px;vertical-align:middle;"></i></div>', '0,10,50,10 50,10,50,20 40'],
+ ['a column of flex items', '<span id=a class=f style="flex-direction:column"><i></i><i></i></span><i id=b style="height:30px"></i>', '0,20,50,20 50,0,50,30 40'],
+ ['a flex box that hides its overflow', '<span id=a class=f style="overflow:hidden;height:30px"><i></i></span><i id=b style="height:30px"></i>', '0,20,50,30 50,0,50,30 50'],
+ ['a grid', '<span id=a class=g style="height:30px"><i></i></span><i id=b style="height:30px"></i>', '0,20,50,30 50,0,50,30 50'],
+ ['an empty flex box', '<span id=a class=f style="height:20px;width:10px"></span><i id=b style="height:30px"></i>', '0,10,10,20 10,0,50,30 30'],
+ ['an inline-block that hides its overflow', '<span id=a class=k style="overflow:hidden;height:30px"><i></i></span><i id=b style="height:30px"></i>', '0,0,50,30 50,0,50,30 30'],
+ ['an inline-block that ends with a raised box', '<span id=a class=k><i></i><i style="vertical-align:5px"></i></span><i id=b style="height:30px"></i>', '0,15,100,15 100,0,50,30 30'],
+ ['one that ends with a middle one', '<span id=a class=k><i></i><i style="height:30px;vertical-align:middle"></i></span><i id=b style="height:30px"></i>', '0,15,100,30 100,0,50,30 45'],
+ ['its last line', '<span id=a class=k><i></i><br><i style="height:30px;vertical-align:-5px"></i></span><i id=b style="height:30px"></i>', '0,0,50,40 50,5,50,30 40'],
+ ['text-indent and a float', '<div style="text-indent:20px"><i id=a style="float:left"></i><i id=b style="height:30px"></i></div>', '0,0,50,10 70,0,50,30 30'],
+ ['text-indent and a float on the right', '<div style="text-indent:20px"><i id=a style="float:right"></i><i id=b style="height:30px"></i></div>', '150,0,50,10 20,0,50,30 30'],
+ ['a hidden text-indent and a float', '<div style="text-indent:-90px"><i id=a style="float:left"></i><i id=b style="height:30px"></i></div>', '0,0,50,10 -40,0,50,30 30'],
+ ['a break before an end', '<div id=a class=t><u><i></i><br></u></div>', '0,0,200,20 20'],
+ ['two breaks before an end', '<div id=a class=t><u><i></i><br><br></u></div>', '0,0,200,40 40'],
+ ['an empty inline after a break', '<div id=a class=t><i></i><br><u></u></div>', '0,0,200,20 20'],
+ ['one with padding', '<div id=a class=t><i></i><br><u style="padding:3px"></u></div>', '0,0,200,40 40'],
+ ['lines of text in a positioned box', '<div id=a class=t style="position:absolute;width:200px;font-size:10px">a<br><b></b>b<br>c</div>', '0,0,200,60 0'],
+ ['a positioned block in one', '<div id=a class=t style="position:absolute;width:200px;font-size:10px">ab<div style="position:absolute">x</div>cd<br>e</div>', '0,0,200,40 0'],
+ ['a paragraph of a break', '<p></p><p id=a class=t><br></p><p id=b></p>', '0,16,200,20 0,52,200,0 52'],
+];
+window.onload = function() {
+ var w = document.getElementById('w');
+ CASES.forEach(function(c) {
+  w.innerHTML = c[1];
+  var got = ['a', 'b'].map(function(k) {
+   var e = document.getElementById(k), r = e && e.getBoundingClientRect();
+   return e ? [r.left, r.top, r.width, r.height].join() + ' ' : '';
+  }).join('') + w.offsetHeight;
+  console.log(got === c[2] ? 'PASS ' + c[0] : 'FAIL ' + c[0] + ': ' + got + ' for ' + c[2]);
+ });
+ console.log('done');
+};
+</script>

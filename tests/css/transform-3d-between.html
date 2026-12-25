@@ -1,0 +1,62 @@
+<!DOCTYPE html><meta charset="utf-8"><title>Between two transforms with depth</title>
+<style>body{margin:0;width:900px;height:500px}.b{position:absolute;left:100px;top:100px;width:100px;height:60px}
+</style><div id=o style="position:absolute;left:0;top:0;width:300px;height:300px"><div class=b id=b></div></div>
+<script>
+/* a quarter and half of the way between two transforms, as Chrome has them */
+var T=[['rotateY(0deg)','rotateY(180deg)'],['none','rotateY(180deg)'],['rotateX(0deg) rotateY(0deg)','rotateX(360deg) rotateY(360deg)'],
+['rotateY(0deg) translateZ(50px)','rotateY(90deg) translateZ(50px)'],['translateZ(-50px) rotateY(0deg)','translateZ(-50px) rotateY(-90deg)'],
+['perspective(400px) rotateY(0deg)','perspective(400px) rotateY(60deg)'],['translateZ(0px)','translateZ(100px)'],['rotateZ(0deg) scale(1)','rotateZ(90deg) scale(2)'],
+['rotateX(20deg) scale(1)','rotateX(60deg) scale(1.5)'],['translate3d(0,0,0)','translate3d(40px,20px,30px)'],['rotate3d(1,1,0,0deg)','rotate3d(1,1,0,90deg)'],
+['perspective(300px) rotateX(0deg)','perspective(600px) rotateX(40deg)'],['translate(-50%,-50%) rotateY(0deg)','translate(-50%,-50%) rotateY(90deg)']];
+var want=[
+['matrix3d(0.705, 0, -0.705, 0, 0, 1, 0, 0, 0.705, 0, 0.705, 0, 0, 0, 0, 1)','115,100,71,60'],
+['matrix3d(0, 0, -1, 0, 0, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 1)','150,100,0,60'],
+['matrix3d(0.705, 0, -0.705, 0, 0, 1, 0, 0, 0.705, 0, 0.705, 0, 0, 0, 0, 1)','115,100,71,60'],
+['matrix3d(0, 0, -1, 0, 0, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 1)','150,100,0,60'],
+['matrix3d(0, 1, 0, 0, 0, 0, 1, 0, 1, 0, 0, 0, 0, 0, 0, 1)','150,80,0,100'],
+['matrix(-1, 0, 0, -1, 0, 0)','100,100,100,60'],
+['matrix3d(0.925, 0, -0.385, 0, 0, 1, 0, 0, 0.385, 0, 0.925, 0, 19.135, 0, 46.195, 1)','123,100,92,60'],
+['matrix3d(0.705, 0, -0.705, 0, 0, 1, 0, 0, 0.705, 0, 0.705, 0, 35.355, 0, 35.355, 1)','150,100,71,60'],
+['matrix3d(0.925, 0, 0.385, 0, 0, 1, 0, 0, -0.385, 0, 0.925, 0, 0, 0, -50, 1)','104,100,92,60'],
+['matrix3d(0.705, 0, 0.705, 0, 0, 1, 0, 0, -0.705, 0, 0.705, 0, 0, 0, -50, 1)','115,100,71,60'],
+['matrix3d(0.965, 0, -0.26, 0, 0, 1, 0, 0, 0.26, 0, 0.965, 0, 0, 0, 0, 1)','100,99,97,62'],
+['matrix3d(0.865, 0, -0.5, 0, 0, 1, 0, 0, 0.5, 0, 0.865, 0, 0, 0, 0, 1)','104,98,87,64'],
+['matrix3d(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 25, 1)','100,100,100,60'],
+['matrix3d(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 50, 1)','100,100,100,60'],
+['matrix(1.155, 0.48, -0.48, 1.155, 0, 0)','78,71,144,117'],
+['matrix(1.06, 1.06, -1.06, 1.06, 0, 0)','65,45,170,170'],
+['matrix3d(1.125, 0, 0, 0, 0, 0.975, 0.565, 0, 0, -0.5, 0.865, 0, 0, 0, 0, 1)','94,101,113,58'],
+['matrix3d(1.25, 0, 0, 0, 0, 0.96, 0.805, 0, 0, -0.645, 0.765, 0, 0, 0, 0, 1)','88,101,125,57'],
+['matrix3d(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 10, 5, 7.5, 1)','110,105,100,60'],
+['matrix3d(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 20, 10, 15, 1)','120,110,100,60'],
+['matrix3d(0.96, 0.04, -0.27, 0, 0.04, 0.96, 0.27, 0, 0.27, -0.27, 0.925, 0, 0, 0, 0, 1)','101,99,98,62'],
+['matrix3d(0.855, 0.145, -0.5, 0, 0.145, 0.855, 0.5, 0, 0.5, -0.5, 0.705, 0, 0, 0, 0, 1)','103,97,94,66'],
+['matrix3d(1, 0, 0, 0, 0, 0.985, 0.175, 0, 0, -0.175, 0.985, -0.005, 0, 0, 0, 1)','99,101,102,59'],
+['matrix3d(1, 0, 0, 0, 0, 0.94, 0.34, 0, 0, -0.34, 0.94, 0, 0, 0, 0, 1)','99,103,103,56'],
+['matrix3d(0.925, 0, -0.385, 0, 0, 1, 0, 0, 0.385, 0, 0.925, 0, -50, -30, 0, 1)','54,70,92,60'],
+['matrix3d(0.705, 0, -0.705, 0, 0, 1, 0, 0, 0.705, 0, 0.705, 0, -50, -30, 0, 1)','65,70,71,60']
+],n=0,b=document.getElementById('b');
+function read(){
+ var r=b.getBoundingClientRect();
+ return [getComputedStyle(b).transform,[r.left,r.top,r.width,r.height].map(Math.round).join(',')];}
+function near(x,y,d){
+ x=x.match(/-?[\d.]+(e-?\d+)?/g)||[];y=y.match(/-?[\d.]+(e-?\d+)?/g)||[];
+ return x.length===y.length&&x.every(function(v,i){return Math.abs(v-y[i])<=d;});}
+addEventListener('load',function(){
+T.forEach(function(t){[.25,.5].forEach(function(f){
+ var a=b.animate([{transform:t[0]},{transform:t[1]}],{duration:1000,fill:'both'}),g,w=want[n++],ok;
+ a.pause();a.currentTime=f*1000;g=read();a.cancel();
+ ok=near(g[0],w[0],0.011)&&near(g[1],w[1],1);
+ console.log((ok?'PASS ':'FAIL ')+t[0]+' to '+t[1]+' at '+f+(ok?'':' is '+g+', not '+w));});});
+/* moved and measured again in one go */
+var a=b.animate([{marginLeft:'0px'},{marginLeft:'100px'}],{duration:1000,fill:'both'}),r=[];
+a.pause();[100,200,300].forEach(function(t){a.currentTime=t;r.push(b.getBoundingClientRect().left);});a.cancel();
+console.log((r.join()==='110,120,130'?'PASS':'FAIL')+' measured after each move: '+r);});
+</script>
+<div id="p" style="width:50px;height:50px"></div><script>
+(function(){
+/* and while the page is still being parsed */
+var b=document.getElementById('p'),a=b.animate([{marginLeft:'0px'},{marginLeft:'100px'}],{duration:1000,fill:'both'}),r=[];
+a.pause();[100,200,300].forEach(function(t){a.currentTime=t;r.push(b.getBoundingClientRect().left);});a.cancel();
+console.log((r.join()==='10,20,30'?'PASS':'FAIL')+' measured after each move while parsing: '+r);})();
+</script>

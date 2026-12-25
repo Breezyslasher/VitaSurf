@@ -1,0 +1,25 @@
+diff --git a/src/svgtiny.c b/src/svgtiny.c
+index e61d083..80fdb2e 100644
+--- a/src/svgtiny.c
++++ b/src/svgtiny.c
+@@ -2177,14 +2177,18 @@ svgtiny_parse_text(dom_element *text, struct svgtiny_parse_state state)
+  *
+  * preserveAspectRatio="none" is the one value asking for the axes to
+  * be scaled separately; everything else, including saying nothing at
+- * all, keeps the shape.
++ * all, keeps the shape. A picture with no viewBox is scaled as if its
++ * size were one that said none, as browsers do.
+  */
+ static bool svgtiny_wants_aspect(dom_element *svg,
+ 				 struct svgtiny_parse_state *state)
+ {
+ 	dom_string *par = NULL;
+-	bool preserve = true;
++	bool preserve = true, boxed = false;
+ 
++	if (dom_element_has_attribute(svg, state->interned_viewBox,
++			&boxed) == DOM_NO_ERR && !boxed)
++		return false;
+ 	if (dom_element_get_attribute(svg, state->interned_preserveAspectRatio,
+ 			&par) == DOM_NO_ERR && par != NULL) {
+ 		const char *d = dom_string_data(par);

@@ -1,0 +1,1173 @@
+diff --git a/content/handlers/html/box.h b/content/handlers/html/box.h
+index 386a588..b634ffa 100644
+--- a/content/handlers/html/box.h
++++ b/content/handlers/html/box.h
+@@ -457,6 +457,14 @@ struct box {
+ 	int pin_x0, pin_y0, pin_x1, pin_y1;
+ 	bool pin_drawn;
+ 
++	/** the shape a list marker is drawn as in place of its text, a
++	 * css_list_style_type_e, or 0 (VitaSurf) */
++	uint8_t symbol;
++
++	/** a legend element's box, drawn on its fieldset's top border where
++	 * it is the first thing in it (VitaSurf); see box_has_legend() */
++	bool legend;
++
+ 	/**
+ 	 * The box's style composed with its block's ::first-line style
+ 	 * (VitaSurf), made when the box first lands on that line and kept;
+diff --git a/content/handlers/html/box_construct.c b/content/handlers/html/box_construct.c
+index 8d4d78f..3ce8146 100644
+--- a/content/handlers/html/box_construct.c
++++ b/content/handlers/html/box_construct.c
+@@ -1489,7 +1489,10 @@ box_marker_inside(struct box *box, struct box *marker, uint8_t content,
+ 	marker->length = len;
+ 	/* the space after it is its own, but what ::marker gives as its
+ 	 * content has only what it says */
+-	if (marker->length > 1 && marker->text[len - 1] == ' ') {
++	marker->space = 0;
++	if (marker->symbol != 0) {
++		/* its width has it */
++	} else if (marker->length > 1 && marker->text[len - 1] == ' ') {
+ 		marker->length--;
+ 		marker->space = UNKNOWN_WIDTH;
+ 	} else if (content != CSS_CONTENT_SET) {
+@@ -1590,6 +1593,27 @@ box_construct_marker(struct box *box,
+ 		marker->length = 3;
+ 		break;
+ 
++	case CSS_LIST_STYLE_TYPE_STRING: {
++		/* the page's own (VitaSurf), kept by the element it was
++		 * declared for: this one, or the list it inherits from */
++		const struct box *from = box;
++		lwc_string *str = NULL;
++
++		for (; from != NULL && str == NULL; from = from->parent != NULL ?
++				from->parent : from == box ? parent : NULL)
++			if (from->style != NULL)
++				str = css_computed_kept(from->style,
++						CSS_KEPT_LIST_STRING,
++						strlen(CSS_KEPT_LIST_STRING));
++		marker->text = str == NULL ? (char *) "" : talloc_strndup(
++				ctx->bctx, lwc_string_data(str),
++				lwc_string_length(str));
++		if (marker->text == NULL)
++			return false;
++		marker->length = strlen(marker->text);
++		break;
++	}
++
+ 	default:
+ 		/* Numerical list counters get handled in layout. */
+ 		/* Fall through. */
+@@ -1599,8 +1623,21 @@ box_construct_marker(struct box *box,
+ 		break;
+ 	}
+ 
++	/* a shape is drawn as one, its text what a selection copies
++	 * (VitaSurf); a number has a space after it */
++	if (list_style_type == CSS_LIST_STYLE_TYPE_STRING)
++		marker->space = 0;
++	else if (marker->text != NULL)
++		marker->symbol = list_style_type;
++	else
++		marker->space = UNKNOWN_WIDTH;
++
+ 	/* its content replaces the bullet or the number; none, or an
+ 	 * empty string, leaves no marker (an empty text is not numbered) */
++	if (content == CSS_CONTENT_NONE || content == CSS_CONTENT_SET) {
++		marker->symbol = 0;
++		marker->space = 0;
++	}
+ 	if (content == CSS_CONTENT_NONE) {
+ 		marker->text = (char *) "";
+ 		marker->length = 0;
+diff --git a/content/handlers/html/box_inspect.c b/content/handlers/html/box_inspect.c
+index a046e95..4726025 100644
+--- a/content/handlers/html/box_inspect.c
++++ b/content/handlers/html/box_inspect.c
+@@ -618,6 +618,21 @@ static bool box_descendants_hold_point(const struct box *box, int x, int y)
+ }
+ 
+ 
++/* exported interface documented in html/box_inspect.h */
++bool box_has_legend(const struct box *box)
++{
++	const struct box *l = box->children;
++
++	return (box->flags & FIELDSET) && box->type != BOX_FLEX &&
++			box->type != BOX_INLINE_FLEX && l != NULL &&
++			l->legend && l->style != NULL &&
++			(l->type == BOX_BLOCK || l->type == BOX_FLEX) &&
++			css_computed_position(l->style) !=
++				CSS_POSITION_ABSOLUTE &&
++			css_computed_position(l->style) != CSS_POSITION_FIXED;
++}
++
++
+ /**
+  * Whether a box's clip-path keeps all it and its descendants paint
+  * inside its border box (VitaSurf): an inset() of no negative length.
+diff --git a/content/handlers/html/box_inspect.h b/content/handlers/html/box_inspect.h
+index 1c32345..5fa6e40 100644
+--- a/content/handlers/html/box_inspect.h
++++ b/content/handlers/html/box_inspect.h
+@@ -383,6 +383,12 @@ static inline unsigned box_count_children(const struct box *b)
+  */
+ bool box_holds(const struct box *a, const struct box *b);
+ 
++/**
++ * Whether a box is a fieldset whose legend, its first child, is drawn on its
++ * top border (VitaSurf).
++ */
++bool box_has_legend(const struct box *box);
++
+ /**
+  * Whether a box's clip-path keeps all it and its descendants paint inside
+  * its border box, an inset() of no negative length, which cuts its fixed
+diff --git a/content/handlers/html/box_manipulate.c b/content/handlers/html/box_manipulate.c
+index a368a18..f493a7d 100644
+--- a/content/handlers/html/box_manipulate.c
++++ b/content/handlers/html/box_manipulate.c
+@@ -200,6 +200,8 @@ box_create(css_select_results *styles,
+ 	box->cached_place_below_level = 0;
+ 	box->list_value = 1;
+ 	box->list_marker = NULL;
++	box->symbol = 0;
++	box->legend = false;
+ 	box->grid_used = NULL;
+ 	box->col = NULL;
+ 	box->col_specs = NULL;
+diff --git a/content/handlers/html/box_special.c b/content/handlers/html/box_special.c
+index 2f5cc50..d10fa44 100644
+--- a/content/handlers/html/box_special.c
++++ b/content/handlers/html/box_special.c
+@@ -3564,6 +3564,11 @@ convert_special_elements(dom_node *node,
+ 		res = true;
+ 		break;
+ 
++	case DOM_HTML_ELEMENT_TYPE_LEGEND:
++		box->legend = true;
++		res = true;
++		break;
++
+ 	case DOM_HTML_ELEMENT_TYPE_FRAMESET:
+ 		res = box_frameset(node, content, box, convert_children);
+ 		break;
+diff --git a/content/handlers/html/layout.c b/content/handlers/html/layout.c
+index 4880778..3c60465 100644
+--- a/content/handlers/html/layout.c
++++ b/content/handlers/html/layout.c
+@@ -269,6 +269,44 @@ static int layout_ratio_only_width(struct box *box, int available_width)
+ }
+ 
+ 
++/* exported interface documented in html/layout.h */
++void html_marker_symbol(const plot_font_style_t *fstyle, uint8_t symbol,
++		float *x, float *y, float *size, float *advance)
++{
++	int ascent, drop;
++	float em = fstyle->size <= 0 ? 0 : (float) fstyle->size /
++			PLOT_STYLE_SCALE * FIXTOFLT(nscss_screen_dpi) / 72.0f;
++
++	html_font_content_area(fstyle, &ascent, NULL, NULL);
++	if (symbol == CSS_LIST_STYLE_TYPE_DISCLOSURE_OPEN ||
++			symbol == CSS_LIST_STYLE_TYPE_DISCLOSURE_CLOSED) {
++		*size = em * 0.66f;
++		*x = *size + em * 0.4f;
++		*y = -*size;
++		*advance = *x;
++		return;
++	}
++	drop = ascent * 2 / 3;
++	*size = (drop + 1) / 2;
++	*x = drop + 7;
++	*y = 3 * (ascent - drop) / 2 - ascent;
++	*advance = *size + 1 + em;
++}
++
++/** A text box's width, or of the shape drawn in its place (VitaSurf). */
++static void layout_text_width(const struct gui_layout_table *font_func,
++		const plot_font_style_t *fstyle, struct box *b)
++{
++	float x, y, size, advance;
++
++	if (b->symbol != 0) {
++		html_marker_symbol(fstyle, b->symbol, &x, &y, &size, &advance);
++		b->width = (int) (advance + 0.5f);
++		return;
++	}
++	font_func->width(fstyle, b->text, b->length, &b->width);
++}
++
+ /** Whether a box is a control drawn whole at a size of its own (VitaSurf). */
+ static bool layout_gadget_sized(const struct box *box)
+ {
+@@ -1734,8 +1772,7 @@ layout_minmax_line(struct box *first,
+ 						b->width += SCROLLBAR_WIDTH;
+ 
+ 				} else {
+-					font_func->width(&fstyle, b->text,
+-						b->length, &b->width);
++					layout_text_width(font_func, &fstyle, b);
+ 					b->flags |= MEASURED;
+ 				}
+ 				b->justify_width = 0;
+@@ -6254,8 +6291,7 @@ layout_line(struct box *first,
+ 					if (nsoption_bool(core_select_menu))
+ 						b->width += SCROLLBAR_WIDTH;
+ 				} else {
+-					font_func->width(&fstyle, b->text,
+-							b->length, &b->width);
++					layout_text_width(font_func, &fstyle, b);
+ 					b->flags |= MEASURED;
+ 				}
+ 			}
+@@ -6267,8 +6303,7 @@ layout_line(struct box *first,
+ 			if (b->text && (x + b->width < x1 - x0) &&
+ 					!(b->flags & MEASURED) &&
+ 					b->next) {
+-				font_func->width(&fstyle, b->text,
+-						 b->length, &b->width);
++				layout_text_width(font_func, &fstyle, b);
+ 				b->flags |= MEASURED;
+ 			}
+ 
+@@ -7391,6 +7426,17 @@ static bool layout_inline_kept(struct box *box, struct box *block, int cx,
+ 	return true;
+ }
+ 
++/**
++ * From a legend's end to where what is after it begins (VitaSurf); one not
++ * as tall as the border is put in the border's middle.
++ */
++static int layout_below_legend(struct box *fieldset, int y)
++{
++	if (y < 0)
++		fieldset->children->y += -y / 2;
++	return fieldset->padding[TOP] + (y < 0 ? -y : 0);
++}
++
+ /* Documented in layout_internal.h */
+ bool layout_block_context_single(
+ 		struct box *block,
+@@ -7411,6 +7457,9 @@ bool layout_block_context_single(
+ 	/* a block the margin walk went into and came out of at its end,
+ 	 * whose children's margins are taken already (VitaSurf) */
+ 	struct box *consumed = NULL;
++	/* the block is a fieldset with a legend on its border (VitaSurf) */
++	const bool legend = box_has_legend(block);
++	int by_legend;
+ 	/* the box to come that has clearance, and the margins above it */
+ 	struct box *cleared = NULL;
+ 	enum layout_clears clears = LAYOUT_CLEARS_PLACED, next_clears;
+@@ -7496,8 +7545,12 @@ bool layout_block_context_single(
+ 	/* set current coordinates to top-left of the block */
+ 	cx = 0;
+ 	y = cy = block->padding[TOP];
++	/* a legend begins where its fieldset does, and the padding comes
++	 * after it, below the border or the legend, whichever is taller */
++	if (legend)
++		y = cy = -block->border[TOP].width;
+ 	if (box)
+-		box->y = block->padding[TOP];
++		box->y = y;
+ 
+ 	/* Step through the descendants of the block in depth-first order, but
+ 	 * not into the children of boxes which aren't blocks. For example, if
+@@ -7833,6 +7886,11 @@ bool layout_block_context_single(
+ 				box->border[BOTTOM].width;
+ 
+ 	advance_to_next_box:
++		if (legend && box == block->children) {
++			by_legend = layout_below_legend(block, y);
++			y += by_legend;
++			cy += by_legend;
++		}
+ 		if (!box->next) {
+ 			/* No more siblings:
+ 			 * up to first ancestor with a sibling. */
+@@ -7941,6 +7999,12 @@ bool layout_block_context_single(
+ 				y = box->y + box->padding[TOP] + box->height +
+ 						box->padding[BOTTOM] +
+ 						box->border[BOTTOM].width;
++				if (legend && box == block->children) {
++					by_legend = layout_below_legend(block,
++							y);
++					y += by_legend;
++					cy += by_legend;
++				}
+ 
+ 			} while (box->next == NULL);
+ 			if (box == block)
+@@ -8109,63 +8173,84 @@ layout__list_item_is_numerical(
+ 	}
+ }
+ 
++/**
++ * Place an item's marker (VitaSurf): outside its border, on the baseline of
++ * its first line, on the right where it is written from there.
++ */
++static void layout_marker(html_content *content, struct box *item)
++{
++	struct box *marker = item->list_marker;
++	bool rtl = item->style != NULL && css_computed_direction(item->style) ==
++			CSS_DIRECTION_RTL;
++	plot_font_style_t fstyle;
++	int base, own, gap = 0;
++
++	if (marker->text == NULL && marker->object == NULL &&
++			layout__list_item_is_numerical(item))
++		layout__set_numerical_marker_text(content, item);
++
++	marker->x = marker->y = 0;
++	if (marker->object == NULL && marker->text == NULL) {
++		marker->width = 0;
++		marker->height = 0;
++		return;
++	}
++	font_plot_style_from_css(&content->unit_len_ctx, marker->style,
++			&fstyle);
++	if (marker->object != NULL) {
++		/* a picture stands on the baseline */
++		marker->width = content_get_width(marker->object);
++		marker->height = content_get_height(marker->object);
++		own = marker->height;
++		gap = 7;
++	} else {
++		marker->height = line_height(&content->unit_len_ctx,
++				marker->style);
++		own = (int) html_text_baseline(&fstyle, marker->height);
++		if (marker->symbol != 0) {
++			float x, y, size, advance;
++
++			html_marker_symbol(&fstyle, marker->symbol, &x, &y,
++					&size, &advance);
++			/* with a pixel each side, as a ring's line is on the
++			 * edge of its shape */
++			marker->width = (int) ceilf(size) + 2;
++			gap = (int) (x + 0.5f) - marker->width + 1;
++		} else {
++			if (marker->width == UNKNOWN_WIDTH) {
++				content->font_func->width(&fstyle,
++						marker->text, marker->length,
++						&marker->width);
++				marker->flags |= MEASURED;
++			}
++			if (marker->space == UNKNOWN_WIDTH)
++				content->font_func->width(&fstyle, " ", 1,
++						&marker->space);
++			gap = marker->space;
++		}
++	}
++	marker->x = rtl ? item->padding[LEFT] + item->width +
++			item->padding[RIGHT] + item->border[RIGHT].width + gap :
++			-item->border[LEFT].width - gap - marker->width;
++	if (layout_line_baseline(item, content, &base))
++		marker->y = base - own;
++	else
++		marker->y = item->padding[TOP];
++}
++
+ /**
+  * Layout list markers.
+  */
+ static void
+-layout_lists(const html_content *content, struct box *box)
++layout_lists(html_content *content, struct box *box)
+ {
+ 	struct box *child;
+ 
+ 	/* the numbers were set by the list-item counter when the boxes
+ 	 * were built (VitaSurf) */
+ 	for (child = box->children; child; child = child->next) {
+-		if (child->list_marker) {
+-			struct box *marker = child->list_marker;
+-
+-			if (layout__list_item_is_numerical(child)) {
+-				if (marker->text == NULL) {
+-					layout__set_numerical_marker_text(
+-							content, child);
+-				}
+-			}
+-			if (marker->object) {
+-				marker->width =
+-					content_get_width(marker->object);
+-				marker->x = -marker->width;
+-				marker->height =
+-					content_get_height(marker->object);
+-				marker->y = (line_height(
+-						&content->unit_len_ctx,
+-						marker->style) -
+-						marker->height) / 2;
+-			} else if (marker->text) {
+-				if (marker->width == UNKNOWN_WIDTH) {
+-					plot_font_style_t fstyle;
+-					font_plot_style_from_css(
+-							&content->unit_len_ctx,
+-							marker->style,
+-							&fstyle);
+-					content->font_func->width(&fstyle,
+-							marker->text,
+-							marker->length,
+-							&marker->width);
+-					marker->flags |= MEASURED;
+-				}
+-				marker->x = -marker->width;
+-				marker->y = 0;
+-				marker->height = line_height(
+-						&content->unit_len_ctx,
+-						marker->style);
+-			} else {
+-				marker->x = 0;
+-				marker->y = 0;
+-				marker->width = 0;
+-				marker->height = 0;
+-			}
+-			/* Gap between marker and content */
+-			marker->x -= 4;
+-		}
++		if (child->list_marker)
++			layout_marker(content, child);
+ 		layout_lists(content, child);
+ 	}
+ }
+@@ -10036,8 +10121,7 @@ layout_get_box_bbox(
+ 
+ 		/* the outline is outside the border box by its width and
+ 		 * its offset (VitaSurf) */
+-		if (box->type != BOX_TEXT && box->type != BOX_INLINE &&
+-				box->type != BOX_INLINE_END &&
++		if (box->type != BOX_TEXT &&
+ 				box->type != BOX_INLINE_CONTAINER &&
+ 				css_computed_outline_style(box->style) !=
+ 						CSS_OUTLINE_STYLE_NONE &&
+@@ -10066,6 +10150,17 @@ layout_get_box_bbox(
+ 					*desc_x1 = bx1 + reach;
+ 				if (*desc_y1 < by1 + reach)
+ 					*desc_y1 = by1 + reach;
++				/* where a line breaks an inline, to the ends
++				 * of the line */
++				if (box->type == BOX_INLINE && box->parent &&
++						box->inline_end != NULL &&
++						*desc_x1 < box->parent->width -
++						box->x + reach)
++					*desc_x1 = box->parent->width - box->x +
++							reach;
++				if (box->type == BOX_INLINE_END &&
++						*desc_x0 > -box->x - reach)
++					*desc_x0 = -box->x - reach;
+ 			}
+ 		}
+ 
+@@ -10954,6 +11049,8 @@ static bool layout_absolute_again_run(html_content *content,
+ 		return false;
+ 	if (!layout_position_absolute(box, box, 0, 0, content))
+ 		return false;
++	if (box->list_marker != NULL)
++		layout_marker(content, box);
+ 	layout_lists(content, box);
+ 	/* its own translation, as layout_position_relative() gives it in
+ 	 * the walk from the root, then what is inside it */
+@@ -11202,13 +11299,15 @@ static bool layout_document_once(html_content *content, int width,
+ 					 body->margin[BOTTOM]);
+ 	}
+ 
+-	layout_lists(content, doc);
+ 	if (layout_root_contains(doc))
+ 		layout_position_absolute(doc, doc, 0, 0, content);
+ 	else
+ 		layout_position_absolute(doc,
+ 				layout_initial_block(content, doc),
+ 				doc->x, doc->y, content);
++	/* a marker is placed by its item's first line and width, which a
++	 * positioned one has only now */
++	layout_lists(content, doc);
+ 	layout_position_relative(&content->unit_len_ctx, doc, doc, 0, 0);
+ 
+ 	/* boxes placed against their anchors (VitaSurf) */
+diff --git a/content/handlers/html/layout.h b/content/handlers/html/layout.h
+index 10846ef..95b43f1 100644
+--- a/content/handlers/html/layout.h
++++ b/content/handlers/html/layout.h
+@@ -28,12 +28,25 @@
+ #ifndef NETSURF_HTML_LAYOUT_H
+ #define NETSURF_HTML_LAYOUT_H
+ 
++struct plot_font_style;
+ struct box;
+ struct html_content;
+ struct gui_layout_table;
+ struct css_unit_ctx;
+ struct hlcache_handle;
+ 
++/**
++ * The size and place of a list marker that is a shape (VitaSurf).
++ *
++ * \param symbol   a css_list_style_type_e
++ * \param x        updated to how far outside the item it begins
++ * \param y        updated to where its top is from the baseline
++ * \param size     updated to how wide and high it is
++ * \param advance  updated to how far on what follows it is, inside
++ */
++void html_marker_symbol(const struct plot_font_style *fstyle, uint8_t symbol,
++		float *x, float *y, float *size, float *advance);
++
+ /**
+  * Calculate positions of boxes in a document.
+  *
+diff --git a/content/handlers/html/layout_internal.h b/content/handlers/html/layout_internal.h
+index 59a5cf6..f8a1ebe 100644
+--- a/content/handlers/html/layout_internal.h
++++ b/content/handlers/html/layout_internal.h
+@@ -1209,7 +1209,13 @@ static inline void layout_find_dimensions(
+ 			css_color color = 0;
+ 
+ 			bstyle = border_style_funcs[i](style);
+-			border_color_funcs[i](style, &color);
++			if (border_color_funcs[i](style, &color) ==
++					CSS_BORDER_COLOR_CURRENT_COLOR &&
++					box->type != BOX_TABLE)
++				/* shades of the text's colour would be as
++				 * dark as it: a rule or a frame has a light
++				 * grey's, as in browsers (VitaSurf) */
++				color = 0xffeeeeee;
+ 
+ 			border[i].style = bstyle;
+ 			border[i].c = color;
+diff --git a/content/handlers/html/private.h b/content/handlers/html/private.h
+index 0181703..6982f78 100644
+--- a/content/handlers/html/private.h
++++ b/content/handlers/html/private.h
+@@ -800,8 +800,15 @@ bool html_redraw_borders(struct box *box, int x_parent, int y_parent,
+ 
+ bool html_redraw_inline_borders(struct box *box, struct rect b,
+ 		const struct rect *clip, float scale, bool first, bool last,
++		const css_unit_ctx *unit_len_ctx,
+ 		const struct redraw_context *ctx);
+ 
++/**
++ * Which ends of the inline that is painted next are its own, and not where
++ * a line broke it, whose corners are square (VitaSurf). Both, once it is.
++ */
++void html_cut_corners(bool first, bool last);
++
+ 
+ /* in html/script.c */
+ dom_hubbub_error html_process_script(void *ctx, dom_node *node);
+diff --git a/content/handlers/html/redraw.c b/content/handlers/html/redraw.c
+index a9a0a55..a73bbb1 100644
+--- a/content/handlers/html/redraw.c
++++ b/content/handlers/html/redraw.c
+@@ -2383,6 +2383,7 @@ static bool html_redraw_inline_background(int x, int y, struct box *box,
+ 	struct html_bg_area area;
+ 	struct html_paint_shape shape = { .box = &b };
+ 	struct html_corner_radii radii;
++	bool rounded;
+ 	int i, n_layers = html_bg_layers(box, layers, images);
+ 
+ 	/* a picture is the first layer's, or there is none here */
+@@ -2459,6 +2460,8 @@ static bool html_redraw_inline_background(int x, int y, struct box *box,
+ 		}
+ 	}
+ 
++	rounded = html_box_corner_radii(box, &b, unit_len_ctx, scale, &radii);
++
+ 	/* plot the background colour */
+ 	css_computed_background_color(box->style, &bgcol);
+ 
+@@ -2467,7 +2470,12 @@ static bool html_redraw_inline_background(int x, int y, struct box *box,
+ 		pstyle_fill_bg.fill_colour = *background_colour;
+ 
+ 		if (plot_colour) {
+-			res = ctx->plot->rectangle(ctx, &pstyle_fill_bg, &r);
++			/* a chip of code or a pill in a line has corners as
++			 * any other box's: it had been square (VitaSurf) */
++			res = rounded ? html_plot_rounded_fill(ctx,
++					&pstyle_fill_bg, &b, &radii) :
++					ctx->plot->rectangle(ctx,
++					&pstyle_fill_bg, &r);
+ 			if (res != NSERROR_OK) {
+ 				return false;
+ 			}
+@@ -2479,7 +2487,7 @@ static bool html_redraw_inline_background(int x, int y, struct box *box,
+ 	area.y = b.y0;
+ 	area.width = (int) ((b.x1 - b.x0) / scale);
+ 	area.height = (int) ((b.y1 - b.y0) / scale);
+-	if (html_box_corner_radii(box, &b, unit_len_ctx, scale, &radii))
++	if (rounded)
+ 		shape.radii = &radii;
+ 	for (i = n_layers - 1; i >= 0; i--) {
+ 		if (&layers[i] == layer)
+@@ -2825,6 +2833,97 @@ static bool html_redraw_text_decoration(const html_content *html,
+ }
+ 
+ 
++/**
++ * A list marker that is a shape, not text (VitaSurf): a disc, a ring, a
++ * square or a triangle, at the size and place a browser has it.
++ */
++static bool html_redraw_symbol(const html_content *html,
++		const struct box *box, int x, int y, float scale,
++		const struct redraw_context *ctx)
++{
++	static const float same[6] = { 1, 0, 0, 1, 0, 0 };
++	plot_font_style_t fs;
++	float dx, dy, size, advance, base, fx = x;
++	struct rect r;
++	css_color css = 0;
++	plot_style_t st = {
++		.fill_type = PLOT_OP_TYPE_SOLID,
++		.stroke_type = PLOT_OP_TYPE_NONE,
++	};
++
++	if (box->style == NULL)
++		return true;
++	css_computed_color(box->style, &css);
++	if (nscss_color_is_transparent(css))
++		return true;
++	st.fill_colour = nscss_color_to_ns(css);
++	font_plot_style_from_css(&html->unit_len_ctx, box->style, &fs);
++	html_marker_symbol(&fs, box->symbol, &dx, &dy, &size, &advance);
++	base = y + (html_text_baseline(&fs, box->height) + dy) * scale;
++	/* in a line written from the right, the space is on its left */
++	if (box->type != BOX_TEXT)
++		fx += scale;
++	else if (css_computed_direction(box->style) == CSS_DIRECTION_RTL)
++		fx += (advance - size) * scale;
++	size *= scale;
++
++	if (box->symbol == CSS_LIST_STYLE_TYPE_DISCLOSURE_OPEN ||
++			box->symbol == CSS_LIST_STYLE_TYPE_DISCLOSURE_CLOSED) {
++		bool open = box->symbol == CSS_LIST_STYLE_TYPE_DISCLOSURE_OPEN;
++		bool rtl = css_computed_direction(box->style) ==
++				CSS_DIRECTION_RTL;
++		float a = 0.07f * size, b = 0.93f * size, h = size / 2;
++		float p[10] = {
++			PLOTTER_PATH_MOVE, fx + (open ? 0 : rtl ? b : a),
++			base + (open ? a : 0),
++			PLOTTER_PATH_LINE, fx + (open ? h : rtl ? a : b),
++			base + (open ? b : h),
++			PLOTTER_PATH_LINE, fx + (open ? size : rtl ? b : a),
++			base + (open ? a : size),
++			PLOTTER_PATH_CLOSE
++		};
++
++		return ctx->plot->path(ctx, &st, p, 10, same) == NSERROR_OK;
++	}
++
++	r.x0 = (int) fx;
++	r.y0 = (int) floorf(base + 0.5f);
++	size = size > 1 ? floorf(size) : 1;
++	if (box->symbol == CSS_LIST_STYLE_TYPE_SQUARE) {
++		r.x1 = r.x0 + (int) size;
++		r.y1 = r.y0 + (int) size;
++		return ctx->plot->rectangle(ctx, &st, &r) == NSERROR_OK;
++	}
++	{
++		/* round, and mostly 5 pixels across: a curve, and the ring's
++		 * line on its edge */
++		float h = size / 2, k = h * 0.5522847498f;
++		float cx = r.x0 + h, cy = r.y0 + h;
++		float p[] = {
++			PLOTTER_PATH_MOVE, cx + h, cy,
++			PLOTTER_PATH_BEZIER, cx + h, cy + k, cx + k, cy + h,
++				cx, cy + h,
++			PLOTTER_PATH_BEZIER, cx - k, cy + h, cx - h, cy + k,
++				cx - h, cy,
++			PLOTTER_PATH_BEZIER, cx - h, cy - k, cx - k, cy - h,
++				cx, cy - h,
++			PLOTTER_PATH_BEZIER, cx + k, cy - h, cx + h, cy - k,
++				cx + h, cy,
++			PLOTTER_PATH_CLOSE
++		};
++
++		if (box->symbol == CSS_LIST_STYLE_TYPE_CIRCLE) {
++			st.stroke_type = PLOT_OP_TYPE_SOLID;
++			st.stroke_colour = st.fill_colour;
++			st.stroke_width = plot_style_int_to_fixed(1);
++			st.fill_type = PLOT_OP_TYPE_NONE;
++		}
++		return ctx->plot->path(ctx, &st, p, NOF_ELEMENTS(p), same) ==
++				NSERROR_OK;
++	}
++}
++
++
+ /**
+  * Redraw the text content of a box, possibly partially highlighted
+  * because the text has been selected, or matches a search operation.
+@@ -9597,6 +9696,85 @@ static bool html_redraw_backdrop_fill(const html_content *html,
+ 			ctx->plot->rectangle(ctx, &fill, clip) == NSERROR_OK;
+ }
+ 
++/** Whether an inline has a shadow or an outline (VitaSurf). */
++static bool html_inline_has_ring(const struct box *box)
++{
++	css_fixed l[4];
++	css_unit u[4];
++	css_color c;
++	uint8_t outline = css_computed_outline_style(box->style);
++
++	return (outline != CSS_OUTLINE_STYLE_NONE &&
++			outline != CSS_OUTLINE_STYLE_INHERIT) ||
++			css_computed_box_shadow(box->style, &l[0], &u[0],
++				&l[1], &u[1], &l[2], &u[2], &l[3], &u[3],
++				&c) == CSS_BOX_SHADOW_SET;
++}
++
++/**
++ * The outline (VitaSurf): a ring outside a border box, or as far outside it
++ * as outline-offset says (inside it, for a negative one), in any of a
++ * border's styles.
++ *
++ * \param bb  the border box, or that of an inline's part on one line
++ */
++static bool html_redraw_outline(const html_content *html,
++		const struct box *box, const struct rect *bb,
++		const struct rect *clip, float scale,
++		const struct redraw_context *ctx)
++{
++	enum css_border_style_e style = (enum css_border_style_e)
++			css_computed_outline_style(box->style);
++	struct html_corner_radii rr;
++	css_fixed len = 0;
++	css_unit unit = CSS_UNIT_PX;
++	css_color col = 0;
++	struct rect o;
++	int ow, off = 0, grow;
++	bool rounded;
++
++	if (style == CSS_BORDER_STYLE_NONE || style == CSS_BORDER_STYLE_INHERIT)
++		return true;
++	css_computed_outline_width(box->style, &len, &unit);
++	ow = FIXTOINT(css_unit_len2device_px(box->style, &html->unit_len_ctx,
++			len, unit)) * scale;
++	if (css_computed_outline_color(box->style, &col) !=
++			CSS_OUTLINE_COLOR_COLOR)
++		css_computed_color(box->style, &col);
++	if (ow <= 0 || nscss_color_is_transparent(col))
++		return true;
++	if (css_computed_outline_offset(box->style, &len, &unit) ==
++			CSS_OUTLINE_OFFSET_SET)
++		off = FIXTOINT(css_unit_len2device_px(box->style,
++				&html->unit_len_ctx, len, unit)) * scale;
++	grow = ow + off;
++	o.x0 = bb->x0 - grow;
++	o.y0 = bb->y0 - grow;
++	o.x1 = bb->x1 + grow;
++	o.y1 = bb->y1 + grow;
++	if (o.x1 <= o.x0 || o.y1 <= o.y0)
++		return true;
++
++	/* a rounded box's outline follows its corners, each radius grown by
++	 * the offset and the outline's width, as browsers draw it since CSS
++	 * UI 4 said so: Yahoo's search pill, an outline at -2px, was a
++	 * rectangle */
++	rounded = html_box_corner_radii(box, bb, &html->unit_len_ctx, scale,
++			&rr);
++	if (rounded) {
++#define GROW(v) do { if ((v) > 0) { (v) += grow; \
++		if ((v) < 0) (v) = 0; } } while (0)
++		GROW(rr.tl_h); GROW(rr.tl_v);
++		GROW(rr.tr_h); GROW(rr.tr_v);
++		GROW(rr.br_h); GROW(rr.br_v);
++		GROW(rr.bl_h); GROW(rr.bl_v);
++#undef GROW
++	}
++	return html_plot_ring(ctx, clip, &o, rounded ? &rr : NULL, ow, style,
++			col) == NSERROR_OK;
++}
++
++
+ static bool html_redraw_box_inner(const html_content *html, struct box *box,
+ 		int x_parent, int y_parent,
+ 		const struct rect *clip, const float scale,
+@@ -9612,6 +9790,7 @@ static bool html_redraw_box_inner(const html_content *html, struct box *box,
+ 	struct rect rect;
+ 	int x_scrolled, y_scrolled;
+ 	int cap_top = 0, cap_bottom = 0;
++	const struct box *legend = NULL;
+ 	struct box *bg_box = NULL;
+ 	css_computed_clip_rect css_rect;
+ 	enum css_overflow_e overflow_x = CSS_OVERFLOW_VISIBLE;
+@@ -10148,6 +10327,19 @@ static bool html_redraw_box_inner(const html_content *html, struct box *box,
+ 	 * those are painted (VitaSurf) */
+ 	if (box->type == BOX_TABLE) {
+ 		html_table_captions(box, &cap_top, &cap_bottom);
++	} else if (box->style != NULL && box_has_legend(box)) {
++		/* a fieldset's go from the middle of its legend, and its
++		 * border is broken by it (VitaSurf) */
++		const struct box *l = box->children;
++
++		cap_top = (l->border[TOP].width + l->padding[TOP] + l->height +
++				l->padding[BOTTOM] + l->border[BOTTOM].width -
++				box->border[TOP].width) / 2;
++		if (cap_top < 0)
++			cap_top = 0;
++		legend = l;
++	}
++	if (cap_top != 0 || cap_bottom != 0) {
+ 		html_table_step_over(box, cap_top, cap_bottom);
+ 		y += cap_top * scale;
+ 		padding_height -= (cap_top + cap_bottom) * scale;
+@@ -10227,9 +10419,46 @@ static bool html_redraw_box_inner(const html_content *html, struct box *box,
+ 				padding_height, border_left, border_top,
+ 				border_right, border_bottom, scale, &r, ctx,
+ 				&biok)) {
+-			if (!html_redraw_borders(box, x_parent, y_parent,
+-					padding_width, padding_height, &r,
+-					scale, &html->unit_len_ctx, ctx))
++			struct rect part[3] = { r, r, r };
++			int k, parts = 1;
++
++			if (legend != NULL) {
++				/* left of the legend, right of it, and below
++				 * it */
++				int lx0 = x + (legend->x -
++					legend->border[LEFT].width) * scale;
++				int lx1 = x + (legend->x +
++					legend->padding[LEFT] + legend->width +
++					legend->padding[RIGHT] +
++					legend->border[RIGHT].width) * scale;
++				int ly1 = y + (legend->y - cap_top +
++					legend->padding[TOP] + legend->height +
++					legend->padding[BOTTOM] +
++					legend->border[BOTTOM].width) * scale;
++
++				parts = 3;
++				part[0].x1 = min(r.x1, lx0);
++				part[1].x0 = max(r.x0, lx1);
++				part[2].x0 = max(r.x0, lx0);
++				part[2].x1 = min(r.x1, lx1);
++				part[2].y0 = max(r.y0, ly1);
++			}
++			for (k = 0; k < parts; k++) {
++				if (part[k].x0 >= part[k].x1 ||
++						part[k].y0 >= part[k].y1)
++					continue;
++				if ((parts > 1 && ctx->plot->clip(ctx,
++						&part[k]) != NSERROR_OK) ||
++						!html_redraw_borders(box,
++						x_parent, y_parent,
++						padding_width,
++						padding_height, &part[k],
++						scale, &html->unit_len_ctx,
++						ctx))
++					goto unpainted;
++			}
++			if (parts > 1 && ctx->plot->clip(ctx, &r) !=
++					NSERROR_OK)
+ 				goto unpainted;
+ 		} else if (!biok) {
+ 			goto unpainted;
+@@ -10249,91 +10478,17 @@ static bool html_redraw_box_inner(const html_content *html, struct box *box,
+ 				ctx))
+ 		return false;
+ 
+-	/*
+-	 * The outline (VitaSurf): a ring outside the border box, or as far
+-	 * outside it as outline-offset says (inside it, for a negative
+-	 * one), in any of a border's styles.
+-	 */
++	/* the outline, drawn after the borders */
+ 	if (box->style != NULL && box->type != BOX_TEXT &&
+ 			box->type != BOX_INLINE && box->type != BOX_INLINE_END &&
+-			box->type != BOX_INLINE_CONTAINER &&
+-			css_computed_outline_style(box->style) !=
+-					CSS_OUTLINE_STYLE_NONE &&
+-			css_computed_outline_style(box->style) !=
+-					CSS_OUTLINE_STYLE_INHERIT) {
+-		css_fixed olen = 0;
+-		css_unit ounit = CSS_UNIT_PX;
+-		css_color ocol = 0;
+-		int ow;
+-
+-		css_computed_outline_width(box->style, &olen, &ounit);
+-		ow = FIXTOINT(css_unit_len2device_px(box->style,
+-				&html->unit_len_ctx, olen, ounit)) * scale;
+-		if (css_computed_outline_color(box->style, &ocol) !=
+-				CSS_OUTLINE_COLOR_COLOR) {
+-			css_computed_color(box->style, &ocol);
+-		}
+-		if (ow > 0 && !nscss_color_is_transparent(ocol)) {
+-			enum css_border_style_e ost = (enum css_border_style_e)
+-				css_computed_outline_style(box->style);
+-			css_fixed olen2 = 0;
+-			css_unit ounit2 = CSS_UNIT_PX;
+-			int off = 0, ox0, oy0, ox1, oy1;
+-
+-			if (css_computed_outline_offset(box->style, &olen2,
+-					&ounit2) == CSS_OUTLINE_OFFSET_SET) {
+-				off = FIXTOINT(css_unit_len2device_px(
+-						box->style,
+-						&html->unit_len_ctx, olen2,
+-						ounit2)) * scale;
+-			}
+-			ox0 = x - border_left - ow - off;
+-			oy0 = y - border_top - ow - off;
+-			ox1 = x + padding_width + border_right + ow + off;
+-			oy1 = y + padding_height + border_bottom + ow + off;
+-			{
+-				/* a rounded box's outline follows its
+-				 * corners, each radius grown by the offset
+-				 * and the outline's width, as browsers draw
+-				 * it since CSS UI 4 said so: Yahoo's search
+-				 * pill, an outline at -2px, was a rectangle
+-				 * (VitaSurf) */
+-				struct rect bb = {
+-					x - border_left, y - border_top,
+-					x + padding_width + border_right,
+-					y + padding_height + border_bottom };
+-				struct html_corner_radii rr;
+-
+-				if (html_box_corner_radii(box, &bb,
+-						&html->unit_len_ctx, scale,
+-						&rr)) {
+-					struct rect outer = {
+-						ox0, oy0, ox1, oy1 };
+-					int grow = off + ow;
+-#define GROW(v) do { if ((v) > 0) { (v) += grow; \
+-		if ((v) < 0) (v) = 0; } } while (0)
+-					GROW(rr.tl_h); GROW(rr.tl_v);
+-					GROW(rr.tr_h); GROW(rr.tr_v);
+-					GROW(rr.br_h); GROW(rr.br_v);
+-					GROW(rr.bl_h); GROW(rr.bl_v);
+-#undef GROW
+-					if (outer.x1 > outer.x0 &&
+-							outer.y1 > outer.y0 &&
+-							html_plot_ring(ctx, &r,
+-							&outer, &rr, ow, ost,
+-							ocol) != NSERROR_OK)
+-						return false;
+-					goto outline_done;
+-				}
+-			}
+-			struct rect outer = { ox0, oy0, ox1, oy1 };
++			box->type != BOX_INLINE_CONTAINER) {
++		struct rect bb = { x - border_left, y - border_top,
++				x + padding_width + border_right,
++				y + padding_height + border_bottom };
+ 
+-			if (html_plot_ring(ctx, &r, &outer, NULL, ow, ost,
+-					ocol) != NSERROR_OK)
+-				return false;
+-		}
++		if (!html_redraw_outline(html, box, &bb, &r, scale, ctx))
++			return false;
+ 	}
+-outline_done:
+ 
+ 	/*
+ 	 * Column rules (VitaSurf): a line in the middle of each gap of a
+@@ -10415,10 +10570,12 @@ outline_done:
+ 	if (box->style && box->type == BOX_INLINE && box->inline_end &&
+ 			(html_redraw_box_has_background(box) ||
+ 			border_top || border_right ||
+-			border_bottom || border_left)) {
++			border_bottom || border_left ||
++			html_inline_has_ring(box))) {
+ 		/* inline backgrounds and borders span other boxes and may
+ 		 * wrap onto separate lines */
+ 		struct box *ib;
++		bool ok;
+ 		struct rect b; /* border edge rectangle */
+ 		struct rect p; /* clipped rect */
+ 		bool first = true;
+@@ -10467,17 +10624,24 @@ outline_done:
+ 			if ((ib->flags & NEW_LINE) && ib != box) {
+ 				/* inline element has wrapped, plot background
+ 				 * and borders */
+-				if (!html_redraw_inline_background(
++				html_cut_corners(first, false);
++				ok = html_redraw_box_shadow(html, box, b.x0,
++						b.y0, b.x1, b.y1, scale, ctx);
++				ok = ok && html_redraw_inline_background(
+ 						x, y, box, scale, &p, b,
+ 						first, false,
+ 						&current_background_color,
+-						&html->unit_len_ctx, ctx))
+-					return false;
++						&html->unit_len_ctx, ctx);
+ 				/* restore previous graphics window */
+-				if (ctx->plot->clip(ctx, &r) != NSERROR_OK)
+-					return false;
+-				if (!html_redraw_inline_borders(box, b, &r,
+-						scale, first, false, ctx))
++				ok = ok && ctx->plot->clip(ctx, &r) ==
++						NSERROR_OK &&
++						html_redraw_inline_borders(box,
++						b, &r, scale, first, false,
++						&html->unit_len_ctx, ctx) &&
++						html_redraw_outline(html, box,
++						&b, &r, scale, ctx);
++				html_cut_corners(true, true);
++				if (!ok)
+ 					return false;
+ 				/* reset coords */
+ 				b.x0 = ib_x - ib_b_left;
+@@ -10506,17 +10670,22 @@ outline_done:
+ 		}
+ 		/* plot background and borders for last rectangle of
+ 		 * the inline */
+-		if (!html_redraw_inline_background(x, ib_y, box, scale, &p, b,
+-				first, true, &current_background_color,
+-				&html->unit_len_ctx, ctx))
+-			return false;
++		html_cut_corners(first, true);
++		ok = html_redraw_box_shadow(html, box, b.x0, b.y0, b.x1, b.y1,
++				scale, ctx) &&
++				html_redraw_inline_background(x, ib_y, box,
++				scale, &p, b, first, true,
++				&current_background_color,
++				&html->unit_len_ctx, ctx);
+ 		/* restore previous graphics window */
+-		if (ctx->plot->clip(ctx, &r) != NSERROR_OK)
+-			return false;
+-		if (!html_redraw_inline_borders(box, b, &r, scale, first, true,
+-				ctx))
++		ok = ok && ctx->plot->clip(ctx, &r) == NSERROR_OK &&
++				html_redraw_inline_borders(box, b, &r, scale,
++				first, true, &html->unit_len_ctx, ctx) &&
++				html_redraw_outline(html, box, &b, &r, scale,
++				ctx);
++		html_cut_corners(true, true);
++		if (!ok)
+ 			return false;
+-
+ 	}
+ 
+ 	/* Debug outlines */
+@@ -10568,7 +10737,8 @@ outline_done:
+ 				(overflow_x != CSS_OVERFLOW_VISIBLE &&
+ 				 overflow_y != CSS_OVERFLOW_VISIBLE)) {
+ 			r.x0 = x;
+-			r.y0 = y;
++			/* a legend is on the border, and seen */
++			r.y0 = legend != NULL ? y - border_top : y;
+ 			r.x1 = x + padding_width;
+ 			r.y1 = y + padding_height;
+ 			if (r.x0 < clip->x0) r.x0 = clip->x0;
+@@ -10596,7 +10766,8 @@ outline_done:
+ 
+ 		} else if (overflow_y != CSS_OVERFLOW_VISIBLE) {
+ 			r.x0 = clip->x0;
+-			r.y0 = y;
++			/* a legend is on the border, and seen */
++			r.y0 = legend != NULL ? y - border_top : y;
+ 			r.x1 = clip->x1;
+ 			r.y1 = y + padding_height;
+ 			if (r.y0 < clip->y0) r.y0 = clip->y0;
+@@ -10929,6 +11100,10 @@ outline_done:
+ 				&r, ctx))
+ 			return false;
+ 
++	} else if (box->symbol != 0) {
++		if (!html_redraw_symbol(html, box, x, y, scale, ctx))
++			return false;
++
+ 	} else if (box->text) {
+ 		if (!html_redraw_text_box(html, box, x, y, &r, scale,
+ 				current_background_color, ctx))
+@@ -10981,8 +11156,9 @@ outline_done:
+ 		if (ctx->plot->clip(ctx, clip) != NSERROR_OK)
+ 			return false;
+ 
+-	/* list marker */
+-	if (box->list_marker) {
++	/* list marker, which is outside what a box that clips shows */
++	if (box->list_marker && (box->style == NULL ||
++			box_overflow_x(box) == CSS_OVERFLOW_VISIBLE)) {
+ 		if (!html_redraw_box(html, box->list_marker,
+ 				x_parent + box->x -
+ 				scrollbar_get_offset(box->scroll_x),
+diff --git a/content/handlers/html/redraw_border.c b/content/handlers/html/redraw_border.c
+index ff46baa..12e61ee 100644
+--- a/content/handlers/html/redraw_border.c
++++ b/content/handlers/html/redraw_border.c
+@@ -1062,6 +1062,7 @@ html_redraw_borders(struct box *box,
+  * \param scale scale for redraw
+  * \param first true if this is the first rectangle associated with the inline
+  * \param last true if this is the last rectangle associated with the inline
++ * \param unit_len_ctx length conversion context, for its corners
+  * \param ctx current redraw context
+  * \return true if successful, false otherwise
+  */
+@@ -1072,9 +1073,12 @@ html_redraw_inline_borders(struct box *box,
+ 			   float scale,
+ 			   bool first,
+ 			   bool last,
++			   const css_unit_ctx *unit_len_ctx,
+ 			   const struct redraw_context *ctx)
+ {
+ 	struct bd_side s[4];
++	struct html_corner_radii radii;
++	bool rounded;
+ 	unsigned int k;
+ 
+ 	assert(box->style);
+@@ -1088,7 +1092,9 @@ html_redraw_inline_borders(struct box *box,
+ 				scale != 1.0 ? (int) (q->width * scale) :
+ 				q->width, q->style, q->c);
+ 	}
+-	return bd_draw(ctx, clip, &b, NULL, s) == NSERROR_OK;
++	rounded = html_box_corner_radii(box, &b, unit_len_ctx, scale, &radii);
++	return bd_draw(ctx, clip, &b, rounded ? &radii : NULL, s) ==
++			NSERROR_OK;
+ }
+ 
+ 
+@@ -1128,6 +1134,16 @@ radius_device_px(const struct box *box,
+ 			unit_len_ctx, value, unit)) * scale);
+ }
+ 
++/** The ends of the inline being painted that are its own. */
++static bool corner_first = true, corner_last = true;
++
++/* exported function documented in html/private.h */
++void html_cut_corners(bool first, bool last)
++{
++	corner_first = first;
++	corner_last = last;
++}
++
+ /**
+  * Work out a box's corner radii in device pixels.
+  *
+@@ -1167,6 +1183,10 @@ html_box_corner_radii(const struct box *box,
+ 	radii->bl_h = radius_device_px(box, unit_len_ctx, h, hu, width, scale);
+ 	radii->bl_v = radius_device_px(box, unit_len_ctx, v, vu, height, scale);
+ 
++	if (!corner_first)
++		radii->tl_h = radii->tl_v = radii->bl_h = radii->bl_v = 0;
++	if (!corner_last)
++		radii->tr_h = radii->tr_v = radii->br_h = radii->br_v = 0;
+ 	if (radii->tl_h <= 0 && radii->tl_v <= 0 &&
+ 	    radii->tr_h <= 0 && radii->tr_v <= 0 &&
+ 	    radii->br_h <= 0 && radii->br_v <= 0 &&
+diff --git a/resources/default.css b/resources/default.css
+index f3b8e0c..1191b39 100644
+--- a/resources/default.css
++++ b/resources/default.css
+@@ -75,7 +75,6 @@ dd { display: block; margin-inline-start: 40px; }
+ 
+ table { display: table; border-spacing: 2px; }
+ 
+-table[border], table[border] td, table[border] tr { border-color: grey; }
+ 
+ caption { display: table-caption; text-align: -libcss-center; }
+ 
+@@ -163,9 +162,11 @@ textarea { background-color: #fff; color: #000; text-align: left;
+ 	white-space: pre-wrap; }
+ textarea[disabled] { background-color: #ddd; color: #333; }
+ 
+-fieldset { display: block; border: 2px groove #c0c0c0; margin: 0 2px;
++fieldset { display: block; border: 2px groove #efefef; margin: 0 2px;
+ 	padding: .35em .75em .625em; min-width: min-content; }
+ legend { display: block; padding: 0 2px; width: fit-content; }
++legend[align=center i] { margin-inline: auto; }
++legend[align=right i] { margin-left: auto; }
+ optgroup, option { display: block; }
+ optgroup { font-weight: bold; }
+ label { cursor: default; }

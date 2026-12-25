@@ -1,0 +1,1899 @@
+diff --git a/content/Makefile b/content/Makefile
+index 188d0f4..ef704dc 100644
+--- a/content/Makefile
++++ b/content/Makefile
+@@ -1,6 +1,7 @@
+ # Content sources
+ 
+ S_CONTENT :=			\
++	csp.c			\
+ 	content.c		\
+ 	content_factory.c	\
+ 	fetch.c			\
+diff --git a/content/csp.c b/content/csp.c
+new file mode 100644
+index 0000000..18c2c22
+--- /dev/null
++++ b/content/csp.c
+@@ -0,0 +1,695 @@
++/*
++ * Copyright 2026 VitaSurf contributors
++ *
++ * This file is part of NetSurf, http://www.netsurf-browser.org/
++ *
++ * NetSurf is free software; you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License as published by
++ * the Free Software Foundation; version 2 of the License.
++ *
++ * NetSurf is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program.  If not, see <http://www.gnu.org/licenses/>.
++ */
++
++/**
++ * \file
++ * Content Security Policy level 3 (VitaSurf).
++ *
++ * A policy is kept as the text it came as and read each time something is
++ * asked of it: a page asks some hundreds of times, of a kilobyte or two.
++ */
++
++#include <stdint.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <strings.h>
++
++#include <libwapcaplet/libwapcaplet.h>
++
++#include "utils/nsurl.h"
++
++#include "content/csp.h"
++
++/* longest of a page's policies: the rest is not read */
++#define CSP_TEXT_MAX (32 * 1024)
++
++struct csp {
++	unsigned refs;
++	unsigned n;
++	bool by_header;
++	struct {
++		char *text;
++		nsurl *self;
++	} policies[CSP_MAX];
++};
++
++/** A word of a policy: from p, n long. */
++struct word {
++	const char *p;
++	size_t n;
++};
++
++static bool word_is(struct word w, const char *s)
++{
++	return strlen(s) == w.n && strncasecmp(w.p, s, w.n) == 0;
++}
++
++/** The next word of a list, of those apart by any of these. */
++static bool next_word(const char **at, const char *end, const char *apart,
++		struct word *w)
++{
++	const char *p = *at;
++
++	while (p < end && strchr(apart, *p) != NULL)
++		p++;
++	w->p = p;
++	while (p < end && strchr(apart, *p) == NULL)
++		p++;
++	w->n = (size_t) (p - w->p);
++	*at = p;
++	return w->n > 0;
++}
++
++/* exported interface documented in content/csp.h */
++void csp_add(struct csp **csp, const char *text, nsurl *self, bool meta)
++{
++	const char *at = text, *end;
++	struct word one;
++
++	if (*csp == NULL) {
++		*csp = calloc(1, sizeof(**csp));
++		if (*csp == NULL)
++			return;
++		(*csp)->refs = 1;
++	}
++	end = text + strnlen(text, CSP_TEXT_MAX);
++	while ((*csp)->n < CSP_MAX && next_word(&at, end, ",", &one)) {
++		char *copy = malloc(one.n + 1);
++
++		if (copy == NULL)
++			return;
++		memcpy(copy, one.p, one.n);
++		copy[one.n] = '\0';
++		(*csp)->policies[(*csp)->n].text = copy;
++		(*csp)->policies[(*csp)->n].self = nsurl_ref(self);
++		(*csp)->n++;
++		if (!meta)
++			(*csp)->by_header = true;
++	}
++}
++
++/* exported interface documented in content/csp.h */
++struct csp *csp_ref(struct csp *csp)
++{
++	if (csp != NULL)
++		csp->refs++;
++	return csp;
++}
++
++/* exported interface documented in content/csp.h */
++void csp_unref(struct csp *csp)
++{
++	unsigned i;
++
++	if (csp == NULL || --csp->refs > 0)
++		return;
++	for (i = 0; i < csp->n; i++) {
++		free(csp->policies[i].text);
++		nsurl_unref(csp->policies[i].self);
++	}
++	free(csp);
++}
++
++/* ------------------------------------------------------------------------ */
++/* Sources                                                                  */
++
++/** An address's part as a word, empty if it has none. */
++static struct word url_part(nsurl *url, nsurl_component part,
++		lwc_string **ref)
++{
++	struct word w = { "", 0 };
++
++	*ref = nsurl_get_component(url, part);
++	if (*ref != NULL) {
++		w.p = lwc_string_data(*ref);
++		w.n = lwc_string_length(*ref);
++	}
++	return w;
++}
++
++static bool scheme_is_secure(struct word s)
++{
++	return word_is(s, "https") || word_is(s, "wss");
++}
++
++/** The port of a scheme's own, or 0. */
++static int scheme_port(struct word s)
++{
++	return scheme_is_secure(s) ? 443 : word_is(s, "http") ||
++			word_is(s, "ws") ? 80 : 0;
++}
++
++static int url_port(struct word scheme, struct word port)
++{
++	return port.n > 0 ? atoi(port.p) : scheme_port(scheme);
++}
++
++/** Whether a scheme a policy names stands for an address's: itself, or the
++ * same made secure, or the socket's of either. */
++static bool scheme_matches(struct word want, struct word have)
++{
++	if (want.n == have.n && strncasecmp(want.p, have.p, want.n) == 0)
++		return true;
++	if (word_is(want, "http"))
++		return word_is(have, "https") || word_is(have, "ws") ||
++				word_is(have, "wss");
++	if (word_is(want, "https"))
++		return word_is(have, "wss");
++	return word_is(want, "ws") && word_is(have, "wss");
++}
++
++/** A path as it is compared, its %XX read. */
++static size_t path_plain(const char *s, size_t n, char *out, size_t size)
++{
++	size_t i, o = 0;
++
++	for (i = 0; i < n && o + 1 < size; i++) {
++		unsigned v;
++
++		if (s[i] == '%' && i + 2 < n &&
++				sscanf(s + i + 1, "%2x", &v) == 1) {
++			out[o++] = (char) v;
++			i += 2;
++		} else {
++			out[o++] = s[i];
++		}
++	}
++	out[o] = '\0';
++	return o;
++}
++
++static bool path_matches(struct word want, nsurl *url)
++{
++	lwc_string *ref;
++	struct word have = url_part(url, NSURL_PATH, &ref);
++	char a[512], b[1024];
++	size_t an = path_plain(want.p, want.n, a, sizeof(a));
++	size_t bn = path_plain(have.p, have.n, b, sizeof(b));
++
++	if (ref != NULL)
++		lwc_string_unref(ref);
++	if (an == 0 || (an == 1 && a[0] == '/'))
++		return true;
++	/* a folder takes what is in it, anything else only itself */
++	if (a[an - 1] == '/')
++		return bn >= an && memcmp(a, b, an) == 0;
++	return an == bn && memcmp(a, b, an) == 0;
++}
++
++static bool self_matches(nsurl *page, struct word scheme, struct word host,
++		struct word port)
++{
++	lwc_string *r[3];
++	struct word ps = url_part(page, NSURL_SCHEME, &r[0]);
++	struct word ph = url_part(page, NSURL_HOST, &r[1]);
++	struct word pp = url_part(page, NSURL_PORT, &r[2]);
++	bool same = ph.n == host.n && ph.n > 0 &&
++			strncasecmp(ph.p, host.p, ph.n) == 0 &&
++			scheme_matches(ps, scheme) &&
++			(url_port(ps, pp) == url_port(scheme, port) ||
++			 /* both at their scheme's own */
++			 (url_port(ps, pp) == scheme_port(ps) &&
++			  url_port(scheme, port) == scheme_port(scheme)));
++	int i;
++
++	for (i = 0; i < 3; i++)
++		if (r[i] != NULL)
++			lwc_string_unref(r[i]);
++	return same;
++}
++
++/* exported interface documented in content/csp.h */
++bool csp_source_matches(const char *source, size_t len, nsurl *page,
++		nsurl *url, bool redirect)
++{
++	lwc_string *r[4];
++	struct word src = { source, len };
++	struct word scheme = url_part(url, NSURL_SCHEME, &r[0]);
++	struct word host = url_part(url, NSURL_HOST, &r[1]);
++	struct word port = url_part(url, NSURL_PORT, &r[2]);
++	struct word own = url_part(page, NSURL_SCHEME, &r[3]);
++	struct word want = own, path = { "", 0 };
++	const char *sep, *end = src.p + src.n, *colon, *slash;
++	bool ok = false;
++	int i, have;
++
++	if (word_is(src, "'self'")) {
++		ok = self_matches(page, scheme, host, port);
++		goto out;
++	}
++	if (src.n == 0 || src.p[0] == '\'')
++		goto out;	/* a keyword */
++	if (word_is(src, "*")) {
++		/* anything of the network's, or of the page's own scheme */
++		ok = scheme_port(scheme) != 0 || (own.n > 0 &&
++				own.n == scheme.n && strncasecmp(own.p,
++					scheme.p, own.n) == 0);
++		goto out;
++	}
++	if (src.p[src.n - 1] == ':') {
++		src.n--;
++		ok = scheme_matches(src, scheme);
++		goto out;
++	}
++	for (sep = src.p; sep + 2 < end && strncmp(sep, "://", 3) != 0; sep++)
++		;
++	if (sep + 2 < end) {
++		want.p = src.p;
++		want.n = (size_t) (sep - src.p);
++		src.p = sep + 3;
++		src.n = (size_t) (end - src.p);
++	}
++	if (host.n == 0 || !scheme_matches(want, scheme))
++		goto out;
++	slash = memchr(src.p, '/', src.n);
++	if (slash != NULL) {
++		path.p = slash;
++		path.n = (size_t) (end - slash);
++		src.n = (size_t) (slash - src.p);
++	}
++	have = url_port(scheme, port);
++	colon = memchr(src.p, ':', src.n);
++	if (colon != NULL) {
++		int p = atoi(colon + 1);
++
++		if (colon[1] != '*' && p != have && !(p == 80 && have == 443))
++			goto out;
++		src.n = (size_t) (colon - src.p);
++	} else if (have != scheme_port(scheme)) {
++		goto out;
++	}
++	if (word_is(src, "*")) {
++		ok = true;
++	} else if (src.n > 2 && src.p[0] == '*' && src.p[1] == '.') {
++		src.p++;
++		src.n--;
++		ok = host.n > src.n && strncasecmp(host.p + host.n - src.n,
++				src.p, src.n) == 0;
++	} else {
++		ok = host.n == src.n && strncasecmp(host.p, src.p,
++				src.n) == 0;
++	}
++	/* where a redirect led is not told by whether its path matches */
++	if (ok && !redirect && path.n > 0)
++		ok = path_matches(path, url);
++out:
++	for (i = 0; i < 4; i++)
++		if (r[i] != NULL)
++			lwc_string_unref(r[i]);
++	return ok;
++}
++
++/* ------------------------------------------------------------------------ */
++/* Hashes: FIPS 180-4                                                       */
++
++#define ROR32(x, n) (((x) >> (n)) | ((x) << (32 - (n))))
++#define ROR64(x, n) (((x) >> (n)) | ((x) << (64 - (n))))
++
++static const uint64_t sha_k[80] = {
++	0x428a2f98d728ae22, 0x7137449123ef65cd, 0xb5c0fbcfec4d3b2f,
++	0xe9b5dba58189dbbc, 0x3956c25bf348b538, 0x59f111f1b605d019,
++	0x923f82a4af194f9b, 0xab1c5ed5da6d8118, 0xd807aa98a3030242,
++	0x12835b0145706fbe, 0x243185be4ee4b28c, 0x550c7dc3d5ffb4e2,
++	0x72be5d74f27b896f, 0x80deb1fe3b1696b1, 0x9bdc06a725c71235,
++	0xc19bf174cf692694, 0xe49b69c19ef14ad2, 0xefbe4786384f25e3,
++	0x0fc19dc68b8cd5b5, 0x240ca1cc77ac9c65, 0x2de92c6f592b0275,
++	0x4a7484aa6ea6e483, 0x5cb0a9dcbd41fbd4, 0x76f988da831153b5,
++	0x983e5152ee66dfab, 0xa831c66d2db43210, 0xb00327c898fb213f,
++	0xbf597fc7beef0ee4, 0xc6e00bf33da88fc2, 0xd5a79147930aa725,
++	0x06ca6351e003826f, 0x142929670a0e6e70, 0x27b70a8546d22ffc,
++	0x2e1b21385c26c926, 0x4d2c6dfc5ac42aed, 0x53380d139d95b3df,
++	0x650a73548baf63de, 0x766a0abb3c77b2a8, 0x81c2c92e47edaee6,
++	0x92722c851482353b, 0xa2bfe8a14cf10364, 0xa81a664bbc423001,
++	0xc24b8b70d0f89791, 0xc76c51a30654be30, 0xd192e819d6ef5218,
++	0xd69906245565a910, 0xf40e35855771202a, 0x106aa07032bbd1b8,
++	0x19a4c116b8d2d0c8, 0x1e376c085141ab53, 0x2748774cdf8eeb99,
++	0x34b0bcb5e19b48a8, 0x391c0cb3c5c95a63, 0x4ed8aa4ae3418acb,
++	0x5b9cca4f7763e373, 0x682e6ff3d6b2b8a3, 0x748f82ee5defb2fc,
++	0x78a5636f43172f60, 0x84c87814a1f0ab72, 0x8cc702081a6439ec,
++	0x90befffa23631e28, 0xa4506cebde82bde9, 0xbef9a3f7b2c67915,
++	0xc67178f2e372532b, 0xca273eceea26619c, 0xd186b8c721c0c207,
++	0xeada7dd6cde0eb1e, 0xf57d4f7fee6ed178, 0x06f067aa72176fba,
++	0x0a637dc5a2c898a6, 0x113f9804bef90dae, 0x1b710b35131c471b,
++	0x28db77f523047d84, 0x32caab7b40c72493, 0x3c9ebe0a15c9bebc,
++	0x431d67c49c100d4c, 0x4cc5d4becb3e42b6, 0x597f299cfc657e2a,
++	0x5fcb6fab3ad6faec, 0x6c44198c4a475817
++};
++
++/** One block; \a wide for SHA-384 and SHA-512, whose words are 64 bits. The
++ * narrow one's constants are the first halves of the wide one's. */
++static void sha_block(uint64_t h[8], const uint8_t *p, bool wide)
++{
++	uint64_t w[80], v[8];
++	int i, j, rounds = wide ? 80 : 64;
++
++	for (i = 0; i < 16; i++) {
++		w[i] = 0;
++		for (j = 0; j < (wide ? 8 : 4); j++)
++			w[i] = w[i] << 8 | *p++;
++	}
++	for (; i < rounds; i++) {
++		uint64_t a = w[i - 15], b = w[i - 2];
++
++		if (wide) {
++			a = ROR64(a, 1) ^ ROR64(a, 8) ^ (a >> 7);
++			b = ROR64(b, 19) ^ ROR64(b, 61) ^ (b >> 6);
++			w[i] = w[i - 16] + a + w[i - 7] + b;
++		} else {
++			uint32_t x = (uint32_t) a, y = (uint32_t) b;
++
++			x = ROR32(x, 7) ^ ROR32(x, 18) ^ (x >> 3);
++			y = ROR32(y, 17) ^ ROR32(y, 19) ^ (y >> 10);
++			w[i] = (uint32_t) (w[i - 16] + x + w[i - 7] + y);
++		}
++	}
++	memcpy(v, h, sizeof(v));
++	for (i = 0; i < rounds; i++) {
++		uint64_t s0, s1, t1, t2;
++		uint64_t k = wide ? sha_k[i] : sha_k[i] >> 32;
++
++		if (wide) {
++			s1 = ROR64(v[4], 14) ^ ROR64(v[4], 18) ^
++					ROR64(v[4], 41);
++			s0 = ROR64(v[0], 28) ^ ROR64(v[0], 34) ^
++					ROR64(v[0], 39);
++		} else {
++			uint32_t e = (uint32_t) v[4], a = (uint32_t) v[0];
++
++			s1 = ROR32(e, 6) ^ ROR32(e, 11) ^ ROR32(e, 25);
++			s0 = ROR32(a, 2) ^ ROR32(a, 13) ^ ROR32(a, 22);
++		}
++		t1 = v[7] + s1 + ((v[4] & v[5]) ^ (~v[4] & v[6])) + k + w[i];
++		t2 = s0 + ((v[0] & v[1]) ^ (v[0] & v[2]) ^ (v[1] & v[2]));
++		memmove(v + 1, v, 7 * sizeof(v[0]));
++		v[4] += t1;
++		v[0] = t1 + t2;
++		if (!wide) {
++			v[4] = (uint32_t) v[4];
++			v[0] = (uint32_t) v[0];
++		}
++	}
++	for (i = 0; i < 8; i++)
++		h[i] = wide ? h[i] + v[i] : (uint32_t) (h[i] + v[i]);
++}
++
++/** Hash some text by SHA-256, 384 or 512, into \a out; its length. */
++static size_t sha(int bits, const uint8_t *data, size_t len, uint8_t *out)
++{
++	static const uint64_t first[3][8] = {
++		{ 0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f,
++		  0x9b05688c, 0x1f83d9ab, 0x5be0cd19 },
++		{ 0xcbbb9d5dc1059ed8, 0x629a292a367cd507, 0x9159015a3070dd17,
++		  0x152fecd8f70e5939, 0x67332667ffc00b31, 0x8eb44a8768581511,
++		  0xdb0c2e0d64f98fa7, 0x47b5481dbefa4fa4 },
++		{ 0x6a09e667f3bcc908, 0xbb67ae8584caa73b, 0x3c6ef372fe94f82b,
++		  0xa54ff53a5f1d36f1, 0x510e527fade682d1, 0x9b05688c2b3e6c1f,
++		  0x1f83d9abfb41bd6b, 0x5be0cd19137e2179 }
++	};
++	bool wide = bits != 256;
++	size_t block = wide ? 128 : 64, word = wide ? 8 : 4, left = len, i;
++	uint8_t last[256];
++	uint64_t h[8], total = (uint64_t) len * 8;
++
++	memcpy(h, first[bits == 256 ? 0 : bits == 384 ? 1 : 2], sizeof(h));
++	for (; left >= block; left -= block, data += block)
++		sha_block(h, data, wide);
++	memset(last, 0, sizeof(last));
++	memcpy(last, data, left);
++	last[left] = 0x80;
++	i = left + 1 + (wide ? 16 : 8) > block ? 2 * block : block;
++	for (left = 0; left < 8; left++)
++		last[i - 1 - left] = (uint8_t) (total >> (8 * left));
++	sha_block(h, last, wide);
++	if (i > block)
++		sha_block(h, last + block, wide);
++	for (i = 0; i < (size_t) bits / 8; i++)
++		out[i] = (uint8_t) (h[i / word] >>
++				(8 * (word - 1 - i % word)));
++	return (size_t) bits / 8;
++}
++
++/** Whether a source is this text's hash: 'sha256-...'. */
++static bool hash_matches(struct word src, const char *text, size_t len)
++{
++	static const char digits[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
++			"abcdefghijklmnopqrstuvwxyz0123456789+/";
++	uint8_t hash[64];
++	char b64[92];
++	size_t n, i, o = 0;
++	int bits;
++
++	if (src.n < 12 || strncasecmp(src.p, "'sha", 4) != 0 ||
++			src.p[7] != '-' || src.p[src.n - 1] != '\'')
++		return false;
++	bits = atoi(src.p + 4);
++	if (bits != 256 && bits != 384 && bits != 512)
++		return false;
++	n = sha(bits, (const uint8_t *) text, len, hash);
++	for (i = 0; i < n; i += 3) {
++		uint32_t v = (uint32_t) hash[i] << 16 |
++				(i + 1 < n ? (uint32_t) hash[i + 1] << 8 : 0) |
++				(i + 2 < n ? hash[i + 2] : 0);
++
++		b64[o++] = digits[v >> 18];
++		b64[o++] = digits[v >> 12 & 63];
++		if (i + 1 < n)
++			b64[o++] = digits[v >> 6 & 63];
++		if (i + 2 < n)
++			b64[o++] = digits[v & 63];
++	}
++	/* the other alphabet of base64 is taken too, and its padding not
++	 * asked for */
++	src.p += 8;
++	src.n -= 9;
++	while (src.n > 0 && src.p[src.n - 1] == '=')
++		src.n--;
++	if (src.n != o)
++		return false;
++	for (i = 0; i < o; i++) {
++		char c = src.p[i] == '-' ? '+' : src.p[i] == '_' ? '/' :
++				src.p[i];
++
++		if (c != b64[i])
++			return false;
++	}
++	return true;
++}
++
++/* ------------------------------------------------------------------------ */
++/* Directives                                                               */
++
++/** What a kind of thing is governed by, the first there is counting. */
++static const char *const governs[][5] = {
++	[CSP_SCRIPT] = { "script-src-elem", "script-src", "default-src" },
++	[CSP_SCRIPT_ATTR] = { "script-src-attr", "script-src",
++			"default-src" },
++	[CSP_SCRIPT_URL] = { "script-src-elem", "script-src",
++			"default-src" },
++	[CSP_EVAL] = { "script-src", "default-src" },
++	[CSP_WASM] = { "script-src", "default-src" },
++	[CSP_STYLE] = { "style-src-elem", "style-src", "default-src" },
++	[CSP_STYLE_ATTR] = { "style-src-attr", "style-src", "default-src" },
++	[CSP_IMG] = { "img-src", "default-src" },
++	[CSP_FONT] = { "font-src", "default-src" },
++	[CSP_CONNECT] = { "connect-src", "default-src" },
++	[CSP_MEDIA] = { "media-src", "default-src" },
++	[CSP_OBJECT] = { "object-src", "default-src" },
++	[CSP_FRAME] = { "frame-src", "child-src", "default-src" },
++	[CSP_WORKER] = { "worker-src", "child-src", "script-src",
++			"default-src" },
++	[CSP_MANIFEST] = { "manifest-src", "default-src" },
++	[CSP_BASE] = { "base-uri" },
++	[CSP_FORM] = { "form-action" },
++};
++
++/** Find a policy's directive: its sources, the first of a name counting. */
++static bool find_directive(const char *policy, const char *name,
++		struct word *sources)
++{
++	const char *at = policy, *end = policy + strlen(policy);
++	struct word d, w;
++
++	while (next_word(&at, end, ";", &d)) {
++		const char *s = d.p;
++
++		if (next_word(&s, d.p + d.n, " \t\r\n\f", &w) &&
++				word_is(w, name)) {
++			sources->p = s;
++			sources->n = (size_t) (d.p + d.n - s);
++			return true;
++		}
++	}
++	return false;
++}
++
++/** The sources a policy has for a kind of thing, if it says anything of it. */
++static bool governing(const char *policy, enum csp_kind kind,
++		struct word *sources)
++{
++	int i;
++
++	for (i = 0; i < 5 && governs[kind][i] != NULL; i++)
++		if (find_directive(policy, governs[kind][i], sources))
++			return true;
++	return false;
++}
++
++/** What a list of sources says beside its addresses. */
++struct keywords {
++	bool inline_ok, eval, wasm, hashes, dynamic;
++	bool nonce, hash;	/**< it has one of either */
++	bool nonce_ok, hash_ok;	/**< and it is this one's */
++};
++
++static void read_keywords(struct word sources, const char *nonce,
++		const char *text, size_t len, struct keywords *k)
++{
++	const char *at = sources.p, *end = sources.p + sources.n;
++	struct word w;
++
++	memset(k, 0, sizeof(*k));
++	while (next_word(&at, end, " \t\r\n\f", &w)) {
++		if (w.p[0] != '\'')
++			continue;
++		if (word_is(w, "'unsafe-inline'")) {
++			k->inline_ok = true;
++		} else if (word_is(w, "'unsafe-eval'")) {
++			k->eval = k->wasm = true;
++		} else if (word_is(w, "'wasm-unsafe-eval'")) {
++			k->wasm = true;
++		} else if (word_is(w, "'unsafe-hashes'")) {
++			k->hashes = true;
++		} else if (word_is(w, "'strict-dynamic'")) {
++			k->dynamic = true;
++		} else if (w.n > 8 && strncasecmp(w.p, "'nonce-", 7) == 0) {
++			k->nonce = true;
++			if (nonce != NULL && strlen(nonce) == w.n - 8 &&
++					memcmp(nonce, w.p + 7, w.n - 8) == 0)
++				k->nonce_ok = true;
++		} else if (w.n > 12 && strncasecmp(w.p, "'sha", 4) == 0) {
++			k->hash = true;
++			if (text != NULL && !k->hash_ok)
++				k->hash_ok = hash_matches(w, text, len);
++		}
++	}
++}
++
++/* exported interface documented in content/csp.h */
++bool csp_allows(const struct csp *csp, enum csp_kind kind, nsurl *url,
++		const char *nonce, bool inserted, bool redirect,
++		struct csp_violation *why)
++{
++	unsigned i;
++
++	why->directive = governs[kind][0];
++	why->n = 0;
++	for (i = 0; csp != NULL && i < csp->n; i++) {
++		const char *policy = csp->policies[i].text, *at, *end;
++		struct word sources, w;
++		struct keywords k;
++		bool ok = false;
++
++		if (!governing(policy, kind, &sources))
++			continue;
++		read_keywords(sources, nonce, NULL, 0, &k);
++		if (kind == CSP_SCRIPT || kind == CSP_STYLE)
++			ok = k.nonce_ok;
++		if (kind == CSP_SCRIPT && k.dynamic) {
++			/* what a trusted script puts in is trusted, and no
++			 * address is */
++			ok = ok || inserted;
++		} else {
++			at = sources.p;
++			end = sources.p + sources.n;
++			while (!ok && next_word(&at, end, " \t\r\n\f", &w))
++				ok = csp_source_matches(w.p, w.n,
++						csp->policies[i].self, url,
++						redirect);
++		}
++		if (!ok) {
++			why->policies[why->n++] = policy;
++		}
++	}
++	return why->n == 0;
++}
++
++/* exported interface documented in content/csp.h */
++bool csp_allows_inline(const struct csp *csp, enum csp_kind kind,
++		const char *nonce, const char *text, size_t len,
++		struct csp_violation *why)
++{
++	unsigned i;
++
++	why->directive = governs[kind][0];
++	why->n = 0;
++	for (i = 0; csp != NULL && i < csp->n; i++) {
++		const char *policy = csp->policies[i].text;
++		struct word sources;
++		struct keywords k;
++		bool ok;
++
++		if (!governing(policy, kind, &sources))
++			continue;
++		read_keywords(sources, nonce, text, len, &k);
++		switch (kind) {
++		case CSP_EVAL:
++			ok = k.eval;
++			break;
++		case CSP_WASM:
++			ok = k.wasm;
++			break;
++		case CSP_SCRIPT_ATTR:
++		case CSP_SCRIPT_URL:
++		case CSP_STYLE_ATTR:
++			ok = (k.inline_ok && !k.nonce && !k.hash &&
++					!(kind != CSP_STYLE_ATTR &&
++					  k.dynamic)) ||
++					(k.hashes && k.hash_ok);
++			break;
++		default:
++			ok = (k.inline_ok && !k.nonce && !k.hash &&
++					!(kind == CSP_SCRIPT && k.dynamic)) ||
++					k.nonce_ok || k.hash_ok;
++			break;
++		}
++		if (!ok) {
++			why->policies[why->n++] = policy;
++		}
++	}
++	return why->n == 0;
++}
++
++/* exported interface documented in content/csp.h */
++bool csp_upgrades(const struct csp *csp)
++{
++	struct word sources;
++	unsigned i;
++
++	for (i = 0; csp != NULL && i < csp->n; i++)
++		if (find_directive(csp->policies[i].text,
++				"upgrade-insecure-requests", &sources))
++			return true;
++	return false;
++}
++
++/* exported interface documented in content/csp.h */
++bool csp_by_header(const struct csp *csp)
++{
++	return csp != NULL && csp->by_header;
++}
+diff --git a/content/csp.h b/content/csp.h
+new file mode 100644
+index 0000000..32aebfc
+--- /dev/null
++++ b/content/csp.h
+@@ -0,0 +1,128 @@
++/*
++ * Copyright 2026 VitaSurf contributors
++ *
++ * This file is part of NetSurf, http://www.netsurf-browser.org/
++ *
++ * NetSurf is free software; you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License as published by
++ * the Free Software Foundation; version 2 of the License.
++ *
++ * NetSurf is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program.  If not, see <http://www.gnu.org/licenses/>.
++ */
++
++/**
++ * \file
++ * Content Security Policy level 3 (VitaSurf): what a page says may be loaded
++ * and run on it. The policies of a page are a list; each has its say, and
++ * one no is a no.
++ */
++
++#ifndef NETSURF_CONTENT_CSP_H
++#define NETSURF_CONTENT_CSP_H
++
++#include <stdbool.h>
++#include <stddef.h>
++
++struct nsurl;
++
++/** The policies of a page. */
++struct csp;
++
++/** What is loaded or run. */
++enum csp_kind {
++	CSP_SCRIPT,		/**< a script element's, or a module's */
++	CSP_SCRIPT_ATTR,	/**< an event handler */
++	CSP_SCRIPT_URL,		/**< a javascript: address */
++	CSP_EVAL,		/**< text made into code */
++	CSP_WASM,		/**< bytes made into code */
++	CSP_STYLE,		/**< a style sheet's, or a style element's */
++	CSP_STYLE_ATTR,		/**< a style attribute */
++	CSP_IMG,
++	CSP_FONT,
++	CSP_CONNECT,		/**< fetch and its like, and sockets */
++	CSP_MEDIA,
++	CSP_OBJECT,
++	CSP_FRAME,
++	CSP_WORKER,
++	CSP_MANIFEST,
++	CSP_BASE,		/**< a base element's address */
++	CSP_FORM		/**< where a form is sent */
++};
++
++/**
++ * Take in a Content-Security-Policy.
++ *
++ * \param csp     The page's policies, made if there are none yet
++ * \param text    The header's value, or a meta element's content
++ * \param self    The page's address
++ * \param meta    It is a meta element's, where frame-ancestors, sandbox and
++ *                report-uri say nothing
++ */
++void csp_add(struct csp **csp, const char *text, struct nsurl *self,
++		bool meta);
++
++/** Another holder of a page's policies: a frame made of about: has those of
++ * the page it is in. */
++struct csp *csp_ref(struct csp *csp);
++
++/** Let a page's policies go; NULL is taken. */
++void csp_unref(struct csp *csp);
++
++/** Most policies of a page: more are not read. */
++#define CSP_MAX 16
++
++/** What went against a page's policies, for the page to be told. */
++struct csp_violation {
++	const char *directive;	/**< the one for its kind, a constant, whichever
++				 * said no in its place */
++	const char *policies[CSP_MAX];	/**< whole, the policies' own */
++	unsigned n;
++};
++
++/**
++ * Whether something may be fetched.
++ *
++ * \param csp       The page's policies, or NULL for none
++ * \param kind      What it is for
++ * \param url       Its address
++ * \param nonce     A script's or style sheet's nonce, or NULL
++ * \param inserted  A script that a script put in, not the parser
++ * \param redirect  The address is where another sent it
++ * \param why       Set to what said no
++ */
++bool csp_allows(const struct csp *csp, enum csp_kind kind, struct nsurl *url,
++		const char *nonce, bool inserted, bool redirect,
++		struct csp_violation *why);
++
++/**
++ * Whether what is written in the page itself may be run or used.
++ *
++ * \param csp    The page's policies, or NULL for none
++ * \param kind   CSP_SCRIPT, CSP_SCRIPT_ATTR, CSP_SCRIPT_URL, CSP_EVAL, CSP_WASM,
++ *               CSP_STYLE or CSP_STYLE_ATTR
++ * \param nonce  The element's nonce, or NULL
++ * \param text   The text, whose hash a policy may give
++ * \param len    Its length
++ * \param why    Set to what said no
++ */
++bool csp_allows_inline(const struct csp *csp, enum csp_kind kind,
++		const char *nonce, const char *text, size_t len,
++		struct csp_violation *why);
++
++/** Whether a page has its http: addresses fetched over https. */
++bool csp_upgrades(const struct csp *csp);
++
++/** Whether a policy came with the page's headers, not in it. */
++bool csp_by_header(const struct csp *csp);
++
++/** Whether one source of a policy takes an address: CSP 3, 6.7.2.8. */
++bool csp_source_matches(const char *source, size_t len, struct nsurl *page,
++		struct nsurl *url, bool redirect);
++
++#endif
+diff --git a/content/handlers/html/Makefile b/content/handlers/html/Makefile
+index 597b1cd..335b507 100644
+--- a/content/handlers/html/Makefile
++++ b/content/handlers/html/Makefile
+@@ -14,6 +14,7 @@ S_HTML := box_construct.c	\
+ 	font.c			\
+ 	form.c			\
+ 	motion.c		\
++	page_policy.c		\
+ 	forms.c			\
+ 	html.c			\
+ 	imagemap.c		\
+diff --git a/content/handlers/html/box_textarea.c b/content/handlers/html/box_textarea.c
+index 15c72eb..67f4096 100644
+--- a/content/handlers/html/box_textarea.c
++++ b/content/handlers/html/box_textarea.c
+@@ -51,7 +51,6 @@ nserror box_textarea_keypress(html_content *html, struct box *box, uint32_t key)
+ 	struct form_control *gadget = box->gadget;
+ 	struct textarea *ta = gadget->data.text.ta;
+ 	struct form* form = box->gadget->form;
+-	struct content *c = (struct content *)html;
+ 	nserror res = NSERROR_OK;
+ 
+ 	assert(ta != NULL);
+@@ -83,7 +82,7 @@ nserror box_textarea_keypress(html_content *html, struct box *box, uint32_t key)
+ 			}
+ 		}
+ 		if (form) {
+-			res = form_submit(content_get_url(c),
++			res = form_submit(html,
+ 					  html->bw,
+ 					  form,
+ 					  NULL);
+diff --git a/content/handlers/html/css.c b/content/handlers/html/css.c
+index be87636..ea7a78f 100644
+--- a/content/handlers/html/css.c
++++ b/content/handlers/html/css.c
+@@ -44,6 +44,7 @@
+ #include "css/css.h"
+ #include "desktop/gui_internal.h"
+ 
++#include "html/page_policy.h"
+ #include "html/motion.h"
+ #include "html/html.h"
+ #include "html/private.h"
+@@ -750,6 +751,26 @@ void html_css_link_changed(html_content *c, dom_node *node, dom_string *name,
+ static css_stylesheet *early_sheet_take(void *owner, void *key,
+ 		const uint8_t *data, size_t len, const char *base);
+ 
++/** Whether the page's policy refuses a STYLE's text; a script's adopted
++ * sheets are its own. */
++static bool style_refused(html_content *c, dom_node *node, dom_string *text,
++		bool tell)
++{
++	dom_string *adopted = NULL;
++	bool own = false;
++
++	if (c->csp == NULL)
++		return false;
++	if (dom_string_create((const uint8_t *) "data-adopted", 12,
++			&adopted) == DOM_NO_ERR) {
++		dom_element_has_attribute(node, adopted, &own);
++		dom_string_unref(adopted);
++	}
++	return !own && !html_policy_inline(c, CSP_STYLE, node,
++			dom_string_data(text), dom_string_byte_length(text),
++			tell);
++}
++
+ static nserror
+ html_stylesheet_from_domnode(html_content *c,
+ 			     dom_node *node,
+@@ -779,6 +800,14 @@ html_stylesheet_from_domnode(html_content *c,
+ 		return NSERROR_OK;
+ 	}
+ 
++	/* one the page's policy refuses is empty (VitaSurf) */
++	if (override == NULL && style_refused(c, node, style, true)) {
++		dom_string_unref(style);
++		if (dom_string_create((const uint8_t *) "", 0, &style) !=
++				DOM_NO_ERR)
++			return NSERROR_NOMEM;
++	}
++
+ 	error = html_css_fetcher_add_item(style, c->base_url, &key);
+ 	if (error != NSERROR_OK) {
+ 		dom_string_unref(style);
+@@ -1406,6 +1435,13 @@ bool html_css_process_link(html_content *htmlc, dom_node *node)
+ 	/* start fetch */
+ 	child.charset = htmlc->encoding;
+ 	child.quirks = htmlc->base.quirks;
++	{
++		nsurl *from = html_policy_url(htmlc, CSP_STYLE, joined, node,
++				false);
++
++		nsurl_unref(joined);
++		joined = from;
++	}
+ 
+ 	ns_error = hlcache_handle_retrieve(joined, 0,
+ 			content_get_url(&htmlc->base),
+@@ -1986,7 +2022,9 @@ static css_stylesheet *html_css_sheet_now(html_content *c, uint32_t i,
+ 
+ 			if (dom_node_get_text_content(hsheet->node, &text) ==
+ 					DOM_NO_ERR && text != NULL) {
+-				sheet = early_sheet(c, hsheet->node,
++				if (!style_refused(c, hsheet->node, text,
++						false))
++					sheet = early_sheet(c, hsheet->node,
+ 						(const uint8_t *)
+ 						dom_string_data(text),
+ 						dom_string_byte_length(text));
+diff --git a/content/handlers/html/dom_event.c b/content/handlers/html/dom_event.c
+index 7b17b81..f03e5dc 100644
+--- a/content/handlers/html/dom_event.c
++++ b/content/handlers/html/dom_event.c
+@@ -40,6 +40,7 @@
+ 
+ #include "netsurf/bitmap.h"
+ 
++#include "html/page_policy.h"
+ #include "html/private.h"
+ #include "html/object.h"
+ #include "html/css.h"
+@@ -51,6 +52,64 @@
+ #include "html/image_source.h"
+ 
+ 
++/**
++ * Settle the page's base address (VitaSurf): the first BASE element with an
++ * href has it, resolved against the document's own, unless the page's policy
++ * refuses it.
++ *
++ * \param htmlc    The page
++ * \param changed  A BASE element whose href is being changed, or NULL
++ * \param value    Its new href, which the DOM does not have yet, or NULL
++ */
++static void html_update_base(html_content *htmlc, dom_node *changed,
++		dom_string *value)
++{
++	static dom_string *base;
++	nsurl *own = htmlc->inherited_base != NULL ? htmlc->inherited_base :
++			content_get_url(&htmlc->base);
++	nsurl *url = NULL;
++	dom_nodelist *list = NULL;
++	uint32_t i, n = 0;
++
++	if (base == NULL && dom_string_create_interned((const uint8_t *)
++			"base", 4, &base) != DOM_NO_ERR)
++		return;
++	if (dom_document_get_elements_by_tag_name(htmlc->document, base,
++			&list) != DOM_NO_ERR || list == NULL)
++		return;
++	dom_nodelist_get_length(list, &n);
++	for (i = 0; i < n; i++) {
++		dom_node *node = NULL;
++		dom_string *href = NULL;
++
++		if (dom_nodelist_item(list, i, &node) != DOM_NO_ERR ||
++				node == NULL)
++			continue;
++		if (node == changed)
++			href = value != NULL ? dom_string_ref(value) : NULL;
++		else if (dom_element_get_attribute(node, corestring_dom_href,
++				&href) != DOM_NO_ERR)
++			href = NULL;
++		if (href != NULL) {
++			if (nsurl_join(own, dom_string_data(href), &url) !=
++					NSERROR_OK)
++				url = NULL;
++			if (url != NULL && !html_policy_allows(htmlc,
++					CSP_BASE, url, node, false, false)) {
++				nsurl_unref(url);
++				url = NULL;
++			}
++			dom_string_unref(href);
++			dom_node_unref(node);
++			break;
++		}
++		dom_node_unref(node);
++	}
++	dom_nodelist_unref(list);
++	nsurl_unref(htmlc->base_url);
++	htmlc->base_url = url != NULL ? url : nsurl_ref(own);
++}
++
+ /**
+  * process a base element being inserted into the DOM
+  *
+@@ -63,23 +122,7 @@ static bool html_process_inserted_base(html_content *htmlc, dom_node *node)
+ 	dom_exception exc; /* returned by libdom functions */
+ 	dom_string *atr_string;
+ 
+-	/* get href attribute if present */
+-	exc = dom_element_get_attribute(node, corestring_dom_href, &atr_string);
+-	if ((exc == DOM_NO_ERR) && (atr_string != NULL)) {
+-		nsurl *url;
+-		nserror error;
+-
+-		/* get url from string */
+-		error = nsurl_create(dom_string_data(atr_string), &url);
+-		dom_string_unref(atr_string);
+-		if (error == NSERROR_OK) {
+-			if (htmlc->base_url != NULL) {
+-				nsurl_unref(htmlc->base_url);
+-			}
+-			htmlc->base_url = url;
+-		}
+-	}
+-
++	html_update_base(htmlc, NULL, NULL);
+ 
+ 	/* get target attribute if present and not already set */
+ 	if (htmlc->base_target != NULL) {
+@@ -620,6 +663,24 @@ static nserror html_process_inserted_meta(html_content *c, dom_node *n)
+ 		}
+ 	}
+ 
++	/* a policy of the page's own, for what comes after it (VitaSurf) */
++	exc = dom_element_get_attribute(n, corestring_dom_http_equiv, &equiv);
++	if (exc == DOM_NO_ERR && equiv != NULL) {
++		bool policy = strcasecmp(dom_string_data(equiv),
++				"Content-Security-Policy") == 0;
++
++		dom_string_unref(equiv);
++		if (policy) {
++			if (dom_element_get_attribute(n,
++					corestring_dom_content, &content) ==
++					DOM_NO_ERR && content != NULL) {
++				html_policy_meta(c, dom_string_data(content));
++				dom_string_unref(content);
++			}
++			return NSERROR_OK;
++		}
++	}
++
+ 	if (c->refresh) {
+ 		/* refresh already delt with */
+ 		return NSERROR_OK;
+@@ -962,6 +1023,11 @@ static void html_process_inserted_element(html_content *htmlc,
+ 		tag_type = DOM_HTML_ELEMENT_TYPE__UNKNOWN;
+ 	}
+ 
++	if (htmlc->csp != NULL && (tag_type == DOM_HTML_ELEMENT_TYPE_SCRIPT ||
++			tag_type == DOM_HTML_ELEMENT_TYPE_STYLE ||
++			tag_type == DOM_HTML_ELEMENT_TYPE_LINK))
++		html_policy_hide_nonce(htmlc, node);
++
+ 	switch (tag_type) {
+ 	case DOM_HTML_ELEMENT_TYPE_BASE:
+ 		html_process_inserted_base(htmlc, node);
+@@ -1284,6 +1350,26 @@ dom_default_action_DOMAttrModified_cb(struct dom_event *evt, void *pw)
+ 			}
+ 		}
+ 
++		if (tag_type == DOM_HTML_ELEMENT_TYPE_BASE) {
++			dom_string *name = NULL, *value = NULL;
++
++			exc = dom_mutation_event_get_attr_name(
++					(dom_mutation_event *)evt, &name);
++			if (exc == DOM_NO_ERR && name != NULL) {
++				if (dom_string_caseless_isequal(name,
++						corestring_dom_href)) {
++					dom_mutation_event_get_new_value(
++						(dom_mutation_event *)evt,
++						&value);
++					html_update_base(htmlc,
++						(dom_node *)node, value);
++				}
++				dom_string_unref(name);
++			}
++			if (value != NULL)
++				dom_string_unref(value);
++		}
++
+ 		if ((tag_type == DOM_HTML_ELEMENT_TYPE_LINK ||
+ 		     tag_type == DOM_HTML_ELEMENT_TYPE_STYLE) &&
+ 		    nsoption_bool(author_level_css)) {
+diff --git a/content/handlers/html/form.c b/content/handlers/html/form.c
+index 0559551..71e1628 100644
+--- a/content/handlers/html/form.c
++++ b/content/handlers/html/form.c
+@@ -57,6 +57,7 @@
+ #include "desktop/textarea.h"
+ 
+ #include "html/html.h"
++#include "html/page_policy.h"
+ #include "html/private.h"
+ #include "html/layout.h"
+ #include "html/box.h"
+@@ -2124,7 +2125,7 @@ void form_radio_set(struct form_control *radio)
+ 
+ /* private interface described in html/form_internal.h */
+ nserror
+-form_submit(nsurl *page_url,
++form_submit(struct html_content *page,
+ 	    struct browser_window *target,
+ 	    struct form *form,
+ 	    struct form_control *submit_button)
+@@ -2132,6 +2133,7 @@ form_submit(nsurl *page_url,
+ 	nserror res;
+ 	char *data = NULL; /* encoded form data */
+ 	struct fetch_multipart_data *success = NULL; /* gcc is incapable of correctly reasoning about use and generates "maybe used uninitialised" warnings */
++	nsurl *page_url = content_get_url(&page->base);
+ 	nsurl *action_url;
+ 	nsurl *query_url;
+ 
+@@ -2150,6 +2152,14 @@ form_submit(nsurl *page_url,
+ 		return res;
+ 	}
+ 
++	/* the page's policy may not let it go there (VitaSurf) */
++	if (!html_policy_allows(page, CSP_FORM, action_url, NULL, false,
++			false)) {
++		fetch_multipart_data_destroy(success);
++		nsurl_unref(action_url);
++		return NSERROR_OK;
++	}
++
+ 	switch (form->method) {
+ 	case method_GET:
+ 		res = form_url_encode(form, success, &data);
+diff --git a/content/handlers/html/form_internal.h b/content/handlers/html/form_internal.h
+index beddc01..9b7509b 100644
+--- a/content/handlers/html/form_internal.h
++++ b/content/handlers/html/form_internal.h
+@@ -331,12 +331,12 @@ void form_radio_set(struct form_control *radio);
+ /**
+  * navigate browser window based on form submission.
+  *
+- * \param page_url content url
++ * \param page The page the form is in
+  * \param target The browsing context in which the navigation will occour.
+  * \param form The form to submit.
+  * \param submit_button The control used to submit the form.
+  */
+-nserror form_submit(struct nsurl *page_url, struct browser_window *target,
++nserror form_submit(struct html_content *page, struct browser_window *target,
+ 		struct form *form, struct form_control *submit_button);
+ 
+ 
+diff --git a/content/handlers/html/frame_doc.c b/content/handlers/html/frame_doc.c
+index ca84eef..3c2b87f 100644
+--- a/content/handlers/html/frame_doc.c
++++ b/content/handlers/html/frame_doc.c
+@@ -34,6 +34,7 @@
+ #include "utils/nsurl.h"
+ #include "content/content.h"
+ 
++#include "html/page_policy.h"
+ #include "html/private.h"
+ #include "html/box.h"
+ #include "html/box_construct.h"
+@@ -243,8 +244,13 @@ nserror html_iframe_url(html_content *c, dom_node *node, nsurl **url)
+ 					  NSURL_COMPLETE)) {
+ 				nsurl_unref(*url);
+ 				*url = NULL;
++				return NSERROR_OK;
++			}
++			/* one the page's policy refuses shows nothing */
++			if (html_policy_allows(c, CSP_FRAME, *url, node,
++					       false, false)) {
++				return NSERROR_OK;
+ 			}
+-			return NSERROR_OK;
+ 		}
+ 		nsurl_unref(*url);
+ 		*url = NULL;
+@@ -288,6 +294,14 @@ bool html_frame_doc_is_blank(nsurl *url)
+ 	return d != NULL && !d->srcdoc;
+ }
+ 
++/* exported interface documented in html/frame_doc.h */
++html_content *html_frame_doc_owner(nsurl *url)
++{
++	struct frame_doc *d = frame_doc_find(url);
++
++	return d != NULL ? d->owner : NULL;
++}
++
+ /* exported interface documented in html/frame_doc.h */
+ bool html_frame_doc_is_srcdoc(nsurl *url)
+ {
+diff --git a/content/handlers/html/frame_doc.h b/content/handlers/html/frame_doc.h
+index 1f09e76..bb7e3e6 100644
+--- a/content/handlers/html/frame_doc.h
++++ b/content/handlers/html/frame_doc.h
+@@ -65,6 +65,10 @@ bool html_frame_doc_arm(struct nsurl *url, struct dom_node *frame_node);
+ /** Whether a URL is one an iframe made for its blank document. */
+ bool html_frame_doc_is_blank(struct nsurl *url);
+ 
++/** The page whose iframe made a URL for its blank document or its srcdoc,
++ * or NULL (VitaSurf). */
++struct html_content *html_frame_doc_owner(struct nsurl *url);
++
+ /** Whether a URL is one an iframe made for its srcdoc. */
+ bool html_frame_doc_is_srcdoc(struct nsurl *url);
+ 
+diff --git a/content/handlers/html/html.c b/content/handlers/html/html.c
+index b6abe0b..fe0d682 100644
+--- a/content/handlers/html/html.c
++++ b/content/handlers/html/html.c
+@@ -64,6 +64,7 @@
+ #include "html/html.h"
+ #include "desktop/browser_private.h"
+ #include "html/motion.h"
++#include "html/page_policy.h"
+ #include "html/private.h"
+ #include "html/webfont.h"
+ #include "html/dom_event.h"
+@@ -1285,6 +1286,8 @@ html_create(const content_handler *handler,
+ 		return error;
+ 	}
+ 
++	html_policy_init(html);
++
+ 	error = html_css_new_stylesheets(html);
+ 	if (error != NSERROR_OK) {
+ 		content_broadcast_error(&html->base, error, NULL);
+@@ -3456,6 +3459,7 @@ static void html_destroy(struct content *c)
+ 
+ 	/* and those it was animating */
+ 	html_animation_drop(html);
++	html_policy_free(html);
+ 
+ 	/* the counters its boxes were counted with */
+ 	html_counters_clear(html);
+diff --git a/content/handlers/html/interaction.c b/content/handlers/html/interaction.c
+index fba4cb1..6610240 100644
+--- a/content/handlers/html/interaction.c
++++ b/content/handlers/html/interaction.c
+@@ -2639,7 +2639,7 @@ mouse_action_drag_none(html_content *html,
+ 		      (mas.gadget.control->form->method == method_POST_URLENC ||
+ 		       mas.gadget.control->form->method == method_POST_MULTIPART) ?
+ 				"POST" : "GET");
+-		res = form_submit(content_get_url(c),
++		res = form_submit(html,
+ 				  browser_window_find_target(bw,
+ 							     mas.gadget.target,
+ 							     mouse),
+diff --git a/content/handlers/html/object.c b/content/handlers/html/object.c
+index e52c9ab..314bb26 100644
+--- a/content/handlers/html/object.c
++++ b/content/handlers/html/object.c
+@@ -41,6 +41,7 @@
+ #include "desktop/scrollbar.h"
+ #include "desktop/gui_internal.h"
+ 
++#include "html/page_policy.h"
+ #include "html/html.h"
+ #include "html/private.h"
+ #include "html/interaction.h"
+@@ -253,6 +254,25 @@ void html_object_schedule_reformat(html_content *c)
+ 			html_object_reformat, c);
+ }
+ 
++/**
++ * hlcache_handle_retrieve() for an object, from where the page's policy has
++ * it from (VitaSurf).
++ */
++static nserror object_retrieve(html_content *c, nsurl *url, dom_node *node,
++		hlcache_handle_callback cb, void *pw,
++		hlcache_child_context *child, content_type types,
++		hlcache_handle **result)
++{
++	nsurl *from = html_policy_url(c, types == CONTENT_IMAGE ? CSP_IMG :
++			CSP_OBJECT, url, node, false);
++	nserror error = hlcache_handle_retrieve(from,
++			HLCACHE_RETRIEVE_SNIFF_TYPE, content_get_url(&c->base),
++			NULL, cb, pw, child, types, result);
++
++	nsurl_unref(from);
++	return error;
++}
++
+ /**
+  * Callback for hlcache_handle_retrieve() for objects with no box.
+  */
+@@ -562,10 +582,8 @@ bool html_loose_images_run(html_content *c, bool laid_out)
+ 		child.quirks = c->base.quirks;
+ 		l->state = LOOSE_LOADING;
+ 		c->base.active++;
+-		if (hlcache_handle_retrieve(url, HLCACHE_RETRIEVE_SNIFF_TYPE,
+-				content_get_url(&c->base), NULL,
+-				loose_callback, l, &child, CONTENT_IMAGE,
+-				&handle) != NSERROR_OK) {
++		if (object_retrieve(c, url, l->node, loose_callback, l, &child,
++				CONTENT_IMAGE, &handle) != NSERROR_OK) {
+ 			c->base.active--;
+ 			loose_end(l, false);
+ 		} else {
+@@ -1109,11 +1127,9 @@ static bool html_replace_object(struct content_html_object *object, nsurl *url)
+ 	}
+ 
+ 	/* initialise fetch */
+-	error = hlcache_handle_retrieve(url, HLCACHE_RETRIEVE_SNIFF_TYPE,
+-			content_get_url(&c->base), NULL,
++	error = object_retrieve(c, url, object->box->node,
+ 			html_object_callback, object, &child,
+-			object->permitted_types,
+-			&object->content);
++			object->permitted_types, &object->content);
+ 
+ 	if (error != NSERROR_OK)
+ 		return false;
+@@ -1579,10 +1595,9 @@ static void html_object_lazy_start(html_content *c,
+ 		c->lazy_pending--;
+ 	child.charset = c->encoding;
+ 	child.quirks = c->base.quirks;
+-	error = hlcache_handle_retrieve(url, HLCACHE_RETRIEVE_SNIFF_TYPE,
+-			content_get_url(&c->base), NULL,
+-			html_object_callback, o, &child,
+-			o->permitted_types, &o->content);
++	error = object_retrieve(c, url, o->box != NULL ? o->box->node : NULL,
++			html_object_callback, o, &child, o->permitted_types,
++			&o->content);
+ 	nsurl_unref(url);
+ 	if (error != NSERROR_OK) {
+ 		o->content = NULL;
+@@ -1784,15 +1799,9 @@ html_fetch_object_role(html_content *c,
+ 	object->background = background;
+ 	object->mask = mask;
+ 
+-	error = hlcache_handle_retrieve(url,
+-					HLCACHE_RETRIEVE_SNIFF_TYPE,
+-					content_get_url(&c->base),
+-					NULL,
+-					object_callback,
+-					object,
+-					&child,
+-					object->permitted_types,
+-					&object->content);
++	error = object_retrieve(c, url, box != NULL ? box->node : NULL,
++			object_callback, object, &child,
++			object->permitted_types, &object->content);
+ 	if (error != NSERROR_OK) {
+ 		free(object);
+ 		return error != NSERROR_NOMEM;
+@@ -1907,10 +1916,9 @@ int html_object_set_src(html_content *c, struct box *box, nsurl *url)
+ 
+ 	child.charset = c->encoding;
+ 	child.quirks = c->base.quirks;
+-	error = hlcache_handle_retrieve(url, HLCACHE_RETRIEVE_SNIFF_TYPE,
+-			content_get_url(&c->base), NULL,
+-			html_object_callback, o, &child,
+-			o->permitted_types, &o->content);
++	error = object_retrieve(c, url, o->box != NULL ? o->box->node : NULL,
++			html_object_callback, o, &child, o->permitted_types,
++			&o->content);
+ 	if (error != NSERROR_OK) {
+ 		o->content = NULL;
+ 		return -1;
+diff --git a/content/handlers/html/page_policy.c b/content/handlers/html/page_policy.c
+new file mode 100644
+index 0000000..38bab44
+--- /dev/null
++++ b/content/handlers/html/page_policy.c
+@@ -0,0 +1,254 @@
++/*
++ * Copyright 2026 VitaSurf contributors
++ *
++ * This file is part of NetSurf, http://www.netsurf-browser.org/
++ *
++ * NetSurf is free software; you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License as published by
++ * the Free Software Foundation; version 2 of the License.
++ *
++ * NetSurf is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program.  If not, see <http://www.gnu.org/licenses/>.
++ */
++
++/**
++ * \file
++ * A page's Content Security Policy where the page loads and runs things
++ * (VitaSurf).
++ */
++
++#include <stdlib.h>
++#include <string.h>
++#include <dom/dom.h>
++
++#include "utils/corestrings.h"
++#include "utils/nsurl.h"
++#include "utils/utils.h"
++#include "content/content_protected.h"
++#include "content/hlcache.h"
++#include "content/llcache.h"
++#include "javascript/js.h"
++#include "html/frame_doc.h"
++#include "html/html.h"
++#include "html/page_policy.h"
++#include "html/private.h"
++
++/* the address of nothing, whose fetch fails as a network's does */
++#define BLOCKED_URL "blob:null/refused-by-policy"
++
++/* exported interface documented in html/page_policy.h */
++void html_policy_init(html_content *c)
++{
++	nsurl *url = content_get_url(&c->base);
++	html_content *owner = html_frame_doc_owner(url);
++	const char *value;
++	int i;
++
++	if (owner != NULL) {
++		c->csp = csp_ref(owner->csp);
++		return;
++	}
++	if (c->base.llcache == NULL)
++		return;
++	for (i = 0; (value = llcache_handle_get_header_n(c->base.llcache,
++			"Content-Security-Policy", i)) != NULL; i++)
++		csp_add(&c->csp, value, url, false);
++}
++
++/* exported interface documented in html/page_policy.h */
++void html_policy_meta(html_content *c, const char *text)
++{
++	csp_add(&c->csp, text, content_get_url(&c->base), true);
++}
++
++/* exported interface documented in html/page_policy.h */
++void html_policy_free(html_content *c)
++{
++	csp_unref(c->csp);
++	c->csp = NULL;
++}
++
++/* ------------------------------------------------------------------------ */
++
++static dom_string *nonce_key(void)
++{
++	static dom_string *key;
++
++	if (key == NULL && dom_string_create_interned(
++			(const uint8_t *) "__vita_nonce", 12, &key) !=
++			DOM_NO_ERR)
++		key = NULL;
++	return key;
++}
++
++static void nonce_handler(dom_node_operation op, dom_string *key, void *data,
++		struct dom_node *src, struct dom_node *dst)
++{
++	if (op == DOM_NODE_DELETED)
++		free(data);
++	else if (op == DOM_NODE_CLONED && dst != NULL)
++		html_policy_set_nonce(dst, data);
++}
++
++/* exported interface documented in html/page_policy.h */
++void html_policy_set_nonce(dom_node *node, const char *nonce)
++{
++	void *old = NULL;
++
++	if (nonce_key() != NULL && dom_node_set_user_data(node, nonce_key(),
++			strdup(nonce), nonce_handler, &old) == DOM_NO_ERR)
++		free(old);
++}
++
++/* exported interface documented in html/page_policy.h */
++const char *html_policy_given_nonce(dom_node *node)
++{
++	void *given = NULL;
++
++	if (nonce_key() == NULL || dom_node_get_user_data(node, nonce_key(),
++			&given) != DOM_NO_ERR)
++		return NULL;
++	return given;
++}
++
++/** An element's nonce, as a script gave it or its attribute has it; the
++ * caller's to free, or NULL. */
++static char *nonce_of(dom_node *node)
++{
++	static dom_string *name;
++	dom_node_type type;
++	dom_string *value = NULL;
++	const char *given;
++	char *out = NULL;
++
++	if (node == NULL || dom_node_get_node_type(node, &type) !=
++			DOM_NO_ERR || type != DOM_ELEMENT_NODE)
++		return NULL;
++	given = html_policy_given_nonce(node);
++	if (given != NULL)
++		return strdup(given);
++	if (name == NULL && dom_string_create_interned(
++			(const uint8_t *) "nonce", 5, &name) != DOM_NO_ERR)
++		return NULL;
++	if (dom_element_get_attribute(node, name, &value) == DOM_NO_ERR &&
++			value != NULL) {
++		out = strndup(dom_string_data(value),
++				dom_string_byte_length(value));
++		dom_string_unref(value);
++	}
++	return out;
++}
++
++/* exported interface documented in html/page_policy.h */
++void html_policy_hide_nonce(html_content *c, dom_node *node)
++{
++	char *nonce;
++
++	if (!csp_by_header(c->csp) || html_policy_given_nonce(node) != NULL)
++		return;
++	nonce = nonce_of(node);
++	if (nonce != NULL && nonce[0] != '\0') {
++		dom_string *name, *none;
++
++		html_policy_set_nonce(node, nonce);
++		if (dom_string_create_interned((const uint8_t *) "nonce", 5,
++				&name) == DOM_NO_ERR) {
++			if (dom_string_create((const uint8_t *) "", 0,
++					&none) == DOM_NO_ERR) {
++				dom_element_set_attribute(node, name, none);
++				dom_string_unref(none);
++			}
++			dom_string_unref(name);
++		}
++	}
++	free(nonce);
++}
++
++/* ------------------------------------------------------------------------ */
++
++static void policy_said_no(html_content *c, dom_node *node,
++		const struct csp_violation *why, const char *blocked,
++		const char *sample, size_t len)
++{
++	unsigned i;
++
++	if (c->csp_refused++ < 20)
++		vita_log("policy: %s refuses %.200s on %.120s", why->directive,
++				blocked, nsurl_access(content_get_url(
++					&c->base)));
++	for (i = 0; c->jsthread != NULL && c->csp_refused < 1000 &&
++			i < why->n; i++)
++		js_csp_violation(c->jsthread, node, why->directive,
++				why->policies[i], blocked, sample, len);
++}
++
++/* exported interface documented in html/page_policy.h */
++bool html_policy_allows(html_content *c, enum csp_kind kind, nsurl *url,
++		dom_node *node, bool inserted, bool redirect)
++{
++	struct csp_violation why;
++	char *nonce;
++	bool ok;
++
++	if (c == NULL || c->csp == NULL)
++		return true;
++	nonce = kind == CSP_SCRIPT || kind == CSP_STYLE ? nonce_of(node) :
++			NULL;
++	ok = csp_allows(c->csp, kind, url, nonce, inserted, redirect, &why);
++	free(nonce);
++	if (!ok)
++		policy_said_no(c, node, &why, nsurl_access(url), "", 0);
++	return ok;
++}
++
++/* exported interface documented in html/page_policy.h */
++nsurl *html_policy_url(html_content *c, enum csp_kind kind, nsurl *url,
++		dom_node *node, bool inserted)
++{
++	nsurl *out = nsurl_ref(url), *other;
++	lwc_string *scheme;
++
++	if (c == NULL || c->csp == NULL)
++		return out;
++	if (csp_upgrades(c->csp) && (scheme = nsurl_get_component(url,
++			NSURL_SCHEME)) != NULL) {
++		if (scheme == corestring_lwc_http && nsurl_replace_scheme(url,
++				corestring_lwc_https, &other) == NSERROR_OK) {
++			nsurl_unref(out);
++			out = other;
++		}
++		lwc_string_unref(scheme);
++	}
++	if (!html_policy_allows(c, kind, out, node, inserted, false) &&
++			nsurl_create(BLOCKED_URL, &other) == NSERROR_OK) {
++		nsurl_unref(out);
++		out = other;
++	}
++	return out;
++}
++
++/* exported interface documented in html/page_policy.h */
++bool html_policy_inline(html_content *c, enum csp_kind kind, dom_node *node,
++		const char *text, size_t len, bool tell)
++{
++	struct csp_violation why;
++	char *nonce;
++	bool ok;
++
++	if (c == NULL || c->csp == NULL)
++		return true;
++	nonce = kind == CSP_SCRIPT || kind == CSP_STYLE ? nonce_of(node) :
++			NULL;
++	ok = csp_allows_inline(c->csp, kind, nonce, text, len, &why);
++	free(nonce);
++	if (!ok && tell)
++		policy_said_no(c, node, &why, kind == CSP_EVAL ? "eval" :
++				kind == CSP_WASM ? "wasm-eval" : "inline",
++				text, len);
++	return ok;
++}
+diff --git a/content/handlers/html/page_policy.h b/content/handlers/html/page_policy.h
+new file mode 100644
+index 0000000..412fbc3
+--- /dev/null
++++ b/content/handlers/html/page_policy.h
+@@ -0,0 +1,83 @@
++/*
++ * Copyright 2026 VitaSurf contributors
++ *
++ * This file is part of NetSurf, http://www.netsurf-browser.org/
++ *
++ * NetSurf is free software; you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License as published by
++ * the Free Software Foundation; version 2 of the License.
++ *
++ * NetSurf is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program.  If not, see <http://www.gnu.org/licenses/>.
++ */
++
++/**
++ * \file
++ * A page's Content Security Policy where the page loads and runs things
++ * (VitaSurf): content/csp.h decides.
++ */
++
++#ifndef NETSURF_HTML_PAGE_POLICY_H
++#define NETSURF_HTML_PAGE_POLICY_H
++
++#include <stdbool.h>
++#include <stddef.h>
++
++#include "content/csp.h"
++
++struct dom_node;
++struct html_content;
++struct nsurl;
++
++/** Take a new page's policies from its headers, or, for a frame made of
++ * about:, from the page it is in. */
++void html_policy_init(struct html_content *c);
++
++/** A meta element's Content-Security-Policy. */
++void html_policy_meta(struct html_content *c, const char *text);
++
++/** Let a page's policies go. */
++void html_policy_free(struct html_content *c);
++
++/**
++ * The address to fetch something a page asks for from.
++ *
++ * \param c         The page
++ * \param kind      What it is for
++ * \param url       Its address
++ * \param node      The element asking, or NULL
++ * \param inserted  A script a script put in
++ * \return the address, over https where the policy has it so, or one that
++ *         fails as a fetch does where it says no; the caller's to unref
++ */
++struct nsurl *html_policy_url(struct html_content *c, enum csp_kind kind,
++		struct nsurl *url, struct dom_node *node, bool inserted);
++
++/** Whether a page may fetch from an address; it is told if not. */
++bool html_policy_allows(struct html_content *c, enum csp_kind kind,
++		struct nsurl *url, struct dom_node *node, bool inserted,
++		bool redirect);
++
++/** Whether a page may run or use text of its own; it is told if not. * \param tell  Say so to the page if not
++ */
++bool html_policy_inline(struct html_content *c, enum csp_kind kind,
++		struct dom_node *node, const char *text, size_t len,
++		bool tell);
++
++/** Give an element a nonce its attribute does not have, as a script does. */
++void html_policy_set_nonce(struct dom_node *node, const char *nonce);
++
++/** The nonce a script gave an element, or that it came with before
++ * html_policy_hide_nonce; its own, or NULL. */
++const char *html_policy_given_nonce(struct dom_node *node);
++
++/** Take an element's nonce off its attribute as it goes into a page whose
++ * headers have a policy, so that no style sheet can read it. */
++void html_policy_hide_nonce(struct html_content *c, struct dom_node *node);
++
++#endif
+diff --git a/content/handlers/html/preload.c b/content/handlers/html/preload.c
+index 7074107..19fbb09 100644
+--- a/content/handlers/html/preload.c
++++ b/content/handlers/html/preload.c
+@@ -57,6 +57,7 @@
+ #include "content/llcache.h"
+ #include "content/fetch.h"
+ 
++#include "html/page_policy.h"
+ #include "html/private.h"
+ #include "html/preload.h"
+ 
+@@ -304,6 +305,17 @@ static void preload_fetch(html_content *c, struct html_preload *pl,
+ 		return;
+ 	}
+ 
++	/* nor what the page will ask for at another address, or its policy
++	 * refuses: a script's or a sheet's nonce is not known here, and
++	 * those it asks about once it comes to them (VitaSurf) */
++	if (csp_upgrades(c->csp) || ((strcmp(kind, "image") == 0 ||
++			strcmp(kind, "font") == 0) && !csp_allows(c->csp,
++				strcmp(kind, "image") == 0 ? CSP_IMG :
++				CSP_FONT, url, NULL, false, false, NULL))) {
++		nsurl_unref(url);
++		return;
++	}
++
+ 	/* what the document would fetch it as, for Fetch Metadata */
+ 	dest = strcmp(kind, "stylesheet") == 0 ? FETCH_DEST_STYLE :
+ 		strcmp(kind, "image") == 0 ? FETCH_DEST_IMAGE :
+diff --git a/content/handlers/html/private.h b/content/handlers/html/private.h
+index 4592f13..10f1c2f 100644
+--- a/content/handlers/html/private.h
++++ b/content/handlers/html/private.h
+@@ -475,6 +475,10 @@ typedef struct html_content {
+ 	/** what runs on each element, and what a frame of it costs, in
+ 	 * microseconds (html/motion.c) */
+ 	struct html_motions *motions;
++	/** its Content Security Policy, or NULL, and how often that said
++	 * no (html/page_policy.c) */
++	struct csp *csp;
++	unsigned csp_refused;
+ 	unsigned anim_cost;
+ 	uint64_t anim_away_ms;	/**< when those out of view last had one */
+ 	/** the viewport in CSS pixels at the last layout, for resize
+diff --git a/content/handlers/html/script.c b/content/handlers/html/script.c
+index 6c3584b..3b044f3 100644
+--- a/content/handlers/html/script.c
++++ b/content/handlers/html/script.c
+@@ -44,6 +44,7 @@
+ #include "content/fetch.h"
+ #include "content/hlcache.h"
+ 
++#include "html/page_policy.h"
+ #include "html/html.h"
+ #include "html/private.h"
+ #include "html/css.h"
+@@ -1451,6 +1452,14 @@ exec_src_script(html_content *c,
+ 
+ 	nscript->asked = nsurl_ref(joined);
+ 	nscript->node = dom_node_ref(node);
++	/* or from nowhere, where the page's policy refuses it (VitaSurf) */
++	{
++		nsurl *from = html_policy_url(c, CSP_SCRIPT, joined, node,
++				!this_from_parser);
++
++		nsurl_unref(joined);
++		joined = from;
++	}
+ 	/* a module must be sent as JavaScript, a classic script need not
+ 	 * (VitaSurf) */
+ 	ns_error = hlcache_handle_retrieve(joined,
+@@ -1541,6 +1550,12 @@ exec_inline_script(html_content *c, dom_node *node, dom_string *mimetype)
+ 		return DOM_HUBBUB_OK; /* no contents, skip */
+ 	}
+ 
++	if (!html_policy_inline(c, CSP_SCRIPT, node, dom_string_data(script),
++			dom_string_byte_length(script), true)) {
++		dom_string_unref(script);
++		return DOM_HUBBUB_OK;
++	}
++
+ 	nscript = html_process_new_script(c, mimetype, HTML_SCRIPT_INLINE);
+ 	if (nscript == NULL) {
+ 		dom_string_unref(script);
+diff --git a/content/handlers/html/webfont.c b/content/handlers/html/webfont.c
+index 4c26eb1..33c3534 100644
+--- a/content/handlers/html/webfont.c
++++ b/content/handlers/html/webfont.c
+@@ -52,6 +52,7 @@
+ #include "content/fetch.h"
+ #include "desktop/gui_internal.h"
+ 
++#include "html/page_policy.h"
+ #include "html/private.h"
+ #include "html/object.h"
+ #include "html/webfont.h"
+@@ -573,6 +574,11 @@ static void webfont_fetch(struct html_content *html, const char *family,
+ 
+ 	if (nsurl_create(url, &nurl) != NSERROR_OK)
+ 		return;
++	/* one the page's policy refuses is not another page's (VitaSurf) */
++	if (!html_policy_allows(html, CSP_FONT, nurl, NULL, false, false)) {
++		nsurl_unref(nurl);
++		return;
++	}
+ 
+ 	wf = calloc(1, sizeof(*wf));
+ 	if (wf == NULL) {
+diff --git a/content/handlers/javascript/js.h b/content/handlers/javascript/js.h
+index 0fea3c2..f79cf1f 100644
+--- a/content/handlers/javascript/js.h
++++ b/content/handlers/javascript/js.h
+@@ -188,6 +188,20 @@ void js_control_state_changed(jsthread *thread, struct dom_node *node,
+  */
+ void js_viewport_resized(jsthread *thread);
+ 
++/**
++ * A page's Content Security Policy refused something (VitaSurf): the page
++ * hears securitypolicyviolation in a task of its own.
++ *
++ * \param node       the element asking, or NULL
++ * \param directive  the directive that said no, a constant
++ * \param policy     the whole policy
++ * \param blocked    the address, or "inline", "eval" or "wasm-eval"
++ * \param sample     the text refused, len long
++ */
++void js_csp_violation(jsthread *thread, struct dom_node *node,
++		const char *directive, const char *policy, const char *blocked,
++		const char *sample, size_t len);
++
+ /** A frame of what moves changed styles (VitaSurf): what a script keeps of
+  * a computed style is read again. */
+ void js_styles_moved(void);
+diff --git a/content/handlers/javascript/none/none.c b/content/handlers/javascript/none/none.c
+index ad2245f..8767425 100644
+--- a/content/handlers/javascript/none/none.c
++++ b/content/handlers/javascript/none/none.c
+@@ -71,6 +71,12 @@ bool js_fire_event(jsthread *thread, const char *type, struct dom_document *doc,
+ 	return true;
+ }
+ 
++void js_csp_violation(jsthread *thread, struct dom_node *node,
++		const char *directive, const char *policy, const char *blocked,
++		const char *sample, size_t len)
++{
++}
++
+ void js_styles_moved(void)
+ {
+ }

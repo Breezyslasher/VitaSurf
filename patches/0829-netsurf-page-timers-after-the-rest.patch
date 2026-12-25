@@ -1,0 +1,349 @@
+diff --git a/frontends/framebuffer/schedule.c b/frontends/framebuffer/schedule.c
+index c0e0da2..80808b1 100644
+--- a/frontends/framebuffer/schedule.c
++++ b/frontends/framebuffer/schedule.c
+@@ -44,12 +44,33 @@ struct nscallback {
+ 	uint64_t seq;		/**< the order it was asked for */
+ 	void (*callback)(void *p);
+ 	void *p;
+-	unsigned int slot;	/**< its place in the heap */
++	unsigned int slot;	/**< its place in its heap */
++	struct sched_heap *in;	/**< the heap it is in */
+ 	struct nscallback *hnext; /**< next in its hash chain */
+ };
+ 
+-static struct nscallback **heap;
+-static unsigned int heap_n, heap_alloc;
++struct sched_heap {
++	struct nscallback **cb;
++	unsigned int n, alloc;
++};
++
++/*
++ * A page's timers and messages are in a heap of their own and run after
++ * whatever else is due (VitaSurf). In one queue, by due time, what the
++ * network had brought waited behind every timer that had come due before
++ * it: on weather.com, whose advertisers keep the page's thread busy for a
++ * minute, the fetcher was polled 72 times in 60 s, and an image takes
++ * several turns to come, so the page's load waited for the advertisers.
++ * The HTML standard leaves the order between a page's timers and its other
++ * tasks to the browser; among themselves they keep theirs.
++ */
++static struct sched_heap browser_heap, page_heap;
++static void (*page_callback)(void *p);
++
++/* a page's timer that is due waits at most this long for the rest */
++#define PAGE_WAIT_US 250000u
++static uint64_t page_ran;	/**< when one last ran */
++
+ static struct nscallback **hash;
+ static unsigned int hash_size;	/**< a power of two, or 0 */
+ static uint64_t next_seq;
+@@ -116,7 +137,7 @@ static bool hash_grow(void)
+ 	struct nscallback **fresh, *cb, *next;
+ 	unsigned int size = hash_size == 0 ? 256 : hash_size * 2, i, old;
+ 
+-	if (heap_n + 1 <= hash_size) {
++	if (browser_heap.n + page_heap.n + 1 <= hash_size) {
+ 		return true;
+ 	}
+ 	fresh = calloc(size, sizeof(*fresh));
+@@ -144,73 +165,84 @@ static bool sooner(const struct nscallback *a, const struct nscallback *b)
+ 	return a->due < b->due || (a->due == b->due && a->seq < b->seq);
+ }
+ 
+-static void heap_place(struct nscallback *cb, unsigned int slot)
++static void heap_place(struct sched_heap *h, struct nscallback *cb,
++		unsigned int slot)
+ {
+-	heap[slot] = cb;
++	h->cb[slot] = cb;
++	cb->in = h;
+ 	cb->slot = slot;
+ }
+ 
+-static void sift_up(unsigned int slot)
++static void sift_up(struct sched_heap *h, unsigned int slot)
+ {
+-	struct nscallback *cb = heap[slot];
++	struct nscallback *cb = h->cb[slot];
+ 
+ 	while (slot > 0) {
+ 		unsigned int parent = (slot - 1) / 2;
+ 
+-		if (!sooner(cb, heap[parent])) {
++		if (!sooner(cb, h->cb[parent])) {
+ 			break;
+ 		}
+-		heap_place(heap[parent], slot);
++		heap_place(h, h->cb[parent], slot);
+ 		slot = parent;
+ 	}
+-	heap_place(cb, slot);
++	heap_place(h, cb, slot);
+ }
+ 
+-static void sift_down(unsigned int slot)
++static void sift_down(struct sched_heap *h, unsigned int slot)
+ {
+-	struct nscallback *cb = heap[slot];
++	struct nscallback *cb = h->cb[slot];
+ 
+ 	for (;;) {
+ 		unsigned int child = slot * 2 + 1;
+ 
+-		if (child >= heap_n) {
++		if (child >= h->n) {
+ 			break;
+ 		}
+-		if (child + 1 < heap_n && sooner(heap[child + 1], heap[child])) {
++		if (child + 1 < h->n && sooner(h->cb[child + 1], h->cb[child])) {
+ 			child++;
+ 		}
+-		if (!sooner(heap[child], cb)) {
++		if (!sooner(h->cb[child], cb)) {
+ 			break;
+ 		}
+-		heap_place(heap[child], slot);
++		heap_place(h, h->cb[child], slot);
+ 		slot = child;
+ 	}
+-	heap_place(cb, slot);
++	heap_place(h, cb, slot);
+ }
+ 
+ /** Take a callback out of the heap and the hash table; not freed. */
+ static void heap_take(struct nscallback *cb)
+ {
++	struct sched_heap *h = cb->in;
+ 	unsigned int slot = cb->slot;
+ 	struct nscallback *last;
+ 
+ 	hash_unlink(cb);
+-	heap_n--;
+-	if (slot == heap_n) {
++	h->n--;
++	if (slot == h->n) {
+ 		return;
+ 	}
+-	last = heap[heap_n];
+-	heap_place(last, slot);
+-	if (slot > 0 && sooner(last, heap[(slot - 1) / 2])) {
+-		sift_up(slot);
++	last = h->cb[h->n];
++	heap_place(h, last, slot);
++	if (slot > 0 && sooner(last, h->cb[(slot - 1) / 2])) {
++		sift_up(h, slot);
+ 	} else {
+-		sift_down(slot);
++		sift_down(h, slot);
+ 	}
+ }
+ 
++/* exported function documented in framebuffer/schedule.h */
++void vitasurf_schedule_page_callback(void (*callback)(void *p))
++{
++	page_callback = callback;
++}
++
+ /* exported function documented in framebuffer/schedule.h */
+ nserror framebuffer_schedule(int tival, void (*callback)(void *p), void *p)
+ {
++	struct sched_heap *h = callback == page_callback ? &page_heap :
++			&browser_heap;
+ 	struct nscallback *cb;
+ 	uint64_t due;
+ 
+@@ -232,23 +264,24 @@ nserror framebuffer_schedule(int tival, void (*callback)(void *p), void *p)
+ 		/* asked again: due then, and after those asked for before */
+ 		cb->due = due;
+ 		cb->seq = next_seq++;
+-		if (cb->slot > 0 && sooner(cb, heap[(cb->slot - 1) / 2])) {
+-			sift_up(cb->slot);
++		h = cb->in;
++		if (cb->slot > 0 && sooner(cb, h->cb[(cb->slot - 1) / 2])) {
++			sift_up(h, cb->slot);
+ 		} else {
+-			sift_down(cb->slot);
++			sift_down(h, cb->slot);
+ 		}
+ 		return NSERROR_OK;
+ 	}
+ 
+-	if (heap_n == heap_alloc) {
+-		unsigned int n = heap_alloc == 0 ? 256 : heap_alloc * 2;
+-		struct nscallback **grown = realloc(heap, n * sizeof(*grown));
++	if (h->n == h->alloc) {
++		unsigned int n = h->alloc == 0 ? 256 : h->alloc * 2;
++		struct nscallback **grown = realloc(h->cb, n * sizeof(*grown));
+ 
+ 		if (grown == NULL) {
+ 			return NSERROR_NOMEM;
+ 		}
+-		heap = grown;
+-		heap_alloc = n;
++		h->cb = grown;
++		h->alloc = n;
+ 	}
+ 	if (!hash_grow()) {
+ 		return NSERROR_NOMEM;
+@@ -262,15 +295,14 @@ nserror framebuffer_schedule(int tival, void (*callback)(void *p), void *p)
+ 	cb->callback = callback;
+ 	cb->p = p;
+ 	{
+-		unsigned int h = hash_of(callback, p);
++		unsigned int at = hash_of(callback, p);
+ 
+-		cb->hnext = hash[h];
+-		hash[h] = cb;
++		cb->hnext = hash[at];
++		hash[at] = cb;
+ 	}
+-	heap[heap_n] = cb;
+-	cb->slot = heap_n;
+-	heap_n++;
+-	sift_up(cb->slot);
++	h->n++;
++	heap_place(h, cb, h->n - 1);
++	sift_up(h, cb->slot);
+ 
+ 	return NSERROR_OK;
+ }
+@@ -353,6 +385,16 @@ void schedule_take_top(char *buf, size_t len)
+ }
+ #endif
+ 
++/** The callback that comes due first of all, or NULL. */
++static struct nscallback *heap_first(void)
++{
++	if (browser_heap.n == 0)
++		return page_heap.n == 0 ? NULL : page_heap.cb[0];
++	if (page_heap.n == 0 || sooner(browser_heap.cb[0], page_heap.cb[0]))
++		return browser_heap.cb[0];
++	return page_heap.cb[0];
++}
++
+ /* exported function documented in framebuffer/schedule.h */
+ /*
+  * How long until the next scheduled callback is due, in milliseconds, at
+@@ -362,16 +404,38 @@ void schedule_take_top(char *buf, size_t len)
+  */
+ int vitasurf_schedule_free_ms(void)
+ {
++	struct nscallback *next = heap_first();
+ 	uint64_t now;
+ 
+-	if (heap_n == 0)
++	if (next == NULL)
+ 		return 50;
+ 	now = sched_now_us();
+-	if (heap[0]->due <= now)
++	if (next->due <= now)
+ 		return 0;
+-	if (heap[0]->due - now >= 50000)
++	if (next->due - now >= 50000)
+ 		return 50;
+-	return (int) ((heap[0]->due - now) / 1000);
++	return (int) ((next->due - now) / 1000);
++}
++
++/** The callback to run of those due by a time, or NULL. */
++static struct nscallback *heap_pick(uint64_t now)
++{
++	struct nscallback *b = browser_heap.n > 0 ? browser_heap.cb[0] : NULL;
++	struct nscallback *p = page_heap.n > 0 ? page_heap.cb[0] : NULL;
++	uint64_t at;
++
++	if (b != NULL && b->due >= now)
++		b = NULL;
++	if (p != NULL && p->due >= now)
++		p = NULL;
++	if (p == NULL)
++		return b;
++	at = sched_now_us();
++	if (b != NULL && (at < p->due + PAGE_WAIT_US ||
++			at < page_ran + PAGE_WAIT_US))
++		return b;
++	page_ran = at;
++	return p;
+ }
+ 
+ int schedule_run(void)
+@@ -379,7 +443,7 @@ int schedule_run(void)
+ 	uint64_t now, start, wait;
+ 	struct nscallback *unlnk_nscb;
+ 
+-	if (heap_n == 0) {
++	if (heap_first() == NULL) {
+ 		return -1;
+ 	}
+ 
+@@ -388,8 +452,7 @@ int schedule_run(void)
+ 	now = sched_now_us();
+ 	start = now;
+ 
+-	while (heap_n > 0 && heap[0]->due < now) {
+-		unlnk_nscb = heap[0];
++	while ((unlnk_nscb = heap_pick(now)) != NULL) {
+ 		heap_take(unlnk_nscb);
+ 
+                         {
+@@ -468,18 +531,20 @@ int schedule_run(void)
+                         free(unlnk_nscb);
+ 
+ 		if (sched_now_us() - start >= SCHED_ROUND_US &&
+-		    heap_n > 0 && heap[0]->due < now) {
++		    (unlnk_nscb = heap_first()) != NULL &&
++		    unlnk_nscb->due < now) {
+ 			/* the rest after input and drawing */
+ 			return 0;
+ 		}
+ 	}
+ 
+-	if (heap_n == 0) {
++	unlnk_nscb = heap_first();
++	if (unlnk_nscb == NULL) {
+ 		return -1; /* no more callbacks scheduled */
+ 	}
+ 
+ 	/* return next event time in milliseconds (24days max wait) */
+-	wait = heap[0]->due > now ? heap[0]->due - now : 0;
++	wait = unlnk_nscb->due > now ? unlnk_nscb->due - now : 0;
+ 	NSLOG(schedule, DEBUG, "returning time to next event as %ums",
+ 	      (unsigned int)(wait / 1000));
+ 	if (wait / 1000 > 0x7fffffffu) {
+@@ -495,9 +560,15 @@ void list_schedule(void)
+ 	NSLOG(netsurf, INFO, "schedule list at %llu us",
+ 	      (unsigned long long)sched_now_us());
+ 
+-	for (i = 0; i < heap_n; i++) {
+-		NSLOG(netsurf, INFO, "Schedule %p at %llu us", heap[i],
+-		      (unsigned long long)heap[i]->due);
++	for (i = 0; i < browser_heap.n; i++) {
++		NSLOG(netsurf, INFO, "Schedule %p at %llu us",
++		      browser_heap.cb[i],
++		      (unsigned long long)browser_heap.cb[i]->due);
++	}
++	for (i = 0; i < page_heap.n; i++) {
++		NSLOG(netsurf, INFO, "Schedule %p of a page at %llu us",
++		      page_heap.cb[i],
++		      (unsigned long long)page_heap.cb[i]->due);
+ 	}
+ }
+ 
+diff --git a/frontends/framebuffer/schedule.h b/frontends/framebuffer/schedule.h
+index 692ddc2..b890403 100644
+--- a/frontends/framebuffer/schedule.h
++++ b/frontends/framebuffer/schedule.h
+@@ -60,4 +60,11 @@ void schedule_take_top(char *buf, size_t len);
+  */
+ int vitasurf_schedule_free_ms(void);
+ 
++/**
++ * Say which callback runs a page's timers and messages (VitaSurf): they run
++ * after whatever else is due, though never held off for long, so that what
++ * the network brings does not wait behind a busy page's timers.
++ */
++void vitasurf_schedule_page_callback(void (*callback)(void *p));
++
+ #endif

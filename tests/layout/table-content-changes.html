@@ -1,0 +1,17 @@
+<!DOCTYPE html>
+<!-- A change in a table's cell builds the table again, not what is around it
+     (rebuild_root_ok): content, a floated button given a ::before by a late
+     sheet, a row put in, a cell hidden, a table in a table. Each value is as in a
+     table written so from the start; the log must not say "rebuilt after" for
+     them. -->
+<html><head><meta charset=utf-8><style>body{margin:0;width:400px}table{border-spacing:2px;border:1px solid}td,th{padding:1px;height:12px}i,button{display:inline-block;width:20px;height:10px;padding:0;border:0;font-size:0}button{float:right}.h{display:none}</style></head><body>
+<div id=x></div><hr><div id=y></div><script>
+var H='<div><p id=p>a</p><table class=t><colgroup><col width=90><col></colgroup><tr><th colspan=2><button></button><i></i></th></tr><tr><td><i></i></td><td rowspan=2><table><tr><td><i></i></td></tr></table></td></tr><tr><td class=c><i></i><i></i></td></tr></table><p>b</p><table class=u style="width:100%"><tr><td><i></i></td><td><i></i></td></tr></table></div>',n=0;
+function shape(r){var o=r.getBoundingClientRect(),s='';r.querySelectorAll('*').forEach(function(e){if(/COL/.test(e.tagName))return;var b=e.getBoundingClientRect();s+=e.getClientRects().length?[b.left-o.left,b.top-o.top,b.width,b.height].map(Math.round).join(',')+' ':'- ';});return s+Math.round(o.height);}
+function check(name){y.innerHTML=x.innerHTML;var g=shape(x),w=shape(y);y.innerHTML='';console.log('table-content-changes: '+(g===w?'PASS ':'FAIL ')+name+(g===w?'':': '+g+' want '+w));}
+x.innerHTML=H;var q=function(s){return x.querySelector(s);},S=[
+ function(){q('.c').innerHTML='<i style="width:60px;height:30px"></i>';},'a cell\'s content',function(){var s=document.createElement('style');s.textContent='button::before{content:"";display:inline-block;width:6px;height:6px}th button{width:33px;height:15px}';document.head.appendChild(s);},'a button by a late sheet',
+ function(){var r=document.createElement('tr');r.innerHTML='<td><i></i></td><td><i></i><i></i></td>';q('.t').tBodies[0].appendChild(r);},'a row put in',function(){q('.c').className='c h';},'a cell hidden',function(){q('.t table td').innerHTML='<i></i><i></i><i style="height:25px"></i>';},'a table in it',
+ function(){q('.u td').innerHTML='<i style="width:150px"></i>';},'a wide one',function(){q('.c').className='c';},'a cell shown',function(){q('.t').className='t h';},'one hidden',function(){q('.t').className='t';},'and shown'];
+onload=function(){(function go(){if(n>=S.length){console.log('table-content-changes: done');return;}S[n]();setTimeout(function(){check(S[n+1]);n+=2;setTimeout(go,60);},100);})();};
+</script></body></html>

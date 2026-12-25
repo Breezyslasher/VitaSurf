@@ -1,0 +1,17 @@
+<!DOCTYPE html><meta charset=utf-8><title>Grid lines of several names</title>
+<!-- A grid line with three names or four has them all (VitaSurf): an item on
+     the third was put on no line. The answers are Chrome's. -->
+<style>body{margin:0}.g{display:grid;width:960px;column-gap:20px}
+.a{grid-template-rows:[headline-start controls-start] auto [controls-end headline-end content-toggleable-start content-start] auto [content-end content-toggleable-end bottom-content-start] auto [bottom-content-end];grid-template-columns:minmax(0,1fr) [decoration-start content-start title-start] repeat(11,40px) [hide-start] 40px [decoration-end content-end title-end hide-end] minmax(0,1fr);grid-auto-flow:dense}
+.b{grid-template-columns:minmax(0,1fr) [title-start] repeat(11,40px) [title-end] minmax(0,1fr)}
+.c{grid-template-columns:minmax(0,1fr) [x title-start] repeat(11,40px) [title-end y] minmax(0,1fr)}
+.t{grid-area:headline / title}.u{grid-column:title}.d{grid-column:decoration;grid-row:1/-1}.h{grid-column:hide;grid-row:controls}</style>
+<div class="g a"><div class=d id=a1></div><div class=t id=a2>x</div><div class=h id=a3>h</div><div id=a4 style="grid-area:content">c</div></div>
+<div class="g b"><div class=u id=b1>x</div></div><div class="g c"><div class=u id=c1>x</div></div>
+<div class="g a"><div class=u id=d1>x</div></div><div class="g a"><div id=e1 style="grid-area:headline / title">x</div></div><div class="g a"><div id=f1 style="grid-column:title-start / title-end">x</div></div>
+<script>
+var want='a1 130,700 | a2 130,700 | a3 790,40 | a4 130,700 | b1 160,640 | c1 160,640 | d1 130,700 | e1 130,700 | f1 130,700'.split(' | ');
+onload=function(){want.forEach(function(w){
+ var i=w.split(' ')[0],r=document.getElementById(i).getBoundingClientRect(),g=i+' '+[r.left,r.width].map(Math.round);
+ console.log(g===w?'PASS '+w:'FAIL '+g+', want '+w);});};
+</script>

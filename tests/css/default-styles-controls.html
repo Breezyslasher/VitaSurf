@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<!-- What form controls and table headers take from what they are in, and what
+     the browser's own style sheet gives them (VitaSurf): a select and a
+     textarea had their parent's line height, so a select was 24 pixels tall
+     where it is 19, a text field's width counted its border in, and a header
+     was centred in a table that says left. Expected: every line PASS, the
+     values Chrome's. -->
+<html><head><meta charset="utf-8"><style>
+#c { margin:0;font:14px/20px "DejaVu Sans";text-transform:uppercase;letter-spacing:2px;word-spacing:3px;text-indent:4px;font-variant:small-caps;font-stretch:condensed;text-align:right;font-weight:bold;cursor:pointer;white-space:nowrap }
+#c{text-align:right}#e th{text-align:left}
+</style></head><body>
+<div id="c">
+<select><option>a</select><textarea></textarea><input><button>x</button><input type=button value=x><input type=checkbox><input type=range><input type=file>
+</div>
+<table id=a><tr><th>x</table><table id=b style="text-align:left"><tr><th>x</table><table id=c><tr><th>x<th align=center>y</table><center><table id=d><tr><th>x</table></center><table id=e><tr><th>x</table><table id=f style="text-align:start"><tr><th>x</table><div style="text-align:right"><table id=g><tr><th>x</table></div>
+<script>
+var P = ["lineHeight", "textTransform", "letterSpacing", "wordSpacing", "textIndent", "textAlign", "cursor", "fontVariantCaps", "boxSizing"];
+var want = [
+["SELECT", "select-one", "normal", "none", "normal", "0px", "0px", "start", "default", "normal", "border-box"],
+["TEXTAREA", "textarea", "normal", "none", "normal", "0px", "0px", "start", "text", "normal", "content-box"],
+["INPUT", "text", "normal", "none", "normal", "0px", "0px", "start", "text", "normal", "content-box"],
+["BUTTON", "submit", "normal", "none", "normal", "0px", "0px", "center", "default", "normal", "border-box"],
+["INPUT", "button", "normal", "none", "normal", "0px", "0px", "center", "default", "normal", "border-box"],
+["INPUT", "checkbox", "normal", "none", "normal", "0px", "0px", "start", "default", "normal", "border-box"],
+["INPUT", "range", "normal", "none", "normal", "0px", "0px", "start", "default", "normal", "content-box"],
+["INPUT", "file", "normal", "none", "normal", "0px", "0px", "start", "default", "normal", "content-box"]
+];
+function line(ok, w) { console.log((ok ? 'PASS ' : 'FAIL ') + w); }
+[].forEach.call(document.getElementById('c').children, function (e, i) {
+  var s = getComputedStyle(e), got = [e.tagName, e.type].concat(P.map(function (p) { return s[p]; }));
+  line(got.join() === want[i].join(), e.tagName + ' ' + e.type + (got.join() === want[i].join() ? '' : ': ' + got + ' not ' + want[i]));
+});
+var th = ["center", "left", "right", "-webkit-center", "center", "left", "center", "right"];
+[].forEach.call(document.querySelectorAll('th'), function (e, i) {
+  var a = getComputedStyle(e).textAlign;
+  line(a === th[i], 'th ' + i + ' ' + a + (a === th[i] ? '' : ' not ' + th[i]));
+});
+</script></body></html>

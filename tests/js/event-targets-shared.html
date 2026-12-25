@@ -1,0 +1,215 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>Every event target has EventTarget's methods and listeners</title>
+<!--
+Worker, MessagePort, XMLHttpRequest, MediaSource and IndexedDB's objects each
+kept a listener list of their own, with methods of their own over it: a listener
+added through EventTarget.prototype was never heard, once, handleEvent and signal
+did nothing on some, and an XMLHttpRequest's events were made-up objects. Every
+expected value is Chrome's.
+-->
+<script>
+var fails = 0, asked = 0;
+function eq(name, got, want){
+ asked++;
+ got = String(got); want = String(want);
+ if (got === want) console.log('PASS ' + name);
+ else { fails++; console.log('FAIL ' + name + ': got ' + got + ', want ' + want); }
+}
+var E = EventTarget.prototype;
+var targets = {
+ EventTarget: function(){ return new EventTarget(); },
+ Worker: function(){ return new Worker(URL.createObjectURL(new Blob(['']))); },
+ MessagePort: function(){ return new MessageChannel().port1; },
+ XMLHttpRequest: function(){ return new XMLHttpRequest(); },
+ XMLHttpRequestUpload: function(){ return new XMLHttpRequest().upload; },
+ FileReader: function(){ return new FileReader(); },
+ AbortSignal: function(){ return new AbortController().signal; },
+ BroadcastChannel: function(){ return new BroadcastChannel('ets'); },
+ MediaSource: function(){ return new MediaSource(); },
+ IDBOpenDBRequest: function(){ return indexedDB.open('ets-shape'); },
+ Notification: function(){ return new Notification('x'); },
+ Animation: function(){ return new Animation(); },
+ MediaQueryList: function(){ return matchMedia('(min-width: 1px)'); }
+};
+Object.keys(targets).forEach(function(k){
+ if (typeof window[k] !== 'function') return;
+ var o = targets[k](), got = [], log = [], h, e, c = new AbortController();
+ ['addEventListener', 'removeEventListener', 'dispatchEvent'].forEach(function(m){
+  got.push(o[m] === E[m]);
+ });
+ eq(k + ': the methods', got.join(), 'true,true,true');
+ eq(k + ': an EventTarget with nothing of its own', o instanceof EventTarget &&
+  Object.getOwnPropertyNames(o).join(), '');
+ h = { handleEvent: function(ev){
+  log.push(this === h, ev === e, ev.target === o, ev.currentTarget === o, ev.eventPhase);
+ } };
+ E.addEventListener.call(o, 'zork', h);
+ E.addEventListener.call(o, 'zork', h);
+ e = new Event('zork');
+ eq(k + ': dispatch', E.dispatchEvent.call(o, e) + ' ' + log.join(), 'true true,true,true,true,2');
+ eq(k + ': afterwards', [e.target === o, e.currentTarget, e.eventPhase, e.composedPath().length].join(),
+  'true,,0,0');
+ o.removeEventListener('zork', h);
+ log = [];
+ o.addEventListener('zork', function(){ log.push('bubble'); });
+ o.addEventListener('zork', function(){ log.push('capture'); }, true);
+ o.addEventListener('zork', function(){ log.push('once'); }, { once: true });
+ o.addEventListener('zork', function(){ log.push('signal'); }, { signal: c.signal });
+ o.addEventListener('zork', function(ev){ ev.preventDefault(); log.push(ev.defaultPrevented); },
+  { passive: true });
+ log.push(o.dispatchEvent(new Event('zork', { cancelable: true })));
+ c.abort();
+ log.push(o.dispatchEvent(new Event('zork')));
+ eq(k + ': the options', log.join(), 'bubble,capture,once,signal,false,true,bubble,capture,false,true');
+});
+
+/* an on-something attribute is a listener in the place it was first set in */
+(function(){
+ var x = new XMLHttpRequest(), log = [];
+ x.addEventListener('load', function(){ log.push(1); });
+ x.onload = function(){ log.push('a'); };
+ x.addEventListener('load', function(){ log.push(2); });
+ x.onload = function(){ log.push('b'); };
+ x.dispatchEvent(new Event('load'));
+ x.onload = null;
+ x.onload = function(){ log.push('c'); };
+ x.dispatchEvent(new Event('load'));
+ x.onload = 3;
+ eq('a handler\'s place', log.join() + ' ' + x.onload, '1,b,2,1,2,c null');
+ eq('an attribute of the name is no handler of an element', 'onupgradeneeded' in document.createElement('p') ||
+  'ontimeout' in document.createElement('p'), false);
+})();
+(function(){
+ var t = new EventTarget(), e = new Event('q'), got = [];
+ t.addEventListener('q', function(ev){
+  try { t.dispatchEvent(ev); } catch (x) { got.push(x.name); }
+  ev.stopImmediatePropagation();
+ });
+ t.addEventListener('q', function(){ got.push('second'); });
+ t.dispatchEvent(e); t.dispatchEvent(e);
+ [null, {}, 'q'].forEach(function(v){ try { t.dispatchEvent(v); } catch (x) { got.push(x.name); } });
+ try { t.addEventListener('q', 4); } catch (x) { got.push(x.name); }
+ try { t.addEventListener('q', null, { signal: null }); } catch (x) { got.push(x.name); }
+ t.addEventListener('q', null);
+ eq('dispatched while it is being dispatched', got.join(),
+  'InvalidStateError,TypeError,TypeError,TypeError,TypeError,TypeError');
+})();
+
+var waits = [];
+function step(name, want, f){
+ waits.push(new Promise(function(ok){
+  var t = setTimeout(function(){ ok('timed out'); }, 5000);
+  f(function(v){ clearTimeout(t); ok(v); });
+ }).then(function(v){ eq(name, v, want); }));
+}
+/* a request's events, in Chrome's order with Chrome's numbers */
+step('XMLHttpRequest events', 'rsc 1|loadstart 0/0 false|rsc 2|rsc 3|progress 3/3 true|rsc 4|load 3/3 true|loadend 3/3 true',
+ function(done){
+ var x = new XMLHttpRequest(), log = [];
+ x.onreadystatechange = function(e){ log.push('rsc ' + x.readyState + (e.constructor === Event ? '' : '?')); };
+ ['loadstart', 'progress', 'load', 'loadend', 'error', 'abort'].forEach(function(t){
+  x.addEventListener(t, function(e){
+   log.push(t + ' ' + e.loaded + '/' + e.total + ' ' + e.lengthComputable +
+    (e instanceof ProgressEvent && e.isTrusted && this === x ? '' : '?'));
+   if (t === 'loadend') done(log.join('|'));
+  });
+ });
+ x.open('GET', URL.createObjectURL(new Blob(['abc'])));
+ x.send();
+});
+step('XMLHttpRequest abort', 'InvalidStateError,InvalidStateError,rsc4,abort,loadend,0,', function(done){
+ var x = new XMLHttpRequest(), log = [];
+ try { x.send(); } catch (e) { log.push(e.name); }
+ x.open('GET', URL.createObjectURL(new Blob(['abc'])));
+ x.send();
+ try { x.setRequestHeader('a', 'b'); } catch (e) { log.push(e.name); }
+ x.onreadystatechange = function(){ log.push('rsc' + x.readyState); };
+ x.onabort = function(){ log.push('abort'); };
+ x.onloadend = function(){ log.push('loadend'); };
+ x.onload = function(){ log.push('load'); };
+ x.abort();
+ log.push(x.readyState);
+ x.abort();
+ setTimeout(function(){ done(log.join() + ','); }, 100);
+});
+step('MessagePort: waits until it is started', '0|1,2|h2,l3', function(done){
+ var c = new MessageChannel(), log = [], out = [];
+ c.port2.addEventListener('message', function(e){ log.push(e.data); });
+ c.port1.postMessage(1); c.port1.postMessage(2);
+ setTimeout(function(){
+  out.push(log.length);
+  c.port2.start();
+  setTimeout(function(){
+   out.push(log.join()); log = [];
+   var d = new MessageChannel();
+   d.port2.addEventListener('message', function once(e){ log.push('l' + e.data); }, { once: true });
+   d.port2.onmessage = function(e){ log.push('h' + e.data); };
+   d.port2.removeEventListener('message', null);
+   d.port1.postMessage(3);
+   setTimeout(function(){ out.push(log.join().replace('l3,h3', 'h2,l3')); done(out.join('|')); }, 400);
+  }, 400);
+ }, 400);
+});
+/* in a worker the global's methods are the same ones, called bare too */
+step('a worker\'s global', 'shared,true,false,1,2,on,once|bare 7|gone', function(done){
+ var src = 'var E=EventTarget.prototype,r=[];' +
+  'r.push(addEventListener===E.addEventListener&&self.dispatchEvent===E.dispatchEvent?"shared":"own",' +
+  ' self instanceof EventTarget,self.hasOwnProperty("addEventListener"));' +
+  'addEventListener("q",function(e){r.push(1)});E.addEventListener.call(self,"q",function(){r.push(2)});' +
+  'dispatchEvent(new Event("q"));' +
+  'onerror=function(){};onmessage=null;self.onmessage=function(e){if(e.data===6)r.push("on")};' +
+  'addEventListener("message",function(e){if(e.data===6){r.push("once");postMessage(r.join())}},{once:true});' +
+  'function f(e){if(e.data===7){removeEventListener("message",f);postMessage("bare 7")}}' +
+  'addEventListener("message",f);' +
+  'addEventListener("message",function(e){if(e.data===8)postMessage("gone")});';
+ var w = new Worker(URL.createObjectURL(new Blob([src]))), got = [];
+ w.addEventListener('message', { handleEvent: function(e){
+  got.push(e.data);
+  if (got.length === 3) done(got.join('|'));
+ } });
+ w.postMessage(6); w.postMessage(7); w.postMessage(8);
+});
+step('a worker\'s error', 'true Uncaught Error: no,true', function(done){
+ var w = new Worker(URL.createObjectURL(new Blob(['throw new Error("no")'])));
+ w.addEventListener('error', function(e){
+  e.preventDefault();
+  done(e instanceof ErrorEvent && e.target === w ? 'true ' + e.message + ',' + e.isTrusted : 'false');
+ });
+});
+/* IndexedDB's errors go up from the request to its transaction and database */
+step('IndexedDB: events go up', 'req error 2 true|tx error 3 true|db error 3 true|complete|' +
+ 'req|tx abort|db abort|AbortError', function(done){
+ var del = indexedDB.deleteDatabase('ets');
+ del.onsuccess = function(){
+  var o = indexedDB.open('ets', 1);
+  o.onupgradeneeded = function(){ o.result.createObjectStore('s').put(1, 1); };
+  o.onsuccess = function(){
+   var db = o.result, log = [], tx, r;
+   function say(who){
+    return function(e){ log.push(who + ' ' + e.type + ' ' + e.eventPhase + ' ' + (e.target === r)); };
+   }
+   db.onerror = say('db');
+   tx = db.transaction('s', 'readwrite');
+   tx.onerror = say('tx');
+   r = tx.objectStore('s').add(2, 1);
+   r.addEventListener('error', say('req'));
+   r.addEventListener('error', function(e){ e.preventDefault(); });
+   tx.oncomplete = function(){
+    log.push('complete');
+    db.onerror = null;
+    db.onabort = function(){ log.push('db abort'); log.push(tx.error.name); done(log.join('|')); };
+    tx = db.transaction('s', 'readwrite');
+    tx.onabort = function(){ log.push('tx abort'); };
+    r = tx.objectStore('s').get(1);
+    r.onsuccess = function(){ log.push('req'); setTimeout(function(){}, 0); throw new Error('on purpose'); };
+   };
+   tx.onabort = function(){ log.push('abort'); done(log.join('|')); };
+  };
+ };
+});
+window.addEventListener('error', function(e){ if (/on purpose/.test(e.message)) e.preventDefault(); });
+Promise.all(waits).then(function(){
+ console.log(fails ? 'FAIL ' + fails + ' of ' + asked : 'PASS all ' + asked);
+});
+</script>

@@ -1,0 +1,45 @@
+<!doctype html>
+<!-- The window's own members are accessors to a script that looks, and a page's globals of their names are its own. The expected lines are Chrome's. -->
+<script>var out=[];function note(s){if(!/NOTHINGDROPPED/.test(s))out.push(s);}</script>
+<script>
+function l(s){note(''+s);}function t(n,f){try{l(n+' '+f());}catch(e){l(n+' '+e.name+': '+e.message);}}
+var parent=5,length=6,self=7,screenX=8,status=9,top=10,closed=11,origin=12,history=13,navigator=14,scheduler=15,external=16,frames=17,name=18;
+l([parent===5,length,self,screenX,typeof status,status,top===window,closed,origin,typeof history,typeof navigator,scheduler,external,frames,name,typeof name]);
+t('d parent',function(){return JSON.stringify(Object.getOwnPropertyDescriptor(window,'parent'));});
+t('d self',function(){return JSON.stringify(Object.getOwnPropertyDescriptor(window,'self'));});
+t('doc',function(){document=5;return typeof document;});
+t('get',function(){var g=Object.getOwnPropertyDescriptor(window,'document').get;return (g.call(window)===document)+''+(g()===document)+g.name+g.length+/native code/.test(g)+('prototype' in g);});
+t('bad',function(){return Object.getOwnPropertyDescriptor(window,'document').get.call({});});
+t('lookup',function(){return (window.__lookupGetter__('document').call(window)===document)+' '+typeof window.__lookupSetter__('document')+' '+typeof window.__lookupGetter__('nope');});
+t('all',function(){var a=Object.getOwnPropertyDescriptors(window);return typeof a.document.get+typeof a.screen.set;});
+t('refl',function(){return typeof Reflect.getOwnPropertyDescriptor(window,'screen').set;});
+t('same',function(){return Object.getOwnPropertyDescriptor(window,'document').get===Object.getOwnPropertyDescriptor(window,'document').get;});
+t('keys',function(){return Object.keys(Object.getOwnPropertyDescriptor(window,'screen'));});
+var f=document.createElement('iframe');document.documentElement.appendChild(f);
+t('frame',function(){var w=f.contentWindow,g=Object.getOwnPropertyDescriptor(w,'document').get;return (g.call(w)===f.contentDocument)+' '+Object.getOwnPropertyDescriptor(w,'navigator').configurable;});
+t('other',function(){var w=f.contentWindow,g=Object.getOwnPropertyDescriptor(window,'document').get;return (g.call(w)===w.document)+''+(g.call(w)===document);});
+t('proto',function(){return Object.getOwnPropertyDescriptor(Object.create(window),'document')+''+('document' in window)+window.hasOwnProperty('document');});
+t('redef',function(){Object.defineProperty(window,'navigator',{value:{a:1},configurable:true});return navigator.a+JSON.stringify(Object.getOwnPropertyDescriptor(window,'navigator'));});
+t('forin',function(){var o=[];for(var k in window)if(/^(document|self|parent|top|length|closed|frameElement|origin|isSecureContext|console|queueMicrotask)$/.test(k))o.push(k);return o.sort();});
+t('syms',function(){return Object.getOwnPropertySymbols(window).length+' '+Reflect.ownKeys(window).filter(function(k){return typeof k==='symbol'}).length;});
+</script>
+<script>onload=function(){var want=[
+ "true,6,7,8,string,9,true,false,12,object,object,15,16,17,18,string",
+ "d parent {\"value\":5,\"writable\":true,\"enumerable\":true,\"configurable\":true}",
+ "d self {\"value\":7,\"writable\":true,\"enumerable\":true,\"configurable\":true}",
+ "doc object",
+ "get truetrueget document0truefalse",
+ "bad TypeError: Illegal invocation",
+ "lookup true undefined undefined",
+ "all functionfunction",
+ "refl function",
+ "same true",
+ "keys get,set,enumerable,configurable",
+ "frame true true",
+ "other truefalse",
+ "proto undefinedtruetrue",
+ "redef 1{\"value\":{\"a\":1},\"writable\":false,\"enumerable\":true,\"configurable\":true}",
+ "forin closed,document,frameElement,isSecureContext,length,origin,parent,queueMicrotask,self,top",
+ "syms 0 0"
+ ];
+ for(var i=0;i<Math.max(out.length,want.length);i++)console.log((out[i]===want[i]?'PASS ':'FAIL ')+out[i]+(out[i]===want[i]?'':', Chrome: '+want[i]));};</script>

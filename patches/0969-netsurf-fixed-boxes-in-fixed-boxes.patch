@@ -1,0 +1,153 @@
+diff --git a/content/handlers/html/interaction.c b/content/handlers/html/interaction.c
+index 44d9626..60a86e4 100644
+--- a/content/handlers/html/interaction.c
++++ b/content/handlers/html/interaction.c
+@@ -2355,7 +2355,7 @@ static void html_click_note_stack(html_content *html, int x, int y)
+ 			cl++;
+ 		zs[0] = '\0';
+ 		if (zset)
+-			snprintf(zs, sizeof(zs), " z%d", (int) FIXTOINT(z));
++			snprintf(zs, sizeof(zs), " z%d", (int) z);
+ 		snprintf(ring[kept % KEEP], sizeof(ring[0]),
+ 				"%.*s%s%.*s%s%.*s r%u%s%s%s %dx%d",
+ 				tag ? (int) (dom_string_byte_length(tag) > 24 ?
+diff --git a/content/handlers/html/redraw.c b/content/handlers/html/redraw.c
+index de8f075..b9358d8 100644
+--- a/content/handlers/html/redraw.c
++++ b/content/handlers/html/redraw.c
+@@ -4050,6 +4050,8 @@ static bool html_redraw_inline_group(const html_content *html,
+ 		float scale, colour bg, const struct redraw_context *ctx,
+ 		struct box **last, bool *ok);
+ 
++static bool html_z_waits(const struct box *box);
++
+ static bool html_redraw_box_children(const html_content *html, struct box *box,
+ 		int x_parent, int y_parent,
+ 		const struct rect *clip, float scale,
+@@ -4071,7 +4073,8 @@ static bool html_redraw_box_children(const html_content *html, struct box *box,
+ 	 * content beside it, and once it has been shifted down over the
+ 	 * siblings that follow it the order matters: painted in tree
+ 	 * order, the text scrolling under a sticky heading would come
+-	 * out on top of it.
++	 * out on top of it. One its stacking context sets aside is met in
++	 * its place, which is what it is ordered by there.
+ 	 */
+ 	for (pass = 0; pass < 2; pass++) {
+ 		for (c = box->children; c; c = c->next) {
+@@ -4079,7 +4082,8 @@ static bool html_redraw_box_children(const html_content *html, struct box *box,
+ 					(css_computed_position(c->style) ==
+ 							CSS_POSITION_STICKY ||
+ 					 css_computed_position(c->style) ==
+-							CSS_POSITION_FIXED);
++							CSS_POSITION_FIXED) &&
++					!html_z_waits(c);
+ 
+ 			if (sticky != (pass == 1))
+ 				continue;
+@@ -7751,6 +7755,11 @@ static int html_mc_padding_bottom, html_mc_border_bottom;
+ 
+ /** the set-aside box being painted now, which is not set aside again */
+ static struct box *html_z_painting;
++/** what the fixed box being painted is cut to, and with what plotters: a
++ * fixed box in it is against the viewport, as it is, and nothing between
++ * them that clips cuts it (VitaSurf) */
++static const struct rect *html_fixed_clip;
++static const struct plotter_table *html_fixed_plot;
+ /** its entry, whose path what it sets aside goes on from (VitaSurf) */
+ static struct html_z_entry *html_z_painting_entry;
+ 
+@@ -11404,6 +11413,8 @@ static bool html_redraw_border_image(const html_content *html,
+ }
+ 
+ 
++static bool html_in_fixed(const struct box *box);
++
+ /** Whether a box is set aside for its stacking context's later pass. */
+ static bool html_z_deferrable(const struct box *box)
+ {
+@@ -11424,7 +11435,12 @@ static bool html_z_deferrable(const struct box *box)
+ 		return false;
+ 	}
+ 	position = css_computed_position(box->style);
+-	if (position == CSS_POSITION_FIXED && !(box->flags & ANCHORED))
++	/* a fixed box is set aside by itself, but for one inside a fixed box,
++	 * which is one more of what that box's context orders (VitaSurf): it
++	 * was painted where it was met, so spiegel.de's consent dialog, whose
++	 * page fixes its body while it is open, lay under the page */
++	if (position == CSS_POSITION_FIXED && !(box->flags & ANCHORED) &&
++			!html_in_fixed(box))
+ 		return false;
+ 	if (position == CSS_POSITION_STATIC && !(html_z_applies(box) &&
+ 			css_computed_z_index(box->style, &(int32_t){0}) ==
+@@ -11433,6 +11449,13 @@ static bool html_z_deferrable(const struct box *box)
+ 	return html_z_index(box) >= 0;
+ }
+ 
++/** Whether a box is set aside by the stacking context being painted
++ * (VitaSurf). */
++static bool html_z_waits(const struct box *box)
++{
++	return html_z_top != NULL && html_z_deferrable(box);
++}
++
+ /**
+  * Whether a box is in the 3d space of the stacking context's root, which
+  * is its parent, and has a place of its own in it (VitaSurf): a card's
+@@ -11504,6 +11527,11 @@ static bool html_z_defer(const html_content *html, struct box *box,
+ 	e->x_parent = x_parent;
+ 	e->y_parent = y_parent;
+ 	e->clip = *clip;
++	if (html_fixed_clip != NULL && ctx->plot == html_fixed_plot &&
++			css_computed_position(box->style) ==
++				CSS_POSITION_FIXED &&
++			!(box->flags & ANCHORED))
++		e->clip = *html_fixed_clip;
+ 	e->bg = bg;
+ 	e->ctx = *ctx;
+ 	e->z = html_z_index(box);
+@@ -11668,8 +11696,6 @@ static bool html_z_own_context(const struct box *box)
+ static void html_z_scan_one(const html_content *html, struct html_z_list *l,
+ 		struct box *c, int bx, int by, int depth,
+ 		const struct rect *clip);
+-static bool html_in_fixed(const struct box *box);
+-
+ static void html_z_scan(const html_content *html, struct html_z_list *l,
+ 		struct box *b, int bx, int by, int depth,
+ 		const struct rect *clip)
+@@ -14432,6 +14458,8 @@ static bool html_redraw_fixed(const html_content *html, int i,
+ 		const struct rect *clip, float scale, colour bg,
+ 		const struct redraw_context *ctx)
+ {
++	const struct rect *was_clip = html_fixed_clip;
++	const struct plotter_table *was_plot = html_fixed_plot;
+ 	struct rect c = *clip;
+ 	struct redraw_context fctx;
+ 	const struct box *a;
+@@ -14465,6 +14493,7 @@ static bool html_redraw_fixed(const html_content *html, int i,
+ 		return true;
+ 	html_cp_rect = html->fixed_cp[i];
+ 	html_cp_set = html->fixed_cp_set[i];
++	html_fixed_clip = &c;
+ 	if (alpha > 0 && alpha < 256 && !html_probe_active &&
+ 			html_filter_depth < HTML_FILTER_DEPTH) {
+ 		struct html_filter_level *lv =
+@@ -14478,15 +14507,19 @@ static bool html_redraw_fixed(const html_content *html, int i,
+ 		lv->outer = c;
+ 		fctx = *ctx;
+ 		fctx.plot = &html_filter_plotters;
++		html_fixed_plot = fctx.plot;
+ 		ok = html_redraw_box(html, html->fixed_box[i],
+ 				html->fixed_x[i], html->fixed_y[i], &c, scale,
+ 				bg, &fctx);
+ 		html_filter_depth--;
+ 	} else {
++		html_fixed_plot = ctx->plot;
+ 		ok = html_redraw_box(html, html->fixed_box[i],
+ 				html->fixed_x[i], html->fixed_y[i], &c, scale,
+ 				bg, ctx);
+ 	}
++	html_fixed_clip = was_clip;
++	html_fixed_plot = was_plot;
+ 	html_cp_set = false;
+ 	return ok;
+ }

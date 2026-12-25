@@ -1,0 +1,7 @@
+<!doctype html><title>A frame with no background of its own</title>
+<!-- paint: 20,20=#123456 200,100=#abcdef 400,100=#fedcba 800,400=#abcdef -->
+<!-- a frame whose page sets no background shows the page it is in, as an
+     advert's or a widget's does; one that sets one is filled with it -->
+<style>body{margin:0;background:#abcdef}iframe{border:0;width:300px;height:200px;float:left}</style>
+<iframe srcdoc="<style>body{margin:0}div{width:50px;height:50px;background:#123456}</style><div></div>"></iframe>
+<iframe srcdoc="<style>body{margin:0;background:#fedcba}</style>"></iframe>

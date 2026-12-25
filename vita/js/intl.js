@@ -400,7 +400,7 @@ NV.__vitaIntlDate = function (W, N, C, X, P, Z, K, R) {
 	function toObject(o) {
 		if (o === undefined)
 			return Object.create(null);
-		return Object(o);
+		return toObj(o);
 	}
 
 	var SLOTS = new WeakMap();

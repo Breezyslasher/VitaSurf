@@ -25,7 +25,7 @@ var nNew=NV.__vitaWaNew,nClose=NV.__vitaWaClose,nRun=NV.__vitaWaRun,
 var ua=NV.__vitaUaEvent||function(e){return e;};
 var defH=NV.__vitaDefineHandlers||function(){};
 var task=NV.__vitaQueueTask||function(f){Promise.resolve().then(f);};
-var ET=W.EventTarget.prototype,EV=W.Event;
+var ET=REAL.EventTarget.prototype,EV=REAL.Event;
 var FLT_MAX=3.4028234663852886e38;
 /* as Chrome works them out, the second in single precision */
 var DETUNE_MAX=1200*Math.log2(FLT_MAX),GAIN_MAX=1541.273681640625;
@@ -37,7 +37,7 @@ var reg=typeof FinalizationRegistry==='function'?
  new FinalizationRegistry(function(h){try{nOp(h[0],1,h[1]);}catch(e){}}):null;
 
 /* ---- WebIDL ---- */
-function ex(name,msg){return new DOMException(msg,name);}
+function ex(name,msg){return new REAL.DOMException(msg,name);}
 function fail(iface,op,msg){
  return new TypeError("Failed to execute '"+op+"' on '"+iface+"': "+msg);}
 function self(o,iface){
@@ -552,7 +552,7 @@ function IIRFilterNode(context,options){
  iirInit(this,context,o.feedforward,o.feedback,'construct');
  nodeOpts(this,o);}
 function iirInit(node,context,ff,fb,op){
- var a=Array.from(ff,Number),b=Array.from(fb,Number);
+ var a=arrayFrom(ff,Number),b=arrayFrom(fb,Number);
  var where=op==='construct'?"Failed to construct 'IIRFilterNode': ":"Failed to execute 'createIIRFilter' on 'BaseAudioContext': ";
  if(a.length<1||a.length>20)throw ex('NotSupportedError',where+'Feedforward array length ('+a.length+') must be in the range [1, 20].');
  if(b.length<1||b.length>20)throw ex('NotSupportedError',where+'Feedback array length ('+b.length+') must be in the range [1, 20].');
@@ -766,7 +766,7 @@ function MediaElementAudioSourceNode(context,options){
  var c=S.get(context);
  if(!c||!c.is.AudioContext)throw new TypeError("Failed to construct 'MediaElementAudioSourceNode': parameter 1 is not of type 'AudioContext'.");
  var o=dict(options,'MediaElementAudioSourceNode'),el=o.mediaElement;
- if(!(el instanceof W.HTMLMediaElement))throw new TypeError("Failed to construct 'MediaElementAudioSourceNode': Failed to read the 'mediaElement' property from 'MediaElementAudioSourceOptions': Required member is undefined.");
+ if(!(el instanceof REAL.HTMLMediaElement))throw new TypeError("Failed to construct 'MediaElementAudioSourceNode': Failed to read the 'mediaElement' property from 'MediaElementAudioSourceOptions': Required member is undefined.");
  if(MEDIA_SRC.has(el))throw ex('InvalidStateError',"Failed to construct 'MediaElementAudioSourceNode': HTMLMediaElement already connected previously to a different MediaElementSourceNode.");
  var s=nodeInit(this,context,'MediaElementAudioSourceNode',17,0,1,2,'max','speakers');
  s.el=el;MEDIA_SRC.set(el,this);
@@ -977,7 +977,7 @@ members(AudioContext.prototype,{
  createMediaElementSource:function(mediaElement){
   actx(this);
   if(arguments.length<1)throw fail('AudioContext','createMediaElementSource','1 argument required, but only 0 present.');
-  if(!(mediaElement instanceof W.HTMLMediaElement))throw fail('AudioContext','createMediaElementSource',"parameter 1 is not of type 'HTMLMediaElement'.");
+  if(!(mediaElement instanceof REAL.HTMLMediaElement))throw fail('AudioContext','createMediaElementSource',"parameter 1 is not of type 'HTMLMediaElement'.");
   return Reflect.construct(MediaElementAudioSourceNode,[this,{mediaElement:mediaElement}]);}});
 function setStateNow(c,st){
  if(c.state===st)return;
@@ -1116,7 +1116,7 @@ function moduleGraph(root){
    srcs.set(u,t);
    return Promise.all(specifiers(t).filter(relative).map(function(sp){
     var to;
-    try{to=new URL(sp,u).href;}catch(e){return null;}
+    try{to=new REAL.URL(sp,u).href;}catch(e){return null;}
     links.push([u,sp,to]);
     return visit(to,false).catch(function(){});}));},
    function(e){srcs.delete(u);if(isRoot)throw e;});}
@@ -1128,7 +1128,7 @@ members(Worklet.prototype,{
  addModule:function(moduleURL,options){
   var w=self(this,'Worklet'),c=w.c,url;
   if(arguments.length<1)return Promise.reject(fail('Worklet','addModule','1 argument required, but only 0 present.'));
-  try{url=new URL(String(moduleURL),document.baseURI).href;}
+  try{url=new REAL.URL(String(moduleURL),document.baseURI).href;}
   catch(e){return Promise.reject(ex('SyntaxError',"Failed to execute 'addModule' on 'Worklet': '"+moduleURL+"' is not a valid URL."));}
   /* modules go in the order they were asked for */
   var p=w.chain.then(function(){return moduleGraph(url);}).then(function(g){
@@ -1145,7 +1145,7 @@ members(Worklet.prototype,{
     if(kind==='S')throw new SyntaxError(msg);
     if(kind==='T')throw new TypeError(msg);}},
    function(e){
-    if(e instanceof DOMException)throw e;
+    if(e instanceof REAL.DOMException)throw e;
     throw ex('AbortError',"Unable to load a worklet's module.");});
   w.chain=p.catch(function(){});
   return p;}});
@@ -1180,7 +1180,7 @@ function AudioWorkletNode(context,name,options){
  if(nIn>32||nOut>32)throw ex('NotSupportedError',where+'AudioWorkletNode cannot be created: The number of inputs or outputs is greater than 32.');
  var occ=null;
  if(o.outputChannelCount!==undefined){
-  occ=Array.from(o.outputChannelCount,ulong);
+  occ=arrayFrom(o.outputChannelCount,ulong);
   occ.forEach(function(k){if(k<1||k>32)throw ex('NotSupportedError',where+
    'AudioWorkletNode cannot be created: Invalid channel count requested: '+k);});
   if(occ.length!==nOut)throw ex('IndexSizeError',where+"AudioWorkletNode cannot be created: Length of specified 'outputChannelCount' ("+
@@ -1209,7 +1209,7 @@ function AudioWorkletNode(context,name,options){
  s.paramMap=mkParamMap(map);
  /* the node's end of the port: a page MessagePort whose messages go to
     the processor, cloned into the scope's runtime */
- var port=new W.MessageChannel().port1;
+ var port=new REAL.MessageChannel().port1;
  Object.defineProperty(port,'postMessage',{configurable:true,writable:true,value:function(message){
   if(arguments.length<1)throw fail('MessagePort','postMessage','1 argument required, but only 0 present.');
   if(s.id&&c.id&&!nWkPost(c.id,s.id,message))
@@ -1225,7 +1225,7 @@ members(AudioWorkletNode.prototype,{
 defH(AudioWorkletNode.prototype,['processorerror']);
 function processorError(node,text){
  try{console.error(String(text));}catch(x){}
- var e=W.ErrorEvent?new W.ErrorEvent('processorerror',{message:String(text).split(' | ')[0]}):new EV('processorerror');
+ var e=REAL.ErrorEvent?new REAL.ErrorEvent('processorerror',{message:String(text).split(' | ')[0]}):new EV('processorerror');
  ua(e);
  try{node.dispatchEvent(e);}catch(x){}}
 Object.defineProperty(NV,'__vitaWkMessage',{configurable:true,value:function(id,port,kind,value){

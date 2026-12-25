@@ -1,0 +1,14 @@
+diff --git a/src/select/select.c b/src/select/select.c
+index dd19afd..32244e3 100644
+--- a/src/select/select.c
++++ b/src/select/select.c
+@@ -1310,6 +1310,9 @@ static css_error apply_animations(css_select_ctx *ctx, css_select_state *state,
+ 			n = css_list_length(names, ',');
+ 		if (n > ANIM_LIST_MAX)
+ 			n = ANIM_LIST_MAX;
++		/* nothing its rules do not display is animated by them */
++		if (n > 0 && get_display(style) == CSS_DISPLAY_NONE)
++			n = 0;
+ 		if (state->handler->node_effects != NULL)
+ 			state->handler->node_effects(state->pw, state->node,
+ 					pe, &effects, &n_effects);

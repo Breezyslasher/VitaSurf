@@ -1,0 +1,14 @@
+<!DOCTYPE html>
+<!-- A transform by a share of the element is read as what it is in the page as it is now. The expected lines are Chrome's. -->
+<meta charset=utf-8><script>var out=[];function note(s){if(!/NOTHINGDROPPED/.test(s))out.push(s);}</script>
+<style>body{margin:0;width:800px;font:0/0 a}.b{display:block;width:80px;height:20px}</style><div id=f style="display:flex"></div><script>onload=function(){[['transform','translateX(-100%)'],['transform','translateX(calc(-50%*2))'],['width','calc(100% - calc(2*3px))'],['width','calc(25% + 25%)'],['width','min(50%,20px)'],['width','calc(10px*calc(1 + 1))'],['transform','translate(calc(50% + 2px),10%)']].forEach(function(t){f.innerHTML='<b class=b></b>';var e=f.firstChild;e.style[t[0]]=t[1];if(t[0]=='width')e.style.flexShrink=0;note(''+t+' '+getComputedStyle(e)[t[0]]+' '+e.getBoundingClientRect().left+' '+e.offsetWidth)})}</script>
+<script>setTimeout(function(){var want=[
+ "transform,translateX(-100%) matrix(1, 0, 0, 1, -80, 0) -80 80",
+ "transform,translateX(calc(-50%*2)) matrix(1, 0, 0, 1, -80, 0) -80 80",
+ "width,calc(100% - calc(2*3px)) 794px 0 794",
+ "width,calc(25% + 25%) 400px 0 400",
+ "width,min(50%,20px) 20px 0 20",
+ "width,calc(10px*calc(1 + 1)) 20px 0 20",
+ "transform,translate(calc(50% + 2px),10%) matrix(1, 0, 0, 1, 42, 2) 42 80"
+ ];
+ for(var i=0;i<Math.max(out.length,want.length);i++)console.log((out[i]===want[i]?'PASS ':'FAIL ')+out[i]+(out[i]===want[i]?'':', Chrome: '+want[i]));},1500);</script>

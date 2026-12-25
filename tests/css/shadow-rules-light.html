@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<!-- What a host holds in the page's own tree is not its shadow tree's to
+     style: a shadow rule reaches the elements of its own tree, its host by
+     :host, and the host's children by ::slotted() alone. Each answer is Chrome's. -->
+<html><head><meta charset=utf-8></head><body>
+<div id=h class=on><u class=y>light<b class=y>deep</b></u><i slot=s class=y>named</i></div><div id=o></div><div id=n></div><script>
+var $=function(i){return document.getElementById(i);};
+function t(n,e,p,w){var g=getComputedStyle(e)[p];console.log('shadow-rules-light: '+(g===w?'PASS ':'FAIL ')+n+(g===w?'':': '+g+' want '+w));}
+var css='.y{color:rgb(3,0,0)}u,b{margin-left:9px}:host .y{margin-top:5px}*{padding-left:4px}:host>.y{text-indent:6px}'+
+ '::slotted(.y){border-left:2px solid}slot[name=s]::slotted(*){margin-right:7px}:host(.on) ::slotted(u){margin-bottom:8px}:host(.off) ::slotted(u){margin-bottom:1px}'+
+ 'section .y{letter-spacing:2px}::slotted(b){margin-right:30px}:host(.on){outline-width:3px;outline-style:solid}:host(.on) em{word-spacing:4px}slot::slotted(i){margin-left:11px}';
+var r=$('h').attachShadow({mode:'open'});r.innerHTML='<style>'+css+'</style><em class=y>i</em><section><q class=y>q</q><slot></slot><slot name=s></slot></section>';
+var o=$('o').attachShadow({mode:'open'});o.innerHTML='<style>.y{color:rgb(9,0,0)}*{padding-left:1px}</style><div id=m><slot></slot></div>';
+var m=o.getElementById('m').attachShadow({mode:'open'});m.innerHTML='<style>'+css+'</style><em class=y>i</em>';
+var a=$('n').attachShadow({mode:'open'}),sh=new CSSStyleSheet();sh.replaceSync(css);a.adoptedStyleSheets=[sh];a.innerHTML='<em class=y>i</em>';
+onload=function(){setTimeout(function(){
+ var u=$('h').firstChild,b=u.lastChild,n=$('h').lastChild,e=r.querySelector('em'),q=r.querySelector('q');
+ t('light child, class',u,'color','rgb(0, 0, 0)');t('light child, name',u,'marginLeft','0px');t('light child, under :host',u,'marginTop','0px');
+ t('light child, *',u,'paddingLeft','0px');t('light child, :host >',u,'textIndent','0px');t('::slotted',u,'borderLeftWidth','2px');
+ t(':host(.on) ::slotted',u,'marginBottom','8px');t('in no named slot',u,'marginRight','0px');t('a slotted one\'s child',b,'borderLeftWidth','0px');
+ t('::slotted of a child\'s child',b,'marginRight','0px');t('a slotted one\'s child, class',b,'color','rgb(0, 0, 0)');t('in the named slot',n,'marginRight','7px');
+ t('slot::slotted',n,'marginLeft','11px');t('its class',n,'color','rgb(0, 0, 0)');t('inside, class',e,'color','rgb(3, 0, 0)');t('inside, under :host',e,'marginTop','5px');
+ t('inside, *',e,'paddingLeft','4px');t('inside, :host >',e,'textIndent','6px');t('deeper, :host >',q,'textIndent','0px');t('deeper, a descendant',q,'letterSpacing','2px');t('inside, not a descendant',e,'letterSpacing','normal');
+ t(':host(.on)',$('h'),'outlineWidth','3px');t('inside, under :host(.on)',e,'wordSpacing','4px');
+ e=m.querySelector('em');t('a tree in a tree',e,'color','rgb(3, 0, 0)');t('not its outer one\'s',e,'paddingLeft','4px');t('its host, the outer tree\'s',o.getElementById('m'),'paddingLeft','1px');t('its host is not .on',e,'wordSpacing','0px');
+ t('an adopted sheet',a.querySelector('em'),'color','rgb(3, 0, 0)');t('its host',$('n'),'color','rgb(0, 0, 0)');
+ $('h').className='';setTimeout(function(){t(':host(.on) gone',u,'marginBottom','0px');t('and inside',r.querySelector('em'),'wordSpacing','0px');console.log('shadow-rules-light: done');},200);
+},200);};
+</script></body></html>

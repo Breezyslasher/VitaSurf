@@ -3,7 +3,7 @@
  * libavcodec (run.sh builds them for 32-bit ARM with it). */
 #include <stdio.h>
 #include "cenc.h"
-#include "codec.h"
+#include "codec_soft.h"
 
 struct backend_vdec { int x; };
 struct backend_adec { int x; };
@@ -65,6 +65,51 @@ int backend_adec_decode(struct backend_adec *a, const uint8_t *data,
 
 void backend_adec_flush(struct backend_adec *a) { (void)a; }
 void backend_adec_close(struct backend_adec *a) { (void)a; }
+
+bool soft_audio_supported(enum media_codec c) { (void)c; return false; }
+
+bool soft_video_supported(enum media_codec c, int width, int height)
+{
+	(void)c; (void)width; (void)height;
+	return false;
+}
+
+struct soft_adec *soft_adec_open(const struct media_track_info *info,
+				 char *why, size_t why_len)
+{
+	(void)info;
+	snprintf(why, why_len, "no codec");
+	return NULL;
+}
+
+int soft_adec_decode(struct soft_adec *a, const uint8_t *data, uint32_t len,
+		     int16_t *out, int max_frames, int *rate, int *channels)
+{
+	(void)a; (void)data; (void)len; (void)out; (void)max_frames;
+	(void)rate; (void)channels;
+	return -1;
+}
+
+void soft_adec_flush(struct soft_adec *a) { (void)a; }
+void soft_adec_close(struct soft_adec *a) { (void)a; }
+
+struct soft_vdec *soft_vdec_open(const struct media_track_info *info,
+				 char *why, size_t why_len)
+{
+	(void)info;
+	snprintf(why, why_len, "no codec");
+	return NULL;
+}
+
+int soft_vdec_decode(struct soft_vdec *v, const uint8_t *data, uint32_t len,
+		     int64_t pts_us, vdec_out_fn out, void *ctx)
+{
+	(void)v; (void)data; (void)len; (void)pts_us; (void)out; (void)ctx;
+	return -1;
+}
+
+void soft_vdec_flush(struct soft_vdec *v) { (void)v; }
+void soft_vdec_close(struct soft_vdec *v) { (void)v; }
 
 /* nor does it decrypt anything */
 bool cenc_scheme_supported(uint32_t scheme)

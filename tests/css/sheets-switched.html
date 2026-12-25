@@ -1,0 +1,29 @@
+<!doctype html>
+<!-- Sheets switched off and on, and their media changed, with the styles read at once. The expected lines are Chrome's. -->
+<link rel=stylesheet href=linked-rules.css id=L><script>var out=[];function note(s){if(!/NOTHINGDROPPED/.test(s))out.push(s);}</script>
+<style id=S>.s{color:red;background:url(x.png)}@media all{.t{background:url( y.png ) no-repeat}}@import url(z.css);</style><div id=a>a</div><div class=s>b</div>
+<script>addEventListener('load',function(){var L=document.getElementById('L').sheet,S=document.getElementById('S').sheet,A=getComputedStyle(document.getElementById('a')),B=getComputedStyle(document.querySelector('.s'));
+function q(s){note(''+s)}
+q(A.color+' '+B.color);L.disabled=true;q('off '+A.color+' '+B.color);L.disabled=false;q('on '+A.color);S.disabled=true;q('off '+B.color);S.disabled=false;q('on '+B.color);
+S.insertRule('.s{color:rgb(9, 9, 9)}',1);S.disabled=true;q('ins off '+B.color);S.disabled=false;q('on '+B.color);
+[].forEach.call(S.cssRules,function(r){q(r.cssText.replace(/\s+/g,' '))});q(S.cssRules[0].style.cssText);
+L.media.mediaText='print';q('print '+A.color);L.media.mediaText='';q('all '+A.color);
+document.getElementById('L').disabled=true;q('dis '+A.color+' '+document.getElementById('L').sheet+' '+document.styleSheets.length);
+});</script>
+<script>onload=function(){var want=[
+ "rgb(255, 0, 0) rgb(255, 0, 0)",
+ "off rgb(0, 0, 0) rgb(255, 0, 0)",
+ "on rgb(255, 0, 0)",
+ "off rgb(0, 0, 0)",
+ "on rgb(255, 0, 0)",
+ "ins off rgb(0, 0, 0)",
+ "on rgb(9, 9, 9)",
+ ".s { color: red; background: url(\"x.png\"); }",
+ ".s { color: rgb(9, 9, 9); }",
+ "@media all { .t { background: url(\"y.png\") no-repeat; } }",
+ "color: red; background: url(\"x.png\");",
+ "print rgb(0, 0, 0)",
+ "all rgb(255, 0, 0)",
+ "dis rgb(0, 0, 0) null 1"
+ ];
+ for(var i=0;i<Math.max(out.length,want.length);i++)console.log((out[i]===want[i]?'PASS ':'FAIL ')+out[i]+(out[i]===want[i]?'':', Chrome: '+want[i]));};</script>

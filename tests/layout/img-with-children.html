@@ -1,0 +1,21 @@
+<!DOCTYPE html>
+<title>Children a script gives a picture</title>
+<!-- An img has no content of its own to show: what a script appends to it
+     makes no boxes, and laying it out does not stop the browser. -->
+<style>body { margin: 0; font: 14px sans-serif } img { width: 40px; height: 30px }</style>
+<div id=a style="float:left"><img id=i src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw=="></div>
+<script>
+function t(label, ok, got) { console.log((ok ? 'PASS ' : 'FAIL ') + label + (ok ? '' : ': ' + got)); }
+function size() { return a.offsetWidth + ',' + i.offsetWidth + ',' + i.offsetHeight; }
+setTimeout(function () {
+  t('alone', size() == '40,40,30', size());
+  i.appendChild(document.createTextNode('some words that would be wider'));
+  t('with text', size() == '40,40,30', size());
+  var s = document.createElement('span'); s.textContent = 'more words'; i.appendChild(s);
+  t('with an element', size() == '40,40,30' && s.offsetWidth == 0, size() + ',' + s.offsetWidth);
+  s.textContent = 'changed'; s.style.display = 'block';
+  t('the element changed', size() == '40,40,30', size());
+  i.style.width = '50px';
+  t('another width', size() == '50,50,30', size());
+}, 50);
+</script>

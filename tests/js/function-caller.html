@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<!-- func.caller and func.arguments of a sloppy function that is running, as V8 has them: old widgets try themselves again through arguments.callee.caller. The expected lines are Chrome's. -->
+
+<script>var out=[];function note(s){if(!/NOTHINGDROPPED/.test(s))out.push(s);}</script>
+<script>
+function T(n,f){var r;try{r=f();}catch(e){r='!'+e.name;}note(''+n+' '+(typeof r==='function'?'fn '+r.name:r));}
+function a(){return a.caller;}
+function b(){return a();}
+function c(){'use strict';return a();}
+function s(){'use strict';return s.caller;}
+T('callee.caller',function(){function x(){return arguments.callee.caller;}function y(){return x();}return y();});
+T('named',function(){return b();});
+T('by strict',function(){return c();});
+T('strict',function(){return s();});
+T('idle',function(){return a.caller;});
+T('native',function(){return [1].map(a)[0];});
+T('arrow caller',function(){var q=()=>a();return q();});
+T('own',function(){return Object.getOwnPropertyNames(a).join();});
+T('own strict',function(){return Object.getOwnPropertyNames(s).join();});
+T('desc',function(){return JSON.stringify(Object.getOwnPropertyDescriptor(a,'caller'));});
+T('desc args',function(){return JSON.stringify(Object.getOwnPropertyDescriptor(a,'arguments'));});
+T('proto',function(){var d=Object.getOwnPropertyDescriptor(Function.prototype,'caller');return typeof d.get+typeof d.set;});
+T('arrow',function(){return (()=>1).caller;});
+T('method',function(){return ({m(){}}).m.caller;});
+T('arguments',function(){function z(){return z.arguments.length+' '+z.arguments[0];}return z(5,6);});
+T('arguments idle',function(){return a.arguments;});
+T('rec',function(){function r(n){return n?r(n-1):r.caller===r;}return r(2);});
+T('set',function(){a.caller=5;return a.caller;});
+T('class',function(){class K{constructor(){this.r=a();}}return new K().r;});
+T('bound',function(){return a.bind().caller;});
+T('retry',function(){function later(){var c=arguments.callee.caller,g=arguments;return c;}function me(x){return later()===me;}return me(1);});
+/* what the browser itself runs is not to be seen */
+var seen=[];function hear(){seen.push(String(hear.caller));}
+addEventListener('x',hear);dispatchEvent(new Event('x'));T('event',function(){return seen.join();});
+T('sort',function(){var r;[2,1].sort(function k(){r=k.caller;return 0;});return r;});
+T('getter',function(){var r;({get g(){r=1;return 1;}}).g;return r;});
+</script>
+<script>onload=function(){var want=[
+ "callee.caller fn y",
+ "named fn b",
+ "by strict null",
+ "strict !TypeError",
+ "idle null",
+ "native null",
+ "arrow caller fn q",
+ "own length,name,prototype",
+ "own strict length,name,prototype",
+ "desc undefined",
+ "desc args undefined",
+ "proto functionfunction",
+ "arrow !TypeError",
+ "method !TypeError",
+ "arguments 2 5",
+ "arguments idle null",
+ "rec true",
+ "set null",
+ "class null",
+ "bound !TypeError",
+ "retry true",
+ "event null",
+ "sort null",
+ "getter 1"
+ ];
+ for(var i=0;i<Math.max(out.length,want.length);i++)console.log((out[i]===want[i]?'PASS ':'FAIL ')+out[i]+(out[i]===want[i]?'':', Chrome: '+want[i]));};</script>

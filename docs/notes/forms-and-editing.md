@@ -19,6 +19,10 @@ A field's keyboard is the one its `inputmode`, else its type, asks for (`field_k
 
 Tested natively only.
 
+A text field with a `list` shows what its `<datalist>` offers when it is activated (`offer_suggestions` in `vita_input.c`, the menu's `VIEW_SUGGEST`), each with its label and the keyboard first; the one chosen goes in as typed text does. The values are asked of the prelude (`__vitaSuggestions`) at that moment, so a list a page fills as it goes is as it then is. They are not narrowed by what the field holds.
+
+A field's `size`, `cols` and `rows` are its natural size, worked out by `layout_field_natural`, not hints: a textarea with `height: auto` keeps its rows, which scripts that grow one read. A field's baseline is its text's, though it clips. `progress` and `meter` are boxes flagged `IS_METER`, drawn from their attributes by `html_redraw_meter`; a change of value draws the box again and nothing else.
+
 ## Editing
 
 Editing: an editing host (`contenteditable` true, empty or `plaintext-only`, the outermost one before a `false`; the body under `designMode`) takes the user's text (`editHost` and the editing block in `prelude.js`). A tap in one focuses it, puts the caret at its end unless the selection is in it already, and asks the frontend for text (`__vitaEditStart` in `qjs.c`, which calls `vita_input_edit_start`, a weak symbol the Vita's input defines: the keyboard opens when a tap or an activation led to it); a host of nothing but text and line breaks has that text offered to the keyboard and replaced by what comes back, as the keyboard cannot move a caret, and otherwise the text goes in at the caret.
@@ -45,3 +49,47 @@ A select's `options` and `selectedOptions`, a row's `cells`, a table's `rows` an
 - An output keeps its default value in the prelude (`OUTPUT_DEFAULT`) from the moment its value is set.
 - The selection of a text field is kept in `SEL_OF` with the value it was for. Nothing tells the prelude that the user typed, so a changed value moves the caret to its end when next asked. `select` and `selectionchange` are sent later, and only for a selection that changed.
 - Numbers an element reflects are in one table, `NUM_REFLECT`, by property and tag, with the standard's kind of each.
+
+## File inputs
+
+A click on an `<input type=file>` -- the user's, its label's, or a script's `click()` or `showPicker()` within five seconds of the user's touch, as pages hide the input behind a button of their own -- asks for files (`pickFiles` in `prelude.js`). `vita/input/vita_picker.c` has the folders: the pictures, music, videos and downloads there are, then the devices, with only the files the `accept` attribute takes; the Start menu's list shows them (`VIEW_FILES` in `vita_menu.c`). `files_picked` in `qjs.c` reads what was chosen, 32 MB at most at once as a Blob is kept in memory, and `__vitaFilesPicked` gives the page its `File`s and its input and change events, or cancel. Forms and `fetch` send them. `input.files` can be set from a `DataTransfer` a page fills; clearing the value empties the list a page may still hold, as in Chrome (`tests/dom/file-input.html`, 15 answers of Chrome's; `tests/forms/file-input-test.sh` taps, reads and uploads; `tests/input/picker-test.c` has the folders).
+
+The control is drawn as Chrome's: a button and the file's name (`html_redraw_file`, patch 0822), `::file-selector-button` aside. NetSurf had written "Drop file here" in a box.
+
+## Saved logins and form entries
+
+Logins, and what is typed in fields for a name, an address, an email address or a telephone number, are kept in one file (`vita/platform/vita_logins.c`), AES-256-GCM under a key made from the console's own number: a copy of the card tells nobody anything, while other homebrew on the console could make the same key. 200 logins and 300 entries at most.
+
+Every text a user gives a page comes through the browser's keyboard, so `vita/input/vita_autofill.c` looks at the page's login form after each (`vita_js_field`, `NV.__vitaField`): no submit event is waited for, which a script's form need not send. A login is taken as made once its form is gone or emptied, two and a half seconds after which, the page loaded, the user is asked, unless the page asks for a password again, as one that refused it does. A name asked for on the page before counts. A field's first tap lists what is kept, with the keyboard first; nothing is filled that was not chosen there, so a hidden form gets nothing. Filling goes through the interface's own `value`, with input and change events, as scripts that keep a value of their own on the field expect. Not kept: anything of a private session, a card's number, one-time codes, and fields that say `autocomplete=off`, which logins disregard as Chrome's do. The Start menu's Tools lists the logins and forgets them; Settings turns it all off.
+
+`tests/input/logins-test.sh` (the store, and when it asks) and `logins-page-test.sh` (which fields are what). The prompt, the list and the key have not been seen on hardware.
+
+## A select's options (patch 0895)
+
+A change to a select's options, or to what is in one, reads them again and lays the page out (`html_select_note`, `box_select_refresh`), once for all of a batch's. One put in had the whole page's boxes built again, and one taken out was not seen at all, so it stayed there to choose and to be read after a script had let it go; each option now holds a reference to its element. A select with no options has its box, where it had been nothing until it had one. An option's `label` attribute is what shows. `tests/forms/select-options-later.html` (18 cases).
+
+## Fields as boxes (patch 0899)
+
+A text field, a textarea and a select each hold what is in them as a formatting context of their own whatever their overflow (`lh__box_is_flow_root`): normalize.css, and Bootstrap 4 and Foundation with it, gives inputs `overflow: visible`, and one of `display: block` was then laid out as part of the block around it, its text kept in the browser's own font and padding. A select's text is in the middle of one that is taller. `max-width` and `min-width` hold a field with no width. A `<legend>` in a fieldset is a block, a table or a flex container on its border whatever its `display`: normalize.css makes it a table, and it had gone inside. `tests/paint/field-text.html`, `tests/layout/legend-and-field-limits.html`.
+
+## How controls look
+
+Checkboxes, radio buttons, sliders, progress bars, meters, the edge of a button or a field and a select's arrow are drawn as Chrome draws them (`html_control_*` in `redraw.c`, patch 0871), in the accent colour, dimmed when disabled; they had been NetSurf's bevelled ones. A button's or a field's edge is the browser's own while its border is the style sheet's (`html_control_native`: 2px outset or inset, or 1px solid, in #767676) and it has no corners or pictures of the page's; anything else is drawn as the page says. A checkbox is 13 px whatever its font, or nothing with `appearance: none` (`layout_tick_size`), and stands on the baseline by its box, not its margin. A select has 20 px beside its text for the arrow (`layout_select_room`), and its text begins 4 px in, unless the page draws it.
+
+Whether a control is disabled is `nscss_control_disabled`: by itself, or by a fieldset round it other than in its legend. `form_control.disabled` was never set, so a tap ticked a disabled checkbox, opened a disabled select and pressed a disabled button; now no press or click of the mouse is sent to one or to what is in it (`html_in_disabled_control`), and `:disabled` agrees. `tests/forms/disabled-controls-test.sh`, `tests/forms/control-sizes.html`, `tests/paint/controls.html`.
+
+A control in no form is on its document's own list (`loose_controls`, patch 0877) and freed with the forms, at every rebuild of the boxes and at the end: each rebuild made another for every such button and field, and none was ever let go. `focus()` finds a field by its box and not among the forms, so one outside any form gets the caret (`tests/forms/loose-focus-test.sh`).
+
+### Sliders and progress bars the page draws (patches 0880, 0881)
+
+`::-webkit-slider-runnable-track`, `::-webkit-slider-thumb`, `::-webkit-progress-bar` and `::-webkit-progress-value` are kept in the places of the control's `::first-letter` (the outer part) and `::first-line` (the inner), which a control has none of: a place of its own for each would be cleared for every element selected (`select_pseudo_other` in libcss). `control_parts.c` places the two boxes in the control, out of the tree, each time its extent is worked out or it is drawn, so a value changes without a layout. As in Chrome, the parts are the page's only with `appearance: none`, or for a bar with a background or border of the page's own; the thumb is the browser's until its own `appearance` is none; a bar's parts without a style are grey and green; and all of them are `border-box`. Test: `tests/paint/control-parts.html`.
+
+One that clips its overflow cuts its parts to its rounded corners, as it does its children (patch 0897).
+
+### Where a text control's text is scrolled to (patch 0964)
+
+The text of a TEXTAREA or an INPUT scrolls in the textarea widget, not in the element's box, so `scrollHeight`, `scrollWidth`, `scrollTop` and `scrollLeft` ask the widget (`text_control` in `qjs.c`), and the widget says when it has moved, for the scroll event. The page's `line-height` is given to it with each layout, where it had 1.3 times the font size, and it draws no scrollbar where the page hides the overflow. Fields added to `struct textarea` must be set in `textarea_create`, which does not clear what it allocates (`tests/forms/textarea-scroll-size.html`, `text-control-scrolls.html`).
+
+## Focus
+
+The page's focus is `focused` in `prelude.js`, and the caret NetSurf's `focus_owner`; each follows the other. `moveFocus` takes the caret to a text field or out of one (`__vitaFocusControl`, null for none), and a caret the user moves tells script (`js_focus_moved`, `__vitaFocusMoved`), which alone dispatches focus, blur, focusin and focusout. Both sides had, so a field focused by a tap or by script told of it twice, and a button's focus left the caret where it was. A tap on nothing that takes the focus leaves the page with none, and `select()` focuses its field, as in Chrome. Not done: Chrome's blur for a focused element that is removed. `tests/forms/focus-events.html`, `focus-tap-test.sh`.

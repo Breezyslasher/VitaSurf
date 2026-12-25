@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<!-- getComputedStyle of a pseudo-element: its own box's size, and one no rule styles is not its element's. The expected lines are Chrome's. -->
+<script>var out=[];function note(s){if(!/marker|^e(::|:|)before|^d::after/.test(s))out.push(s);}</script>
+<style>div{width:200px;height:50px;padding:5px;margin:3px}#b::before{content:"x";display:block;height:50%;margin:1em}#c::before{content:"x";padding:1px 2%}#d::after{content:"";position:absolute;width:50%;top:10px}#e{display:flex}#e::before{content:"ab";flex:1}#f::before{content:none;width:50%;height:10%}#g::before{width:50%;padding:5%}#h{display:none}#h::before{content:"x";width:50%}</style>
+<div id=a>t</div><div id=b>t</div><div id=c>t</div><div id=d>t</div><div id=e>t</div><div id=f>t</div><div id=g>t</div><div id=h>t</div>
+<script>for(const i of 'abcdefgh')for(const p of ['::before','::after','::marker','::first-letter','::selection','::placeholder','::nonsense','before',':before'])if(!/first|sel|mark|place/.test(p)||i=='a'){const s=getComputedStyle(document.getElementById(i),p);note(''+i+p+' '+[s.width,s.height,s.top,s.marginLeft,s.paddingLeft,s.display,s.content])}</script>
+<script>onload=function(){var want=[
+ "a::before auto,auto,auto,0px,0px,inline,none",
+ "a::after auto,auto,auto,0px,0px,inline,none",
+ "a::first-letter auto,auto,auto,0px,0px,inline,normal",
+ "a::selection auto,auto,auto,0px,0px,inline,normal",
+ "a::placeholder auto,auto,auto,0px,0px,inline,normal",
+ "a::nonsense ,,,,,,",
+ "abefore auto,auto,auto,0px,0px,inline,none",
+ "a:before auto,auto,auto,0px,0px,inline,none",
+ "b::before 168px,25px,auto,16px,0px,block,\"x\"",
+ "b::after auto,auto,auto,0px,0px,inline,none",
+ "b::nonsense ,,,,,,",
+ "bbefore 168px,25px,auto,16px,0px,block,\"x\"",
+ "b:before 168px,25px,auto,16px,0px,block,\"x\"",
+ "c::before auto,auto,auto,0px,2%,inline,\"x\"",
+ "c::after auto,auto,auto,0px,0px,inline,none",
+ "c::nonsense ,,,,,,",
+ "cbefore auto,auto,auto,0px,2%,inline,\"x\"",
+ "c:before auto,auto,auto,0px,2%,inline,\"x\"",
+ "d::before auto,auto,auto,0px,0px,inline,none",
+ "d::nonsense ,,,,,,",
+ "dbefore auto,auto,auto,0px,0px,inline,none",
+ "d:before auto,auto,auto,0px,0px,inline,none",
+ "e::after auto,auto,auto,0px,0px,block,none",
+ "e::nonsense ,,,,,,",
+ "f::before 50%,10%,auto,0px,0px,inline,none",
+ "f::after auto,auto,auto,0px,0px,inline,none",
+ "f::nonsense ,,,,,,",
+ "fbefore 50%,10%,auto,0px,0px,inline,none",
+ "f:before 50%,10%,auto,0px,0px,inline,none",
+ "g::before 50%,auto,auto,0px,5%,inline,none",
+ "g::after auto,auto,auto,0px,0px,inline,none",
+ "g::nonsense ,,,,,,",
+ "gbefore 50%,auto,auto,0px,5%,inline,none",
+ "g:before 50%,auto,auto,0px,5%,inline,none",
+ "h::before 50%,auto,auto,0px,0px,inline,\"x\"",
+ "h::after auto,auto,auto,0px,0px,inline,none",
+ "h::nonsense ,,,,,,",
+ "hbefore 50%,auto,auto,0px,0px,inline,\"x\"",
+ "h:before 50%,auto,auto,0px,0px,inline,\"x\""
+ ];
+ for(var i=0;i<Math.max(out.length,want.length);i++)console.log((out[i]===want[i]?'PASS ':'FAIL ')+out[i]+(out[i]===want[i]?'':', Chrome: '+want[i]));};</script>

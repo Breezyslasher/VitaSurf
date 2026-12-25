@@ -1,0 +1,18 @@
+<!DOCTYPE html><meta charset=utf-8><title>Collapsed table borders</title>
+<!-- Collapsed borders of rows and groups of rows, of calc() widths, once each (VitaSurf)
+     The points and colours are Chrome's. -->
+<!-- painted: 48,39=#ff0000 48,76=#ff0000 136,37=#ff0000 81,74=#ff0000 78,40=#ff0000 148,71=#ff0000
+  11,72=#ff0000 27,71=#ff0000 14,41=#ff0000 118,38=#ff0000 29,40=#ff0000 106,74=#ff0000
+  186,37=#0000ff 249,71=#0000ff 289,39=#0000ff 201,73=#0000ff 233,74=#0000ff 254,40=#0000ff
+  238,40=#0000ff 286,71=#0000ff 211,41=#0000ff 274,75=#0000ff 219,72=#0000ff 176,72=#0000ff
+  386,75=#00aa00 315,38=#00aa00 409,39=#00aa00 434,41=#00aa00 340,74=#00aa00 369,73=#00aa00
+  350,44=#00aa00 314,79=#00aa00 446,37=#00aa00 426,79=#00aa00 335,43=#00aa00 362,37=#00aa00
+  493,40=#880088 593,74=#880088 473,73=#880088 521,40=#880088 550,73=#880088 573,41=#880088
+  589,37=#880088 568,73=#880088 519,73=#880088 551,38=#880088 534,76=#880088 487,75=#880088
+  717,14=#008888 613,53=#008888 615,19=#008888 713,74=#008888 667,75=#008888 630,75=#008888
+  615,71=#008888 741,16=#008888 611,36=#008888 746,70=#008888 666,14=#008888 682,14=#008888
+  842,39=#ffa500 816,39=#ffa500 896,39=#ffa500 787,39=#ffa500 767,39=#ffa500 799,42=#ffa500
+  872,38=#ffa500 854,42=#ffa500 883,42=#ffa500 829,42=#ffa500 -->
+<style>*{box-sizing:border-box}body{margin:10px;font:13px/18px "DejaVu Sans"}.c{float:left;width:140px;height:110px;margin:0 10px 20px 0}table{border-collapse:collapse;width:140px}td{padding:4px 6px;height:26px}
+.a tr{border-bottom:calc(1px*8) solid red}.b tbody{border-bottom:8px solid blue}.d tbody{--n:1;border-bottom:calc(10px*var(--n)) solid #0a0}.e td{border-bottom:calc(4px + 4px) solid #808}.f{border:calc(2px*4) solid #088}.g tr+tr{border-top:calc(8px) solid orange}</style>
+<div class=c><table class=a><tr><td>a<td>b<tr><td>c<td>d</table></div><div class=c><table class=b><tbody><tr><td>a<td>b<tbody><tr><td>c<td>d</table></div><div class=c><table class=d><tbody><tr><td>a<tbody><tr><td>c</table></div><div class=c><table class=e><tr><td>a<td>b<tr><td>c<td>d</table></div><div class=c><table class=f><tr><td>a<td>b<tr><td>c<td>d</table></div><div class=c><table class=g><tr><td>a<td>b<tr><td>c<td>d</table></div>

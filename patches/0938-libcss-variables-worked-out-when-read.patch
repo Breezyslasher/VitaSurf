@@ -1,0 +1,723 @@
+diff --git a/src/parse/language.c b/src/parse/language.c
+index 3595b88..c438212 100644
+--- a/src/parse/language.c
++++ b/src/parse/language.c
+@@ -247,7 +247,8 @@ static const css_registered_prop *registeredIn(const css_stylesheet *sheet,
+ static const css_registered_prop *findRegistered(css_language *c,
+ 		lwc_string *name)
+ {
+-	const css_registered_prop *rp = registeredIn(c->sheet, name);
++	const css_registered_prop *rp = c->sheet != NULL ?
++			registeredIn(c->sheet, name) : NULL;
+ 	uint32_t i;
+ 
+ 	for (i = 0; rp == NULL && i < subst_n_sheets; i++) {
+@@ -651,6 +652,8 @@ bool css__color_scheme_dark(const css_custom_map *map)
+ /** Record what a var() resolved to (VitaSurf). */
+ static void substNote(css_language *c, uintptr_t what)
+ {
++	if (c->subst_inner > 0)
++		return;
+ 	if (c->subst_n < sizeof(c->subst_key) / sizeof(c->subst_key[0]))
+ 		c->subst_key[c->subst_n++] = what;
+ 	else
+@@ -658,18 +661,17 @@ static void substNote(css_language *c, uintptr_t what)
+ }
+ 
+ /* how many variables of one element's that name each other are followed */
+-#define CUSTOM_CHAIN_MAX 64
++#define CUSTOM_CHAIN_MAX 256
+ 
+-/* the variables being replaced now, each named by the one before it, and the
+- * map they are of; NULL when none is (VitaSurf) */
+-static struct custom_chain {
+-	css_custom_map *map;
++/* the variables being replaced now, each named by the one before it
++ * (VitaSurf) */
++static struct {
+ 	css_custom_entry *e[CUSTOM_CHAIN_MAX];
+ 	uint32_t n;
+-} *custom_chain;
++} custom_chain;
+ 
+-static css_error customAsked(css_language *c, const css_custom_map *map,
+-		lwc_string *name);
++static css_error customFind(css_language *c, const css_custom_map *map,
++		lwc_string *name, bool own, const css_custom_entry **out);
+ 
+ static css_error appendSubstituted(css_language *c, const css_token *tokens,
+ 		uint32_t n, parserutils_vector *out, int depth,
+@@ -782,9 +784,6 @@ static css_error appendSubstituted(css_language *c, const css_token *tokens,
+ 			continue;
+ 		}
+ 
+-		error = customAsked(c, map, tokens[name_at].idata);
+-		if (error != CSS_OK)
+-			return error;
+ 		reg = findRegistered(c, tokens[name_at].idata);
+ 		if (reg != NULL && reg->inherits == false) {
+ 			/*
+@@ -792,13 +791,16 @@ static css_error appendSubstituted(css_language *c, const css_token *tokens,
+ 			 * itself, and an element still on its parent's map
+ 			 * declared nothing.
+ 			 */
+-			ent = (subst_scoped && map != subst_inherited) ?
+-				css__custom_map_get_own(map,
+-						tokens[name_at].idata) :
+-				NULL;
++			ent = NULL;
++			error = (subst_scoped && map != subst_inherited) ?
++				customFind(c, map, tokens[name_at].idata, true,
++						&ent) : CSS_OK;
+ 		} else {
+-			ent = css__custom_map_get(map, tokens[name_at].idata);
++			error = customFind(c, map, tokens[name_at].idata, false,
++					&ent);
+ 		}
++		if (error != CSS_OK)
++			return error;
+ 		/* set to initial, it is as if it had never been: Bootstrap's
+ 		 * tables have each of their colours so, for the fallbacks
+ 		 * to say (VitaSurf) */
+@@ -906,6 +908,7 @@ css_error css__language_create(css_stylesheet *sheet, css_parser *parser,
+ 	 * compile_deferred, which resets them (VitaSurf) */
+ 	c->subst_n = 0;
+ 	c->subst_over = false;
++	c->subst_inner = 0;
+ 	c->default_namespace = NULL;
+ 	c->namespaces = NULL;
+ 	c->num_namespaces = 0;
+@@ -1151,22 +1154,21 @@ css_error css__language_compile_deferred(css_language *c,
+ static css_error resolveCustom(css_language *c, css_custom_map *map,
+ 		css_custom_entry *e)
+ {
+-	struct custom_chain *chain = custom_chain;
+ 	parserutils_vector *out = NULL;
+ 	css_error error;
+ 	size_t len = 0;
+ 
+-	if (chain->n == CUSTOM_CHAIN_MAX)
++	if (custom_chain.n == CUSTOM_CHAIN_MAX)
+ 		return css__custom_entry_give(map, e, NULL, 0);
+ 	if (parserutils_vector_create(sizeof(css_token), 16, &out) !=
+ 			PARSERUTILS_OK)
+ 		return CSS_NOMEM;
+-	chain->e[chain->n++] = e;
++	custom_chain.e[custom_chain.n++] = e;
+ 	e->var = CSS__CUSTOM_VAR_ASKED;
+-	c->subst_n = 0;
+-	c->subst_over = false;
++	c->subst_inner++;
+ 	error = appendSubstituted(c, e->tokens, e->n_tokens, out, 0, map);
+-	chain->n--;
++	c->subst_inner--;
++	custom_chain.n--;
+ 	if (error == CSS_INVALID || (error == CSS_OK &&
+ 			e->var == CSS__CUSTOM_VAR_CYCLE)) {
+ 		error = css__custom_entry_give(map, e, NULL, 0);
+@@ -1178,53 +1180,76 @@ static css_error resolveCustom(css_language *c, css_custom_map *map,
+ 				parserutils_vector_peek(out, 0) : &nothing,
+ 				(uint32_t) len);
+ 	}
++	if (error != CSS_OK)
++		e->var = CSS__CUSTOM_VAR_WAITS;
+ 	parserutils_vector_destroy(out);
+ 	return error;
+ }
+ 
+ /**
+- * See to the value of a variable that one being replaced names (VitaSurf):
+- * it is replaced first if it waits. If it is being asked about already, they
+- * and what lies between are a cycle, and none of them has a value.
++ * Find the variable a var() names (VitaSurf), in the map or, unless only its
++ * \a own will do, one it inherits. One whose own var()s wait has them
++ * replaced first, as they are where it was declared. If it is being asked
++ * about already, they and what lies between are a cycle, and none of them has
++ * a value.
+  */
+-static css_error customAsked(css_language *c, const css_custom_map *map,
+-		lwc_string *name)
++static css_error customFind(css_language *c, const css_custom_map *map,
++		lwc_string *name, bool own, const css_custom_entry **out)
+ {
+-	struct custom_chain *chain = custom_chain;
+-	css_custom_entry *of;
++	css_custom_map *m;
+ 	uint32_t i;
+ 
+-	if (chain == NULL || map != chain->map)
+-		return CSS_OK;
+-	of = css__custom_map_own_entry(chain->map, name);
+-	if (of == NULL || of->var == CSS__CUSTOM_VAR_NONE)
++	*out = NULL;
++	for (m = (css_custom_map *) map; m != NULL; m = own ? NULL :
++			m->parent) {
++		css_custom_entry *e = css__custom_map_own_entry(m, name);
++		css_error error;
++
++		if (e == NULL)
++			continue;
++		if (e->var == CSS__CUSTOM_VAR_WAITS) {
++			error = resolveCustom(c, m, e);
++			if (error != CSS_OK)
++				return error;
++		} else if (e->var != CSS__CUSTOM_VAR_NONE) {
++			for (i = custom_chain.n; i > 0; i--) {
++				custom_chain.e[i - 1]->var =
++						CSS__CUSTOM_VAR_CYCLE;
++				if (custom_chain.e[i - 1] == e)
++					break;
++			}
++			return CSS_INVALID;
++		}
++		if (e->wide == CSS__CUSTOM_INHERIT && !own)
++			continue;
++		*out = e;
+ 		return CSS_OK;
+-	if (of->var == CSS__CUSTOM_VAR_WAITS)
+-		return resolveCustom(c, chain->map, of);
+-	for (i = chain->n; i > 0; i--) {
+-		chain->e[i - 1]->var = CSS__CUSTOM_VAR_CYCLE;
+-		if (chain->e[i - 1] == of)
+-			break;
+ 	}
+-	return CSS_INVALID;
++	return CSS_OK;
++}
++
++/* exported interface documented in parse/language.h */
++void css__language_resolve_custom(css_custom_map *map, css_custom_entry *e)
++{
++	/* what a var() needs of a language: no sheet's, as no property is
++	 * registered where one is still waiting outside of a selection */
++	static css_language any;
++
++	if (e->var == CSS__CUSTOM_VAR_WAITS)
++		(void) resolveCustom(&any, map, e);
+ }
+ 
+ /* exported interface documented in parse/language.h */
+ css_error css__language_resolve_customs(css_language *c, css_custom_map *map)
+ {
+-	struct custom_chain chain;
+ 	css_error error = CSS_OK;
+ 	uint32_t i;
+ 
+-	chain.map = map;
+-	chain.n = 0;
+-	custom_chain = &chain;
+ 	for (i = 0; i < map->n_slots && error == CSS_OK; i++) {
+ 		if (map->slots[i].name != NULL &&
+ 				map->slots[i].var == CSS__CUSTOM_VAR_WAITS)
+ 			error = resolveCustom(c, map, &map->slots[i]);
+ 	}
+-	custom_chain = NULL;
+ 	return error;
+ }
+ 
+diff --git a/src/parse/language.h b/src/parse/language.h
+index 280f95b..5928798 100644
+--- a/src/parse/language.h
++++ b/src/parse/language.h
+@@ -57,6 +57,8 @@ typedef struct css_language {
+ 	uintptr_t subst_key[8];
+ 	uint32_t subst_n;
+ 	bool subst_over;
++	/** a variable is being worked out, whose own var()s are not noted */
++	int subst_inner;
+ 
+ 	lwc_string *default_namespace;	/**< Default namespace URI */
+ 	css_namespace *namespaces;	/**< Array of namespace mappings */
+@@ -171,6 +173,15 @@ void css__language_subst_scope(const css_stylesheet *const *sheets,
+ css_error css__language_resolve_customs(css_language *c,
+ 		struct css_custom_map *map);
+ 
++struct css_custom_entry;
++
++/**
++ * Replace the var()s of one entry of a map, which is the one that declares
++ * it, if that is still to be done (VitaSurf).
++ */
++void css__language_resolve_custom(struct css_custom_map *map,
++		struct css_custom_entry *e);
++
+ css_error css__language_destroy(css_language *language);
+ 
+ /**
+diff --git a/src/select/custom.c b/src/select/custom.c
+index a74339d..d922637 100644
+--- a/src/select/custom.c
++++ b/src/select/custom.c
+@@ -8,6 +8,7 @@
+ #include <string.h>
+ #include <strings.h>
+ 
++#include "parse/language.h"
+ #include "select/custom.h"
+ 
+ /*
+@@ -138,7 +139,8 @@ static void _inline_put(struct css_custom_inline *v)
+ static void _drop_tokens(css_custom_entry *e)
+ {
+ 	_inline_put(e->inl);
+-	e->inl = NULL;
++	_inline_put(e->made);
++	e->inl = e->made = NULL;
+ 	e->key = 0;
+ }
+ 
+@@ -277,23 +279,45 @@ const css_custom_entry *css__custom_map_get(const css_custom_map *map,
+ 
+ 	css_custom_gets++;
+ 	for (; map != NULL; map = map->parent) {
+-		const css_custom_entry *e = _find_own(map, name);
++		css_custom_entry *e = _find_own(map, name);
+ 
+-		if (e != NULL && e->wide != CSS__CUSTOM_INHERIT)
++		if (e == NULL)
++			continue;
++		if (e->var != CSS__CUSTOM_VAR_NONE)
++			css__language_resolve_custom((css_custom_map *) map, e);
++		if (e->wide != CSS__CUSTOM_INHERIT)
+ 			return e;
+ 	}
+ 
+ 	return NULL;
+ }
+ 
++/* exported interface documented in select/custom.h */
++const css_custom_entry *css__custom_map_declared(const css_custom_map *map,
++		lwc_string *name)
++{
++	for (; map != NULL; map = map->parent) {
++		const css_custom_entry *e = _find_own(map, name);
++
++		if (e != NULL)
++			return e;
++	}
++	return NULL;
++}
++
+ const css_custom_entry *css__custom_map_get_own(const css_custom_map *map,
+ 		lwc_string *name)
+ {
++	css_custom_entry *e;
++
+ 	if (map == NULL || name == NULL)
+ 		return NULL;
+ 
+ 	css_custom_gets++;
+-	return _find_own(map, name);
++	e = _find_own(map, name);
++	if (e != NULL && e->var != CSS__CUSTOM_VAR_NONE)
++		css__language_resolve_custom((css_custom_map *) map, e);
++	return e;
+ }
+ 
+ css_error css__custom_map_own(css_custom_map **map)
+@@ -423,6 +447,8 @@ css_error css__custom_map_set(css_custom_map **map, lwc_string *name,
+ 	e->key = (inl != NULL) ? inl->key : 0;
+ 	e->tokens = (inl != NULL) ? inl->tokens : tokens;
+ 	e->n_tokens = n_tokens;
++	e->declared = e->tokens;
++	e->n_declared = n_tokens;
+ 	e->specificity = specificity;
+ 	e->rank = rank;
+ 	e->important = important;
+@@ -440,10 +466,12 @@ css_error css__custom_entry_give(css_custom_map *map, css_custom_entry *e,
+ 	struct css_custom_inline *inl = _inline_get(tokens,
+ 			tokens != NULL ? n : 0);
+ 
++	(void) map;
+ 	if (inl == NULL)
+ 		return CSS_NOMEM;
+-	_drop_tokens(e);
+-	e->inl = inl;
++	/* the declaration is still what it is known by */
++	_inline_put(e->made);
++	e->made = inl;
+ 	e->key = inl->key;
+ 	e->tokens = inl->tokens;
+ 	e->n_tokens = inl->n;
+@@ -452,7 +480,6 @@ css_error css__custom_entry_give(css_custom_map *map, css_custom_entry *e,
+ 	e->wide = tokens != NULL ? css__custom_wide(inl->tokens, inl->n) :
+ 			CSS__CUSTOM_INITIAL;
+ 	e->var = CSS__CUSTOM_VAR_NONE;
+-	map->sig_valid = false;
+ 	return CSS_OK;
+ }
+ 
+@@ -481,8 +508,8 @@ uint32_t css__custom_map_sig(css_custom_map *map)
+ 		if (e->name == NULL)
+ 			continue;
+ 		x = (uint32_t) ((uintptr_t) e->name >> 4) * 0x9e3779b1u;
+-		x ^= (uint32_t) ((uintptr_t) e->tokens >> 3) * 0x85ebca6bu;
+-		x ^= e->n_tokens * 0xc2b2ae35u;
++		x ^= (uint32_t) ((uintptr_t) e->declared >> 3) * 0x85ebca6bu;
++		x ^= e->n_declared * 0xc2b2ae35u;
+ 		if (e->important)
+ 			x ^= 0x27d4eb2fu;
+ 		h += x;
+@@ -524,8 +551,9 @@ bool css__custom_map_equal(css_custom_map *a, css_custom_map *b)
+ 			const css_custom_entry *e = &a->slots[i];
+ 			const css_custom_entry *f = &b->slots[i];
+ 
+-			if (e->name != f->name || e->tokens != f->tokens ||
+-					e->n_tokens != f->n_tokens ||
++			if (e->name != f->name ||
++					e->declared != f->declared ||
++					e->n_declared != f->n_declared ||
+ 					e->important != f->important)
+ 				break;
+ 		}
+@@ -539,8 +567,8 @@ bool css__custom_map_equal(css_custom_map *a, css_custom_map *b)
+ 		if (e->name == NULL)
+ 			continue;
+ 		f = _find_own(b, e->name);
+-		if (f == NULL || f->tokens != e->tokens ||
+-				f->n_tokens != e->n_tokens ||
++		if (f == NULL || f->declared != e->declared ||
++				f->n_declared != e->n_declared ||
+ 				f->important != e->important)
+ 			return false;
+ 	}
+@@ -598,3 +626,62 @@ css_custom_map *css__custom_map_intern(css_custom_map *map)
+ 	css_custom_interned++;
+ 	return map;
+ }
++
++/* the maps kept by the declarations they came of (VitaSurf) */
++#define CUSTOM_MEMO 128
++
++static struct {
++	css_custom_map *parent;
++	css_custom_map *map;
++	css_custom_list list;
++} _memo[CUSTOM_MEMO];
++static bool _memo_used;
++
++unsigned int css_custom_memo_hits;
++
++/* exported interface documented in select/custom.h */
++css_custom_map *css__custom_memo_get(const css_custom_map *parent,
++		const css_custom_list *list)
++{
++	uint32_t at = (list->h1 ^ (uint32_t) ((uintptr_t) parent >> 5)) %
++			CUSTOM_MEMO;
++
++	if (_memo[at].map == NULL || _memo[at].parent != parent ||
++			_memo[at].list.n != list->n ||
++			_memo[at].list.h1 != list->h1 ||
++			_memo[at].list.h2 != list->h2)
++		return NULL;
++	css_custom_memo_hits++;
++	return css__custom_map_ref(_memo[at].map);
++}
++
++/* exported interface documented in select/custom.h */
++void css__custom_memo_put(css_custom_map *parent,
++		const css_custom_list *list, css_custom_map *map)
++{
++	uint32_t at = (list->h1 ^ (uint32_t) ((uintptr_t) parent >> 5)) %
++			CUSTOM_MEMO;
++	css_custom_map *was = _memo[at].map, *was_parent = _memo[at].parent;
++
++	_memo[at].parent = css__custom_map_ref(parent);
++	_memo[at].map = css__custom_map_ref(map);
++	_memo[at].list = *list;
++	_memo_used = true;
++	css__custom_map_unref(was);
++	css__custom_map_unref(was_parent);
++}
++
++/* exported interface documented in select/custom.h */
++void css__custom_memo_clear(void)
++{
++	uint32_t i;
++
++	if (!_memo_used)
++		return;
++	_memo_used = false;
++	for (i = 0; i < CUSTOM_MEMO; i++) {
++		css__custom_map_unref(_memo[i].map);
++		css__custom_map_unref(_memo[i].parent);
++		_memo[i].map = _memo[i].parent = NULL;
++	}
++}
+diff --git a/src/select/custom.h b/src/select/custom.h
+index 032b74f..c563c82 100644
+--- a/src/select/custom.h
++++ b/src/select/custom.h
+@@ -30,8 +30,13 @@
+ 
+ typedef struct css_custom_entry {
+ 	lwc_string *name;		/**< NULL in an empty slot */
+-	css_token *tokens;		/**< the declared value */
++	css_token *tokens;		/**< its value: as declared, until the
++					 * var()s in it are replaced */
+ 	uint32_t n_tokens;
++	const css_token *declared;	/**< the declared value, by which one
++					 * declaration is known from another */
++	uint32_t n_declared;
++	struct css_custom_inline *made;	/**< what its var()s made of it */
+ 	uint32_t specificity;		/**< of the rule that declared it */
+ 	uint32_t rank;			/**< its origin and layer, the later
+ 					 * greater (VitaSurf) */
+@@ -44,7 +49,9 @@ typedef struct css_custom_entry {
+ 	uintptr_t key;
+ 	uint8_t wide;		/**< css__custom_wide() of its tokens */
+ 	/** its var()s are yet to be replaced by what they are for the element
+-	 * that declares it (VitaSurf), enum css__custom_var */
++	 * that declares it (VitaSurf), enum css__custom_var. They are when it
++	 * is first read: nytimes.com gives each of a great many elements some
++	 * hundreds of variables made of others, and few are ever read. */
+ 	uint8_t var;
+ } css_custom_entry;
+ 
+@@ -77,8 +84,8 @@ void css__custom_map_unref(css_custom_map *map);
+  * \param rank         its importance, origin and layer as one number, the
+  *                     stronger greater
+  * \param important    whether it was declared !important
+- * \param has_var      whether its value has a var() in it, which
+- *                     css__language_resolve_customs is to replace
++ * \param has_var      whether its value has a var() in it, which is
++ *                     replaced when it is first read
+  * \param copy         keep a copy of the tokens: a style attribute's
+  *                     sheet is freed once the element's style is
+  *                     selected, and the map outlives it
+@@ -125,6 +132,10 @@ enum css__custom_wide css__custom_wide(const css_token *tokens, uint32_t n);
+ const css_custom_entry *css__custom_map_get(const css_custom_map *map,
+ 		lwc_string *name);
+ 
++/** Find a variable as it was declared, its var()s left as they are. */
++const css_custom_entry *css__custom_map_declared(const css_custom_map *map,
++		lwc_string *name);
++
+ /**
+  * Find a variable in this map alone, not an ancestor's (VitaSurf): what
+  * an element declared itself, for a property registered with
+@@ -170,4 +181,38 @@ bool css__custom_map_equal(css_custom_map *a, css_custom_map *b);
+  */
+ css_custom_map *css__custom_map_intern(css_custom_map *map);
+ 
++/** What names a list of declarations of variables (VitaSurf). */
++typedef struct css_custom_list {
++	uint32_t n;
++	uint32_t h1, h2;
++} css_custom_list;
++
++/** Add a declaration, known by its address, to a list. */
++static inline void css__custom_list_add(css_custom_list *l, const void *decl,
++		uint32_t specificity, uint32_t rank)
++{
++	uint32_t a = (uint32_t) ((uintptr_t) decl >> 3);
++
++	l->n++;
++	l->h1 = ((l->h1 ^ a) * 0x9e3779b1u ^ specificity) * 0x01000193u ^ rank;
++	l->h2 = ((l->h2 + a) * 0x85ebca6bu + specificity) * 0xc2b2ae35u +
++			(l->h2 >> 15) + rank;
++}
++
++/**
++ * The map an element was given that inherited the same one, an interned one,
++ * and has the same list of declarations (VitaSurf), or NULL. The reference is
++ * the caller's. Hundreds of variables on each of thousands of elements, as on
++ * nytimes.com, are mostly a few such lists.
++ */
++css_custom_map *css__custom_memo_get(const css_custom_map *parent,
++		const css_custom_list *list);
++
++/** Keep an interned map for the elements that come to the same. */
++void css__custom_memo_put(css_custom_map *parent,
++		const css_custom_list *list, css_custom_map *map);
++
++/** Forget them: a sheet is going, and its declarations' addresses. */
++void css__custom_memo_clear(void);
++
+ #endif
+diff --git a/src/select/select.c b/src/select/select.c
+index 2a32138..a5bdeda 100644
+--- a/src/select/select.c
++++ b/src/select/select.c
+@@ -473,7 +473,7 @@ static css_error record_deferred(css_select_state *state,
+  * next, and the map this element inherited, which says whether it declared
+  * any variable of its own (VitaSurf).
+  */
+-static void subst_scope(css_select_ctx *ctx,
++static bool subst_scope(css_select_ctx *ctx,
+ 		const css_stylesheet *registered[REGISTERED_SHEETS_MAX])
+ {
+ 	uint32_t i, n = 0;
+@@ -483,6 +483,7 @@ static void subst_scope(css_select_ctx *ctx,
+ 			registered[n++] = ctx->sheets[i].sheet;
+ 	}
+ 	css__language_subst_scope(registered, n, ctx->parent_custom);
++	return n > 0;
+ }
+ 
+ /** The importance, origin and layer of a declaration held over, as one number
+@@ -612,6 +613,9 @@ static css_error apply_deferred(css_select_ctx *ctx, css_select_state *state)
+ 	 * each of its variables three times over on every element.
+ 	 */
+ 	css_custom_map **pseudo_custom = state->pseudo_custom;
++	css_custom_map *inherited = state->custom, *same = NULL;
++	css_custom_list list = { 0, 0, 0 };
++	bool registering, one_off = false;
+ 	uint32_t i;
+ 	css_error result = CSS_OK;
+ 
+@@ -622,25 +626,47 @@ static css_error apply_deferred(css_select_ctx *ctx, css_select_state *state)
+ 		}
+ 	}
+ 
+-	/* room for them all at once, not a doubling at a time */
+-	{
+-		uint32_t n_custom = 0;
++	registering = subst_scope(ctx, registered);
+ 
+-		for (i = 0; i < state->n_deferred; i++) {
+-			if (state->deferred[i].decl->custom != NULL &&
+-					state->deferred[i].pseudo ==
+-					CSS_PSEUDO_ELEMENT_NONE)
+-				n_custom++;
+-		}
+-		if (n_custom > 8) {
+-			css_error error = css__custom_map_reserve(
+-					&state->custom, n_custom);
+-			if (error != CSS_OK)
+-				return error;
++	for (i = 0; i < state->n_deferred; i++) {
++		const css_deferred_match *m = &state->deferred[i];
++
++		if (m->decl->custom == NULL ||
++				m->pseudo != CSS_PSEUDO_ELEMENT_NONE)
++			continue;
++		css__custom_list_add(&list, m->decl, m->specificity,
++				deferred_rank(m));
++		/* what goes before the map does is not a name for it */
++		if (m->sheet == NULL || m->sheet->inline_style)
++			one_off = true;
++	}
++	/* another element was given the same, or is to be */
++	if (list.n >= 4 && !one_off && !registering &&
++			(inherited == NULL || inherited->interned))
++		same = css__custom_memo_get(inherited, &list);
++	else
++		one_off = true;
++	if (same != NULL) {
++		css__custom_map_unref(state->custom);
++		state->custom = same;
++	} else if (list.n > 8) {
++		/* room for them all at once, not a doubling at a time */
++		css_error error;
++
++		if (!one_off)
++			css__custom_map_ref(inherited);
++		error = css__custom_map_reserve(&state->custom, list.n);
++		if (error != CSS_OK) {
++			if (!one_off)
++				css__custom_map_unref(inherited);
++			css__language_subst_scope(NULL, 0, NULL);
++			return error;
+ 		}
++	} else if (!one_off) {
++		css__custom_map_ref(inherited);
+ 	}
+ 
+-	for (i = 0; i < state->n_deferred; i++) {
++	for (i = 0; i < state->n_deferred && same == NULL; i++) {
+ 		const css_deferred_match *m = &state->deferred[i];
+ 		css_error error;
+ 
+@@ -656,9 +682,25 @@ static css_error apply_deferred(css_select_ctx *ctx, css_select_state *state)
+ 				m->decl->important, m->decl->has_var,
+ 				m->sheet != NULL && m->sheet->inline_style);
+ 		if (error != CSS_OK) {
++			if (!one_off)
++				css__custom_map_unref(inherited);
++			css__language_subst_scope(NULL, 0, NULL);
+ 			return error;
+ 		}
+ 	}
++	/*
++	 * Those made of others are worked out as they are read, but where a
++	 * property is registered: whether one is inherited, and what it is
++	 * with no value, is known only here. The map is as it will be, so it
++	 * may be the one another element was given, with what was worked out
++	 * for that.
++	 */
++	if (!registering)
++		state->custom = css__custom_map_intern(state->custom);
++	if (same == NULL && !one_off) {
++		css__custom_memo_put(inherited, &list, state->custom);
++		css__custom_map_unref(inherited);
++	}
+ 	/*
+ 	 * A pseudo-element each of whose variables the element already has
+ 	 * from that same declaration would make a map equal to the
+@@ -680,10 +722,10 @@ static css_error apply_deferred(css_select_ctx *ctx, css_select_state *state)
+ 					differs[m->pseudo]) {
+ 				continue;
+ 			}
+-			e = css__custom_map_get(state->custom,
++			e = css__custom_map_declared(state->custom,
+ 					m->decl->custom);
+-			if (e == NULL || e->tokens != m->decl->tokens ||
+-					e->n_tokens != m->decl->n_tokens)
++			if (e == NULL || e->declared != m->decl->tokens ||
++					e->n_declared != m->decl->n_tokens)
+ 				differs[m->pseudo] = true;
+ 		}
+ 		state->pseudo_own_mask = 0;
+@@ -707,21 +749,24 @@ static css_error apply_deferred(css_select_ctx *ctx, css_select_state *state)
+ 			/* a map of its own whose parent is the element's */
+ 			*pm = css__custom_map_ref(state->custom);
+ 			error = css__custom_map_own(pm);
+-			if (error != CSS_OK)
++			if (error != CSS_OK) {
++				css__language_subst_scope(NULL, 0, NULL);
+ 				return error;
++			}
+ 		}
+ 		error = css__custom_map_set(pm, m->decl->custom,
+ 				m->decl->tokens, m->decl->n_tokens,
+ 				m->specificity, deferred_rank(m),
+ 				m->decl->important, m->decl->has_var,
+ 				m->sheet != NULL && m->sheet->inline_style);
+-		if (error != CSS_OK)
++		if (error != CSS_OK) {
++			css__language_subst_scope(NULL, 0, NULL);
+ 			return error;
++		}
+ 	}
+ 
+-	subst_scope(ctx, registered);
+-
+-	result = resolve_customs(ctx, state);
++	if (registering)
++		result = resolve_customs(ctx, state);
+ 	if (result != CSS_OK) {
+ 		css__language_subst_scope(NULL, 0, NULL);
+ 		return result;
+diff --git a/src/stylesheet.c b/src/stylesheet.c
+index 3f114f5..a63033f 100644
+--- a/src/stylesheet.c
++++ b/src/stylesheet.c
+@@ -12,6 +12,7 @@
+ #include <stdarg.h>
+ 
+ #include "stylesheet.h"
++#include "select/custom.h"
+ #include "parse/nesting.h"
+ #include "bytecode/bytecode.h"
+ #include "parse/language.h"
+@@ -264,6 +265,9 @@ css_error css_stylesheet_destroy(css_stylesheet *sheet)
+ 	if (sheet == NULL)
+ 		return CSS_BADPARM;
+ 
++	if (!sheet->inline_style)
++		css__custom_memo_clear();
++
+ 	free(sheet->reach_index);
+ 	sheet->reach_index = NULL;
+ 	free(sheet->oo_index);

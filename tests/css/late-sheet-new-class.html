@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<!-- A class, an id and a shadow tree's sheet given to an element before any
+     rule asks about it, then a sheet that asks: what is deep under it takes the
+     new rules (the filter of ancestor names libcss keeps for each element was
+     made before the name was there). Each answer is Chrome's. -->
+<html><head><meta charset=utf-8><style>p{margin:0}</style></head><body>
+<div id=a><section><p><b class=y>one</b></p></section></div><div id=b><section><p><b class=y>two</b></p></section></div>
+<div id=c><section><p><b class=y>three</b></p></section></div><div id=h><i class=lit><u class=y>slotted</u></i></div><script>
+var $=function(i){return document.getElementById(i);},Y=function(e){return getComputedStyle(e.querySelector('.y')).color;};
+function t(n,g,w){console.log('late-sheet-new-class: '+(g===w?'PASS ':'FAIL ')+n+(g===w?'':': '+g+' want '+w));}
+function sheet(s,to){var e=document.createElement('style');e.textContent=s;(to||document.head).appendChild(e);}
+function steps(l){var i=0;(function n(){if(i<l.length){l[i++]();setTimeout(n,200);}else console.log('late-sheet-new-class: done');})();}
+var r=$('h').attachShadow({mode:'open'});r.innerHTML='<div><section><p><em class=y>in</em></p><slot></slot></section></div>';
+onload=function(){setTimeout(function(){steps([
+ function(){t('before',Y($('a')),'rgb(0, 0, 0)');$('a').className='foo';$('b').firstChild.setAttribute('id','bar');},
+ function(){sheet('.foo .y{color:rgb(1,0,0)}#bar .y{color:rgb(2,0,0)}');},
+ function(){t('a class added first',Y($('a')),'rgb(1, 0, 0)');t('an id added first',Y($('b')),'rgb(2, 0, 0)');sheet('.y{color:rgb(3,0,0)}.on .y{color:rgb(6,0,0)}::slotted(.lit){color:rgb(4,0,0)}',r);},
+ function(){t('a shadow tree given a sheet',getComputedStyle(r.querySelector('.y')).color,'rgb(3, 0, 0)');t('its slotted',getComputedStyle($('h').firstChild).color,'rgb(4, 0, 0)');t('not out of it',Y($('c')),'rgb(0, 0, 0)');sheet('.y{color:rgb(5,0,0)}:host(.w) .y{color:rgb(7,0,0)}',r);},
+ function(){t('and another',getComputedStyle(r.querySelector('.y')).color,'rgb(5, 0, 0)');r.firstChild.className='on';},
+ function(){t('a class in it',getComputedStyle(r.querySelector('.y')).color,'rgb(6, 0, 0)');$('h').className='w';},
+ function(){t('a class on its host',getComputedStyle(r.querySelector('.y')).color,'rgb(7, 0, 0)');$('c').className='foo';},
+ function(){t('a class once asked about',Y($('c')),'rgb(1, 0, 0)');$('c').firstChild.appendChild($('h'));},
+ function(){t('the host moved',getComputedStyle(r.querySelector('.y')).color,'rgb(7, 0, 0)');t('its light child',getComputedStyle($('h').querySelector('.y')).color,'rgb(1, 0, 0)');}
+]);},200);};
+</script></body></html>

@@ -1,0 +1,2448 @@
+diff --git a/content/handlers/css/select.c b/content/handlers/css/select.c
+index 73e5586..1c3e910 100644
+--- a/content/handlers/css/select.c
++++ b/content/handlers/css/select.c
+@@ -37,6 +37,7 @@
+ #include "css/internal.h"
+ #include "css/hints.h"
+ #include "css/select.h"
++#include "html/motion.h"
+ #include "html/private.h"
+ 
+ static css_error node_name(void *pw, void *node, css_qname *qname);
+@@ -107,8 +108,11 @@ static css_error node_is_checked(void *pw, void *node, bool *match);
+ static css_error node_is_target(void *pw, void *node, bool *match);
+ static css_error node_is_pseudo(void *pw, void *node, lwc_string *name,
+ 		lwc_string *arg, bool *match);
+-static css_error node_animation_start(void *pw, void *node,
+-		lwc_string *name, uint32_t *start_ms);
++static css_error node_animation_time(void *pw, void *node,
++		css_pseudo_element pseudo, lwc_string *name,
++		const css_animation_timing *timing, float *elapsed);
++static css_error node_effects(void *pw, void *node, css_pseudo_element pseudo,
++		const css_effect **effects, uint32_t *n);
+ static css_error node_container_size(void *pw, void *node, lwc_string *name,
+ 		css_fixed *width, css_fixed *height, uint8_t *status);
+ static css_error node_is_lang(void *pw, void *node,
+@@ -167,7 +171,8 @@ static css_select_handler selection_handler = {
+ 	next_sibling_node,
+ 	node_attribute_hashes,
+ 	node_is_pseudo,
+-	node_animation_start,
++	node_animation_time,
++	node_effects,
+ 	node_container_size,
+ 	named_ancestor_node_cross,
+ 	named_parent_node_cross,
+@@ -190,64 +195,25 @@ static css_error node_container_size(void *pw, void *node, lwc_string *name,
+ 	return CSS_OK;
+ }
+ 
+-/*
+- * The animation clock (VitaSurf): milliseconds since animations were
+- * first run, and when each element's animation started on it. An
+- * element's start is noted the first time it is selected with that
+- * animation; the table holds a reference to each element so that its
+- * address is not reused while it is in the table, and the oldest entry
+- * makes way when the table is full, which starts that animation again.
+- */
+-#define NSCSS_ANIM_STARTS 128
+-
+-static struct nscss_anim_start {
+-	dom_node *node;
+-	lwc_string *name;
+-	uint32_t start;
+-} nscss_anim_starts[NSCSS_ANIM_STARTS];
+-static unsigned nscss_anim_next;
+-static uint64_t nscss_anim_t0;
+-
+-static uint32_t nscss_anim_now(void)
++/* How long an element's animation has run (VitaSurf) */
++static css_error node_animation_time(void *pw, void *node,
++		css_pseudo_element pseudo, lwc_string *name,
++		const css_animation_timing *timing, float *elapsed)
+ {
+-	uint64_t now = 0;
++	nscss_select_ctx *ctx = pw;
+ 
+-	nsu_getmonotonic_ms(&now);
+-	if (nscss_anim_t0 == 0)
+-		nscss_anim_t0 = now > 0 ? now : 1;
+-	return (uint32_t) (now - nscss_anim_t0);
++	html_motion_time(ctx->html, node, pseudo, name, timing,
++			ctx->for_script, elapsed);
++	return CSS_OK;
+ }
+ 
+-static css_error node_animation_start(void *pw, void *node,
+-		lwc_string *name, uint32_t *start_ms)
++/* A script's animations on an element (VitaSurf) */
++static css_error node_effects(void *pw, void *node, css_pseudo_element pseudo,
++		const css_effect **effects, uint32_t *n)
+ {
+-	struct nscss_anim_start *e;
+-	unsigned i;
+-	bool match;
++	nscss_select_ctx *ctx = pw;
+ 
+-	for (i = 0; i < NSCSS_ANIM_STARTS; i++) {
+-		e = &nscss_anim_starts[i];
+-		if (e->node == node && e->name != NULL &&
+-				lwc_string_isequal(e->name, name, &match) ==
+-					lwc_error_ok && match) {
+-			*start_ms = e->start;
+-			return CSS_OK;
+-		}
+-	}
+-	e = &nscss_anim_starts[nscss_anim_next];
+-	nscss_anim_next = (nscss_anim_next + 1) % NSCSS_ANIM_STARTS;
+-	if (e->node != NULL)
+-		dom_node_unref(e->node);
+-	if (e->name != NULL)
+-		lwc_string_unref(e->name);
+-	e->node = dom_node_ref((dom_node *) node);
+-	e->name = lwc_string_ref(name);
+-	e->start = nscss_anim_now();
+-	*start_ms = e->start;
+-	/* the page hears it start, and end (VitaSurf) */
+-	if (pw != NULL && ((nscss_select_ctx *) pw)->html != NULL)
+-		html_animation_started(((nscss_select_ctx *) pw)->html,
+-				(dom_node *) node, name);
++	html_motion_effects(ctx->html, node, pseudo, effects, n);
+ 	return CSS_OK;
+ }
+ 
+@@ -432,10 +398,7 @@ css_select_results *nscss_get_style(nscss_select_ctx *ctx, dom_node *n,
+ 	 */
+ 	css_select_ctx_set_parent(ctx->ctx, ctx->parent_style);
+ 	/* animations run at the clock, if they run at all (VitaSurf) */
+-	if (nsoption_bool(css_animations))
+-		css_select_ctx_set_clock(ctx->ctx, true, nscss_anim_now());
+-	else
+-		css_select_ctx_set_clock(ctx->ctx, false, 0);
++	css_select_ctx_set_clock(ctx->ctx, nsoption_bool(css_animations), 0);
+ 	/* libcss times its phases with our clock (VitaSurf) */
+ 	css_select_clock_us = vitasurf_clock_us;
+ 	/* the languages node_is_lang found hold for this selection alone */
+diff --git a/content/handlers/css/select.h b/content/handlers/css/select.h
+index 4767ea4..1e9d17d 100644
+--- a/content/handlers/css/select.h
++++ b/content/handlers/css/select.h
+@@ -41,6 +41,8 @@ typedef struct nscss_select_ctx
+ 	const css_computed_style *parent_style;
+ 	/** the document, for @container (VitaSurf); may be NULL */
+ 	struct html_content *html;
++	/** the style is for a script, not for boxes (VitaSurf) */
++	bool for_script;
+ } nscss_select_ctx;
+ 
+ css_stylesheet *nscss_create_inline_style(const uint8_t *data, size_t len,
+diff --git a/content/handlers/html/Makefile b/content/handlers/html/Makefile
+index ded8909..597b1cd 100644
+--- a/content/handlers/html/Makefile
++++ b/content/handlers/html/Makefile
+@@ -13,6 +13,7 @@ S_HTML := box_construct.c	\
+ 	frame_doc.c		\
+ 	font.c			\
+ 	form.c			\
++	motion.c		\
+ 	forms.c			\
+ 	html.c			\
+ 	imagemap.c		\
+diff --git a/content/handlers/html/box_construct.c b/content/handlers/html/box_construct.c
+index 1041947..759a6a1 100644
+--- a/content/handlers/html/box_construct.c
++++ b/content/handlers/html/box_construct.c
+@@ -47,6 +47,7 @@
+ 
+ #include "netsurf/mouse.h"
+ #include "desktop/scrollbar.h"
++#include "html/motion.h"
+ #include "html/private.h"
+ #include "html/interaction.h"
+ #include "html/html.h"
+@@ -475,6 +476,9 @@ box_get_style(html_content *c,
+ 	ctx.root_style = root_style;
+ 	ctx.parent_style = parent_style;
+ 	ctx.html = c;
++	ctx.for_script = box_style_for_script;
++	if (!box_style_for_script)
++		html_motion_selecting(c);
+ 
+ 	/* Select style for element, and time it (VitaSurf) */
+ 	{
+@@ -497,8 +501,10 @@ box_get_style(html_content *c,
+ 	if (inline_style != NULL && !inline_kept_sheet)
+ 		css_stylesheet_destroy(inline_style);
+ 
+-	/* an animation moving it wants the next frame (VitaSurf) */
+-	if (styles != NULL && styles->animating)
++	/* something moving it wants the next frame (VitaSurf) */
++	if (styles != NULL && (html_motion_selected(c, n, styles,
++			box_style_for_script) | styles->animating) &&
++			!box_style_for_script && nsoption_bool(css_animations))
+ 		html_animation_note(c, n);
+ 
+ 	return styles;
+@@ -5636,126 +5642,6 @@ static void restyle_replace_dim(struct box *box, dom_node *n)
+ 		box->flags &= ~REPLACE_DIM;
+ }
+ 
+-/* The idx'th item of a list kept as text, its items cycled as CSS
+- * Transitions repeats a shorter list; false for no list. */
+-static bool transition_item(lwc_string *list, char sep, unsigned idx,
+-		char *out, size_t size)
+-{
+-	const char *s, *e, *end;
+-	unsigned count = 1, k;
+-	size_t len;
+-
+-	if (list == NULL)
+-		return false;
+-	s = lwc_string_data(list);
+-	end = s + lwc_string_length(list);
+-	for (e = s; e < end; e++)
+-		if (*e == sep)
+-			count++;
+-	idx %= count;
+-	for (k = 0; k < idx; k++)
+-		s = (const char *) memchr(s, sep, end - s) + 1;
+-	e = memchr(s, sep, end - s);
+-	if (e == NULL)
+-		e = end;
+-	len = (size_t) (e - s);
+-	if (len >= size)
+-		len = size - 1;
+-	memcpy(out, s, len);
+-	out[len] = '\0';
+-	return true;
+-}
+-
+-/* Whether a name in transition-property covers a property: itself, all,
+- * or a shorthand of it (margin for margin-top, border for
+- * border-top-color, inset for top). */
+-static bool transition_covers(const char *name, const char *prop)
+-{
+-	size_t n = strlen(name);
+-
+-	if (strcmp(name, "all") == 0 || strcmp(name, prop) == 0)
+-		return true;
+-	if (strcmp(name, "inset") == 0)
+-		return strcmp(prop, "top") == 0 || strcmp(prop, "right") == 0 ||
+-			strcmp(prop, "bottom") == 0 || strcmp(prop, "left") == 0;
+-	return strncmp(name, prop, n) == 0 && prop[n] == '-';
+-}
+-
+-/*
+- * The CSS transitions a restyle starts on an element (VitaSurf): each
+- * property its transition-property covers whose value changed, with a
+- * duration and delay that add up to more than nothing, as CSS
+- * Transitions has it, the last name in the list that covers it deciding.
+- * The page hears transitionrun, transitionstart and transitionend on time
+- * (js_css_motion); the new value is drawn at once, as no frames between
+- * are drawn. A transition-property, -duration or -delay was accepted and
+- * ignored, and a page waiting for transitionend waited for good.
+- */
+-static void restyle_transitions(html_content *c, dom_node *n,
+-		const css_computed_style *old, const css_computed_style *fresh)
+-{
+-	lwc_string *props = NULL, *durs = NULL, *dels = NULL;
+-	const char *changed[96];
+-	char name[48], num[16];
+-	size_t nc, k;
+-	unsigned count, i;
+-
+-	if (c == NULL || c->jsthread == NULL || old == NULL || fresh == NULL)
+-		return;
+-	if (ns_computed_display(old, false) == CSS_DISPLAY_NONE)
+-		return;
+-	if (ns_computed_display(fresh, false) == CSS_DISPLAY_NONE) {
+-		/* no longer displayed: what runs on it and in it is
+-		 * cancelled, as CSS Transitions has it */
+-		js_css_motion(c->jsthread, n, "", -1, 0, 0);
+-		return;
+-	}
+-	if (css_computed_transition_property(fresh, &props) !=
+-			CSS_TRANSITION_PROPERTY_SET)
+-		return;
+-	if (css_computed_transition_duration(fresh, &durs) !=
+-			CSS_TRANSITION_DURATION_SET)
+-		durs = NULL;
+-	if (css_computed_transition_delay(fresh, &dels) !=
+-			CSS_TRANSITION_DELAY_SET)
+-		dels = NULL;
+-	if (durs == NULL && dels == NULL)
+-		return;
+-	nc = css_computed_style_transition_changes(old, fresh, changed,
+-			sizeof(changed) / sizeof(changed[0]));
+-	if (nc > sizeof(changed) / sizeof(changed[0]))
+-		nc = sizeof(changed) / sizeof(changed[0]);
+-	/* no text is the initial value, all */
+-	count = 1;
+-	for (i = 0; props != NULL && i < lwc_string_length(props); i++)
+-		if (lwc_string_data(props)[i] == ',')
+-			count++;
+-	for (k = 0; k < nc; k++) {
+-		int idx = -1, dur = 0, delay = 0;
+-
+-		for (i = 0; i < count; i++) {
+-			if (props == NULL)
+-				idx = 0;
+-			else if (transition_item(props, ',', i, name,
+-					sizeof(name)) &&
+-					transition_covers(name, changed[k]))
+-				idx = (int) i;
+-		}
+-		if (idx < 0)
+-			continue;
+-		if (transition_item(durs, ',', (unsigned) idx, num,
+-				sizeof(num)))
+-			dur = atoi(num);
+-		if (transition_item(dels, ',', (unsigned) idx, num,
+-				sizeof(num)))
+-			delay = atoi(num);
+-		if ((dur > 0 ? dur : 0) + delay <= 0)
+-			continue;
+-		js_css_motion(c->jsthread, n, changed[k], dur > 0 ? dur : 0,
+-				delay, 0);
+-	}
+-}
+-
+ /*
+  * Whether new styles build the same boxes as the old (VitaSurf), so that
+  * laying the tree out again is all a change of size needs. Box
+@@ -6326,8 +6212,7 @@ static enum box_restyle restyle_element(html_content *c, dom_node *n,
+ 	if ((box->flags & IS_REPLACED) != 0 && restyle_in_svg(n))
+ 		html_svg_note(c, n);
+ 	/* the transitions the change starts (VitaSurf) */
+-	restyle_transitions(c, n, old->styles[CSS_PSEUDO_ELEMENT_NONE],
+-			fresh->styles[CSS_PSEUDO_ELEMENT_NONE]);
++	html_motion_restyled(c, n, old, fresh);
+ 	/* display: contents puts what it owns in its ancestors' boxes,
+ 	 * where it cannot be told apart, so the block around it is built
+ 	 * again (VitaSurf): a late sheet styling one had cnn.com's page
+@@ -7804,9 +7689,25 @@ static int keyed_element(const struct keyed_table *t, dom_node *n)
+ 
+ 		if (b != NULL && b->style != NULL &&
+ 				css_computed_animation_name(b->style, &anim) !=
+-				0 && anim != NULL &&
+-				keyed_table_has(t, CSS_DYNAMIC_KEY_ANIMATION, anim))
+-			hit = 1;
++				0 && anim != NULL) {
++			uint32_t k = css_list_length(anim, ',');
++
++			while (k-- > 0 && hit == 0) {
++				lwc_string *one;
++				size_t len;
++				const char *s = css_list_item(anim, ',', k,
++						&len);
++
++				if (lwc_intern_string(s, len, &one) !=
++						lwc_error_ok)
++					continue;
++				if (keyed_table_has(t,
++						CSS_DYNAMIC_KEY_ANIMATION,
++						one))
++					hit = 1;
++				lwc_string_unref(one);
++			}
++		}
+ 	}
+ 	/* what the table holds no key of is not looked at: every element
+ 	 * of a subtree a batch walked had its id interned, hashing its text,
+@@ -8294,7 +8195,27 @@ enum box_restyle box_restyle(html_content *c, dom_node *n, bool subtree,
+ 		}
+ 	}
+ 
+-	result = restyle_element(c, n, &changed);
++	/* a frame's change is seldom one that is inherited (VitaSurf): a
++	 * page that fades in is not selected again whole for each */
++	if (c->anim_restyling && !subtree) {
++		struct box *b = box_for_node(n);
++		css_computed_style *was = b != NULL && b->styles != NULL ?
++				b->styles->styles[CSS_PSEUDO_ELEMENT_NONE] :
++				NULL;
++
++		if (was != NULL)
++			css_computed_style_ref(was);
++		result = restyle_element(c, n, &changed);
++		b = box_for_node(n);
++		if (changed && b != NULL && b->styles != NULL &&
++				css_computed_style_same_inherited(was,
++				b->styles->styles[CSS_PSEUDO_ELEMENT_NONE]))
++			changed = false;
++		if (was != NULL)
++			css_computed_style_destroy(was);
++	} else {
++		result = restyle_element(c, n, &changed);
++	}
+ 	if (result == BOX_RESTYLE_LAYOUT)
+ 		return result;
+ 
+diff --git a/content/handlers/html/css.c b/content/handlers/html/css.c
+index 19e6c00..be87636 100644
+--- a/content/handlers/html/css.c
++++ b/content/handlers/html/css.c
+@@ -44,6 +44,7 @@
+ #include "css/css.h"
+ #include "desktop/gui_internal.h"
+ 
++#include "html/motion.h"
+ #include "html/html.h"
+ #include "html/private.h"
+ #include "html/css.h"
+@@ -1697,6 +1698,13 @@ static css_stylesheet *html_css_parse_now(html_content *c, const uint8_t *data,
+ 	return sheet;
+ }
+ 
++/* exported interface documented in html/motion.h */
++css_stylesheet *html_motion_sheet(html_content *c, const char *text,
++		size_t len)
++{
++	return html_css_parse_now(c, (const uint8_t *) text, len);
++}
++
+ /**
+  * A built-in sheet read there and then (VitaSurf): resource:default.css
+  * and the like, from the frontend's data or from the file its URL names,
+diff --git a/content/handlers/html/html.c b/content/handlers/html/html.c
+index d94fa17..b6abe0b 100644
+--- a/content/handlers/html/html.c
++++ b/content/handlers/html/html.c
+@@ -62,6 +62,8 @@
+ #include "desktop/gui_internal.h"
+ 
+ #include "html/html.h"
++#include "desktop/browser_private.h"
++#include "html/motion.h"
+ #include "html/private.h"
+ #include "html/webfont.h"
+ #include "html/dom_event.h"
+@@ -1144,6 +1146,7 @@ html_create_html_data(html_content *c, const http_parameter *params)
+ 	c->jsthread = NULL;
+ 
+ 	c->enable_scripting = nsoption_bool(enable_javascript);
++	c->media.reduced_motion = !nsoption_bool(css_animations);
+ 	c->base.active = 1; /* The html content itself is active */
+ 
+ 	if (lwc_intern_string("*", SLEN("*"), &c->universal) != lwc_error_ok) {
+@@ -6029,25 +6032,30 @@ void html_dynamic_flush(html_content *c)
+ }
+ 
+ /*
+- * Running animations (VitaSurf).
++ * Frames of what moves (VitaSurf).
+  *
+- * libcss says, as it selects an element, whether an animation on it is
+- * still going at the clock css/select.c gives it. Such an element is
+- * held here, and each frame selects every one of them again: a change
+- * that only paints -- opacity, a transform, a colour -- is applied to
+- * the boxes in place and what they cover drawn again; a change to their
+- * size lays the document out again, which costs what it costs. The
+- * frame rate is css_animation_fps, and the log says every few seconds
+- * how many frames came, how many elements they moved and what
+- * selecting them took.
++ * Selecting an element puts it where its transitions and animations are
++ * (motion.c). One with something running is held here, and each frame
++ * selects every one of them again: a change that only paints -- opacity, a
++ * transform, a colour -- is applied to the boxes in place and what they
++ * cover drawn again; a change to their size lays the document out again,
++ * which costs what it costs.
++ *
++ * What a frame costs, its drawing too, says how long the next waits, up to
++ * css_animation_fps a second: half the processor's time for what moves on
++ * a page that has loaded, and a small part of it on one that is loading,
++ * so that nothing moving makes a page later. An element out of view is
++ * selected once a second. The log says every few seconds how many frames
++ * came, how many elements they moved and what they took.
+  */
+ 
+ /** Most elements animated at once; more wait for a free place. */
+-#define HTML_ANIM_MAX 64
++#define HTML_ANIM_MAX 128
+ 
+ static struct {
+ 	uint64_t since;
+ 	unsigned frames, elements, select_ms, worst_ms, relayouts, reflows;
++	unsigned draw_ms;
+ } html_anim_stats;
+ 
+ static void html_animation_tick(void *p);
+@@ -6055,6 +6063,7 @@ static void html_animation_tick(void *p);
+ static void html_animation_schedule(html_content *c)
+ {
+ 	int fps = nsoption_int(css_animation_fps);
++	unsigned wait, cost = c->anim_cost / 1000;
+ 
+ 	if (c->anim_scheduled)
+ 		return;
+@@ -6062,8 +6071,14 @@ static void html_animation_schedule(html_content *c)
+ 		fps = 1;
+ 	if (fps > 60)
+ 		fps = 60;
++	wait = 1000 / fps;
++	/* an eighth of the time while the page loads, else half */
++	cost *= (c->base.status != CONTENT_STATUS_DONE || c->base.active > 0) ?
++			8 : 2;
++	if (cost > wait)
++		wait = cost > 2000 ? 2000 : cost;
+ 	c->anim_scheduled = true;
+-	guit->misc->schedule(1000 / fps, html_animation_tick, c);
++	guit->misc->schedule((int) wait, html_animation_tick, c);
+ }
+ 
+ /* exported interface documented in html/private.h */
+@@ -6105,94 +6120,11 @@ bool html_animation_hold(html_content *c, css_select_results *old)
+ }
+ 
+ /* exported interface documented in html/private.h */
+-/*
+- * An animation started on an element (VitaSurf): once its selection is
+- * done, its duration, delay and count are read from the element's box and
+- * the page hears animationstart, animationiteration and animationend on
+- * time (js_css_motion). A page waiting for animationend had waited for
+- * good.
+- */
+-static void html_animation_started_cb(void *p);
+-
+-void html_animation_started(html_content *c, dom_node *node, lwc_string *name)
+-{
+-	struct html_anim_started *a;
+-
+-	if (c == NULL || node == NULL || name == NULL || c->jsthread == NULL ||
+-			c->n_anim_started >= sizeof(c->anim_started) /
+-				sizeof(c->anim_started[0]))
+-		return;
+-	a = &c->anim_started[c->n_anim_started++];
+-	a->node = dom_node_ref(node);
+-	a->name = lwc_string_ref(name);
+-	if (!c->anim_started_scheduled) {
+-		c->anim_started_scheduled = true;
+-		guit->misc->schedule(0, html_animation_started_cb, c);
+-	}
+-}
+-
+-static void html_animation_started_cb(void *p)
+-{
+-	html_content *c = p;
+-	unsigned i, n = c->n_anim_started;
+-
+-	c->anim_started_scheduled = false;
+-	c->n_anim_started = 0;
+-	for (i = 0; i < n; i++) {
+-		struct html_anim_started *a = &c->anim_started[i];
+-		struct box *b = box_for_node(a->node);
+-		const css_computed_style *st = b != NULL ? b->style : NULL;
+-		css_fixed dur = 0, delay = 0, count = INTTOFIX(1);
+-		lwc_string *now = NULL;
+-		bool match = false;
+-		int iters = 1;
+-
+-		if (st != NULL && c->jsthread != NULL &&
+-				css_computed_animation_name(st, &now) ==
+-					CSS_ANIMATION_NAME_SET && now != NULL &&
+-				lwc_string_isequal(now, a->name, &match) ==
+-					lwc_error_ok && match) {
+-			if (css_computed_animation_duration(st, &dur) !=
+-					CSS_ANIMATION_DURATION_SET)
+-				dur = 0;
+-			if (css_computed_animation_delay(st, &delay) !=
+-					CSS_ANIMATION_DELAY_SET)
+-				delay = 0;
+-			switch (css_computed_animation_iteration_count(st,
+-					&count)) {
+-			case CSS_ANIMATION_ITERATION_COUNT_INFINITE:
+-				iters = -1;
+-				break;
+-			case CSS_ANIMATION_ITERATION_COUNT_SET:
+-				iters = FIXTOINT(count) < 1 ? 1 :
+-					FIXTOINT(count);
+-				break;
+-			default:
+-				break;
+-			}
+-			js_css_motion(c->jsthread, a->node,
+-					lwc_string_data(a->name),
+-					FIXTOINT(dur) < 0 ? 0 : FIXTOINT(dur),
+-					FIXTOINT(delay), iters);
+-		}
+-		dom_node_unref(a->node);
+-		lwc_string_unref(a->name);
+-	}
+-}
+-
+ void html_animation_drop(html_content *c)
+ {
+ 	unsigned i;
+ 
+-	if (c->anim_started_scheduled) {
+-		guit->misc->schedule(-1, html_animation_started_cb, c);
+-		c->anim_started_scheduled = false;
+-	}
+-	for (i = 0; i < c->n_anim_started; i++) {
+-		dom_node_unref(c->anim_started[i].node);
+-		lwc_string_unref(c->anim_started[i].name);
+-	}
+-	c->n_anim_started = 0;
++	html_motion_destroy(c);
+ 	if (c->anim_scheduled) {
+ 		guit->misc->schedule(-1, html_animation_tick, c);
+ 		c->anim_scheduled = false;
+@@ -6476,50 +6408,33 @@ void html_restyle_area_note(html_content *c, struct box *box)
+ 	html_area_add(area, x + r.x0, y + r.y0, x + r.x1, y + r.y1);
+ }
+ 
+-static void html_animation_tick(void *p)
++/* exported interface documented in html/private.h */
++void html_animation_frame(html_content *c, dom_node *const *nodes, unsigned n)
+ {
+-	html_content *c = p;
+-	dom_node *list[HTML_ANIM_MAX];
+-	unsigned n, i, budget = 600, ms;
++	unsigned i, budget = 600;
+ 	enum box_restyle result = BOX_RESTYLE_SAME, r;
+ 	struct rect area = { 1, 1, 0, 0 }, *area_was;
+-	uint64_t t0 = 0, t1 = 0;
++	bool restyling = c->anim_restyling;
+ 
+-	c->anim_scheduled = false;
+-	if (!nsoption_bool(css_animations)) {
+-		html_animation_drop(c);
+-		return;
+-	}
++	js_styles_moved();
++	/* no tree to restyle yet: it is built with where they are */
+ 	if (c->layout == NULL || c->bctx == NULL || c->reflowing ||
+-			c->box_conversion_context != NULL) {
+-		/* no tree to restyle yet: try on the next frame */
+-		html_animation_schedule(c);
++			c->box_conversion_context != NULL)
+ 		return;
+-	}
+-
+-	/* each is noted again as it is selected, if it is still going */
+-	n = c->n_anim;
+-	memcpy(list, c->anim, n * sizeof(list[0]));
+-	c->n_anim = 0;
+-
+-	nsu_getmonotonic_ms(&t0);
+ 	c->anim_restyling = true;
+ 	area_was = html_restyle_area_begin(&area);
+-	for (i = 0; i < n; i++) {
+-		if (result != BOX_RESTYLE_LAYOUT) {
+-			r = box_restyle(c, list[i], false, &budget);
+-			if (r > result)
+-				result = r;
+-		} else {
+-			/* the relayout selects it again */
+-			html_animation_note(c, list[i]);
+-		}
++	for (i = 0; i < n && result != BOX_RESTYLE_LAYOUT; i++) {
++		if (box_for_node(nodes[i]) == NULL)
++			continue;
++		r = box_restyle(c, nodes[i], false, &budget);
++		if (r > result)
++			result = r;
+ 	}
++	/* the relayout selects the rest */
++	for (; i < n; i++)
++		html_animation_note(c, nodes[i]);
+ 	html_restyle_area_begin(area_was);
+-	c->anim_restyling = false;
+-	nsu_getmonotonic_ms(&t1);
+-	for (i = 0; i < n; i++)
+-		dom_node_unref(list[i]);
++	c->anim_restyling = restyling;
+ 
+ 	if (result == BOX_RESTYLE_REFLOW && !html_reflow_now(c))
+ 		result = BOX_RESTYLE_LAYOUT;
+@@ -6537,23 +6452,109 @@ static void html_animation_tick(void *p)
+ 		content__request_redraw(&c->base, area.x0, area.y0,
+ 				area.x1 - area.x0, area.y1 - area.y0);
+ 	}
++}
++
++/** Whether an element is anywhere near what is shown of its page. */
++static bool html_animation_seen(html_content *c, dom_node *n,
++		const struct rect *view)
++{
++	struct box *box = box_for_node(n), *b;
++	struct rect area = { 1, 1, 0, 0 };
++
++	for (b = box; b != NULL; b = b->parent)
++		if (b->style != NULL && css_computed_position(b->style) ==
++				CSS_POSITION_FIXED)
++			return true;
++	if (box == NULL)
++		return false;
++	html_animation_area_of(c, box, &area);
++	/* one laid out to nothing may have a transform or a size to come */
++	return area.x0 >= area.x1 || (area.x0 < view->x1 &&
++			area.x1 > view->x0 && area.y0 < view->y1 &&
++			area.y1 > view->y0);
++}
++
++static void html_animation_tick(void *p)
++{
++	html_content *c = p;
++	dom_node *list[HTML_ANIM_MAX];
++	unsigned n, i, k = 0, cost;
++	int x, y, w, h;
++	uint64_t t0, t1, drawn, now = 0;
++	/* what this content's frames have had drawn, by the last tick */
++	static uint64_t drawn_was;
++
++	c->anim_scheduled = false;
++	if (!nsoption_bool(css_animations) ||
++			c->layout == NULL || c->bctx == NULL || c->reflowing ||
++			c->box_conversion_context != NULL ||
++			(c->bw != NULL && browser_window_scripts_frozen(c->bw,
++				&c->base))) {
++		/* no tree to restyle yet, or none shown: try again */
++		c->anim_cost = 100000;
++		html_animation_schedule(c);
++		return;
++	}
++	nsu_getmonotonic_ms(&now);
++	t0 = vitasurf_clock_us();
++	/* the last frame was drawn since */
++	drawn = vitasurf_us_redraw_all - drawn_was;
++	if (drawn > 1000000)
++		drawn = 1000000;
++
++	/* each is noted again as it is selected, if it is still going */
++	n = c->n_anim;
++	memcpy(list, c->anim, n * sizeof(list[0]));
++	c->n_anim = 0;
++	if (now - c->anim_away_ms >= 1000) {
++		c->anim_away_ms = now;
++	} else if (c->bw != NULL && browser_window_view_rect(c->bw, &c->base,
++			&x, &y, &w, &h)) {
++		struct rect view = { x - 64, y - 64, x + w + 64, y + h + 64 };
++
++		/* those out of view after the rest, and only noted */
++		for (i = 0; i < n; i++) {
++			dom_node *e = list[i];
++
++			if (!html_animation_seen(c, e, &view))
++				continue;
++			list[i] = list[k];
++			list[k++] = e;
++		}
++		for (i = k; i < n; i++)
++			html_animation_note(c, list[i]);
++	}
++	if (k == 0 && c->n_anim == 0)
++		k = n;
++	html_animation_frame(c, list, k);
++	for (i = 0; i < n; i++)
++		dom_node_unref(list[i]);
++	t1 = vitasurf_clock_us();
++	drawn_was = vitasurf_us_redraw_all;
++
++	/* a frame's cost, a dear one forgotten over a few cheap ones */
++	cost = (unsigned) (t1 - t0 + drawn);
++	c->anim_cost = cost > c->anim_cost ? cost :
++			(c->anim_cost * 3 + cost) / 4;
++	if (k == 0)
++		c->anim_cost = 125000;
+ 
+-	ms = (unsigned) (t1 - t0);
+ 	html_anim_stats.frames++;
+-	html_anim_stats.elements += n;
+-	html_anim_stats.select_ms += ms;
+-	if (ms > html_anim_stats.worst_ms)
+-		html_anim_stats.worst_ms = ms;
++	html_anim_stats.elements += k;
++	html_anim_stats.select_ms += (unsigned) (t1 - t0) / 1000;
++	html_anim_stats.draw_ms += (unsigned) drawn / 1000;
++	if ((t1 - t0) / 1000 > html_anim_stats.worst_ms)
++		html_anim_stats.worst_ms = (unsigned) ((t1 - t0) / 1000);
+ 	if (html_anim_stats.since == 0)
+-		html_anim_stats.since = t1;
+-	if (t1 - html_anim_stats.since >= 5000) {
+-		unsigned span = (unsigned) (t1 - html_anim_stats.since);
++		html_anim_stats.since = now;
++	if (now - html_anim_stats.since >= 5000) {
++		unsigned span = (unsigned) (now - html_anim_stats.since);
+ 
+ 		vita_log("anim: %u frames in %u ms (%u a second), "
+ 				"%u elements a frame, selecting %u ms a "
+-				"frame (worst %u), %u laid out again without "
+-				"rebuilding, %u relayouts taking %u ms "
+-				"each",
++				"frame (worst %u), drawing %u, %u laid out "
++				"again without rebuilding, %u relayouts taking "
++				"%u ms each",
+ 				html_anim_stats.frames, span,
+ 				html_anim_stats.frames * 1000 / span,
+ 				html_anim_stats.elements /
+@@ -6561,6 +6562,8 @@ static void html_animation_tick(void *p)
+ 				html_anim_stats.select_ms /
+ 					html_anim_stats.frames,
+ 				html_anim_stats.worst_ms,
++				html_anim_stats.draw_ms /
++					html_anim_stats.frames,
+ 				html_anim_stats.reflows,
+ 				html_anim_stats.relayouts,
+ 				html_anim_stats.relayouts > 0 ?
+diff --git a/content/handlers/html/motion.c b/content/handlers/html/motion.c
+new file mode 100644
+index 0000000..bea9aa7
+--- /dev/null
++++ b/content/handlers/html/motion.c
+@@ -0,0 +1,1344 @@
++/*
++ * Copyright 2026 VitaSurf contributors
++ *
++ * This file is part of NetSurf, http://www.netsurf-browser.org/
++ *
++ * NetSurf is free software; you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License as published by
++ * the Free Software Foundation; version 2 of the License.
++ *
++ * NetSurf is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program.  If not, see <http://www.gnu.org/licenses/>.
++ */
++
++/**
++ * \file
++ * What moves on a page (VitaSurf).
++ *
++ * Each element, or pseudo-element, with something running on it has a
++ * record: its transitions, its CSS animations and a script's. Selecting its
++ * style puts them on it at the time it is, libcss blending the values
++ * (select/blend.c), so any restyle shows them where they are; the frames
++ * between are the elements selected again by html_animation_tick (html.c),
++ * as often as what a frame costs leaves room for. One timer for the page
++ * tells it of starts, repeats and ends as they come.
++ *
++ * With css_animations off, everything is drawn where it ends and the page
++ * hears of it on time all the same.
++ */
++
++#include <math.h>
++#include <stdlib.h>
++#include <string.h>
++#include <nsutils/time.h>
++#include <dom/dom.h>
++#include <libcss/libcss.h>
++
++#include "utils/nsoption.h"
++#include "utils/utils.h"
++#include "netsurf/misc.h"
++#include "netsurf/browser_window.h"
++#include "content/content_protected.h"
++#include "css/utils.h"
++#include "desktop/browser_private.h"
++#include "desktop/gui_internal.h"
++#include "javascript/js.h"
++#include "html/box.h"
++#include "html/box_construct.h"
++#include "html/box_inspect.h"
++#include "html/html.h"
++#include "html/motion.h"
++#include "html/private.h"
++
++/* most records of a page, and most of each kind on one element */
++#define MOTION_MAX 1024
++#define MOTION_RUNS 64
++#define MOTION_ANIMS 32
++#define MOTION_EFFECTS 64
++#define MOTION_HASH 64
++
++/** A transition. */
++struct motion_run {
++	enum css_properties_e prop;
++	const char *name;		/**< the property's, libcss's own */
++	css_computed_style *from;
++	css_computed_style *back;	/**< where turning back leads */
++	lwc_string *easing;
++	double start;
++	float duration, delay;
++	float share;			/**< of its duration, turning back */
++	bool started;
++	/** come to its end, and kept until the element is selected without
++	 * it, whose change is no new one */
++	bool over;
++};
++
++/** A CSS animation. */
++struct motion_anim {
++	lwc_string *name;
++	css_animation_timing timing;
++	double start;
++	double paused_at;		/**< under 0 while it runs */
++	uint32_t asked;			/**< the last selection to ask */
++	bool started, over;
++	bool off;			/**< a script cancelled it */
++	bool script_holds, held;	/**< a script says if it runs */
++	double iteration;		/**< the last the page heard of */
++};
++
++/** A script's animation. */
++struct motion_effect {
++	uint32_t id;
++	css_stylesheet *sheet;
++	struct html_effect_timing timing;
++	lwc_string *easing;
++	double start;			/**< when its time was 0, if playing */
++	double held;			/**< its time, if not */
++	double rate;
++	bool playing;
++};
++
++struct motion {
++	struct motion *next;
++	dom_node *node;
++	css_pseudo_element pseudo;
++	/** the style its transitions lead to */
++	css_computed_style *target;
++	struct motion_run *runs;
++	struct motion_anim *anims;
++	struct motion_effect *effects;
++	unsigned n_runs, n_anims, n_effects;
++};
++
++struct html_motions {
++	struct motion *hash[MOTION_HASH];
++	unsigned n;
++	uint32_t selection;		/**< counts selections for boxes */
++	double due;			/**< when the timer is set for */
++	bool timing;
++	css_effect effects[MOTION_EFFECTS];
++};
++
++static void motion_timer_cb(void *p);
++
++/* exported interface documented in html/motion.h */
++double html_motion_now(void)
++{
++	static uint64_t began;
++	uint64_t now = 0;
++
++	nsu_getmonotonic_ms(&now);
++	if (began == 0)
++		began = now > 0 ? now - 1 : 0;
++	return (double) (now - began);
++}
++
++static bool motion_drawn(void)
++{
++	return nsoption_bool(css_animations);
++}
++
++static unsigned motion_slot(const dom_node *node, css_pseudo_element pseudo)
++{
++	uintptr_t v = (uintptr_t) node;
++
++	return (unsigned) ((v >> 4) ^ (v >> 11) ^ (unsigned) pseudo) %
++			MOTION_HASH;
++}
++
++/** An element's record, made if there is none and \a make asks. */
++static struct motion *motion_find(html_content *c, dom_node *node,
++		css_pseudo_element pseudo, bool make)
++{
++	unsigned slot = motion_slot(node, pseudo);
++	struct motion *m;
++
++	if (c->motions == NULL) {
++		if (!make)
++			return NULL;
++		c->motions = calloc(1, sizeof(*c->motions));
++		if (c->motions == NULL)
++			return NULL;
++	}
++	for (m = c->motions->hash[slot]; m != NULL; m = m->next)
++		if (m->node == node && m->pseudo == pseudo)
++			return m;
++	if (!make || c->motions->n >= MOTION_MAX)
++		return NULL;
++	m = calloc(1, sizeof(*m));
++	if (m == NULL)
++		return NULL;
++	m->node = dom_node_ref(node);
++	m->pseudo = pseudo;
++	m->next = c->motions->hash[slot];
++	c->motions->hash[slot] = m;
++	c->motions->n++;
++	return m;
++}
++
++static void run_free(struct motion_run *r)
++{
++	css_computed_style_destroy(r->from);
++	if (r->back != NULL)
++		css_computed_style_destroy(r->back);
++	if (r->easing != NULL)
++		lwc_string_unref(r->easing);
++}
++
++static void run_remove(struct motion *m, unsigned i)
++{
++	run_free(&m->runs[i]);
++	m->n_runs--;
++	memmove(&m->runs[i], &m->runs[i + 1],
++			(m->n_runs - i) * sizeof(m->runs[0]));
++	if (m->n_runs == 0 && m->target != NULL) {
++		css_computed_style_destroy(m->target);
++		m->target = NULL;
++	}
++}
++
++static void anim_remove(struct motion *m, unsigned i)
++{
++	lwc_string_unref(m->anims[i].name);
++	m->n_anims--;
++	memmove(&m->anims[i], &m->anims[i + 1],
++			(m->n_anims - i) * sizeof(m->anims[0]));
++}
++
++static void effect_remove(struct motion *m, unsigned i)
++{
++	css_stylesheet_destroy(m->effects[i].sheet);
++	if (m->effects[i].easing != NULL)
++		lwc_string_unref(m->effects[i].easing);
++	m->n_effects--;
++	memmove(&m->effects[i], &m->effects[i + 1],
++			(m->n_effects - i) * sizeof(m->effects[0]));
++}
++
++static void motion_free(struct motion *m)
++{
++	while (m->n_runs > 0)
++		run_remove(m, m->n_runs - 1);
++	while (m->n_anims > 0)
++		anim_remove(m, m->n_anims - 1);
++	while (m->n_effects > 0)
++		effect_remove(m, m->n_effects - 1);
++	if (m->target != NULL)
++		css_computed_style_destroy(m->target);
++	free(m->runs);
++	free(m->anims);
++	free(m->effects);
++	dom_node_unref(m->node);
++	free(m);
++}
++
++/** Let go of the records with nothing on them. */
++static void motion_sweep(html_content *c)
++{
++	unsigned i;
++
++	for (i = 0; i < MOTION_HASH; i++) {
++		struct motion **p = &c->motions->hash[i], *m;
++
++		while ((m = *p) != NULL) {
++			if (m->n_runs + m->n_anims + m->n_effects > 0) {
++				p = &m->next;
++				continue;
++			}
++			*p = m->next;
++			c->motions->n--;
++			motion_free(m);
++		}
++	}
++}
++
++/* exported interface documented in html/motion.h */
++void html_motion_destroy(html_content *c)
++{
++	unsigned i;
++
++	if (c->motions == NULL)
++		return;
++	guit->misc->schedule(-1, motion_timer_cb, c);
++	for (i = 0; i < MOTION_HASH; i++) {
++		struct motion *m = c->motions->hash[i], *next;
++
++		for (; m != NULL; m = next) {
++			next = m->next;
++			motion_free(m);
++		}
++	}
++	free(c->motions);
++	c->motions = NULL;
++}
++
++static void motion_event(html_content *c, const struct motion *m,
++		const char *type, const char *name, double elapsed)
++{
++	if (c->jsthread != NULL)
++		js_motion_event(c->jsthread, m->node, m->pseudo, type, name,
++				elapsed > 0 ? elapsed : 0);
++}
++
++/** Have the timer run by a time. */
++static void motion_wake(html_content *c, double at)
++{
++	double wait;
++
++	if (c->motions->timing && c->motions->due <= at)
++		return;
++	if (c->motions->timing)
++		guit->misc->schedule(-1, motion_timer_cb, c);
++	c->motions->timing = true;
++	c->motions->due = at;
++	wait = at - html_motion_now();
++	guit->misc->schedule(wait < 0 ? 0 : wait > 1e9 ? 1000000000 :
++			(int) ceil(wait), motion_timer_cb, c);
++}
++
++/** A CSS animation's time, its delay counted. */
++static double anim_elapsed(const struct motion_anim *a, double now)
++{
++	return (a->paused_at >= 0 ? a->paused_at : now) - a->start;
++}
++
++/** How long a CSS animation runs once its delay is over, under 0 for ever. */
++static double anim_active(const css_animation_timing *t)
++{
++	return t->duration <= 0 ? 0 : t->count < 0 ? -1 :
++			(double) t->count * t->duration;
++}
++
++/** When a CSS animation next has something to tell, or under 0. */
++static double anim_due(const struct motion_anim *a)
++{
++	double active = anim_active(&a->timing), at;
++
++	if (a->over || a->paused_at >= 0)
++		return -1;
++	at = a->start + a->timing.delay;
++	if (!a->started)
++		return at > 0 ? at : 0;
++	if (active < 0 || (a->iteration + 1) * a->timing.duration < active)
++		return at + (a->iteration + 1) * a->timing.duration;
++	return at + active;
++}
++
++/** Hold a CSS animation where it is, or let it go on. */
++static void anim_pause(struct motion_anim *a, bool paused, double now)
++{
++	if (paused && a->paused_at < 0) {
++		a->paused_at = now;
++	} else if (!paused && a->paused_at >= 0) {
++		a->start += now - a->paused_at;
++		a->paused_at = -1;
++	}
++}
++
++/* exported interface documented in html/motion.h */
++void html_motion_time(html_content *c, dom_node *node,
++		css_pseudo_element pseudo, lwc_string *name,
++		const css_animation_timing *timing, bool script,
++		float *elapsed)
++{
++	struct motion *m;
++	struct motion_anim *a = NULL;
++	double now = html_motion_now(), due;
++	unsigned i;
++
++	*elapsed = 0;
++	if (c == NULL)
++		return;
++	m = motion_find(c, node, pseudo, !script);
++	if (m == NULL)
++		return;
++	for (i = 0; i < m->n_anims; i++) {
++		if (m->anims[i].name == name && (script ||
++				m->anims[i].asked != c->motions->selection)) {
++			a = &m->anims[i];
++			break;
++		}
++	}
++	if (a == NULL) {
++		if (script || m->n_anims >= MOTION_ANIMS)
++			return;
++		a = realloc(m->anims, (m->n_anims + 1) * sizeof(*a));
++		if (a == NULL)
++			return;
++		m->anims = a;
++		a += m->n_anims++;
++		memset(a, 0, sizeof(*a));
++		a->name = lwc_string_ref(name);
++		a->start = now;
++		a->paused_at = timing->paused ? now : -1;
++	}
++	if (!script) {
++		a->asked = c->motions->selection;
++		a->timing = *timing;
++		anim_pause(a, a->script_holds ? a->held : timing->paused,
++				now);
++		due = anim_due(a);
++		if (due >= 0)
++			motion_wake(c, due);
++	}
++	*elapsed = a->off ? NAN : (float) anim_elapsed(a, now);
++}
++
++/** Where a script's animation is along its keyframes; false for nowhere. */
++static bool effect_progress(const struct motion_effect *e, double now,
++		float *out, bool *moving)
++{
++	const struct html_effect_timing *t = &e->timing;
++	double time = e->playing ? (now - e->start) * e->rate : e->held;
++	double active = t->duration <= 0 || t->iterations <= 0 ? 0 :
++			t->duration * t->iterations;
++	double end = t->delay + active + t->end_delay;
++	double at, overall, whole, p;
++	bool before, after;
++
++	if (end < 0)
++		end = 0;
++	*moving = e->playing && (e->rate > 0 ? time < end : e->rate < 0 &&
++			time > 0);
++	before = time < t->delay && time < end;
++	if (e->rate < 0 && !before)
++		before = time <= t->delay && time < end && time <= 0;
++	after = !before && time >= fmin(t->delay + active, end) &&
++			(e->rate >= 0 || time > t->delay + active ||
++			 active == 0);
++	if ((before && (t->fill & 2) == 0) || (after && (t->fill & 1) == 0))
++		return false;
++	at = before ? 0 : after ? active : time - t->delay;
++	if (at < 0)
++		at = 0;
++	overall = t->duration <= 0 ? (before ? 0 : t->iterations) :
++			at / t->duration;
++	overall += t->iteration_start;
++	if (isinf(overall)) {
++		whole = 0;
++		p = 1;
++	} else {
++		whole = floor(overall);
++		p = overall - whole;
++		/* its end is the end of its last time through */
++		if (p == 0 && after && t->iterations != 0) {
++			p = 1;
++			whole -= 1;
++		}
++	}
++	if (t->direction == 1 || (t->direction == 2 && fmod(whole, 2) == 1) ||
++			(t->direction == 3 && fmod(whole, 2) == 0))
++		p = 1 - p;
++	*out = e->easing == NULL ? (float) p :
++			css_timing_ease(lwc_string_data(e->easing),
++				lwc_string_length(e->easing), (float) p);
++	return true;
++}
++
++/* exported interface documented in html/motion.h */
++void html_motion_effects(html_content *c, dom_node *node,
++		css_pseudo_element pseudo, const css_effect **effects,
++		uint32_t *n)
++{
++	struct motion *m;
++	double now;
++	unsigned i, k = 0;
++
++	*n = 0;
++	if (c == NULL || c->motions == NULL)
++		return;
++	m = motion_find(c, node, pseudo, false);
++	if (m == NULL || m->n_effects == 0)
++		return;
++	now = html_motion_now();
++	for (i = 0; i < m->n_effects; i++) {
++		bool moving;
++		float p;
++
++		if (!effect_progress(&m->effects[i], motion_drawn() ? now :
++				1e15, &p, &moving))
++			continue;
++		c->motions->effects[k].sheet = m->effects[i].sheet;
++		c->motions->effects[k++].progress = p;
++	}
++	*effects = c->motions->effects;
++	*n = k;
++}
++
++/** How far along a transition is. */
++static float run_at(const struct motion_run *r, double now)
++{
++	double t = now - r->start - r->delay;
++
++	if (r->over || t >= r->duration || !motion_drawn())
++		return 1;
++	if (t < 0)
++		return 0;
++	return css_timing_ease(r->easing != NULL ?
++			lwc_string_data(r->easing) : NULL, r->easing != NULL ?
++			lwc_string_length(r->easing) : 0,
++			(float) (t / r->duration));
++}
++
++/**
++ * The style an element shows while its transitions run.
++ *
++ * \param to    where they lead
++ * \param skip  bit i for one to leave out
++ * \return a style, the caller's to destroy
++ */
++static css_computed_style *motion_blend(html_content *c, struct motion *m,
++		css_computed_style *to, uint64_t skip, double now)
++{
++	css_computed_style *out = css_computed_style_ref(to), *next;
++	enum css_properties_e props[MOTION_RUNS];
++	float at[MOTION_RUNS];
++	unsigned i, j, n;
++
++	/* those that began together, together */
++	for (i = 0; i < m->n_runs; i = j) {
++		for (j = i, n = 0; j < m->n_runs &&
++				m->runs[j].from == m->runs[i].from; j++) {
++			at[n] = run_at(&m->runs[j], now);
++			props[n] = m->runs[j].prop;
++			/* one at its end is as the style has it */
++			if (((skip >> j) & 1) == 0 && !m->runs[j].over &&
++					(at[n] != 1 ||
++					now - m->runs[j].start -
++					m->runs[j].delay < m->runs[j].duration))
++				n++;
++		}
++		if (n == 0 || !motion_drawn() ||
++				css_computed_style_blend(m->runs[i].from, out,
++					props, at, n, &c->unit_len_ctx,
++					&next) != CSS_OK)
++			continue;
++		css_computed_style_destroy(out);
++		out = next;
++	}
++	return out;
++}
++
++/** Whether a name in transition-property covers a property: itself, all,
++ * or a shorthand of it (margin for margin-top, border for
++ * border-top-color, inset for top). */
++static bool transition_covers(const char *name, size_t n, const char *prop)
++{
++	if (n == 3 && memcmp(name, "all", 3) == 0)
++		return true;
++	if (n == 5 && memcmp(name, "inset", 5) == 0)
++		return strcmp(prop, "top") == 0 || strcmp(prop, "right") == 0 ||
++			strcmp(prop, "bottom") == 0 ||
++			strcmp(prop, "left") == 0;
++	if (n == 3 && memcmp(name, "gap", 3) == 0)
++		return strcmp(prop, "row-gap") == 0 ||
++			strcmp(prop, "column-gap") == 0;
++	if (n > 8 && memcmp(name, "-webkit-", 8) == 0) {
++		name += 8;
++		n -= 8;
++	}
++	/* border-top is no shorthand of border-top-left-radius */
++	return strncmp(name, prop, n) == 0 && (prop[n] == '\0' ||
++			(prop[n] == '-' && strstr(prop, "-radius") == NULL));
++}
++
++/** The parts of a border's shorthands, whose names are not the start of
++ * their longhands': border-color for border-top-color. */
++static bool transition_covers_border(const char *name, size_t n,
++		const char *prop)
++{
++	static const char *const tails[] = { "-color", "-width", "-radius" };
++	size_t i, len = strlen(prop);
++
++	if (n < 8 || memcmp(name, "border-", 7) != 0 ||
++			strncmp(prop, "border-", 7) != 0)
++		return false;
++	for (i = 0; i < sizeof(tails) / sizeof(tails[0]); i++) {
++		size_t t = strlen(tails[i]);
++
++		if (n == 6 + t && memcmp(name + 6, tails[i], t) == 0)
++			return len > t && strcmp(prop + len - t,
++					tails[i]) == 0;
++	}
++	return false;
++}
++
++/** Which item of a style's transition-property covers a property, the last
++ * that does; under 0 for none. */
++static int transition_item(const css_computed_style *style, const char *prop)
++{
++	lwc_string *props = NULL;
++	uint32_t i, n;
++	int found = -1;
++	const char *s;
++	size_t len;
++
++	if (css_computed_transition_property(style, &props) !=
++			CSS_TRANSITION_PROPERTY_SET)
++		return -1;
++	/* no text is the initial value, all */
++	if (props == NULL)
++		return 0;
++	n = css_list_length(props, ',');
++	for (i = 0; i < n; i++) {
++		s = css_list_item(props, ',', i, &len);
++		if (transition_covers(s, len, prop) ||
++				transition_covers_border(s, len, prop))
++			found = (int) i;
++	}
++	return found;
++}
++
++/** How a style has a property change; false for at once. */
++static bool transition_timing(const css_computed_style *style,
++		const char *prop, float *duration, float *delay,
++		lwc_string **easing)
++{
++	lwc_string *list = NULL;
++	int found = transition_item(style, prop);
++	const char *s;
++	size_t len;
++
++	if (found < 0)
++		return false;
++	*duration = *delay = 0;
++	if (css_computed_transition_duration(style, &list) ==
++			CSS_TRANSITION_DURATION_SET && list != NULL)
++		*duration = (float) atoi(css_list_item(list, ',',
++				(uint32_t) found, &len));
++	list = NULL;
++	if (css_computed_transition_delay(style, &list) ==
++			CSS_TRANSITION_DELAY_SET && list != NULL)
++		*delay = (float) atoi(css_list_item(list, ',',
++				(uint32_t) found, &len));
++	if (*duration < 0)
++		*duration = 0;
++	if (*duration + *delay <= 0)
++		return false;
++	*easing = NULL;
++	list = NULL;
++	if (css_computed_transition_timing_function(style, &list) ==
++			CSS_TRANSITION_TIMING_FUNCTION_SET && list != NULL) {
++		s = css_list_item(list, ';', (uint32_t) found, &len);
++		if (lwc_intern_string(s, len, easing) != lwc_error_ok)
++			*easing = NULL;
++	}
++	return true;
++}
++
++/** Whether two styles agree on a property. */
++static bool same_value(const css_computed_style *a,
++		const css_computed_style *b, enum css_properties_e prop)
++{
++	enum css_properties_e props[96];
++	const char *names[96];
++	size_t n, i;
++
++	if (a == b)
++		return true;
++	n = css_computed_style_transition_changes(a, b, props, names, 96);
++	for (i = 0; i < n && i < 96; i++)
++		if (props[i] == prop)
++			return false;
++	return true;
++}
++
++/**
++ * Start a transition.
++ *
++ * \param from  the style shown until now
++ * \param was   one of the same property this takes the place of, or NULL
++ * \param at    how far along that one had come
++ */
++static void run_start(html_content *c, struct motion *m,
++		enum css_properties_e prop, const char *name,
++		css_computed_style *from, css_computed_style *to,
++		const struct motion_run *was, float at, double now)
++{
++	struct motion_run *r;
++	float duration, delay;
++	lwc_string *easing;
++
++	if (m->n_runs >= MOTION_RUNS ||
++			!transition_timing(to, name, &duration, &delay,
++				&easing))
++		return;
++	if (!css_computed_style_blends(from, to, prop, &c->unit_len_ctx)) {
++		if (easing != NULL)
++			lwc_string_unref(easing);
++		return;
++	}
++	r = realloc(m->runs, (m->n_runs + 1) * sizeof(*r));
++	if (r == NULL) {
++		if (easing != NULL)
++			lwc_string_unref(easing);
++		return;
++	}
++	m->runs = r;
++	r += m->n_runs++;
++	memset(r, 0, sizeof(*r));
++	r->prop = prop;
++	r->name = name;
++	r->from = css_computed_style_ref(from);
++	r->easing = easing;
++	r->start = now;
++	r->duration = duration;
++	r->delay = delay;
++	r->share = 1;
++	if (was != NULL && m->target != NULL) {
++		css_computed_style *back = was->back != NULL ? was->back :
++				was->from;
++
++		if (same_value(back, to, prop)) {
++			/* turned back part of the way: as long as it took
++			 * to come this far */
++			float share = fabsf(at * was->share +
++					(1 - was->share));
++
++			r->share = share > 1 ? 1 : share;
++			r->duration *= r->share;
++			if (r->delay < 0)
++				r->delay *= r->share;
++			r->back = css_computed_style_ref(m->target);
++		}
++	}
++	motion_event(c, m, "transitionrun", name, -r->delay);
++	motion_wake(c, now + (r->delay > 0 ? r->delay : 0));
++}
++
++/** Whether a node is inside another, shadow trees seen through. */
++static bool node_within(dom_node *n, dom_node *root)
++{
++	dom_node *up = dom_node_ref(n), *next;
++
++	while (up != NULL) {
++		dom_node_type type;
++
++		if (up == root) {
++			dom_node_unref(up);
++			return true;
++		}
++		next = NULL;
++		if (dom_node_get_parent_node(up, &next) != DOM_NO_ERR)
++			next = NULL;
++		if (next == NULL && dom_node_get_node_type(up, &type) ==
++				DOM_NO_ERR &&
++				type == DOM_DOCUMENT_FRAGMENT_NODE)
++			dom_document_fragment_get_host(
++					(dom_document_fragment *) up,
++					(dom_element **) (void *) &next);
++		dom_node_unref(up);
++		up = next;
++	}
++	return false;
++}
++
++/** An element is not displayed: everything on it and in it stops, but a
++ * script's animations, whose time goes on. */
++static void motion_hidden(html_content *c, dom_node *node)
++{
++	double now = html_motion_now();
++	unsigned i;
++
++	if (c->motions == NULL)
++		return;
++	for (i = 0; i < MOTION_HASH; i++) {
++		struct motion *m;
++
++		for (m = c->motions->hash[i]; m != NULL; m = m->next) {
++			if (m->n_runs + m->n_anims == 0)
++				continue;
++			if (!node_within(m->node, node))
++				continue;
++			while (m->n_runs > 0) {
++				struct motion_run *r = &m->runs[0];
++
++				motion_event(c, m, "transitioncancel",
++					r->name, now - r->start -
++					(r->delay > 0 ? r->delay : 0));
++				run_remove(m, 0);
++			}
++			while (m->n_anims > 0) {
++				struct motion_anim *a = &m->anims[0];
++
++				if (!a->over)
++					motion_event(c, m, "animationcancel",
++						lwc_string_data(a->name),
++						anim_elapsed(a, now) -
++						a->timing.delay);
++				anim_remove(m, 0);
++			}
++		}
++	}
++}
++
++/* exported interface documented in html/motion.h */
++void html_motion_selecting(html_content *c)
++{
++	if (c->motions != NULL)
++		c->motions->selection++;
++}
++
++static bool style_hidden(const css_select_results *styles)
++{
++	const css_computed_style *s = styles->styles[CSS_PSEUDO_ELEMENT_NONE];
++
++	return s == NULL || ns_computed_display(s, false) == CSS_DISPLAY_NONE;
++}
++
++/* exported interface documented in html/motion.h */
++bool html_motion_selected(html_content *c, dom_node *node,
++		css_select_results *styles, bool script)
++{
++	double now;
++	bool moving = false;
++	int pe;
++
++	if (c->motions == NULL || styles == NULL)
++		return false;
++	now = html_motion_now();
++	if (!script && style_hidden(styles)) {
++		motion_hidden(c, node);
++		return false;
++	}
++	for (pe = 0; pe < CSS_PSEUDO_ELEMENT_COUNT; pe++) {
++		struct motion *m = motion_find(c, node, pe, false);
++		css_computed_style *to = styles->styles[pe], *shown;
++		uint64_t skip = 0;
++		unsigned i;
++
++		if (m == NULL)
++			continue;
++		for (i = 0; !script && i < m->n_anims; ) {
++			struct motion_anim *a = &m->anims[i];
++
++			if (a->asked == c->motions->selection) {
++				i++;
++				continue;
++			}
++			if (!a->over)
++				motion_event(c, m, "animationcancel",
++						lwc_string_data(a->name),
++						anim_elapsed(a, now) -
++						a->timing.delay);
++			anim_remove(m, i);
++		}
++		for (i = 0; i < m->n_effects; i++) {
++			bool goes;
++			float p;
++
++			effect_progress(&m->effects[i], now, &p, &goes);
++			moving = moving || goes;
++		}
++		if (m->n_runs == 0 || to == NULL)
++			continue;
++		if (!script && m->target != to) {
++			/* where it leads has changed: each on a property
++			 * that did starts again from where it is */
++			css_computed_style *is = motion_blend(c, m, m->target,
++					0, now);
++			unsigned n = m->n_runs;
++
++			for (i = 0; i < n; ) {
++				struct motion_run r = m->runs[i];
++				float at = run_at(&r, now);
++
++				if (same_value(m->target, to, r.prop)) {
++					/* one the style no longer names is
++					 * where it leads at once */
++					if (!r.over && transition_item(to,
++							r.name) < 0) {
++						motion_event(c, m,
++							"transitioncancel",
++							r.name, now - r.start -
++							(r.delay > 0 ?
++							 r.delay : 0));
++						m->runs[i].over = true;
++						motion_wake(c, now);
++					}
++					i++;
++					continue;
++				}
++				if (!r.over)
++					motion_event(c, m, "transitioncancel",
++						r.name, now - r.start -
++						(r.delay > 0 ? r.delay : 0));
++				memmove(&m->runs[i], &m->runs[i + 1],
++						(m->n_runs - i - 1) *
++						sizeof(r));
++				m->n_runs--;
++				n--;
++				if (!same_value(is, to, r.prop))
++					run_start(c, m, r.prop, r.name, is, to,
++							r.over ? NULL : &r, at, now);
++				run_free(&r);
++			}
++			css_computed_style_destroy(is);
++			css_computed_style_destroy(m->target);
++			m->target = NULL;
++			if (m->n_runs > 0)
++				m->target = css_computed_style_ref(to);
++		}
++		for (i = 0; i < m->n_runs; i++)
++			moving = moving || !m->runs[i].over;
++		if (m->n_runs == 0)
++			continue;
++		/* for a script, a change not made yet ends those it would */
++		for (i = 0; script && m->target != to && i < m->n_runs; i++)
++			if (transition_item(to, m->runs[i].name) < 0 ||
++					!same_value(m->target, to,
++						m->runs[i].prop))
++				skip |= UINT64_C(1) << i;
++		shown = motion_blend(c, m, to, skip, now);
++		css_computed_style_destroy(to);
++		styles->styles[pe] = shown;
++	}
++	return moving && motion_drawn();
++}
++
++static bool in_set(const css_prop_set *set, enum css_properties_e prop)
++{
++	return set != NULL && ((set->bits[prop / 32] >> (prop % 32)) & 1) != 0;
++}
++
++/** Whether a style has any transition that takes time. */
++static bool style_transitions(const css_computed_style *style)
++{
++	lwc_string *list = NULL;
++	const char *s;
++
++	if (css_computed_transition_duration(style, &list) ==
++			CSS_TRANSITION_DURATION_SET && list != NULL)
++		for (s = lwc_string_data(list); *s != '\0'; s++)
++			if (*s >= '1' && *s <= '9')
++				return true;
++	list = NULL;
++	if (css_computed_transition_delay(style, &list) ==
++			CSS_TRANSITION_DELAY_SET && list != NULL)
++		for (s = lwc_string_data(list); *s != '\0'; s++)
++			if (*s >= '1' && *s <= '9')
++				return true;
++	return false;
++}
++
++/* exported interface documented in html/motion.h */
++bool html_motion_begins(const css_computed_style *shown,
++		const css_computed_style *now)
++{
++	enum css_properties_e prop;
++	const char *name;
++
++	return motion_drawn() && (style_transitions(shown) ||
++			style_transitions(now)) &&
++			css_computed_style_transition_changes(shown, now,
++				&prop, &name, 1) > 0;
++}
++
++/* exported interface documented in html/motion.h */
++void html_motion_restyled(html_content *c, dom_node *node,
++		const css_select_results *old, css_select_results *fresh)
++{
++	double now = 0;
++	bool any = false;
++	int pe;
++
++	if (c->jsthread == NULL && !motion_drawn())
++		return;
++	if (style_hidden(old))
++		return;
++	if (style_hidden(fresh)) {
++		motion_hidden(c, node);
++		return;
++	}
++	for (pe = 0; pe < CSS_PSEUDO_ELEMENT_COUNT; pe++) {
++		css_computed_style *from = old->styles[pe];
++		css_computed_style *to = fresh->styles[pe];
++		enum css_properties_e props[96];
++		const char *names[96];
++		struct motion *m;
++		unsigned had;
++		size_t n, i;
++
++		if (from == NULL || to == NULL || from == to ||
++				!style_transitions(to))
++			continue;
++		m = motion_find(c, node, pe, false);
++		if (m != NULL && m->target != NULL)
++			to = m->target;
++		n = css_computed_style_transition_changes(from, to, props,
++				names, 96);
++		if (n > 96)
++			n = 96;
++		had = m != NULL ? m->n_runs : 0;
++		for (i = 0; i < n; i++) {
++			unsigned k;
++
++			/* what an animation sets is its own */
++			if (pe == CSS_PSEUDO_ELEMENT_NONE &&
++					(in_set(old->animated, props[i]) ||
++					 in_set(fresh->animated, props[i])))
++				continue;
++			for (k = 0; k < had; k++)
++				if (m->runs[k].prop == props[i])
++					break;
++			if (k < had)
++				continue;
++			if (!any)
++				now = html_motion_now();
++			any = true;
++			if (m == NULL)
++				m = motion_find(c, node, pe, true);
++			if (m == NULL)
++				break;
++			run_start(c, m, props[i], names[i], from, to, NULL, 0,
++					now);
++		}
++		if (m == NULL || m->n_runs == had)
++			continue;
++		if (m->target == NULL)
++			m->target = css_computed_style_ref(to);
++		if (motion_drawn()) {
++			css_computed_style *shown = motion_blend(c, m,
++					m->target, 0, now);
++
++			css_computed_style_destroy(fresh->styles[pe]);
++			fresh->styles[pe] = shown;
++			html_animation_note(c, node);
++		}
++	}
++}
++
++/**
++ * Tell the page what has come due, and find when the next is.
++ *
++ * What has ended is taken off first and its element drawn without it, so a
++ * script that hears of it finds the element as it ends up.
++ */
++static void motion_timer_cb(void *p)
++{
++	html_content *c = p;
++	double now = html_motion_now(), next = -1;
++	struct told {
++		struct motion *m;
++		const char *type;
++		lwc_string *name;
++		double elapsed;
++	} told[64];
++	dom_node *ended[32];
++	unsigned n_told = 0, n_ended = 0, i, k;
++
++	c->motions->timing = false;
++	if (c->bw != NULL && browser_window_scripts_frozen(c->bw, &c->base)) {
++		motion_wake(c, now + 250);
++		return;
++	}
++	/* a time worked out may be a fraction of the clock's tick away */
++	now += 0.5;
++	for (i = 0; i < MOTION_HASH; i++) {
++		struct motion *m;
++
++		for (m = c->motions->hash[i]; m != NULL; m = m->next) {
++			bool end = false;
++
++			if (n_told + 8 > 64 || n_ended == 32) {
++				next = now;	/* the rest straight after */
++				break;
++			}
++			for (k = 0; k < m->n_runs && n_told < 60; ) {
++				struct motion_run *r = &m->runs[k];
++				double at = r->start + r->delay;
++				bool boxed = box_for_node(m->node) != NULL;
++
++				if (!r->over && !r->started && now >= at) {
++					r->started = true;
++					told[n_told++] = (struct told) { m,
++						"transitionstart", NULL,
++						-r->delay };
++					lwc_intern_string(r->name,
++						strlen(r->name),
++						&told[n_told - 1].name);
++				}
++				if (!r->over && now >= at + r->duration) {
++					told[n_told++] = (struct told) { m,
++						boxed ? "transitionend" :
++						"transitioncancel", NULL,
++						r->duration };
++					lwc_intern_string(r->name,
++						strlen(r->name),
++						&told[n_told - 1].name);
++					r->over = true;
++					end = true;
++				}
++				if (r->over) {
++					k++;
++					continue;
++				}
++				at = r->started ? at + r->duration : at;
++				if (next < 0 || at < next)
++					next = at;
++				k++;
++			}
++			for (k = 0; k < m->n_anims && n_told < 60; k++) {
++				struct motion_anim *a = &m->anims[k];
++				double active = anim_active(&a->timing);
++				double t = now - a->start - a->timing.delay;
++				double at;
++
++				if (a->over || a->paused_at >= 0)
++					continue;
++				if (!a->started && t >= 0) {
++					a->started = true;
++					told[n_told++] = (struct told) { m,
++						"animationstart",
++						lwc_string_ref(a->name),
++						active >= 0 && -a->timing.delay
++						> active ? active :
++						-a->timing.delay };
++					if (a->timing.duration > 0)
++						a->iteration = floor(
++							fmax(0, -a->timing.
++							delay) /
++							a->timing.duration);
++				}
++				if (a->started && active >= 0 && t >= active) {
++					a->over = true;
++					told[n_told++] = (struct told) { m,
++						"animationend",
++						lwc_string_ref(a->name),
++						active };
++					end = true;
++					continue;
++				}
++				if (a->started && a->timing.duration > 0 &&
++						t >= (a->iteration + 1) *
++						a->timing.duration) {
++					a->iteration = floor(t /
++						a->timing.duration);
++					told[n_told++] = (struct told) { m,
++						"animationiteration",
++						lwc_string_ref(a->name),
++						a->iteration *
++						a->timing.duration };
++				}
++				at = anim_due(a);
++				if (at >= 0 && (next < 0 || at < next))
++					next = at;
++			}
++			if (end)
++				ended[n_ended++] = dom_node_ref(m->node);
++		}
++	}
++	for (i = 0; i < n_told; i++) {
++		motion_event(c, told[i].m, told[i].type, told[i].name != NULL ?
++				lwc_string_data(told[i].name) : "",
++				told[i].elapsed);
++		if (told[i].name != NULL)
++			lwc_string_unref(told[i].name);
++	}
++	if (n_ended > 0) {
++		html_animation_frame(c, ended, n_ended);
++		for (i = 0; i < n_ended; i++)
++			dom_node_unref(ended[i]);
++	}
++	for (i = 0; i < MOTION_HASH; i++) {
++		struct motion *m;
++
++		for (m = c->motions->hash[i]; m != NULL; m = m->next)
++			for (k = m->n_runs; k-- > 0; )
++				if (m->runs[k].over)
++					run_remove(m, k);
++	}
++	motion_sweep(c);
++	if (next >= 0)
++		motion_wake(c, next);
++}
++
++/* exported interface documented in html/motion.h */
++bool html_motion_effect_set(html_content *c, dom_node *node,
++		css_pseudo_element pseudo, uint32_t id, css_stylesheet *sheet,
++		const struct html_effect_timing *timing, double current,
++		double rate, bool playing)
++{
++	struct motion *m = motion_find(c, node, pseudo, sheet != NULL);
++	struct motion_effect *e = NULL;
++	dom_node *list[1] = { node };
++	unsigned i;
++
++	for (i = 0; m != NULL && i < m->n_effects; i++)
++		if (m->effects[i].id == id)
++			e = &m->effects[i];
++	if (e == NULL) {
++		if (m == NULL || sheet == NULL ||
++				m->n_effects >= MOTION_EFFECTS ||
++				(e = realloc(m->effects, (m->n_effects + 1) *
++					sizeof(*e))) == NULL) {
++			if (sheet != NULL)
++				css_stylesheet_destroy(sheet);
++			return false;
++		}
++		m->effects = e;
++		/* in the order the script made them */
++		for (i = m->n_effects; i > 0 && e[i - 1].id > id; i--)
++			e[i] = e[i - 1];
++		e += i;
++		m->n_effects++;
++		memset(e, 0, sizeof(*e));
++		e->id = id;
++	} else if (sheet != NULL) {
++		css_stylesheet_destroy(e->sheet);
++	}
++	if (sheet != NULL)
++		e->sheet = sheet;
++	if (e->easing != NULL)
++		lwc_string_unref(e->easing);
++	e->timing = *timing;
++	e->timing.easing = NULL;
++	e->easing = NULL;
++	if (timing->easing != NULL && timing->easing[0] != '\0' &&
++			lwc_intern_string(timing->easing,
++				strlen(timing->easing), &e->easing) !=
++				lwc_error_ok)
++		e->easing = NULL;
++	e->rate = rate;
++	e->playing = playing && rate != 0;
++	e->held = current;
++	if (e->playing)
++		e->start = html_motion_now() - current / rate;
++	html_animation_frame(c, list, 1);
++	return true;
++}
++
++/* exported interface documented in html/motion.h */
++void html_motion_effect_drop(html_content *c, dom_node *node, uint32_t id)
++{
++	dom_node *list[1] = { node };
++	int pe;
++
++	if (c->motions == NULL)
++		return;
++	for (pe = 0; pe < CSS_PSEUDO_ELEMENT_COUNT; pe++) {
++		struct motion *m = motion_find(c, node, pe, false);
++		unsigned i;
++
++		for (i = 0; m != NULL && i < m->n_effects; i++) {
++			if (m->effects[i].id != id)
++				continue;
++			effect_remove(m, i);
++			html_animation_frame(c, list, 1);
++			return;
++		}
++	}
++}
++
++/* exported interface documented in html/motion.h */
++int html_motion_list(html_content *c, dom_node *node, bool subtree,
++		struct html_motion_info *info, int max)
++{
++	double now = html_motion_now();
++	int n = 0;
++	unsigned k, i;
++
++	if (c->motions == NULL)
++		return 0;
++	for (k = 0; k < MOTION_HASH; k++) {
++		const struct motion *m;
++
++		for (m = c->motions->hash[k]; m != NULL; m = m->next) {
++			if (node != NULL && m->node != node && (!subtree ||
++					!node_within(m->node, node)))
++				continue;
++			for (i = 0; i < m->n_runs && n < max; i++) {
++				const struct motion_run *r = &m->runs[i];
++
++				if (r->over)
++					continue;
++				info[n++] = (struct html_motion_info) {
++					m->node, true, m->pseudo, r->name,
++					now - r->start, r->delay, r->duration,
++					1, false, false, 2, 0 };
++			}
++			for (i = 0; i < m->n_anims && n < max; i++) {
++				const struct motion_anim *a = &m->anims[i];
++
++				info[n++] = (struct html_motion_info) {
++					m->node, false, m->pseudo,
++					lwc_string_data(a->name),
++					anim_elapsed(a, now), a->timing.delay,
++					a->timing.duration, a->timing.count,
++					a->paused_at >= 0, a->over,
++					a->timing.fill, a->timing.direction };
++			}
++		}
++	}
++	return n;
++}
++
++/* exported interface documented in html/motion.h */
++void html_motion_seek(html_content *c, dom_node *node,
++		css_pseudo_element pseudo, bool transition, const char *name,
++		double time, int hold)
++{
++	struct motion *m = motion_find(c, node, pseudo, false);
++	double now = html_motion_now();
++	bool cancel = isinf(time) && time < 0;
++	dom_node *list[1] = { node };
++	unsigned i;
++
++	for (i = 0; m != NULL && transition && i < m->n_runs; i++) {
++		if (m->runs[i].over || strcmp(m->runs[i].name, name) != 0)
++			continue;
++		if (cancel) {
++			motion_event(c, m, "transitioncancel", name, now -
++					m->runs[i].start - m->runs[i].delay);
++			m->runs[i].over = true;
++			motion_wake(c, now);
++		} else if (!isnan(time)) {
++			m->runs[i].start = now - time;
++			if (time >= m->runs[i].delay + m->runs[i].duration) {
++				motion_event(c, m, "transitionend", name,
++						m->runs[i].duration);
++				m->runs[i].over = true;
++			}
++			motion_wake(c, now);
++		}
++		html_animation_frame(c, list, 1);
++		return;
++	}
++	for (i = 0; m != NULL && !transition && i < m->n_anims; i++) {
++		struct motion_anim *a = &m->anims[i];
++
++		if (strcmp(lwc_string_data(a->name), name) != 0)
++			continue;
++		if (cancel) {
++			/* off for as long as the element names it */
++			if (!a->over)
++				motion_event(c, m, "animationcancel", name,
++						anim_elapsed(a, now) -
++						a->timing.delay);
++			a->over = a->off = true;
++		}
++		if (hold >= 0) {
++			a->held = hold > 0;
++			a->script_holds = true;
++		}
++		if (!isnan(time) && !cancel) {
++			if (a->paused_at >= 0)
++				a->paused_at = now;
++			a->start = now - time;
++			a->over = a->off = false;
++			a->iteration = a->timing.duration > 0 ? floor(fmax(0,
++					time - a->timing.delay) /
++					a->timing.duration) : 0;
++		}
++		anim_pause(a, a->script_holds ? a->held : a->timing.paused,
++				now);
++		motion_wake(c, now);
++		html_animation_frame(c, list, 1);
++		return;
++	}
++}
+diff --git a/content/handlers/html/motion.h b/content/handlers/html/motion.h
+new file mode 100644
+index 0000000..04e36d5
+--- /dev/null
++++ b/content/handlers/html/motion.h
+@@ -0,0 +1,150 @@
++/*
++ * Copyright 2026 VitaSurf contributors
++ *
++ * This file is part of NetSurf, http://www.netsurf-browser.org/
++ *
++ * NetSurf is free software; you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License as published by
++ * the Free Software Foundation; version 2 of the License.
++ *
++ * NetSurf is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program.  If not, see <http://www.gnu.org/licenses/>.
++ */
++
++/**
++ * \file
++ * What moves on a page (VitaSurf): its transitions, its CSS animations and
++ * the animations a script runs.
++ */
++
++#ifndef NETSURF_HTML_MOTION_H
++#define NETSURF_HTML_MOTION_H
++
++#include <stdbool.h>
++#include <stdint.h>
++#include <libcss/libcss.h>
++
++struct html_content;
++struct dom_node;
++
++/** How a script's animation runs, as Web Animations has it. */
++struct html_effect_timing {
++	double delay, end_delay, duration;	/**< in milliseconds */
++	double iterations;	/**< may be infinite */
++	double iteration_start;
++	int direction;		/**< 0 normal, 1 reverse, 2 alternate,
++				 * 3 alternate-reverse */
++	int fill;		/**< 1 forwards, 2 backwards, 3 both */
++	const char *easing;	/**< as libcss keeps one, or NULL: linear */
++};
++
++/** What runs on an element, for a script asking (getAnimations). */
++struct html_motion_info {
++	struct dom_node *node;	/**< not referenced */
++	bool transition;	/**< else an animation */
++	int pseudo;		/**< css_pseudo_element */
++	const char *name;	/**< its property or its @keyframes rule */
++	double elapsed;		/**< milliseconds, its delay counted */
++	double delay, duration;
++	double count;		/**< under 0 for no end */
++	bool paused, over;
++	int fill, direction;	/**< as css_animation_timing has them */
++};
++
++/** The clock everything that moves runs by, in milliseconds. */
++double html_motion_now(void);
++
++/**
++ * How long a CSS animation has run, for libcss, which is selecting the
++ * element (css_select_handler's node_animation_time).
++ *
++ * \param script  the style is for a script, and starts nothing
++ */
++void html_motion_time(struct html_content *c, struct dom_node *node,
++		css_pseudo_element pseudo, lwc_string *name,
++		const css_animation_timing *timing, bool script,
++		float *elapsed);
++
++/** The script's animations on an element, for libcss (node_effects). */
++void html_motion_effects(struct html_content *c, struct dom_node *node,
++		css_pseudo_element pseudo, const css_effect **effects,
++		uint32_t *n);
++
++/** An element is about to be selected for its boxes. */
++void html_motion_selecting(struct html_content *c);
++
++/**
++ * An element was selected: put its transitions on its styles, and drop the
++ * CSS animations it no longer names.
++ *
++ * \param script  the style is for a script, and changes nothing here
++ * \return whether it is to be selected again for the next frame
++ */
++bool html_motion_selected(struct html_content *c, struct dom_node *node,
++		css_select_results *styles, bool script);
++
++/**
++ * Whether what an element now is, against what it shows, is a change its
++ * transitions could be part of: a script reading its style has it made, as
++ * what it shows then is where one starts from.
++ */
++bool html_motion_begins(const css_computed_style *shown,
++		const css_computed_style *now);
++
++/** An element was restyled: start the transitions its change asks for. */
++void html_motion_restyled(struct html_content *c, struct dom_node *node,
++		const css_select_results *old, css_select_results *fresh);
++
++/**
++ * Give an element a script's animation, or change it.
++ *
++ * \param id        the script's number for it
++ * \param sheet     its keyframes in an @keyframes rule, which this takes,
++ *                  or NULL to leave them as they are
++ * \param timing    how it runs
++ * \param current   its current time, in milliseconds
++ * \param rate      its playback rate
++ * \param playing   whether its time goes on
++ */
++bool html_motion_effect_set(struct html_content *c, struct dom_node *node,
++		css_pseudo_element pseudo, uint32_t id, css_stylesheet *sheet,
++		const struct html_effect_timing *timing, double current,
++		double rate, bool playing);
++
++/** A sheet of a script's @keyframes rule, for html_motion_effect_set. */
++css_stylesheet *html_motion_sheet(struct html_content *c, const char *text,
++		size_t len);
++
++/** Take a script's animation off its element. */
++void html_motion_effect_drop(struct html_content *c, struct dom_node *node,
++		uint32_t id);
++
++/**
++ * What transitions and CSS animations run, up to max.
++ *
++ * \param node     an element, or NULL for the whole page
++ * \param subtree  what is inside it as well
++ */
++int html_motion_list(struct html_content *c, struct dom_node *node,
++		bool subtree, struct html_motion_info *info, int max);
++
++/**
++ * Move one of those along, hold it or take it off, for a script.
++ *
++ * \param time  its time, in milliseconds with its delay counted; a NaN to
++ *              leave it, minus infinity to cancel it
++ * \param hold  1 to hold it there, 0 to let it go on, -1 to leave that
++ */
++void html_motion_seek(struct html_content *c, struct dom_node *node,
++		css_pseudo_element pseudo, bool transition, const char *name,
++		double time, int hold);
++
++/** Forget everything, as the page goes. */
++void html_motion_destroy(struct html_content *c);
++
++#endif
+diff --git a/content/handlers/html/private.h b/content/handlers/html/private.h
+index b22bacc..4592f13 100644
+--- a/content/handlers/html/private.h
++++ b/content/handlers/html/private.h
+@@ -472,17 +472,15 @@ typedef struct html_content {
+ 	struct dom_node **anim;
+ 	unsigned n_anim;
+ 	bool anim_scheduled;
+-	/* animations started and not yet told to the page (VitaSurf) */
+-	struct html_anim_started {
+-		struct dom_node *node;
+-		lwc_string *name;
+-	} anim_started[16];
+-	unsigned n_anim_started;
++	/** what runs on each element, and what a frame of it costs, in
++	 * microseconds (html/motion.c) */
++	struct html_motions *motions;
++	unsigned anim_cost;
++	uint64_t anim_away_ms;	/**< when those out of view last had one */
+ 	/** the viewport in CSS pixels at the last layout, for resize
+ 	 * (VitaSurf) */
+ 	bool resize_seen;
+ 	int resize_w, resize_h;
+-	bool anim_started_scheduled;
+ 	/** a frame's restyles are under way: the results they replace are
+ 	 * held in anim_held, and freed two frames on, not kept with the
+ 	 * tree, which would hold every frame's until the page is left */
+@@ -1023,10 +1021,12 @@ void html_rebuilt_area_note(struct html_content *c, struct box *box);
+  */
+ struct rect *html_restyle_area_begin(struct rect *area);
+ 
+-/** An animation started on an element: the page hears its events
+- * (VitaSurf). */
+-void html_animation_started(struct html_content *c, struct dom_node *node,
+-		lwc_string *name);
++/**
++ * Select elements again where what moves on them has it now, and draw what
++ * that changes (VitaSurf): a frame.
++ */
++void html_animation_frame(struct html_content *c, struct dom_node *const *nodes,
++		unsigned n);
+ 
+ /**
+  * Select again now what is inside each container that came out another
+diff --git a/content/handlers/html/redraw.c b/content/handlers/html/redraw.c
+index 82dd14e..03e6178 100644
+--- a/content/handlers/html/redraw.c
++++ b/content/handlers/html/redraw.c
+@@ -10599,6 +10599,7 @@ bool html_redraw(struct content *c, struct content_redraw_data *data,
+ 		html_slow_timing = false;
+ 		took = vitasurf_clock_us() - t0;
+ 		vitasurf_us_redraw_html += took;
++		vitasurf_us_redraw_all += took;
+ 		vitasurf_redraw_calls++;
+ 		if (ctx->interactive && took >= 300000) {
+ 			char d[HTML_SLOW_BOXES][200];
+diff --git a/content/handlers/javascript/js.h b/content/handlers/javascript/js.h
+index deddeef..0fea3c2 100644
+--- a/content/handlers/javascript/js.h
++++ b/content/handlers/javascript/js.h
+@@ -182,21 +182,27 @@ void js_box_scrolled(jsthread *thread, struct dom_node *node);
+ void js_control_state_changed(jsthread *thread, struct dom_node *node,
+ 		struct dom_string *attr);
+ 
+-/**
+- * A CSS transition (iterations 0, name the property) or animation
+- * (iterations its count, -1 for one without end, name the animation)
+- * started on an element (VitaSurf): the page hears its events on time.
+- * Durations and delays are in milliseconds. A duration under 0 says the
+- * element stopped being displayed: what runs on it and in it is cancelled.
+- */
+ /**
+  * The viewport of a thread's document changed size in CSS pixels
+  * (VitaSurf): its window hears resize in a task of its own.
+  */
+ void js_viewport_resized(jsthread *thread);
+ 
+-void js_css_motion(jsthread *thread, struct dom_node *node,
+-		const char *name, int duration, int delay, int iterations);
++/** A frame of what moves changed styles (VitaSurf): what a script keeps of
++ * a computed style is read again. */
++void js_styles_moved(void);
++
++/**
++ * Something a transition or an animation came to (VitaSurf): its element
++ * hears the event in a task of its own.
++ *
++ * \param pseudo   the css_pseudo_element it runs on
++ * \param type     the event, transitionrun to animationcancel
++ * \param name     the transition's property or the animation's name
++ * \param elapsed  the event's elapsedTime, in milliseconds
++ */
++void js_motion_event(jsthread *thread, struct dom_node *node, int pseudo,
++		const char *type, const char *name, double elapsed);
+ 
+ /**
+  * Run the activation behaviour of a click the browser sent and the page
+diff --git a/content/handlers/javascript/none/none.c b/content/handlers/javascript/none/none.c
+index e54ab42..ad2245f 100644
+--- a/content/handlers/javascript/none/none.c
++++ b/content/handlers/javascript/none/none.c
+@@ -71,8 +71,12 @@ bool js_fire_event(jsthread *thread, const char *type, struct dom_document *doc,
+ 	return true;
+ }
+ 
+-void js_css_motion(jsthread *thread, struct dom_node *node,
+-		const char *name, int duration, int delay, int iterations)
++void js_styles_moved(void)
++{
++}
++
++void js_motion_event(jsthread *thread, struct dom_node *node, int pseudo,
++		const char *type, const char *name, double elapsed)
+ {
+ }
+ 
+diff --git a/desktop/options.h b/desktop/options.h
+index 94387a2..3f9aeae 100644
+--- a/desktop/options.h
++++ b/desktop/options.h
+@@ -147,7 +147,7 @@ NSOPTION_BOOL(enable_javascript, false)
+ 
+ /** Run CSS animations (VitaSurf); off, an animation shows where it
+  * comes to rest */
+-NSOPTION_BOOL(css_animations, false)
++NSOPTION_BOOL(css_animations, true)
+ 
+ /** Frames a second animations are drawn at (VitaSurf) */
+ NSOPTION_INTEGER(css_animation_fps, 30)
+diff --git a/utils/utils.c b/utils/utils.c
+index 71b4ee9..7882519 100644
+--- a/utils/utils.c
++++ b/utils/utils.c
+@@ -597,6 +597,7 @@ unsigned int vitasurf_redraw_copies;
+ uint64_t vitasurf_us_redraw_copies;
+ unsigned int vitasurf_redraw_calls;
+ uint64_t vitasurf_us_redraw_html;
++uint64_t vitasurf_us_redraw_all;
+ unsigned int vitasurf_redraw_zscan;
+ unsigned int vitasurf_redraw_culled;
+ 
+diff --git a/utils/utils.h b/utils/utils.h
+index bd49468..908fa84 100644
+--- a/utils/utils.h
++++ b/utils/utils.h
+@@ -157,6 +157,8 @@ extern uint64_t vitasurf_us_redraw_copies;
+  * for negative z-index boxes on the way (VitaSurf) */
+ extern unsigned int vitasurf_redraw_calls;
+ extern uint64_t vitasurf_us_redraw_html;
++/* the same, never set back (VitaSurf) */
++extern uint64_t vitasurf_us_redraw_all;
+ extern unsigned int vitasurf_redraw_zscan;
+ /* boxes passed over as wholly outside the redraw (VitaSurf) */
+ extern unsigned int vitasurf_redraw_culled;

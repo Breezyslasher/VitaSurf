@@ -268,6 +268,11 @@ unsigned int vita_heap_size_kb(void)
 	return heap_size / 1024;
 }
 
+unsigned int vita_heap_taken_kb(void)
+{
+	return (unsigned int)(heap_cur - heap_base) / 1024;
+}
+
 unsigned int vita_heap_free_at_start_kb(void)
 {
 	return heap_free_at_start / 1024;

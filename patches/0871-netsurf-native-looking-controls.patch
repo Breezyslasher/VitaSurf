@@ -1,0 +1,1206 @@
+diff --git a/content/handlers/css/select.c b/content/handlers/css/select.c
+index 259dcf9..9e4eaa0 100644
+--- a/content/handlers/css/select.c
++++ b/content/handlers/css/select.c
+@@ -2726,18 +2726,72 @@ static bool node_is_form_control(dom_node *n)
+ 	return is;
+ }
+ 
+-/**
+- * Whether a form control carries the disabled attribute (VitaSurf).
+- * A control inside a disabled fieldset is not looked for.
+- */
+-static bool node_has_disabled_attribute(dom_node *n)
++/** Whether a node is an element of a name. */
++static bool node_named(dom_node *n, dom_string *want)
++{
++	dom_string *name = NULL;
++	bool is;
++
++	if (dom_node_get_node_name(n, &name) != DOM_NO_ERR || name == NULL)
++		return false;
++	is = dom_string_caseless_isequal(name, want);
++	dom_string_unref(name);
++	return is;
++}
++
++/** Whether a child of a fieldset is its legend, the first there is. */
++static bool node_is_first_legend(dom_node *n)
+ {
++	dom_node *at, *prev = NULL;
++
++	if (!node_named(n, corestring_dom_legend))
++		return false;
++	for (at = dom_node_ref(n); at != NULL; at = prev) {
++		prev = NULL;
++		if (at != n && node_named(at, corestring_dom_legend)) {
++			dom_node_unref(at);
++			return false;
++		}
++		if (dom_node_get_previous_sibling(at, &prev) != DOM_NO_ERR)
++			prev = NULL;
++		dom_node_unref(at);
++	}
++	return true;
++}
++
++/* exported interface documented in css/select.h */
++bool nscss_control_disabled(dom_node *n)
++{
++	dom_node *at, *up = NULL;
++	dom_node_type type = DOM_ELEMENT_NODE;
+ 	bool has = false;
+ 
+ 	if (dom_element_has_attribute(n, corestring_dom_disabled, &has) !=
+ 			DOM_NO_ERR)
+ 		return false;
+-
++	/* or a fieldset round it is, and it is not in that one's legend; an
++	 * option is only by itself */
++	if (has || node_named(n, corestring_dom_option) ||
++			node_named(n, corestring_dom_optgroup))
++		return has;
++	for (at = dom_node_ref(n); at != NULL && !has; at = up) {
++		up = NULL;
++		if (dom_node_get_parent_node(at, &up) != DOM_NO_ERR)
++			up = NULL;
++		if (up != NULL && (dom_node_get_node_type(up, &type) !=
++				DOM_NO_ERR || type != DOM_ELEMENT_NODE)) {
++			dom_node_unref(up);
++			up = NULL;
++		}
++		if (up != NULL && node_named(up, corestring_dom_fieldset) &&
++				dom_element_has_attribute(up,
++					corestring_dom_disabled, &has) ==
++					DOM_NO_ERR && has)
++			has = !node_is_first_legend(at);
++		dom_node_unref(at);
++	}
++	if (at != NULL)
++		dom_node_unref(at);
+ 	return has;
+ }
+ 
+@@ -2746,7 +2800,7 @@ css_error node_is_enabled(void *pw, void *node, bool *match)
+ 	/* :enabled is a form control without the disabled attribute
+ 	 * (VitaSurf: was a stub that never matched) */
+ 	*match = node_is_form_control(node) &&
+-			node_has_disabled_attribute(node) == false;
++			nscss_control_disabled(node) == false;
+ 
+ 	return CSS_OK;
+ }
+@@ -2765,7 +2819,7 @@ css_error node_is_disabled(void *pw, void *node, bool *match)
+ {
+ 	/* VitaSurf: was a stub that never matched */
+ 	*match = node_is_form_control(node) &&
+-			node_has_disabled_attribute(node);
++			nscss_control_disabled(node);
+ 
+ 	return CSS_OK;
+ }
+@@ -3280,13 +3334,13 @@ static bool pseudo_read_write(dom_node *n)
+ 
+ 	if (pseudo_tag_is(n, "textarea")) {
+ 		return !pseudo_has(n, PA_READONLY) &&
+-			!node_has_disabled_attribute(n);
++			!nscss_control_disabled(n);
+ 	}
+ 	if (pseudo_tag_is(n, "input")) {
+ 		pseudo_input_type(n, type, sizeof(type));
+ 		return pseudo_type_is_text(type) &&
+ 			!pseudo_has(n, PA_READONLY) &&
+-			!node_has_disabled_attribute(n);
++			!nscss_control_disabled(n);
+ 	}
+ 	/* contenteditable, on the element or inherited */
+ 	for (a = dom_node_ref(n); a != NULL && depth++ < 64; ) {
+diff --git a/content/handlers/css/select.h b/content/handlers/css/select.h
+index 5b6f613..1968841 100644
+--- a/content/handlers/css/select.h
++++ b/content/handlers/css/select.h
+@@ -183,6 +183,12 @@ dom_node *nscss_dynamic_node(enum nscss_dynamic which);
+  */
+ unsigned nscss_dynamic_chain(enum nscss_dynamic which, dom_node ***chain);
+ 
++/**
++ * Whether a form control is disabled (VitaSurf): by itself, or by a fieldset
++ * it is in, but not in that fieldset's legend.
++ */
++bool nscss_control_disabled(dom_node *n);
++
+ /**
+  * What a form control holds now, for :placeholder-shown, :invalid and
+  * :in-range: set by the HTML handler, which has the gadgets. The result
+diff --git a/content/handlers/html/html.c b/content/handlers/html/html.c
+index 662149b..f433139 100644
+--- a/content/handlers/html/html.c
++++ b/content/handlers/html/html.c
+@@ -248,6 +248,40 @@ bool fire_dom_touch_pointer_event(const char *type, dom_node *target,
+ 			true);
+ }
+ 
++/**
++ * Whether a node is in a disabled control, which no press or click of the
++ * mouse is sent to, nor to what is in it, as in browsers (VitaSurf).
++ */
++static bool html_in_disabled_control(dom_node *n)
++{
++	dom_html_element_type type;
++	dom_node_type kind;
++	dom_node *at, *up = NULL;
++	bool off = false;
++	int depth = 0;
++
++	for (at = dom_node_ref(n); at != NULL; at = up) {
++		up = NULL;
++		if (dom_node_get_node_type(at, &kind) == DOM_NO_ERR &&
++				kind == DOM_ELEMENT_NODE &&
++				dom_html_element_get_tag_type(at, &type) ==
++				DOM_NO_ERR &&
++				(type == DOM_HTML_ELEMENT_TYPE_BUTTON ||
++				 type == DOM_HTML_ELEMENT_TYPE_INPUT ||
++				 type == DOM_HTML_ELEMENT_TYPE_SELECT ||
++				 type == DOM_HTML_ELEMENT_TYPE_TEXTAREA)) {
++			off = nscss_control_disabled(at);
++			dom_node_unref(at);
++			break;
++		}
++		if (++depth > 32 || dom_node_get_parent_node(at, &up) !=
++				DOM_NO_ERR)
++			up = NULL;
++		dom_node_unref(at);
++	}
++	return off;
++}
++
+ bool fire_dom_pointer_event_as(const char *type, dom_node *target,
+ 		int x, int y, int button, int buttons, int detail, bool touch)
+ {
+@@ -256,6 +290,12 @@ bool fire_dom_pointer_event_as(const char *type, dom_node *target,
+ 	dom_event *evt = NULL;
+ 	bool result = true;
+ 
++	if (target != NULL && (strcmp(type, "click") == 0 ||
++			strcmp(type, "mousedown") == 0 ||
++			strcmp(type, "mouseup") == 0) &&
++			html_in_disabled_control(target))
++		return strcmp(type, "click") != 0;
++
+ 	if (target == NULL ||
+ 	    dom_string_create((const uint8_t *) type, strlen(type), &t) !=
+ 			DOM_NO_ERR) {
+diff --git a/content/handlers/html/interaction.c b/content/handlers/html/interaction.c
+index 8e9d751..d078954 100644
+--- a/content/handlers/html/interaction.c
++++ b/content/handlers/html/interaction.c
+@@ -52,6 +52,7 @@
+ #include "javascript/js.h"
+ #include "desktop/gui_internal.h"
+ 
++#include "css/select.h"
+ #include "html/box.h"
+ #include "html/box_textarea.h"
+ #include "html/box_inspect.h"
+@@ -1002,6 +1003,12 @@ gadget_mouse_action(html_content *html,
+ 			 BROWSER_MOUSE_CLICK_1 | BROWSER_MOUSE_CLICK_2 |
+ 			 BROWSER_MOUSE_DRAG_1 | BROWSER_MOUSE_DRAG_2);
+ 
++	/* a disabled one does nothing (VitaSurf): a tap had set a disabled
++	 * checkbox and pressed a disabled button */
++	if (mas->gadget.control->node != NULL &&
++			nscss_control_disabled(mas->gadget.control->node))
++		return NSERROR_OK;
++
+ 	switch (mas->gadget.control->type) {
+ 	case GADGET_SELECT:
+ 		mas->result.status = messages_get("FormSelect");
+@@ -1880,6 +1887,9 @@ static double range_fraction(struct box *box, int x)
+ 	w = box->width;
+ 	h = box->height;
+ 	r = (h < w ? h : w) / 2;
++	/* the thumb is 16 pixels at the most, as it is drawn */
++	if (r > 8)
++		r = 8;
+ 	if (w - 2 * r <= 0)
+ 		return 0;
+ 	return (double) (x - bx - r) / (w - 2 * r);
+@@ -2557,7 +2567,8 @@ mouse_action_drag_none(html_content *html,
+ 		} else if (clicked && mas.gadget.control != NULL &&
+ 			   mas.gadget.control->type == GADGET_FILE &&
+ 			   mas.gadget.control->node != NULL &&
+-			   !mas.gadget.control->disabled &&
++			   !nscss_control_disabled(
++					mas.gadget.control->node) &&
+ 			   html_script_realm(html)) {
+ 			/* a file input asks for files (VitaSurf), as script
+ 			 * has them */
+diff --git a/content/handlers/html/layout.c b/content/handlers/html/layout.c
+index 3c60465..2f61fa6 100644
+--- a/content/handlers/html/layout.c
++++ b/content/handlers/html/layout.c
+@@ -293,6 +293,29 @@ void html_marker_symbol(const plot_font_style_t *fstyle, uint8_t symbol,
+ 	*advance = *size + 1 + em;
+ }
+ 
++/** A checkbox's or a radio button's own size (VitaSurf): 13 pixels whatever
++ * its font is, or nothing where the page draws it, as browsers have it. Any
++ * other control with nothing of its own is an em. */
++static int layout_tick_size(const struct box *box, const css_unit_ctx *ctx)
++{
++	if (box->gadget == NULL || (box->gadget->type != GADGET_CHECKBOX &&
++			box->gadget->type != GADGET_RADIO))
++		return FIXTOINT(css_unit_len2device_px(box->style, ctx,
++				INTTOFIX(1), CSS_UNIT_EM));
++	if (box->style != NULL && css_computed_appearance(box->style) ==
++			CSS_APPEARANCE_NONE)
++		return 0;
++	return FIXTOINT(css_unit_css2device_px(INTTOFIX(13), ctx->device_dpi));
++}
++
++/** What a select has beside its text (VitaSurf): 4 px before it and room for
++ * its arrow after, or neither where the page draws the arrow. */
++static int layout_select_room(const struct box *select)
++{
++	return select->style != NULL && css_computed_appearance(
++			select->style) == CSS_APPEARANCE_NONE ? 0 : 20;
++}
++
+ /** A text box's width, or of the shape drawn in its place (VitaSurf). */
+ static void layout_text_width(const struct gui_layout_table *font_func,
+ 		const plot_font_style_t *fstyle, struct box *b)
+@@ -1768,8 +1791,8 @@ layout_minmax_line(struct box *first,
+ 					}
+ 
+ 					b->width = opt_maxwidth;
+-					if (nsoption_bool(core_select_menu))
+-						b->width += SCROLLBAR_WIDTH;
++					b->width += layout_select_room(
++							b->parent->parent);
+ 
+ 				} else {
+ 					layout_text_width(font_func, &fstyle, b);
+@@ -1954,10 +1977,8 @@ layout_minmax_line(struct box *first,
+ 		} else {
+ 			/* form control with no object */
+ 			if (width == AUTO)
+-				width = FIXTOINT(css_unit_len2device_px(
+-						b->style,
+-						&content->unit_len_ctx,
+-						INTTOFIX(1), CSS_UNIT_EM));
++				width = layout_tick_size(b,
++						&content->unit_len_ctx);
+ 		}
+ 
+ 		/* a percentage width, as a percentage max-width, gives a
+@@ -2332,13 +2353,7 @@ static void layout_minmax_block(
+ 	if (block->gadget && (block->gadget->type == GADGET_RADIO ||
+ 			block->gadget->type == GADGET_CHECKBOX) &&
+ 			block->style && wtype == CSS_WIDTH_AUTO) {
+-		css_fixed size = INTTOFIX(1);
+-		css_unit unit = CSS_UNIT_EM;
+-
+-		/* form checkbox or radio button
+-		 * if width is AUTO, set it to 1em */
+-		min = max = FIXTOINT(css_unit_len2device_px(block->style,
+-				&content->unit_len_ctx, size, unit));
++		min = max = layout_tick_size(block, &content->unit_len_ctx);
+ 
+ 		block->flags |= HAS_HEIGHT;
+ 	}
+@@ -5618,6 +5633,15 @@ static int layout_atomic_baseline(const struct box *d, html_content *content,
+ 
+ 	if (d->gadget != NULL && d->gadget->type == GADGET_TEXTAREA)
+ 		return outer;
++	/* a checkbox or a slider stands on the baseline itself, not its
++	 * margin, unless the page draws it */
++	if (d->gadget != NULL && d->style != NULL &&
++			(d->gadget->type == GADGET_CHECKBOX ||
++			 d->gadget->type == GADGET_RADIO ||
++			 d->gadget->type == GADGET_RANGE) &&
++			css_computed_appearance(d->style) !=
++				CSS_APPEARANCE_NONE)
++		return outer - d->margin[BOTTOM];
+ 	if (math_box_kind(d) == MATH_ROOT)
+ 		return d->margin[TOP] + d->border[TOP].width +
+ 				layout_math_baseline(d);
+@@ -5636,7 +5660,8 @@ static int layout_atomic_baseline(const struct box *d, html_content *content,
+ 		return d->margin[TOP] + d->border[TOP].width +
+ 				d->padding[TOP] + (d->height - lh) / 2 +
+ 				(int) lroundf(html_text_baseline(&fs, lh));
+-	}	if (d->type == BOX_INLINE || d->object != NULL ||
++	}
++	if (d->type == BOX_INLINE || d->object != NULL ||
+ 			(d->style != NULL && d->gadget == NULL &&
+ 			 d->type != BOX_INLINE_FLEX &&
+ 			 box_overflow_contains(box_overflow_y(d))))
+@@ -6288,8 +6313,8 @@ layout_line(struct box *first,
+ 							opt_maxwidth =opt_width;
+ 					}
+ 					b->width = opt_maxwidth;
+-					if (nsoption_bool(core_select_menu))
+-						b->width += SCROLLBAR_WIDTH;
++					b->width += layout_select_room(
++							b->parent->parent);
+ 				} else {
+ 					layout_text_width(font_func, &fstyle, b);
+ 					b->flags |= MEASURED;
+@@ -6352,15 +6377,11 @@ layout_line(struct box *first,
+ 		} else {
+ 			/* form control with no object */
+ 			if (b->width == AUTO)
+-				b->width = FIXTOINT(css_unit_len2device_px(
+-						b->style,
+-						&content->unit_len_ctx, INTTOFIX(1),
+-						CSS_UNIT_EM));
++				b->width = layout_tick_size(b,
++						&content->unit_len_ctx);
+ 			if (b->height == AUTO)
+-				b->height = FIXTOINT(css_unit_len2device_px(
+-						b->style,
+-						&content->unit_len_ctx, INTTOFIX(1),
+-						CSS_UNIT_EM));
++				b->height = layout_tick_size(b,
++						&content->unit_len_ctx);
+ 		}
+ 
+ 		/* Reformat object to new box size */
+@@ -7469,8 +7490,6 @@ bool layout_block_context_single(
+ 	 * 8.3.1) */
+ 	const struct box *clear_in = NULL;
+ 	bool in_margin = false;
+-	css_fixed gadget_size;
+-	css_unit gadget_unit; /* Checkbox / radio buttons */
+ 
+ 	assert(block->type == BOX_BLOCK ||
+ 			block->type == BOX_INLINE_BLOCK ||
+@@ -7530,15 +7549,9 @@ bool layout_block_context_single(
+ 	/* special case if the block contains an radio button or checkbox */
+ 	if (block->gadget && (block->gadget->type == GADGET_RADIO ||
+ 			block->gadget->type == GADGET_CHECKBOX)) {
+-		/* form checkbox or radio button
+-		 * if width or height is AUTO, set it to 1em */
+-		gadget_unit = CSS_UNIT_EM;
+-		gadget_size = INTTOFIX(1);
+ 		if (block->height == AUTO)
+-			block->height = FIXTOINT(css_unit_len2device_px(
+-					block->style,
+-					&content->unit_len_ctx,
+-					gadget_size, gadget_unit));
++			block->height = layout_tick_size(block,
++					&content->unit_len_ctx);
+ 	}
+ 
+ 	box = block->children;
+diff --git a/content/handlers/html/redraw.c b/content/handlers/html/redraw.c
+index a73bbb1..4bde4aa 100644
+--- a/content/handlers/html/redraw.c
++++ b/content/handlers/html/redraw.c
+@@ -416,18 +416,172 @@ text_redraw(const char *utf8_text,
+ }
+ 
+ 
++/*
++ * Form controls the page leaves to the browser (VitaSurf), drawn as Chrome
++ * draws them: they had been NetSurf's bevelled ones, made of lines a pixel
++ * wide, on which a tick was hard to see.
++ */
++
++/** Chrome's #0075ff, as NetSurf's BGR. */
++#define CONTROL_ACCENT 0xff7500
++#define CONTROL_EDGE 0x767676
++#define CONTROL_FACE 0xefefef
++/** the same, three tenths there, on a disabled one */
++#define CONTROL_DIM_EDGE (0xb3000000 | CONTROL_EDGE)
++#define CONTROL_DIM_FACE (0xb3000000 | CONTROL_FACE)
++
++/** Whether a control is disabled. */
++static bool html_control_off(const struct box *box)
++{
++	return box->gadget->node != NULL &&
++			nscss_control_disabled(box->gadget->node);
++}
++
++static struct html_corner_radii html_control_corners(int r)
++{
++	struct html_corner_radii c = { r, r, r, r, r, r, r, r };
++
++	return c;
++}
++
++static bool html_control_fill(int x0, int y0, int x1, int y1, int r, colour c,
++		const struct redraw_context *ctx)
++{
++	plot_style_t fill = { .fill_type = PLOT_OP_TYPE_SOLID,
++			.fill_colour = c };
++	struct rect rect = { x0, y0, x1, y1 };
++	struct html_corner_radii radii;
++	int most = (x1 - x0 < y1 - y0 ? x1 - x0 : y1 - y0) / 2;
++
++	if (x1 <= x0 || y1 <= y0)
++		return true;
++	radii = html_control_corners(r < most ? r : most);
++	return html_plot_rounded_fill(ctx, &fill, &rect, &radii) ==
++			NSERROR_OK;
++}
++
++static bool html_control_ring(int x0, int y0, int x1, int y1, int r, colour c,
++		const struct redraw_context *ctx)
++{
++	struct rect rect = { x0, y0, x1, y1 };
++	struct html_corner_radii radii = html_control_corners(r);
++
++	return html_plot_rounded_ring(ctx, c, &rect, &radii, 1) == NSERROR_OK;
++}
++
++/** A circle, which a rounded rectangle's whole corners are too coarse for. */
++static bool html_control_disc(float cx, float cy, float r, colour fill,
++		colour line, float width, const struct redraw_context *ctx)
++{
++	static const float same[6] = { 1, 0, 0, 1, 0, 0 };
++	float k = r * 0.5522847498f;
++	float p[] = {
++		PLOTTER_PATH_MOVE, cx + r, cy,
++		PLOTTER_PATH_BEZIER, cx + r, cy + k, cx + k, cy + r, cx, cy + r,
++		PLOTTER_PATH_BEZIER, cx - k, cy + r, cx - r, cy + k, cx - r, cy,
++		PLOTTER_PATH_BEZIER, cx - r, cy - k, cx - k, cy - r, cx, cy - r,
++		PLOTTER_PATH_BEZIER, cx + k, cy - r, cx + r, cy - k, cx + r, cy,
++		PLOTTER_PATH_CLOSE
++	};
++	plot_style_t st = {
++		.fill_type = fill == NS_TRANSPARENT ? PLOT_OP_TYPE_NONE :
++				PLOT_OP_TYPE_SOLID,
++		.fill_colour = fill,
++		.stroke_type = width > 0 ? PLOT_OP_TYPE_SOLID :
++				PLOT_OP_TYPE_NONE,
++		.stroke_colour = line,
++		.stroke_width = (plot_style_fixed) (width * PLOT_STYLE_SCALE),
++	};
++
++	return ctx->plot->path(ctx, &st, p, NOF_ELEMENTS(p), same) ==
++			NSERROR_OK;
++}
++
++/** A line through three points, with square ends. */
++static bool html_control_stroke(const float at[6], float width, colour c,
++		const struct redraw_context *ctx)
++{
++	static const float same[6] = { 1, 0, 0, 1, 0, 0 };
++	float p[9] = { PLOTTER_PATH_MOVE, at[0], at[1],
++			PLOTTER_PATH_LINE, at[2], at[3],
++			PLOTTER_PATH_LINE, at[4], at[5] };
++	plot_style_t st = {
++		.stroke_type = PLOT_OP_TYPE_SOLID,
++		.stroke_colour = c,
++		.stroke_width = (plot_style_fixed) (width * PLOT_STYLE_SCALE),
++		.stroke_cap = PLOT_CAP_BUTT,
++		.stroke_join = PLOT_JOIN_MITER,
++		.stroke_miter_limit = 4,
++	};
++
++	return ctx->plot->path(ctx, &st, p, 9, same) == NSERROR_OK;
++}
++
+ /**
+- * Plot a checkbox.
++ * Whether a control's edge is the browser's own (VitaSurf): the style
++ * sheet's border all round, and no corners or pictures of the page's. It is
++ * a pixel wide whatever the border's width, and rounded.
+  *
+- * \param  x	     left coordinate
+- * \param  y	     top coordinate
+- * \param  width     dimensions of checkbox
+- * \param  height    dimensions of checkbox
+- * \param  selected  the checkbox is selected
+- * \param  indeterminate  a script made it neither, drawn as a bar
+- * \param  ctx	     current redraw context
+- * \return true if successful, false otherwise
++ * \param radius  updated to how round
+  */
++static bool html_control_native(const struct box *box, int *radius)
++{
++	const struct box_border *b = box->border;
++	lwc_string *image = NULL;
++	css_fixed h, v;
++	css_unit hu, vu;
++	bool button = false;
++	int k;
++
++	if (box->gadget == NULL || box->style == NULL || box->type == BOX_TEXT ||
++			box->background != NULL || css_computed_appearance(
++				box->style) == CSS_APPEARANCE_NONE)
++		return false;
++	switch (box->gadget->type) {
++	case GADGET_SUBMIT:
++	case GADGET_RESET:
++	case GADGET_BUTTON:
++	case GADGET_COLOR:
++		button = true;
++		break;
++	case GADGET_TEXTBOX:
++	case GADGET_PASSWORD:
++	case GADGET_TEXTAREA:
++	case GADGET_SELECT:
++		break;
++	default:
++		return false;
++	}
++	for (k = 0; k < 4; k++) {
++		if ((b[k].c & 0xffffff) != CONTROL_EDGE || b[k].width < 1 ||
++				b[k].width != b[0].width ||
++				b[k].style != b[0].style || (b[k].style !=
++				(b[k].width == 1 ? CSS_BORDER_STYLE_SOLID :
++				button ? CSS_BORDER_STYLE_OUTSET :
++				CSS_BORDER_STYLE_INSET)))
++			return false;
++	}
++	css_computed_border_top_left_radius(box->style, &h, &hu, &v, &vu);
++	if (h != 0 || v != 0 || (css_computed_background_image(box->style,
++			&image) == CSS_BACKGROUND_IMAGE_IMAGE && image != NULL))
++		return false;
++	*radius = button ? 3 : 2;
++	return true;
++}
++
++/** The arrow of a select that is the browser's to draw (VitaSurf). */
++static bool html_redraw_select_arrow(const struct box *box, int right, int y,
++		int height, float scale, const struct redraw_context *ctx)
++{
++	float x = right - 8 * scale, m = y + height / 2.0f;
++	float at[6] = { x - 4 * scale, m - 2 * scale, x, m + 2 * scale,
++			x + 4 * scale, m - 2 * scale };
++	css_color c = 0;
++
++	css_computed_color(box->style, &c);
++	return nscss_color_is_transparent(c) || html_control_stroke(at,
++			2 * scale, nscss_color_to_ns(c), ctx);
++}
+ 
+ /**
+  * The accent-color a checked control is drawn in (VitaSurf), or false for
+@@ -468,53 +622,41 @@ static colour html_accent_mark(colour c)
+ static bool html_redraw_range(const struct box *box, int x, int y,
+ 		int width, int height, const struct redraw_context *ctx)
+ {
+-	plot_style_t fill = { .fill_type = PLOT_OP_TYPE_SOLID };
+-	plot_style_t edge = {
+-		.stroke_type = PLOT_OP_TYPE_SOLID,
+-		.stroke_width = plot_style_int_to_fixed(1),
+-		.stroke_colour = 0xb2b2b2,
+-	};
+-	colour accent = 0xff7500;	/* Chrome's #0075ff, as NetSurf's BGR */
++	colour accent = CONTROL_ACCENT, rest = CONTROL_FACE, edge = 0xb2b2b2;
+ 	double lo, hi, v, f;
+-	int r, th, ty, tx0, tx1, cx;
+-	struct rect rect;
++	int th, ty;
++	float r, cx;
+ 
+ 	if (box->gadget->node == NULL || width <= 0 || height <= 0)
+ 		return true;
+-	(void) html_accent(box, &accent);
++	if (html_control_off(box)) {
++		accent = 0xcbcbcb;
++		rest = 0xfafafa;
++		edge = 0xd1d1d1;
++	} else {
++		(void) html_accent(box, &accent);
++	}
+ 	v = form_range_value(box->gadget->node, &lo, &hi);
+ 	f = hi > lo ? (v - lo) / (hi - lo) : 0;
+-	r = (height < width ? height : width) / 2;
++	/* 16 pixels and 8, however tall the box is, but no taller */
++	r = (height < width ? height : width) / 2.0f;
++	if (box->height > 16)
++		r = r * 16 / box->height;
+ 	if (r < 2)
+ 		r = 2;
+-	th = height / 4;
+-	if (th < 2)
+-		th = 2;
++	th = (int) r;
+ 	ty = y + (height - th) / 2;
+-	tx0 = x + r;
+-	tx1 = x + width - r;
+-	if (tx1 < tx0)
+-		tx1 = tx0;
+-	cx = tx0 + (int) (f * (tx1 - tx0) + 0.5);
++	cx = x + r + (width > 2 * r ? f * (width - 2 * r) : 0);
+ 
+-	/* the rest of the track, then the part up to the thumb */
+-	rect.x0 = x;
+-	rect.y0 = ty;
+-	rect.x1 = x + width;
+-	rect.y1 = ty + th;
+-	fill.fill_colour = 0xefefef;
+-	if (ctx->plot->rectangle(ctx, &fill, &rect) != NSERROR_OK)
+-		return false;
+-	if (ctx->plot->rectangle(ctx, &edge, &rect) != NSERROR_OK)
+-		return false;
+-	rect.x1 = cx;
+-	fill.fill_colour = accent;
+-	if (rect.x1 > rect.x0 &&
+-			ctx->plot->rectangle(ctx, &fill, &rect) != NSERROR_OK)
+-		return false;
+-	/* the thumb */
+-	return ctx->plot->disc(ctx, &fill, cx, y + height / 2, r) ==
+-		NSERROR_OK;
++	/* the track, then the part up to the thumb, and the thumb */
++	return html_control_fill(x, ty, x + width, ty + th, th / 2, rest,
++				ctx) &&
++			html_control_ring(x, ty, x + width, ty + th, th / 2,
++				edge, ctx) &&
++			html_control_fill(x, ty, cx, ty + th, th / 2, accent,
++				ctx) &&
++			html_control_disc(cx, y + height / 2.0f, r, accent, 0,
++				0, ctx);
+ }
+ 
+ /** A number an attribute has, or what it is without one. */
+@@ -549,12 +691,8 @@ static bool html_redraw_meter(const struct box *box, int x, int y,
+ 		int width, int height, const struct redraw_context *ctx)
+ {
+ 	plot_style_t fill = { .fill_type = PLOT_OP_TYPE_SOLID };
+-	plot_style_t edge = {
+-		.stroke_type = PLOT_OP_TYPE_SOLID,
+-		.stroke_width = plot_style_int_to_fixed(1),
+-		.stroke_colour = 0xb2b2b2,
+-	};
+-	colour paint = 0xff7500;	/* #0075ff, as NetSurf's BGR */
++	colour paint = CONTROL_ACCENT;
++	int round = 0;
+ 	dom_html_element_type type = DOM_HTML_ELEMENT_TYPE__UNKNOWN;
+ 	css_color bg = 0;
+ 	double lo = 0, hi, v, f;
+@@ -609,10 +747,11 @@ static bool html_redraw_meter(const struct box *box, int x, int y,
+ 		/* half as tall as its box, along the middle */
+ 		rect.y0 = y + height / 4;
+ 		rect.y1 = y + height - height / 4;
+-		fill.fill_colour = 0xefefef;
+-		if (ctx->plot->rectangle(ctx, &fill, &rect) != NSERROR_OK ||
+-				ctx->plot->rectangle(ctx, &edge, &rect) !=
+-					NSERROR_OK)
++		round = (rect.y1 - rect.y0) / 2;
++		if (!html_control_fill(rect.x0, rect.y0, rect.x1, rect.y1,
++				round, CONTROL_FACE, ctx) ||
++				!html_control_ring(rect.x0, rect.y0, rect.x1,
++				rect.y1, round, 0xb2b2b2, ctx))
+ 			return false;
+ 	}
+ 	if (!started) {
+@@ -623,8 +762,12 @@ static bool html_redraw_meter(const struct box *box, int x, int y,
+ 		rect.x1 = x + (int) (f * width + 0.5);
+ 	}
+ 	fill.fill_colour = paint;
+-	return rect.x1 <= rect.x0 || rect.y1 <= rect.y0 ||
+-		ctx->plot->rectangle(ctx, &fill, &rect) == NSERROR_OK;
++	if (rect.x1 <= rect.x0 || rect.y1 <= rect.y0)
++		return true;
++	if (round > 0)
++		return html_control_fill(rect.x0, rect.y0, rect.x1, rect.y1,
++				round, paint, ctx);
++	return ctx->plot->rectangle(ctx, &fill, &rect) == NSERROR_OK;
+ }
+ 
+ /**
+@@ -657,132 +800,62 @@ static bool html_redraw_colour_well(const struct box *box, int x, int y,
+ 	return ctx->plot->rectangle(ctx, &edge, &rect) == NSERROR_OK;
+ }
+ 
++/**
++ * Plot a checkbox.
++ *
++ * \param  x	     left coordinate
++ * \param  y	     top coordinate
++ * \param  width     dimensions of checkbox
++ * \param  height    dimensions of checkbox
++ * \param  selected  the checkbox is selected
++ * \param  indeterminate  a script made it neither, drawn as a bar
++ * \param  disabled  it cannot be selected
++ * \param  accent    the page's accent colour, or NULL
++ * \param  ctx	     current redraw context
++ * \return true if successful, false otherwise
++ */
+ static bool html_redraw_checkbox(int x, int y, int width, int height,
+-		bool selected, bool indeterminate, const colour *accent,
+-		const struct redraw_context *ctx)
++		bool selected, bool indeterminate, bool disabled,
++		const colour *accent, const struct redraw_context *ctx)
+ {
+-	double z;
+-	nserror res;
+-	struct rect rect;
+-	plot_style_t afill = {
+-		.fill_type = PLOT_OP_TYPE_SOLID,
+-	};
+-	plot_style_t amark = {
+-		.stroke_type = PLOT_OP_TYPE_SOLID,
+-		.stroke_width = plot_style_int_to_fixed(2),
+-	};
+-	const plot_style_t *mark = plot_style_stroke_wblobc;
+-	const plot_style_t *blob = plot_style_fill_wblobc;
+-
+-	/* a checked box in the page's accent colour, the mark across it
+-	 * in black or white (VitaSurf) */
+-	if ((selected || indeterminate) && accent != NULL) {
+-		afill.fill_colour = *accent;
+-		amark.stroke_colour = html_accent_mark(*accent);
+-		rect.x0 = x;
+-		rect.y0 = y;
+-		rect.x1 = x + width + 1;
+-		rect.y1 = y + height + 1;
+-		res = ctx->plot->rectangle(ctx, &afill, &rect);
+-		if (res != NSERROR_OK) {
+-			return false;
+-		}
+-		afill.fill_colour = amark.stroke_colour;
+-		mark = &amark;
+-		blob = &afill;
+-		goto mark;
+-	}
+-
+-	z = width * 0.15;
+-	if (z == 0) {
+-		z = 1;
+-	}
+-
+-	rect.x0 = x;
+-	rect.y0 = y ;
+-	rect.x1 = x + width;
+-	rect.y1 = y + height;
+-	res = ctx->plot->rectangle(ctx, plot_style_fill_wbasec, &rect);
+-	if (res != NSERROR_OK) {
+-		return false;
+-	}
++	int x1 = x + width, y1 = y + height;
++	colour face, mark;
+ 
+-	/* dark line across top */
+-	rect.y1 = y;
+-	res = ctx->plot->line(ctx, plot_style_stroke_darkwbasec, &rect);
+-	if (res != NSERROR_OK) {
+-		return false;
+-	}
+-
+-	/* dark line across left */
+-	rect.x1 = x;
+-	rect.y1 = y + height;
+-	res = ctx->plot->line(ctx, plot_style_stroke_darkwbasec, &rect);
+-	if (res != NSERROR_OK) {
+-		return false;
+-	}
+-
+-	/* light line across right */
+-	rect.x0 = x + width;
+-	rect.x1 = x + width;
+-	res = ctx->plot->line(ctx, plot_style_stroke_lightwbasec, &rect);
+-	if (res != NSERROR_OK) {
+-		return false;
+-	}
+-
+-	/* light line across bottom */
+-	rect.x0 = x;
+-	rect.y0 = y + height;
+-	res = ctx->plot->line(ctx, plot_style_stroke_lightwbasec, &rect);
+-	if (res != NSERROR_OK) {
++	if (width < 1 || height < 1)
++		return true;
++	if (!selected && !indeterminate)
++		return html_control_fill(x, y, x1, y1, 2, disabled ?
++				CONTROL_DIM_FACE : 0xffffff, ctx) &&
++				html_control_ring(x, y, x1, y1, 2, disabled ?
++				CONTROL_DIM_EDGE : CONTROL_EDGE, ctx);
++
++	/* in the page's accent colour, the mark in white or black */
++	face = disabled ? CONTROL_DIM_EDGE : accent != NULL ? *accent :
++			CONTROL_ACCENT;
++	mark = disabled ? CONTROL_FACE : accent != NULL ?
++			html_accent_mark(*accent) : 0xffffff;
++	if (!html_control_fill(x, y, x1, y1, 2, face, ctx))
+ 		return false;
+-	}
++	if (indeterminate) {
++		plot_style_t bar = { .fill_type = PLOT_OP_TYPE_SOLID,
++				.fill_colour = mark };
++		int t = height * 2 / 13;
++		struct rect r;
+ 
+-mark:
+-	z = width * 0.15;
+-	if (z == 0) {
+-		z = 1;
++		r.x0 = x + width / 5;
++		r.x1 = x1 - width / 5;
++		r.y0 = y + (height - (t > 0 ? t : 1)) / 2;
++		r.y1 = r.y0 + (t > 0 ? t : 1);
++		return ctx->plot->rectangle(ctx, &bar, &r) == NSERROR_OK;
+ 	}
+-	if (indeterminate) {
+-		rect.x0 = x + z + z;
+-		rect.y0 = y + height / 2 - (height >= 12 ? 1 : 0);
+-		rect.x1 = x + width - z - z + 1;
+-		rect.y1 = y + height / 2 + 1;
+-		return ctx->plot->rectangle(ctx, blob, &rect) == NSERROR_OK;
+-	}
+-	if (selected) {
+-		if (width < 12 || height < 12) {
+-			/* render a solid box instead of a tick */
+-			rect.x0 = x + z + z;
+-			rect.y0 = y + z + z;
+-			rect.x1 = x + width - z;
+-			rect.y1 = y + height - z;
+-			res = ctx->plot->rectangle(ctx, blob, &rect);
+-			if (res != NSERROR_OK) {
+-				return false;
+-			}
+-		} else {
+-			/* render a tick, as it'll fit comfortably */
+-			rect.x0 = x + width - z;
+-			rect.y0 = y + z;
+-			rect.x1 = x + (z * 3);
+-			rect.y1 = y + height - z;
+-			res = ctx->plot->line(ctx, mark, &rect);
+-			if (res != NSERROR_OK) {
+-				return false;
+-			}
++	{
++		float w = width, h = height;
++		float at[6] = { x + w * 0.2f, y + h * 0.5f,
++				x + w * 0.4f, y + h * 0.7f,
++				x1 - w * 0.2f, y + h * 0.2f };
+ 
+-			rect.x0 = x + (z * 3);
+-			rect.y0 = y + height - z;
+-			rect.x1 = x + z + z;
+-			rect.y1 = y + (height / 2);
+-			res = ctx->plot->line(ctx, mark, &rect);
+-			if (res != NSERROR_OK) {
+-				return false;
+-			}
+-		}
++		return html_control_stroke(at, w * 0.16f, mark, ctx);
+ 	}
+-	return true;
+ }
+ 
+ 
+@@ -794,69 +867,26 @@ mark:
+  * \param  width     dimensions of radio icon
+  * \param  height    dimensions of radio icon
+  * \param  selected  the radio icon is selected
++ * \param  disabled  it cannot be
++ * \param  accent    the page's accent colour, or NULL
+  * \param  ctx	     current redraw context
+  * \return true if successful, false otherwise
+  */
+ static bool html_redraw_radio(int x, int y, int width, int height,
+-		bool selected, const colour *accent,
++		bool selected, bool disabled, const colour *accent,
+ 		const struct redraw_context *ctx)
+ {
+-	nserror res;
+-	plot_style_t ablob = {
+-		.fill_type = PLOT_OP_TYPE_SOLID,
+-	};
+-
+-	/* plot background of radio button */
+-	res = ctx->plot->disc(ctx,
+-			      plot_style_fill_wbasec,
+-			      x + width * 0.5,
+-			      y + height * 0.5,
+-			      width * 0.5 - 1);
+-	if (res != NSERROR_OK) {
+-		return false;
+-	}
++	float cx = x + width / 2.0f, cy = y + height / 2.0f;
++	float r = (width < height ? width : height) / 2.0f;
++	colour c = disabled ? CONTROL_DIM_EDGE : !selected ? CONTROL_EDGE :
++			accent != NULL ? *accent : CONTROL_ACCENT;
+ 
+-	/* plot dark arc */
+-	res = ctx->plot->arc(ctx,
+-			     plot_style_fill_darkwbasec,
+-			     x + width * 0.5,
+-			     y + height * 0.5,
+-			     width * 0.5 - 1,
+-			     45,
+-			     225);
+-	if (res != NSERROR_OK) {
+-		return false;
+-	}
+-
+-	/* plot light arc */
+-	res = ctx->plot->arc(ctx,
+-			     plot_style_fill_lightwbasec,
+-			     x + width * 0.5,
+-			     y + height * 0.5,
+-			     width * 0.5 - 1,
+-			     225,
+-			     45);
+-	if (res != NSERROR_OK) {
+-		return false;
+-	}
+-
+-	if (selected) {
+-		/* plot selection blob, in the accent colour if there is
+-		 * one (VitaSurf) */
+-		if (accent != NULL)
+-			ablob.fill_colour = *accent;
+-		res = ctx->plot->disc(ctx,
+-				      accent != NULL ? &ablob :
+-						plot_style_fill_wblobc,
+-				      x + width * 0.5,
+-				      y + height * 0.5,
+-				      width * 0.3 - 1);
+-		if (res != NSERROR_OK) {
+-			return false;
+-		}
+-	}
+-
+-	return true;
++	if (r < 1)
++		return true;
++	return html_control_disc(cx, cy, r - 0.5f, disabled ?
++			CONTROL_DIM_FACE : 0xffffff, c, 1, ctx) &&
++			(!selected || html_control_disc(cx, cy, r * 0.6f, c, 0,
++				0, ctx));
+ }
+ 
+ 
+@@ -916,11 +946,6 @@ static bool html_redraw_file(int x, int y, int width, int height,
+ 		const css_unit_ctx *unit_len_ctx,
+ 		const struct redraw_context *ctx)
+ {
+-	plot_style_t face = { .fill_type = PLOT_OP_TYPE_SOLID,
+-			      .fill_colour = 0xefefef };
+-	plot_style_t edge = { .stroke_type = PLOT_OP_TYPE_SOLID,
+-			      .stroke_width = plot_style_int_to_fixed(1),
+-			      .stroke_colour = 0x767676 };
+ 	plot_font_style_t fstyle;
+ 	const char *text = NULL;
+ 	bool several = false;
+@@ -956,14 +981,14 @@ static bool html_redraw_file(int x, int y, int width, int height,
+ 		rect.y1 = y + height;
+ 		if (rect.x1 > x + width)
+ 			rect.x1 = x + width;
+-		if (ctx->plot->rectangle(ctx, &face, &rect) != NSERROR_OK)
+-			return false;
+-		rect.x1--;
+-		rect.y1--;
+-		if (ctx->plot->rectangle(ctx, &edge, &rect) != NSERROR_OK)
++		if (!html_control_fill(rect.x0, rect.y0, rect.x1, rect.y1, 3,
++				CONTROL_FACE, ctx) || !html_control_ring(
++				rect.x0, rect.y0, rect.x1, rect.y1, 3,
++				html_control_off(box) ? CONTROL_DIM_EDGE :
++				CONTROL_EDGE, ctx))
+ 			return false;
+ 		bstyle.background = 0xefefef;
+-		bstyle.foreground = box->gadget->disabled ? 0xa9a9a9 : 0;
++		bstyle.foreground = html_control_off(box) ? 0xa9a9a9 : 0;
+ 		if (!html_redraw_file_text(&bstyle, x + pad, base,
+ 				rect.x1 - x - pad, label, &wide, ctx))
+ 			return false;
+@@ -9791,6 +9816,8 @@ static bool html_redraw_box_inner(const html_content *html, struct box *box,
+ 	int x_scrolled, y_scrolled;
+ 	int cap_top = 0, cap_bottom = 0;
+ 	const struct box *legend = NULL;
++	bool native;
++	int round = 0;
+ 	struct box *bg_box = NULL;
+ 	css_computed_clip_rect css_rect;
+ 	enum css_overflow_e overflow_x = CSS_OVERFLOW_VISIBLE;
+@@ -10345,6 +10372,9 @@ static bool html_redraw_box_inner(const html_content *html, struct box *box,
+ 		padding_height -= (cap_top + cap_bottom) * scale;
+ 	}
+ 
++	/* a button or a field whose edge is the browser's */
++	native = bg_box == box && html_control_native(box, &round);
++
+ 	/* bg_box == NULL implies that this box should not have
+ 	* its background rendered. Otherwise filter out linebreaks,
+ 	* optimize away non-differing inlines, only plot background
+@@ -10357,6 +10387,10 @@ static bool html_redraw_box_inner(const html_content *html, struct box *box,
+ 			(bg_box->gadget != NULL &&
+ 			(bg_box->gadget->type == GADGET_TEXTAREA ||
+ 			bg_box->gadget->type == GADGET_TEXTBOX ||
++			bg_box->gadget->type == GADGET_COLOR ||
++			bg_box->gadget->type == GADGET_CHECKBOX ||
++			bg_box->gadget->type == GADGET_RADIO ||
++			bg_box->gadget->type == GADGET_RANGE ||
+ 			bg_box->gadget->type == GADGET_PASSWORD)))) {
+ 		/* find intersection of clip box and border edge */
+ 		struct rect p;
+@@ -10382,7 +10416,26 @@ static bool html_redraw_box_inner(const html_content *html, struct box *box,
+ 		/* valid clipping rectangles only */
+ 		if ((p.x0 < p.x1) && (p.y0 < p.y1)) {
+ 			/* plot background */
+-			if (!html_redraw_background(x, y, box, scale, &p,
++			if (native) {
++				css_color css = 0;
++
++				css_computed_background_color(box->style, &css);
++				/* a select's own is grey, and drawn white */
++				if (box->gadget->type == GADGET_SELECT &&
++						css == 0xffefefef)
++					css = 0xffffffff;
++				if (!nscss_color_is_transparent(css)) {
++					current_background_color =
++						nscss_color_to_ns(css);
++					if (!html_control_fill(border_box.x0,
++							border_box.y0,
++							border_box.x1,
++							border_box.y1, round,
++							current_background_color,
++							ctx))
++						goto unpainted;
++				}
++			} else if (!html_redraw_background(x, y, box, scale, &p,
+ 					&current_background_color, bg_box,
+ 					&border_box,
+ 					&html->unit_len_ctx, ctx))
+@@ -10410,12 +10463,23 @@ static bool html_redraw_box_inner(const html_content *html, struct box *box,
+ 	     (box->gadget != NULL &&
+ 	      (box->gadget->type == GADGET_TEXTAREA ||
+ 	       box->gadget->type == GADGET_TEXTBOX ||
++	       box->gadget->type == GADGET_COLOR ||
++	       box->gadget->type == GADGET_CHECKBOX ||
++	       box->gadget->type == GADGET_RADIO ||
++	       box->gadget->type == GADGET_RANGE ||
+ 	       box->gadget->type == GADGET_PASSWORD))) &&
+ 	    (border_top || border_right || border_bottom || border_left)) {
+ 		bool biok = true;
+ 
++		if (native) {
++			if (!html_control_ring(x - border_left, y - border_top,
++					x + padding_width + border_right,
++					y + padding_height + border_bottom,
++					round, nscss_color_to_ns(
++						box->border[TOP].c), ctx))
++				goto unpainted;
+ 		/* a border image in place of the border (VitaSurf) */
+-		if (!html_redraw_border_image(html, box, x, y, padding_width,
++		} else if (!html_redraw_border_image(html, box, x, y, padding_width,
+ 				padding_height, border_left, border_top,
+ 				border_right, border_bottom, scale, &r, ctx,
+ 				&biok)) {
+@@ -11061,7 +11125,8 @@ static bool html_redraw_box_inner(const html_content *html, struct box *box,
+ 				&neither);
+ 		if (!html_redraw_checkbox(x + padding_left, y + padding_top,
+ 				width, height, box->gadget->selected, neither,
+-				has ? &accent : NULL, ctx))
++				html_control_off(box), has ? &accent : NULL,
++				ctx))
+ 			return false;
+ 
+ 	} else if (box->gadget && box->gadget->type == GADGET_RADIO) {
+@@ -11070,7 +11135,8 @@ static bool html_redraw_box_inner(const html_content *html, struct box *box,
+ 
+ 		if (!html_redraw_radio(x + padding_left, y + padding_top,
+ 				width, height, box->gadget->selected,
+-				has ? &accent : NULL, ctx))
++				html_control_off(box), has ? &accent : NULL,
++				ctx))
+ 			return false;
+ 
+ 	} else if (box->gadget && box->gadget->type == GADGET_RANGE) {
+@@ -11105,6 +11171,17 @@ static bool html_redraw_box_inner(const html_content *html, struct box *box,
+ 			return false;
+ 
+ 	} else if (box->text) {
++		const struct box *in = box->type == BOX_TEXT &&
++				box->style != NULL && box->parent != NULL ?
++				box->parent->parent : NULL;
++
++		/* a select's text begins 4 px in, but where the page draws
++		 * it (VitaSurf) */
++		if (in != NULL && in->gadget != NULL &&
++				in->gadget->type == GADGET_SELECT &&
++				css_computed_appearance(box->style) !=
++					CSS_APPEARANCE_NONE)
++			x += 4 * scale;
+ 		if (!html_redraw_text_box(html, box, x, y, &r, scale,
+ 				current_background_color, ctx))
+ 			return false;
+@@ -11156,6 +11233,15 @@ static bool html_redraw_box_inner(const html_content *html, struct box *box,
+ 		if (ctx->plot->clip(ctx, clip) != NSERROR_OK)
+ 			return false;
+ 
++	/* a select's arrow */
++	if (box->gadget != NULL && box->gadget->type == GADGET_SELECT &&
++			box->type != BOX_TEXT && box->style != NULL &&
++			css_computed_appearance(box->style) !=
++				CSS_APPEARANCE_NONE &&
++			!html_redraw_select_arrow(box, x + padding_width, y,
++				padding_height, scale, ctx))
++		return false;
++
+ 	/* list marker, which is outside what a box that clips shows */
+ 	if (box->list_marker && (box->style == NULL ||
+ 			box_overflow_x(box) == CSS_OVERFLOW_VISIBLE)) {
+diff --git a/resources/default.css b/resources/default.css
+index 1191b39..68d137b 100644
+--- a/resources/default.css
++++ b/resources/default.css
+@@ -123,12 +123,13 @@ input, button, select, textarea { font-size: 13.3333px; font-weight: normal;
+ 	text-transform: none; text-indent: 0; }
+ input, button { background-color: #fff; color: #000; text-align: left;
+ 	font-family: sans-serif; width: auto; height: auto;
+-	border: 1px solid #444; padding: 2px 3px; line-height: normal;
++	border: 2px inset #767676; padding: 1px 2px; line-height: normal;
+ 	margin: 0; box-sizing: border-box; }
+ /* a button's content may overflow it, as in browsers; a field's is cut
+  * off (VitaSurf) */
+ input { overflow: hidden; }
+-input[disabled] { background-color: #ddd; color: #333; }
++input:disabled { background-color: rgba(239,239,239,.3); color: #545454;
++	border-color: rgba(118,118,118,.3); }
+ input[type=button], input[type=reset], input[type=submit], button {
+ 	background-color: #efefef; color: #000; text-align: center;
+ 	border: 2px outset #767676; padding: 1px 6px; cursor: default; }
+@@ -138,7 +139,12 @@ input[type=button], input[type=reset], input[type=submit] {
+ input[type=image] { background-color: transparent; color: #000;
+ 	border: none; padding: 0 2px; box-sizing: content-box; }
+ input[type=checkbox], input[type=radio] { background-color: transparent;
+-	border: none; padding: 0 0.1em; margin: 3px 3px 3px 4px; }
++	border: none; padding: 0; margin: 3px 3px 3px 4px; }
++input[type=radio] { margin: 3px 3px 0 5px; }
++input[type=button]:disabled, input[type=reset]:disabled,
++input[type=submit]:disabled, button:disabled {
++	background-color: #efefef; color: rgba(16,16,16,.3);
++	border-color: rgba(118,118,118,.3); }
+ /* a slider and a colour well, at Chrome's sizes (VitaSurf) */
+ input[type=range] { width: 129px; height: 16px; margin: 2px;
+ 	border: none; padding: 0; background-color: transparent;
+@@ -152,15 +158,17 @@ input[align=right] { float: right; }
+ 
+ select { background-color: #efefef; color: #000; cursor: default; text-align: left;
+ 	font-family: sans-serif; width: auto; height: auto; overflow: hidden;
+-	border: 1px solid #767676; padding: 1px 3px 1px 2px;
++	border: 1px solid #767676; padding: 1px 0; box-sizing: border-box;
+ 	white-space: nowrap; margin: 0; }
+-select:after { content: "\25bc"; border-left: 1px solid #767676; }
+ 
+ textarea { background-color: #fff; color: #000; text-align: left;
+ 	font-family: monospace; width: auto; height: auto; overflow: auto;
+ 	margin: 0; border: 1px solid #767676; padding: 2px;
+ 	white-space: pre-wrap; }
+-textarea[disabled] { background-color: #ddd; color: #333; }
++textarea:disabled { background-color: rgba(239,239,239,.3); color: #545454;
++	border-color: rgba(118,118,118,.3); }
++select:disabled { background-color: rgba(239,239,239,.3);
++	color: rgba(16,16,16,.3); border-color: rgba(118,118,118,.3); }
+ 
+ fieldset { display: block; border: 2px groove #efefef; margin: 0 2px;
+ 	padding: .35em .75em .625em; min-width: min-content; }
+diff --git a/utils/corestringlist.h b/utils/corestringlist.h
+index 9366ec8..1be5654 100644
+--- a/utils/corestringlist.h
++++ b/utils/corestringlist.h
+@@ -375,6 +375,7 @@ CORESTRING_DOM_STRING(option);
+ CORESTRING_DOM_STRING(optgroup);
+ CORESTRING_DOM_STRING(textarea);
+ CORESTRING_DOM_STRING(fieldset);
++CORESTRING_DOM_STRING(legend);
+ /* DOM input types, not really CSS */
+ CORESTRING_DOM_STRING(button);
+ CORESTRING_DOM_STRING(image);

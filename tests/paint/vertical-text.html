@@ -1,0 +1,35 @@
+<!DOCTYPE html><meta charset=utf-8><title>Vertical writing</title>
+<!-- Lines from the right and from the left, turned over by a transform, and
+     with padding that differs between its sides.
+     The points and colours are Chrome's. -->
+<!-- painted: 70,85=#eeeeff 104,87=#eeeeff 131,90=#eeeeff 26,87=#ffcccc 13,117=#eeeeff 130,43=#eeeeff
+  69,34=#eeeeff 131,60=#eeeeff 48,39=#ffcccc 48,76=#ffcccc 109,104=#eeeeff 13,95=#ffcccc
+  272,25=#eeeeff 180,98=#ffcccc 188,45=#ffcccc 206,114=#eeeeff 278,43=#eeeeff 180,55=#ffcccc
+  232,82=#eeeeff 179,22=#ffcccc 198,86=#ffcccc 286,95=#eeeeff 249,71=#eeeeff 263,102=#eeeeff
+  417,116=#eeeeff 377,91=#eeeeff 338,29=#ffcccc 386,75=#eeeeff 349,65=#eeeeff 315,38=#ffcccc
+  350,81=#eeeeff 442,91=#eeeeff 416,17=#eeeeff 439,29=#eeeeff 367,101=#eeeeff 322,90=#ffcccc
+  514,46=#eeeeff 569,90=#eeeeff 569,106=#eeeeff 586,22=#eeeeff 542,113=#eeeeff 469,118=#eeeeff
+  531,51=#eeeeff 498,16=#ffcccc 513,96=#eeeeff 547,92=#eeeeff 581,59=#eeeeff 480,96=#ffcccc
+  706,106=#eeeeff 629,107=#eeeeff 730,18=#eeeeff 645,105=#eeeeff 672,106=#eeeeff 714,31=#eeeeff
+  717,14=#eeeeff 700,95=#eeeeff 703,25=#eeeeff 613,53=#eeeeff 622,90=#eeeeff 643,21=#eeeeff
+  879,61=#eeeeff 863,35=#eeeeff 860,118=#eeeeff 837,14=#eeeeff 798,44=#eeeeff 822,91=#eeeeff
+  855,64=#eeeeff 790,15=#eeeeff 807,104=#eeeeff 869,83=#eeeeff 829,110=#eeeeff 817,36=#eeeeff
+  84,171=#eeeeff 54,151=#0000cc 53,239=#eeeeff 118,219=#eeeeff 98,164=#eeeeff 33,175=#0000cc
+  102,200=#eeeeff 17,209=#eeeeff 66,141=#0000cc 72,227=#eeeeff 122,181=#eeeeff 139,184=#eeeeff
+  177,168=#0000cc 181,145=#0000cc 279,204=#eeeeff 238,216=#eeeeff 269,238=#eeeeff 168,218=#eeeeff
+  192,238=#eeeeff 223,175=#eeeeff 203,172=#eeeeff 287,242=#eeeeff 207,144=#0000cc 273,219=#eeeeff
+  312,158=#eeeeff 366,209=#0000cc 351,223=#0000cc 398,170=#eeeeff 332,228=#0000cc 323,152=#eeeeff
+  387,246=#eeeeff 400,187=#eeeeff 414,186=#eeeeff 420,152=#eeeeff 430,226=#eeeeff 369,147=#eeeeff -->
+<style>
+body{margin:0;background:#fff;font:16px/20px "DejaVu Sans"}
+.g{position:absolute;width:135px;height:110px;background:#eef;overflow:hidden}
+</style>
+<div class=g style="left:10px;top:10px"><div style="writing-mode:vertical-rl;background:#fcc;height:100px">Side Label two</div></div>
+<div class=g style="left:160px;top:10px"><div style="writing-mode:vertical-lr;background:#fcc;height:100px">Side Label two</div></div>
+<div class=g style="left:310px;top:10px"><div style="writing-mode:vertical-rl;background:#fcc;transform:rotate(180deg);height:100px;padding:4px 10px 2px 6px;width:max-content">Up Label</div></div>
+<div class=g style="left:460px;top:10px"><div style="writing-mode:vertical-lr;background:#fcc;transform:rotate(180deg);height:100px;width:max-content">Up Label too</div></div>
+<div class=g style="left:610px;top:10px"><div style="writing-mode:vertical-rl;background:#fcc;transform:rotate(90deg);height:60px;width:max-content;margin:20px 40px">Flat</div></div>
+<div class=g style="left:760px;top:10px"><div style="writing-mode:vertical-rl;background:#fcc;height:100px;border:3px solid #00c"><b>Bold</b> <u>line</u> <span style="background:#cfc">ok</span></div></div>
+<div class=g style="left:10px;top:140px"><div style="writing-mode:vertical-rl;font-size:60px;line-height:80px;height:100px;color:#00c">&#x2599;</div></div>
+<div class=g style="left:160px;top:140px"><div style="writing-mode:vertical-lr;font-size:60px;line-height:80px;height:100px;color:#00c">&#x2599;</div></div>
+<div class=g style="left:310px;top:140px"><div style="writing-mode:vertical-lr;font-size:60px;line-height:80px;height:100px;width:max-content;color:#00c;transform:rotate(180deg)">&#x2599;</div></div>

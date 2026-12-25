@@ -1,0 +1,13 @@
+<!DOCTYPE html>
+<!-- The border widths of an element with no box are its style's. The expected lines are Chrome's. -->
+<meta charset=utf-8><script>var out=[];function note(s){if(!/NOTHINGDROPPED/.test(s))out.push(s);}</script>
+<style>body{margin:0;font:0/0 a}.x{display:none;border:.4px solid red;border-left-width:2.7px;padding:1px 2% 3px 1em;margin:4px auto 5px -1px;font-size:20px;width:10em;height:50%;outline:.2px dotted blue}</style>
+<div class=x id=a><p id=b style="border:.4px solid;padding:1em;margin:5%"></p><p id=e style="border:.4px none;outline-width:.3px"></p></div><div style="display:none" id=d class=x></div>
+<script>onload=function(){[].forEach.call(document.querySelectorAll('[id]'),function(x){var c=getComputedStyle(x);note(''+x.id+' '+['borderTopWidth','borderRightWidth','borderBottomWidth','borderLeftWidth','borderWidth','paddingTop','paddingRight','paddingLeft','marginTop','marginRight','marginLeft','width','height','outlineWidth','border','borderTop','padding','margin','borderInlineStartWidth'].map(function(k){return c[k]}).join('|'))})}</script>
+<script>setTimeout(function(){var want=[
+ "a 1px|1px|1px|2px|1px 1px 1px 2px|1px|2%|20px|4px|auto|-1px|200px|50%|1px||1px solid rgb(255, 0, 0)|1px 2% 3px 20px|4px auto 5px -1px|2px",
+ "b 1px|1px|1px|1px|1px|20px|20px|20px|5%|5%|5%|auto|auto|3px|1px solid rgb(0, 0, 0)|1px solid rgb(0, 0, 0)|20px|5%|1px",
+ "e 0px|0px|0px|0px|0px|0px|0px|0px|20px|0px|0px|auto|auto|1px|0px none rgb(0, 0, 0)|0px none rgb(0, 0, 0)|0px|20px 0px|0px",
+ "d 1px|1px|1px|2px|1px 1px 1px 2px|1px|2%|20px|4px|auto|-1px|200px|50%|1px||1px solid rgb(255, 0, 0)|1px 2% 3px 20px|4px auto 5px -1px|2px"
+ ];
+ for(var i=0;i<Math.max(out.length,want.length);i++)console.log((out[i]===want[i]?'PASS ':'FAIL ')+out[i]+(out[i]===want[i]?'':', Chrome: '+want[i]));},1800);</script>

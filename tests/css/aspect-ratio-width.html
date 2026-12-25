@@ -2,12 +2,10 @@
 <!-- aspect-ratio filled in a height from a width but never a width from
      a height, so an empty inline block with h-10 aspect-square, which is
      how Tailwind draws an avatar or an icon placeholder, came out with
-     no width at all. CSS Sizing 4 resolves an automatic width from the
-     ratio only where the width would otherwise come from the content: an
-     inline block, a float, or an absolutely positioned box. A block in
-     normal flow keeps the width of its containing block.
+     no width at all. A height resolves an automatic width through the
+     ratio for a block in normal flow as well, in Chrome.
      Expected: a red square, a blue box twice as wide as it is tall, a
-     green bar the full width of the page, a yellow box three times as
+     green one below them the same size, a yellow box three times as
      wide as tall, a cyan one four times, and a narrow magenta one that
      kept the width it was given. -->
 <html><head><style>
@@ -30,7 +28,7 @@ setTimeout(function(){
   r[c] = [b.width, b.height];
  });
  var ok = r.sq[0]==100 && r.sq[1]==100 && r.ib[0]==100 && r.ib[1]==50 &&
-          r.blk[0]==400 && r.blk[1]==50 && r.flt[0]==90 && r.flt[1]==30 &&
+          r.blk[0]==100 && r.blk[1]==50 && r.flt[0]==90 && r.flt[1]==30 &&
           r.abs[0]==80 && r.abs[1]==20 && r.both[0]==10 && r.both[1]==50;
  console.log((ok?'PASS':'FAIL')+' aspect-ratio width '+JSON.stringify(r));
 },500);

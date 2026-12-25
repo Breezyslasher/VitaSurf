@@ -1,0 +1,405 @@
+diff --git a/content/handlers/html/box.h b/content/handlers/html/box.h
+index 83a4689..174a8ad 100644
+--- a/content/handlers/html/box.h
++++ b/content/handlers/html/box.h
+@@ -141,11 +141,14 @@ typedef enum {
+ 				 * content taller than it makes it taller,
+ 				 * as CSS Sizing 4's automatic minimum has
+ 				 * it (VitaSurf) */
+-	ABS_HEIGHT = 1 << 25	/* absolutely positioned with a top and a
++	ABS_HEIGHT = 1 << 25,	/* absolutely positioned with a top and a
+ 				 * bottom and no height, so its height is
+ 				 * the containing block's less those and is
+ 				 * definite while its children are laid out,
+ 				 * for their percentages (VitaSurf) */
++	IMG_WAITING = 1 << 26	/* an image on its way, with REPLACE_DIM: its
++				 * style and its width and height attributes
++				 * hold its place (VitaSurf) */
+ } box_flags;
+ 
+ 
+diff --git a/content/handlers/html/box_construct.c b/content/handlers/html/box_construct.c
+index d9d85f7..889568e 100644
+--- a/content/handlers/html/box_construct.c
++++ b/content/handlers/html/box_construct.c
+@@ -5584,8 +5584,8 @@ static bool restyle_is_image(const struct box *box, dom_node *n)
+ 	dom_string *name = NULL, *ns = NULL;
+ 	bool image = false;
+ 
+-	if (box->object == NULL || (box->flags & IS_REPLACED) == 0 ||
+-			n == NULL)
++	if ((box->object == NULL && !(box->flags & IMG_WAITING)) ||
++			(box->flags & IS_REPLACED) == 0 || n == NULL)
+ 		return false;
+ 	if (dom_node_get_namespace(n, &ns) == DOM_NO_ERR && ns != NULL) {
+ 		image = !dom_string_isequal(ns,
+@@ -5607,7 +5607,8 @@ static void restyle_replace_dim(struct box *box, dom_node *n)
+ 	css_fixed value = 0;
+ 	css_unit wunit = CSS_UNIT_PX, hunit = CSS_UNIT_PX;
+ 
+-	if (box->style == NULL || !restyle_is_image(box, n))
++	if (box->style == NULL || !restyle_is_image(box, n) ||
++			(box->flags & IMG_WAITING))
+ 		return;
+ 	wtype = css_computed_width(box->style, &value, &wunit);
+ 	htype = css_computed_height(box->style, &value, &hunit);
+diff --git a/content/handlers/html/box_construct.h b/content/handlers/html/box_construct.h
+index e1355bc..52d6ead 100644
+--- a/content/handlers/html/box_construct.h
++++ b/content/handlers/html/box_construct.h
+@@ -384,6 +384,16 @@ struct css_select_results *html_select_style(struct html_content *c,
+  * at its picture's (VitaSurf). */
+ void box_image_dim(struct box *box);
+ 
++/**
++ * Have an image's box hold its place while its picture comes (VitaSurf):
++ * no alt text, and the size its style gives it by the ratio of its width and
++ * height attributes, as a browser does.
++ */
++void box_image_wait(struct box *box);
++
++/** Its picture is not coming: its alt text is shown (VitaSurf). */
++void box_image_gone(struct html_content *content, struct box *box);
++
+ /**
+  * Read how an iframe's element says its frame looks: its scrolling, its
+  * border and its margins (VitaSurf).
+diff --git a/content/handlers/html/box_special.c b/content/handlers/html/box_special.c
+index 5dc3cf2..7bca4f2 100644
+--- a/content/handlers/html/box_special.c
++++ b/content/handlers/html/box_special.c
+@@ -1238,6 +1238,51 @@ static void box_image_no_source(struct box *box)
+ 	box->flags |= IS_REPLACED | REPLACE_DIM;
+ }
+ 
++/** Give an image's box its alt text, if it has any. */
++static bool box_image_alt(dom_node *n, html_content *content, struct box *box)
++{
++	dom_string *s = NULL;
++	char *alt;
++
++	if (dom_element_get_attribute(n, corestring_dom_alt, &s) !=
++			DOM_NO_ERR || s == NULL)
++		return true;
++	alt = squash_whitespace(dom_string_data(s));
++	dom_string_unref(s);
++	if (alt == NULL)
++		return false;
++	box->text = talloc_strdup(content->bctx, alt);
++	free(alt);
++	if (box->text == NULL)
++		return false;
++	box->length = strlen(box->text);
++	return true;
++}
++
++/* exported interface documented in html/box_construct.h */
++void box_image_wait(struct box *box)
++{
++	box->text = NULL;
++	box->length = 0;
++	box->flags |= IS_REPLACED | REPLACE_DIM | IMG_WAITING;
++}
++
++/* exported interface documented in html/box_construct.h */
++void box_image_gone(html_content *content, struct box *box)
++{
++	if (!(box->flags & IMG_WAITING))
++		return;
++	box->flags &= ~IMG_WAITING;
++	if (box->node != NULL)
++		(void) box_image_alt(box->node, content, box);
++	if (box->length > 0) {
++		/* measured as text now */
++		box_image_dim(box);
++		box->width = UNKNOWN_WIDTH;
++		box->flags &= ~MEASURED;
++	}
++}
++
+ /**
+  * Embedded image [13.2].
+  */
+@@ -1262,18 +1307,8 @@ box_image(dom_node *n,
+ 		return true;
+ 
+ 	/* handle alt text */
+-	err = dom_element_get_attribute(n, corestring_dom_alt, &s);
+-	if (err == DOM_NO_ERR && s != NULL) {
+-		char *alt = squash_whitespace(dom_string_data(s));
+-		dom_string_unref(s);
+-		if (alt == NULL)
+-			return false;
+-		box->text = talloc_strdup(content->bctx, alt);
+-		free(alt);
+-		if (box->text == NULL)
+-			return false;
+-		box->length = strlen(box->text);
+-	}
++	if (!box_image_alt(n, content, box))
++		return false;
+ 
+ 	if (nsoption_bool(foreground_images) == false) {
+ 		return true;
+@@ -1313,14 +1348,16 @@ box_image(dom_node *n,
+ 
+ 	/* start fetch: a lazy one when it comes near the viewport
+ 	 * (VitaSurf) */
+-	box->flags |= IS_REPLACED;
++	box_image_wait(box);
+ 	if (box_image_lazy(n))
+ 		ok = html_fetch_object_lazy(content, url, box, image_types);
+ 	else
+ 		ok = html_fetch_object(content, url, box, image_types, false);
+ 	nsurl_unref(url);
+ 
+-	box_image_dim(box);
++	/* one refused, as a blocked one is, is not coming */
++	if (box->object == NULL && !html_object_asked(content, box))
++		box_image_gone(content, box);
+ 
+ 	return ok;
+ }
+diff --git a/content/handlers/html/html.c b/content/handlers/html/html.c
+index 60538b2..dd862b7 100644
+--- a/content/handlers/html/html.c
++++ b/content/handlers/html/html.c
+@@ -8628,7 +8628,9 @@ static int html_img_reselect(html_content *c, dom_node *img,
+ 	if (url != NULL) {
+ 		got = html_object_set_src(c, box, url);
+ 		/* one with no source had all its size given */
+-		if (got == 1)
++		if (got == 1 && box->object == NULL)
++			box_image_wait(box);
++		else if (got == 1)
+ 			box_image_dim(box);
+ 		nsurl_unref(url);
+ 	}
+diff --git a/content/handlers/html/layout.c b/content/handlers/html/layout.c
+index 8b6dfdd..e82e94a 100644
+--- a/content/handlers/html/layout.c
++++ b/content/handlers/html/layout.c
+@@ -554,6 +554,52 @@ layout_get_object_dimensions(struct box *box,
+ 		*height = min_height;
+ }
+ 
++/* exported interface documented in html/layout.h */
++bool layout_image_settled(struct box *box, struct hlcache_handle *object)
++{
++	const struct box *b;
++	css_fixed v = 0;
++	css_unit u = CSS_UNIT_PX;
++	int w, h, rw, rh;
++
++	if (box->style == NULL || box->width < 0 || box->height < 0 ||
++			box->width == UNKNOWN_WIDTH ||
++			css_computed_width(box->style, &v, &u) !=
++			CSS_WIDTH_SET || u == CSS_UNIT_EXPR)
++		return false;
++	if (u == CSS_UNIT_PCT) {
++		/* its own width still counts for a box as wide as what is
++		 * in it */
++		for (b = box->parent; b != NULL; b = b->parent) {
++			if (b->type == BOX_INLINE_CONTAINER)
++				continue;
++			if (b->type != BOX_BLOCK || b->style == NULL ||
++					lh__box_is_absolute(b))
++				return false;
++			if (b->parent != NULL && b->parent->type == BOX_FLEX)
++				return false;
++			v = 0;
++			u = CSS_UNIT_PX;
++			if (css_computed_width(b->style, &v, &u) ==
++					CSS_WIDTH_SET && u != CSS_UNIT_PCT &&
++					u != CSS_UNIT_EXPR)
++				break;
++		}
++	}
++	v = 0;
++	u = CSS_UNIT_PX;
++	if (css_computed_height(box->style, &v, &u) == CSS_HEIGHT_SET)
++		return u != CSS_UNIT_PCT && u != CSS_UNIT_EXPR;
++	if (css_computed_aspect_ratio(box->style, &v, &v) ==
++			CSS_ASPECT_RATIO_SET)
++		return true;
++	w = content_get_width(object);
++	h = content_get_height(object);
++	return w > 0 && h > 0 && layout_intrinsic_ratio(box, &rw, &rh) &&
++			layout_ratio(box->width, h, w) ==
++			layout_ratio(box->width, rh, rw);
++}
++
+ /** What a percentage height of a replaced box is of, or -1 (VitaSurf). */
+ static int layout_replaced_height_basis(const css_unit_ctx *ctx,
+ 		const struct box *box)
+@@ -1349,7 +1395,7 @@ layout_minmax_line(struct box *first,
+ 		   const struct gui_layout_table *font_func,
+ 		   const html_content *content)
+ {
+-	int min = 0, max = 0, width, height, fixed;
++	int min = 0, max = 0, width, fixed;
+ 	float frac;
+ 	size_t i, j;
+ 	struct box *b;
+@@ -1372,10 +1418,7 @@ layout_minmax_line(struct box *first,
+ 	/* corresponds to the pass 1 loop in layout_line() */
+ 	for (b = first; b; b = b->next) {
+ 		enum css_width_e wtype;
+-		enum css_height_e htype;
+ 		enum css_box_sizing_e bs;
+-		css_fixed value = 0;
+-		css_unit unit = CSS_UNIT_PX;
+ 
+ 		assert(lh__box_is_inline_content(b));
+ 
+@@ -1583,17 +1626,6 @@ layout_minmax_line(struct box *first,
+ 			width = AUTO;
+ 		}
+ 
+-		/* height */
+-		htype = css_computed_height(b->style, &value, &unit);
+-		if (htype == CSS_HEIGHT_SET) {
+-			height = FIXTOINT(css_unit_len2device_px(
+-					b->style,
+-					&content->unit_len_ctx,
+-					value, unit));
+-		} else {
+-			height = AUTO;
+-		}
+-
+ 		if (b->object || (b->flags & REPLACE_DIM)) {
+ 			if (b->object || layout_has_intrinsic(b)) {
+ 				if (width == AUTO) {
+@@ -2705,6 +2737,8 @@ layout_next_margin_block(const css_unit_ctx *unit_len_ctx,
+ 					box_overflow_contains(
+ 						box_overflow_y(box))) ||
+ 					lh__box_is_flow_root(box) ||
++					lh__box_is_multicol(box) ||
++					box_vertical(box) != 0 ||
+ 					(box->type == BOX_INLINE_CONTAINER &&
+ 					!box_is_first_child(box))) {
+ 				/* Collapse to this box; return it */
+@@ -2721,7 +2755,9 @@ layout_next_margin_block(const css_unit_ctx *unit_len_ctx,
+ 				!layout_out_of_flow(box) &&
+ 				!box_overflow_contains(
+ 					box_overflow_y(box)) &&
+-				!lh__box_is_flow_root(box)) {
++				!lh__box_is_flow_root(box) &&
++				!lh__box_is_multicol(box) &&
++				box_vertical(box) == 0) {
+ 			/* Down into children, its width found first, which
+ 			 * their percentage margins and padding are of
+ 			 * (VitaSurf): it was not known yet, and 6% read as
+diff --git a/content/handlers/html/layout.h b/content/handlers/html/layout.h
+index db382b2..6969c25 100644
+--- a/content/handlers/html/layout.h
++++ b/content/handlers/html/layout.h
+@@ -32,6 +32,7 @@ struct box;
+ struct html_content;
+ struct gui_layout_table;
+ struct css_unit_ctx;
++struct hlcache_handle;
+ 
+ /**
+  * Calculate positions of boxes in a document.
+@@ -43,6 +44,16 @@ struct css_unit_ctx;
+  */
+ bool layout_document(struct html_content *content, int width, int height);
+ 
++/**
++ * Whether a picture that has just come leaves the page as it is laid out
++ * (VitaSurf): its box held its place at the size it has with the picture,
++ * and no box is as wide as the picture.
++ *
++ * \param box     the image's box, its object not yet the picture
++ * \param object  the picture
++ */
++bool layout_image_settled(struct box *box, struct hlcache_handle *object);
++
+ /**
+  * Lay out one absolutely positioned box again where the last layout put
+  * it, and what is inside it, for a change that is all inside it
+diff --git a/content/handlers/html/object.c b/content/handlers/html/object.c
+index b494336..c79af4a 100644
+--- a/content/handlers/html/object.c
++++ b/content/handlers/html/object.c
+@@ -45,6 +45,8 @@
+ #include "html/private.h"
+ #include "html/interaction.h"
+ #include "html/box.h"
++#include "html/box_construct.h"
++#include "html/layout.h"
+ #include "html/box_inspect.h"
+ #include "html/object.h"
+ 
+@@ -81,8 +83,20 @@ struct content_html_object *html_get_objects(hlcache_handle *h, unsigned int *n)
+ static void
+ html_object_failed(struct box *box, html_content *content, bool background)
+ {
+-	/* Nothing to do */
+-	return;
++	struct box *b;
++
++	if (background || !(box->flags & IMG_WAITING))
++		return;
++	/* its alt text in its place (VitaSurf) */
++	box_image_gone(content, box);
++	if (box->length == 0)
++		return;
++	for (b = box; b != NULL; b = b->parent)
++		b->max_width = UNKNOWN_MAX_WIDTH;
++	if (content->layout != NULL &&
++			(content->base.status == CONTENT_STATUS_READY ||
++			 content->base.status == CONTENT_STATUS_DONE))
++		html_object_schedule_reformat(content);
+ }
+ 
+ /**
+@@ -111,6 +125,15 @@ html_object_done(struct box *box,
+ 		return;
+ 	}
+ 
++	if (box->flags & IMG_WAITING) {
++		/* where its place is the right size already, nothing is laid
++		 * out again for it (VitaSurf) */
++		bool settled = layout_image_settled(box, object);
++
++		box->flags &= ~IMG_WAITING;
++		if (!settled)
++			box_image_dim(box);
++	}
+ 	box->object = object;
+ 
+ 	/* Normalise the box type, now it has been replaced. */
+@@ -1490,6 +1513,17 @@ unsigned int html_object_in_flight(html_content *c)
+ 	return n;
+ }
+ 
++/* exported interface documented in html/object.h */
++bool html_object_asked(const html_content *c, const struct box *box)
++{
++	const struct content_html_object *o;
++
++	for (o = c->object_list; o != NULL; o = o->next)
++		if (o->box == box && !o->background && !o->mask)
++			return true;
++	return false;
++}
++
+ /* exported interface documented in html/object.h */
+ int html_object_set_src(html_content *c, struct box *box, nsurl *url)
+ {
+diff --git a/content/handlers/html/object.h b/content/handlers/html/object.h
+index d7e2fe1..0be403f 100644
+--- a/content/handlers/html/object.h
++++ b/content/handlers/html/object.h
+@@ -77,6 +77,9 @@ unsigned int html_object_in_flight(struct html_content *c);
+ int html_object_set_src(struct html_content *c, struct box *box,
+ 		struct nsurl *url);
+ 
++/** Whether a picture has been asked for for a box (VitaSurf). */
++bool html_object_asked(const struct html_content *c, const struct box *box);
++
+ /**
+  * Start a fetch for a CSS mask image of a box (VitaSurf).
+  *

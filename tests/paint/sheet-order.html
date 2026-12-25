@@ -1,0 +1,20 @@
+<!doctype html><meta charset=utf-8><title>Sheets moved about after the page is drawn</title>
+<!-- Which goes over which is where their elements stand, not when they were made, and what they paint follows a move.
+     The points and colours are Chrome's. -->
+<!-- painted: 160,131=#ffffff 160,101=#ffffff 190,184=#ffffff 153,174=#ffffff 177,15=#ffffff 167,27=#ffffff
+  120,128=#ffffff 147,128=#ffffff 64,195=#ff8800 94,193=#ff8800 140,53=#ffffff 107,85=#ffffff
+  4,111=#cc0000 47,101=#cc0000 47,200=#ff8800 36,228=#ff8800 41,37=#00aa00 1,3=#00aa00
+  33,68=#cc0000 43,86=#cc0000 54,111=#cc0000 51,105=#cc0000 75,161=#cc0000 91,157=#cc0000
+  6,185=#ff8800 6,184=#ff8800 17,170=#cc0000 17,159=#cc0000 78,2=#00aa00 76,19=#00aa00
+  124,162=#ffffff 119,177=#ffffff 48,247=#ffffff 37,245=#ffffff 104,10=#ffffff 149,5=#ffffff
+  141,215=#ffffff 134,233=#ffffff 182,93=#ffffff 188,68=#ffffff 79,91=#cc0000 54,67=#cc0000
+  65,234=#ff8800 65,234=#ff8800 167,216=#ffffff 162,212=#ffffff 161,256=#ffffff 178,255=#ffffff
+  23,252=#ffffff 22,252=#ffffff 70,258=#ffffff 58,253=#ffffff 35,57=#00aa00 12,56=#00aa00
+  75,246=#ffffff 63,243=#ffffff 83,56=#00aa00 69,55=#00aa00 101,257=#ffffff 133,255=#ffffff -->
+<head><style id=a>.x{background:#c00}.y{background:#c00}.z{background:#c00}</style><style id=b>.x{background:#0a0}</style><style id=c>.y{background:#00c}</style></head>
+<style id=d>body{margin:0;background:#fff}div{width:100px;height:60px}</style>
+<div class=x></div><div class=y></div><div class=z></div><div class=w></div>
+<script>addEventListener('load',function(){setTimeout(function(){var h=document.head,$=function(i){return document.getElementById(i)};
+h.appendChild($('b'));h.insertBefore($('c'),h.firstChild);
+var s=document.createElement('style');s.textContent='.z{background:#0cc}.w{background:#f80}';h.insertBefore(s,h.firstChild);
+var t=document.createElement('style');t.textContent='.w{background:#808}';h.insertBefore(t,s)},300)})</script>

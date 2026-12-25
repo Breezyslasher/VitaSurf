@@ -1,0 +1,533 @@
+diff --git a/content/handlers/html/box_construct.c b/content/handlers/html/box_construct.c
+index 26930aa..8bd0d1d 100644
+--- a/content/handlers/html/box_construct.c
++++ b/content/handlers/html/box_construct.c
+@@ -5558,6 +5558,24 @@ static bool box_hide_element(html_content *c, struct box *box)
+ 	return true;
+ }
+ 
++/**
++ * Take an element's boxes out for good, as box_hide_element does, unless it
++ * is all an anonymous table cell holds: the cell was made for it and goes
++ * with it, which building the table again sees to (VitaSurf). A <td> with
++ * display: block left its column behind.
++ */
++static bool box_take_out(html_content *c, struct box *box)
++{
++	const struct box *pb = box->parent;
++
++	if (pb != NULL && pb->type == BOX_TABLE_CELL && pb->node == NULL &&
++			box->prev == NULL && box->next == NULL) {
++		hide_why = "the cell made around it goes with it";
++		return false;
++	}
++	return box_hide_element(c, box);
++}
++
+ /* ------------------------------------------------------------------------ */
+ /* New text and children, built in place (VitaSurf)                         */
+ 
+@@ -7146,6 +7164,8 @@ static const char *restyle_why_both(const char *what)
+ 	return both[at];
+ }
+ 
++static bool restyle_rebuild_around(html_content *c, dom_node *n);
++
+ /**
+  * Build an element's boxes again in place for a new style that changes
+  * them (VitaSurf): taken out and built from the document, as a block
+@@ -7156,8 +7176,6 @@ static const char *restyle_why_both(const char *what)
+  * when it was taken out but could not be built, the caller's
+  * BOX_RESTYLE_LAYOUT builds the tree, which puts it back.
+  */
+-static bool restyle_rebuild_around(html_content *c, dom_node *n);
+-
+ static bool restyle_rebuild_one(html_content *c, dom_node *n,
+ 		struct box *box, const css_select_results *fresh)
+ {
+@@ -7522,7 +7540,7 @@ static enum box_restyle restyle_element(html_content *c, dom_node *n,
+ 				CSS_PSEUDO_ELEMENT_NONE],
+ 				props.node_is_root) == CSS_DISPLAY_NONE) {
+ 		css_select_results_destroy(fresh);
+-		if (box_hide_element(c, box))
++		if (box_take_out(c, box))
+ 			return BOX_RESTYLE_REFLOW;
+ 		{
+ 			static char why[160];
+@@ -8274,7 +8292,7 @@ static bool box_child_taken(html_content *c, dom_node *e, dom_node *child,
+ 			*result = BOX_RESTYLE_LAYOUT;
+ 			return true;
+ 		}
+-		if (!box_hide_element(c, b)) {
++		if (!box_take_out(c, b)) {
+ 			char why[120];
+ 
+ 			snprintf(why, sizeof(why), "was taken out, and its "
+@@ -8343,7 +8361,7 @@ static bool box_child_unplace(html_content *c, dom_node *child)
+ 		return false;
+ 	if (rebuild_block_unsettled(b, &count))
+ 		return false;
+-	if (!box_hide_element(c, b))
++	if (!box_take_out(c, b))
+ 		return false;
+ 	c->restyle_built = true;
+ 	return true;
+diff --git a/content/handlers/html/box_special.c b/content/handlers/html/box_special.c
+index da98fc4..00fa80e 100644
+--- a/content/handlers/html/box_special.c
++++ b/content/handlers/html/box_special.c
+@@ -2601,8 +2601,12 @@ static bool svg_geometry_written(const char *name, size_t len,
+ 	return false;
+ }
+ 
++static bool svg_hinted(dom_node *node, const char *name);
++static void svg_child_paint(struct svg_buf *b, const char *name, uint8_t type,
++		css_color colour, const css_computed_style *style);
++
+ /** Write fill and stroke from the style, and say which ones it wrote. */
+-static void svg_paint_attributes(struct svg_buf *b,
++static void svg_paint_attributes(struct svg_buf *b, dom_node *node,
+ 				 const css_computed_style *style,
+ 				 bool *wrote_fill, bool *wrote_stroke,
+ 				 bool *wrote_stroke_width)
+@@ -2626,7 +2630,12 @@ static void svg_paint_attributes(struct svg_buf *b,
+ 	 * plain colour came out as "none".
+ 	 */
+ 	type = css_computed_fill(style, &colour);
+-	if (svg_paint_value(type, colour, style, value)) {
++	if (svg_hinted(node, "fill")) {
++		/* the cascade has the attribute, and any rule over it, black
++		 * and none too */
++		svg_child_paint(b, "fill", type, colour, style);
++		*wrote_fill = true;
++	} else if (svg_paint_value(type, colour, style, value)) {
+ 		svg_buf_lit(b, " fill=\"");
+ 		svg_buf_lit(b, value);
+ 		svg_buf_lit(b, "\"");
+@@ -2644,7 +2653,10 @@ static void svg_paint_attributes(struct svg_buf *b,
+ 	 * eye on a password field -- vanished (VitaSurf). The markup's
+ 	 * attribute stands unless the stylesheet names a colour.
+ 	 */
+-	if (type != CSS_STROKE_NONE &&
++	if (svg_hinted(node, "stroke")) {
++		svg_child_paint(b, "stroke", type, colour, style);
++		*wrote_stroke = true;
++	} else if (type != CSS_STROKE_NONE &&
+ 	    svg_paint_value(type, colour, style, value)) {
+ 		svg_buf_lit(b, " stroke=\"");
+ 		svg_buf_lit(b, value);
+@@ -3028,7 +3040,7 @@ static void svg_serialise_attributes(struct svg_buf *b, dom_node *node,
+ 		wrote_op = true;
+ 		svg_buf_lit(b, " xmlns=\"http://www.w3.org/2000/svg\""
+ 			       " xmlns:xlink=\"http://www.w3.org/1999/xlink\"");
+-		svg_paint_attributes(b, style, &wrote_fill, &wrote_stroke,
++		svg_paint_attributes(b, node, style, &wrote_fill, &wrote_stroke,
+ 				     &wrote_stroke_width);
+ 		if (style != NULL) {
+ 			svg_geometry_attributes(b, style, &wrote_geometry);
+diff --git a/content/handlers/html/html.c b/content/handlers/html/html.c
+index dfbc789..94ffd8d 100644
+--- a/content/handlers/html/html.c
++++ b/content/handlers/html/html.c
+@@ -2941,6 +2941,43 @@ void html_kept_scroll_note(html_content *htmlc, struct dom_node *node,
+ 	k->y = y;
+ }
+ 
++/* why the page is to be built again, for the log */
++static const char *html_dynamic_why = "?";
++
++/**
++ * The viewport is to be another size (VitaSurf): where a media query answers
++ * another way in it, the page takes its styles and its boxes again. A frame
++ * given its size once its page had loaded kept what it had for 300 pixels,
++ * as did a page zoomed over one of its breakpoints.
++ */
++static void html_viewport_media(html_content *c, int width, int height)
++{
++	css_unit_ctx unit = c->unit_len_ctx;
++	css_media media = c->media;
++
++	unit.viewport_width = css_unit_device2css_px(INTTOFIX(width),
++			unit.device_dpi);
++	unit.viewport_height = css_unit_device2css_px(INTTOFIX(height),
++			unit.device_dpi);
++	if (width <= 0 || height <= 0 || (media.width == unit.viewport_width &&
++			media.height == unit.viewport_height))
++		return;
++	media.width = unit.viewport_width;
++	media.height = unit.viewport_height;
++	media.orientation = media.height > media.width ?
++			CSS_MEDIA_ORIENTATION_PORTRAIT :
++			CSS_MEDIA_ORIENTATION_LANDSCAPE;
++	if (c->select_ctx != NULL && !c->layout_provisional &&
++			!c->dynamic_relayout_pending &&
++			css_select_ctx_media_differs(c->select_ctx,
++				&c->unit_len_ctx, &c->media, &unit, &media)) {
++		c->dynamic_relayout_pending = true;
++		html_dynamic_why = "the viewport's size";
++		guit->misc->schedule(0, html_dynamic_relayout, c);
++	}
++	c->media = media;
++}
++
+ /**
+  * Put the kept offsets back on the boxes made since for those elements,
+  * once they are laid out (VitaSurf); one with no box now is kept. A box that is no longer a
+@@ -3057,6 +3094,7 @@ static void html_reformat(struct content *c, int width, int height)
+ 	}
+ 
+ 	nsu_getmonotonic_ms(&ms_before);
++	html_viewport_media(htmlc, width, height);
+ 
+ 	htmlc->reflowing = true;
+ 	/* the whole page is drawn again after it (VitaSurf) */
+@@ -5348,9 +5386,6 @@ static unsigned html_reflow_ms_last;
+ 
+ bool html_dynamic_pointer_moving;
+ 
+-/* why the rebuild waiting for the pointer to rest was asked for */
+-static const char *html_dynamic_why = "?";
+-
+ /*
+  * Lay the existing box tree out again after restyling changed sizes but
+  * not boxes (VitaSurf): a fraction of a rebuild, which also selects
+diff --git a/content/handlers/html/layout.c b/content/handlers/html/layout.c
+index 2be67bf..6665fed 100644
+--- a/content/handlers/html/layout.c
++++ b/content/handlers/html/layout.c
+@@ -2793,6 +2793,18 @@ static void layout_minmax_block(
+ 			block->flags |= HAS_HEIGHT;
+ 	}
+ 
++	/* so is what an aspect-ratio makes of its width (VitaSurf): an empty
++	 * box round a picture that fills it had the margin of what follows
++	 * it, -45px in theverge.com's top story, put above them both */
++	if (block->type == BOX_BLOCK && block->style != NULL &&
++			htype != CSS_HEIGHT_SET) {
++		css_fixed rw = 0, rh = 0;
++
++		if (css_computed_aspect_ratio(block->style, &rw, &rh) ==
++				CSS_ASPECT_RATIO_SET && rw > 0 && rh > 0)
++			block->flags |= MAKE_HEIGHT | HAS_HEIGHT;
++	}
++
+ 	/* A box that makes a formatting context of its own, a flex or grid
+ 	 * container, a flow root or a box whose overflow is not visible,
+ 	 * is one margins never collapse through, as CSS 2.1's 8.3.1 has it,
+diff --git a/content/handlers/html/layout_grid.c b/content/handlers/html/layout_grid.c
+index dcedc10..13a891e 100644
+--- a/content/handlers/html/layout_grid.c
++++ b/content/handlers/html/layout_grid.c
+@@ -414,10 +414,12 @@ static int grid_def_fixed_size(const struct grid_ctx *ctx,
+ static void grid_note_names(const css_computed_grid_track *t, int line,
+ 		struct grid_line_name **names, unsigned *n_names)
+ {
+-	uint32_t ids[2] = { t->line_name, t->line_name2 };
++	const uint32_t *ids = t->line_names;
+ 	unsigned k;
+ 
+-	for (k = 0; k < 2; k++) {
++	/* theguardian.com's headings are on the third name of a line, and
++	 * had been put in the page's margin: two were kept */
++	for (k = 0; k < CSS_GRID_LINE_NAMES; k++) {
+ 		struct grid_line_name *grown;
+ 
+ 		if (ids[k] == 0) {
+diff --git a/desktop/browser_window.c b/desktop/browser_window.c
+index 35ff960..d281a58 100644
+--- a/desktop/browser_window.c
++++ b/desktop/browser_window.c
+@@ -155,6 +155,11 @@ browser_window__free_fetch_parameters(struct browser_fetch_parameters *params)
+ }
+ 
+ 
++/** How far a frame's scrollbar is in from its edge (VitaSurf): a thin thumb
++ * over the page, as a scroll box's is (scrollbar_redraw_overlay), which
++ * takes no room in it and no taps. */
++#define FRAME_BAR_ROOM (SCROLLBAR_OVERLAY_WIDTH + SCROLLBAR_OVERLAY_GAP)
++
+ /**
+  * Get position of scrollbar widget within browser window.
+  *
+@@ -170,41 +175,14 @@ browser_window_get_scrollbar_pos(struct browser_window *bw,
+ {
+ 	if (horizontal) {
+ 		*x = 0;
+-		*y = bw->height - SCROLLBAR_WIDTH;
++		*y = bw->height - FRAME_BAR_ROOM;
+ 	} else {
+-		*x = bw->width - SCROLLBAR_WIDTH;
++		*x = bw->width - FRAME_BAR_ROOM;
+ 		*y = 0;
+ 	}
+ }
+ 
+ 
+-/**
+- * Get browser window horizontal scrollbar widget length
+- *
+- * \param bw The browser window
+- * \return the scrollbar's length
+- */
+-static inline int get_horz_scrollbar_len(struct browser_window *bw)
+-{
+-	if (bw->scroll_y == NULL) {
+-		return bw->width;
+-	}
+-	return bw->width - SCROLLBAR_WIDTH;
+-}
+-
+-
+-/**
+- * Get browser window vertical scrollbar widget length
+- *
+- * \param bw The browser window
+- * \return the scrollbar's length
+- */
+-static inline int get_vert_scrollbar_len(struct browser_window *bw)
+-{
+-	return bw->height;
+-}
+-
+-
+ /**
+  * Set or remove a selection.
+  *
+@@ -2568,8 +2546,6 @@ browser_window_mouse_click_internal(struct browser_window *bw,
+ 				    int x, int y)
+ {
+ 	hlcache_handle *c = bw->current_content;
+-	const char *status = NULL;
+-	browser_pointer_shape pointer = BROWSER_POINTER_DEFAULT;
+ 
+ 	if (bw->children) {
+ 		/* Browser window has children (frames) */
+@@ -2607,53 +2583,6 @@ browser_window_mouse_click_internal(struct browser_window *bw,
+ 	if (!c)
+ 		return;
+ 
+-	if (bw->scroll_x != NULL) {
+-		int scr_x, scr_y;
+-		browser_window_get_scrollbar_pos(bw, true, &scr_x, &scr_y);
+-		scr_x = x - scr_x - scrollbar_get_offset(bw->scroll_x);
+-		scr_y = y - scr_y - scrollbar_get_offset(bw->scroll_y);
+-
+-		if (scr_x > 0 && scr_x < get_horz_scrollbar_len(bw) &&
+-		    scr_y > 0 && scr_y < SCROLLBAR_WIDTH) {
+-			status = scrollbar_mouse_status_to_message(
+-					   scrollbar_mouse_action(
+-						  bw->scroll_x, mouse,
+-						  scr_x, scr_y));
+-			pointer = BROWSER_POINTER_DEFAULT;
+-
+-			if (status != NULL)
+-				browser_window_set_status(bw, status);
+-
+-			browser_window_set_pointer(bw, pointer);
+-			return;
+-		}
+-	}
+-
+-	if (bw->scroll_y != NULL) {
+-		int scr_x, scr_y;
+-		browser_window_get_scrollbar_pos(bw, false, &scr_x, &scr_y);
+-		scr_x = x - scr_x - scrollbar_get_offset(bw->scroll_x);
+-		scr_y = y - scr_y - scrollbar_get_offset(bw->scroll_y);
+-
+-		if (scr_y > 0 && scr_y < get_vert_scrollbar_len(bw) &&
+-		    scr_x > 0 && scr_x < SCROLLBAR_WIDTH) {
+-			status = scrollbar_mouse_status_to_message(
+-						scrollbar_mouse_action(
+-							bw->scroll_y,
+-							mouse,
+-							scr_x,
+-							scr_y));
+-			pointer = BROWSER_POINTER_DEFAULT;
+-
+-			if (status != NULL) {
+-				browser_window_set_status(bw, status);
+-			}
+-
+-			browser_window_set_pointer(bw, pointer);
+-			return;
+-		}
+-	}
+-
+ 	switch (content_get_type(c)) {
+ 	case CONTENT_HTML:
+ 	case CONTENT_TEXTPLAIN:
+@@ -2780,13 +2709,8 @@ browser_window_mouse_track_internal(struct browser_window *bw,
+ 		scr_x = x - scr_x - scrollbar_get_offset(bw->scroll_x);
+ 		scr_y = y - scr_y - scrollbar_get_offset(bw->scroll_y);
+ 
+-		if ((bw->drag.type == DRAGGING_SCR_X) ||
+-		    (scr_x > 0 &&
+-		     scr_x < get_horz_scrollbar_len(bw) &&
+-		     scr_y > 0 &&
+-		     scr_y < SCROLLBAR_WIDTH &&
+-		     bw->drag.type == DRAGGING_NONE)) {
+-			/* Start a scrollbar drag, or continue existing drag */
++		if (bw->drag.type == DRAGGING_SCR_X) {
++			/* continue existing drag */
+ 			status = scrollbar_mouse_status_to_message(
+ 					scrollbar_mouse_action(bw->scroll_x,
+ 							       mouse,
+@@ -2810,13 +2734,8 @@ browser_window_mouse_track_internal(struct browser_window *bw,
+ 		scr_x = x - scr_x - scrollbar_get_offset(bw->scroll_x);
+ 		scr_y = y - scr_y - scrollbar_get_offset(bw->scroll_y);
+ 
+-		if ((bw->drag.type == DRAGGING_SCR_Y) ||
+-		    (scr_y > 0 &&
+-		     scr_y < get_vert_scrollbar_len(bw) &&
+-		     scr_x > 0 &&
+-		     scr_x < SCROLLBAR_WIDTH &&
+-		     bw->drag.type == DRAGGING_NONE)) {
+-			/* Start a scrollbar drag, or continue existing drag */
++		if (bw->drag.type == DRAGGING_SCR_Y) {
++			/* continue existing drag */
+ 			status = scrollbar_mouse_status_to_message(
+ 					scrollbar_mouse_action(bw->scroll_y,
+ 							       mouse,
+@@ -3205,10 +3124,8 @@ browser_window_redraw(struct browser_window *bw,
+ 	if (!bw->window) {
+ 		int x0 = x * bw->scale;
+ 		int y0 = y * bw->scale;
+-		int x1 = (x + bw->width - ((bw->scroll_y != NULL) ?
+-					   SCROLLBAR_WIDTH : 0)) * bw->scale;
+-		int y1 = (y + bw->height - ((bw->scroll_x != NULL) ?
+-					    SCROLLBAR_WIDTH : 0)) * bw->scale;
++		int x1 = (x + bw->width) * bw->scale;
++		int y1 = (y + bw->height) * bw->scale;
+ 
+ 		if (content_clip.x0 < x0) content_clip.x0 = x0;
+ 		if (content_clip.y0 < y0) content_clip.y0 = y0;
+@@ -3229,7 +3146,7 @@ browser_window_redraw(struct browser_window *bw,
+ 		if (bw->scroll_x != NULL) {
+ 			browser_window_get_scrollbar_pos(bw, true,
+ 							 &off_x, &off_y);
+-			res = scrollbar_redraw(bw->scroll_x,
++			res = scrollbar_redraw_overlay(bw->scroll_x,
+ 					       x + off_x, y + off_y, clip,
+ 					       bw->scale, &new_ctx);
+ 			if (res != NSERROR_OK) {
+@@ -3239,7 +3156,7 @@ browser_window_redraw(struct browser_window *bw,
+ 		if (bw->scroll_y != NULL) {
+ 			browser_window_get_scrollbar_pos(bw, false,
+ 							 &off_x, &off_y);
+-			res = scrollbar_redraw(bw->scroll_y,
++			res = scrollbar_redraw_overlay(bw->scroll_y,
+ 					       x + off_x, y + off_y, clip,
+ 					       bw->scale, &new_ctx);
+ 			if (res != NSERROR_OK) {
+@@ -5233,10 +5150,8 @@ browser_window_reformat(struct browser_window *bw,
+ 	}
+ 
+ 	if (bw->window == NULL) {
+-		/* Core managed browser window; subtract scrollbar width */
+-		width  -= bw->scroll_y ? SCROLLBAR_WIDTH : 0;
+-		height -= bw->scroll_x ? SCROLLBAR_WIDTH : 0;
+-
++		/* Core managed browser window; its scrollbars take no room
++		 * (VitaSurf) */
+ 		width  = width  > 0 ? width  : 0;
+ 		height = height > 0 ? height : 0;
+ 	}
+diff --git a/desktop/frames.c b/desktop/frames.c
+index 7dd4f4d..3307a34 100644
+--- a/desktop/frames.c
++++ b/desktop/frames.c
+@@ -166,10 +166,6 @@ void browser_window_handle_scrollbars(struct browser_window *bw)
+ 		int bw_height = bw->height;
+ 		uint8_t ox, oy;
+ 
+-		/* subtract existing scrollbar width */
+-		bw_width -= bw->scroll_y ? SCROLLBAR_WIDTH : 0;
+-		bw_height -= bw->scroll_x ? SCROLLBAR_WIDTH : 0;
+-
+ 		scroll_y = (c_height > bw_height) ? true : false;
+ 		scroll_x = (c_width > bw_width) ? true : false;
+ 
+@@ -204,7 +200,7 @@ void browser_window_handle_scrollbars(struct browser_window *bw)
+ 
+ 	if (scroll_y) {
+ 		int length = bw->height;
+-		int visible = bw->height - (scroll_x ? SCROLLBAR_WIDTH : 0);
++		int visible = length;
+ 
+ 		if (bw->scroll_y == NULL) {
+ 			/* create vertical scrollbar */
+@@ -221,7 +217,7 @@ void browser_window_handle_scrollbars(struct browser_window *bw)
+ 	}
+ 
+ 	if (scroll_x) {
+-		int length = bw->width - (scroll_y ? SCROLLBAR_WIDTH : 0);
++		int length = bw->width;
+ 		int visible = length;
+ 
+ 		if (bw->scroll_x == NULL) {
+@@ -417,8 +413,8 @@ nserror browser_window_rebuild_iframes(struct browser_window *bw)
+ 	struct browser_window **old = bw->iframes, **fresh = NULL;
+ 	int old_count = bw->iframe_count;
+ 	struct content_html_iframe *cur, *iframe = NULL;
+-	bool *navigate = NULL;
+-	int iframes = 0, n = 0, i, j;
++	bool *navigate = NULL, *resized = NULL;
++	int iframes = 0, n = 0, i, j, k;
+ 	bool gone_loading = false;
+ 
+ 	bw->iframes = NULL;
+@@ -436,11 +432,14 @@ nserror browser_window_rebuild_iframes(struct browser_window *bw)
+ 		/* room for every window kept without a box, too */
+ 		fresh = calloc(iframes + old_count, sizeof(*fresh));
+ 		navigate = calloc(iframes + old_count, sizeof(*navigate));
+-		if (fresh == NULL || navigate == NULL) {
++		resized = calloc(iframes + old_count, sizeof(*resized));
++		if (fresh == NULL || navigate == NULL || resized == NULL) {
+ 			free(fresh);
+ 			free(navigate);
++			free(resized);
+ 			fresh = NULL;
+ 			navigate = NULL;
++			resized = NULL;
+ 			iframes = 0;
+ 			ret = NSERROR_NOMEM;
+ 		}
+@@ -466,7 +465,13 @@ nserror browser_window_rebuild_iframes(struct browser_window *bw)
+ 				continue;
+ 			}
+ 		}
++		j = window->width;
++		k = window->height;
+ 		iframe_window_place(window, cur);
++		if ((window->width != j || window->height != k) &&
++				window->current_content != NULL) {
++			resized[n] = true;
++		}
+ 		/* a new window, or the page gave the iframe a new src */
+ 		if (cur->url != NULL &&
+ 		    (window->frame_src == NULL ||
+@@ -509,6 +514,16 @@ nserror browser_window_rebuild_iframes(struct browser_window *bw)
+ 	bw->iframes = fresh;
+ 	bw->iframe_count = n;
+ 
++	/* a page whose frame changed size when this one was laid out has not
++	 * heard of it (VitaSurf); before its scrollbars are chosen, which goes
++	 * by its height */
++	for (i = 0; i < n; i++) {
++		if (resized[i] && !navigate[i]) {
++			browser_window_reformat(fresh[i], true,
++					fresh[i]->width, fresh[i]->height);
++		}
++	}
++
+ 	/* calculate dimensions */
+ 	browser_window_update_extent(bw);
+ 	browser_window_recalculate_iframes(bw);
+@@ -526,6 +541,7 @@ nserror browser_window_rebuild_iframes(struct browser_window *bw)
+ 		}
+ 	}
+ 	free(navigate);
++	free(resized);
+ 
+ 	start_hidden_iframes(bw);
+ 

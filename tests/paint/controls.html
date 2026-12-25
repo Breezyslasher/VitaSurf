@@ -1,0 +1,74 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Form controls as the browser draws them</title>
+<!-- painted: 5,11=#767676 34,5=#767676 163,28=#0075ff 169,36=#0075ff 359,35=#d1d1d1 321,32=#d1d1d1
+  419,5=#d5d5d5 400,24=#d5d5d5 512,26=#d1d1d1 487,17=#d1d1d1 577,43=#d5d5d5 558,24=#d5d5d5
+  662,6=#0075ff 648,30=#0075ff 729,20=#cc0000 732,43=#cc0000 811,17=#ffcc00 830,27=#ffcc00
+  328,21=#f8f8f8 326,19=#f8f8f8 408,16=#f8f8f8 433,21=#f8f8f8 563,30=#f8f8f8 589,18=#f8f8f8
+  269,30=#0075ff 267,27=#0075ff 494,30=#ededed 492,29=#ededed 574,32=#d1d1d1 572,18=#d1d1d1
+  887,28=#cc0000 891,26=#cc0000 6,57=#ff0000 41,93=#ff0000 122,55=#767676 84,71=#767676
+  179,94=#d0d0d0 179,55=#d0d0d0 290,94=#ff0000 301,59=#ff0000 356,76=#0066cc 365,87=#0066cc
+  400,69=#767676 459,61=#767676 528,55=#d0d0d0 479,61=#d0d0d0 612,94=#767676 617,77=#767676
+  691,55=#767676 666,94=#767676 753,55=#d0d0d0 756,55=#d0d0d0 841,94=#767676 853,94=#767676
+  891,55=#ff0000 878,60=#ff0000 109,92=#efefef 119,57=#efefef 178,78=#eeeeee 213,58=#eeeeee
+  525,62=#f8f8f8 488,81=#f8f8f8 758,93=#f8f8f8 725,69=#f8f8f8 813,65=#efefef 839,67=#efefef
+  292,82=#efefef 269,78=#efefef 498,94=#d4d4d4 531,94=#d4d4d4 775,87=#d4d4d4 775,79=#d4d4d4
+  41,123=#0075ff 33,119=#0075ff 92,118=#0075ff 90,118=#0075ff 207,123=#cc0000 206,120=#cc0000
+  251,121=#cbcbcb 265,120=#cbcbcb 369,134=#b2b2b2 370,115=#b2b2b2 345,128=#0075ff 354,116=#0075ff
+  385,126=#efefef 380,131=#efefef 440,120=#cc0000 458,131=#cc0000 484,126=#107c10 507,118=#107c10
+  528,128=#efefef 531,130=#efefef 612,122=#d83b01 578,128=#d83b01 65,117=#b2b2b2 67,117=#b2b2b2
+  141,124=#b2b2b2 138,117=#b2b2b2 296,124=#d2d2d2 298,124=#d2d2d2 69,120=#efefef 58,122=#efefef
+  134,122=#efefef 149,120=#efefef 293,120=#fafafa 291,122=#fafafa 623,128=#efefef 622,127=#efefef
+  36,45=#ffffff 41,12=#ffffff 120,12=#ffffff 123,16=#ffffff 183,45=#ffffff 161,11=#ffffff
+  264,7=#ffffff 259,3=#ffffff 361,21=#ffffff 361,9=#ffffff 435,38=#ffffff 421,4=#ffffff
+  502,45=#ffffff 477,41=#ffffff 569,4=#ffffff 567,6=#ffffff 651,22=#ffffff 651,25=#ffffff
+  743,45=#ffffff 737,26=#ffffff 793,29=#ffffff 808,45=#ffffff 903,33=#ffffff 894,40=#ffffff
+  21,94=#ffffff 15,94=#ffffff 90,54=#ffffff 82,74=#ffffff 162,94=#ffffff 170,96=#ffffff
+  264,53=#ffffff 240,79=#ffffff 328,53=#ffffff 342,54=#ffffff 441,57=#ffffff 461,57=#ffffff
+  530,95=#ffffff 492,53=#ffffff 589,53=#ffffff 567,57=#ffffff 650,92=#ffffff 694,74=#ffffff
+  773,95=#ffffff 727,95=#ffffff 856,71=#ffffff 820,96=#ffffff 922,54=#ffffff 920,71=#ddeeff
+  34,128=#ffffff 29,126=#ffffff 94,129=#ffffff 90,129=#ffffff 234,123=#ffffff 172,125=#ffffff
+  259,115=#ffffff 276,130=#ffffff 327,136=#ffffff 350,135=#ffffff 441,114=#ffffff 446,136=#ffffff
+  550,124=#ffffff 517,114=#ffffff 603,136=#ffffff 571,136=#ffffff -->
+<style>
+body { margin: 0; background: #fff; font: 16px "DejaVu Sans" }
+input, button, select, progress, meter, textarea { position: absolute; margin: 0; box-sizing: border-box }
+</style>
+<body>
+<script>
+var n = 0;
+function add(html, css) {
+	document.write(html.replace(/(<\w+)/, '$1 style="left:' + (5 + n % 12 * 79) +
+		'px;top:' + (5 + (n / 12 | 0) * 50) + 'px;' + (css || '') + '"'));
+	n++;
+}
+['', 'checked', 'disabled', 'checked disabled'].forEach(function (a) {
+	add('<input type=checkbox ' + a + '>', 'width:39px;height:39px');
+	add('<input type=radio ' + a + '>', 'width:39px;height:39px');
+});
+add('<input type=checkbox id=ind>', 'width:39px;height:39px');
+add('<input type=checkbox checked>', 'width:39px;height:39px;accent-color:#c00');
+add('<input type=checkbox checked>', 'width:39px;height:39px;accent-color:#fc0');
+add('<input type=radio checked>', 'width:39px;height:39px;accent-color:#c00');
+add('<input type=checkbox checked>', 'width:39px;height:39px;appearance:none;border:4px solid red');
+add('<button></button>', 'width:60px;height:40px');
+add('<button disabled></button>', 'width:60px;height:40px');
+add('<button></button>', 'width:60px;height:40px;border:4px solid red');
+add('<button></button>', 'width:60px;height:40px;background:#06c;border:0;border-radius:10px');
+add('<input>', 'width:60px;height:40px');
+add('<input disabled>', 'width:60px;height:40px');
+add('<textarea></textarea>', 'width:60px;height:40px;resize:none');
+add('<select><option></select>', 'width:60px;height:40px');
+add('<select disabled><option></select>', 'width:60px;height:40px;opacity:1');
+add('<select><option></select>', 'width:60px;height:40px;appearance:none');
+add('<select><option></select>', 'width:60px;height:40px;border:4px solid red;border-radius:10px;background:#def;color:#06c');
+add('<input type=range>', 'width:70px;height:32px');
+add('<input type=range value=0>', 'width:70px;height:32px');
+add('<input type=range value=100>', 'width:70px;height:32px;accent-color:#c00');
+add('<input type=range disabled>', 'width:70px;height:32px');
+add('<progress value=.6></progress>', 'width:70px;height:40px');
+add('<progress value=1></progress>', 'width:70px;height:40px;accent-color:#c00');
+add('<meter value=.5></meter>', 'width:70px;height:40px');
+add('<meter value=.9 low=.3 high=.6 optimum=.2></meter>', 'width:70px;height:40px');
+document.getElementById('ind').indeterminate = true;
+</script>

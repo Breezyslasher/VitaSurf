@@ -1,0 +1,173 @@
+diff --git a/content/handlers/html/redraw.c b/content/handlers/html/redraw.c
+index 330d2a6..225562a 100644
+--- a/content/handlers/html/redraw.c
++++ b/content/handlers/html/redraw.c
+@@ -2938,6 +2938,92 @@ static int html_media_time_text(double t, char *out, size_t n)
+ 	return snprintf(out, n, "%ld:%02ld", sec / 60, sec % 60);
+ }
+ 
++/** The most lines captions are drawn in. */
++#define CAPTION_LINES 12
++
++/**
++ * Draw captions over a video's picture (VitaSurf), as Chrome does by itself:
++ * white on black, each line in the middle, a twentieth of the picture high,
++ * and what is too wide for nine tenths of it on the next line.
++ *
++ * \param text the lines, UTF-8
++ * \param top whether they go down from edge, not up to it
++ * \param edge where, on the screen
++ */
++static bool html_redraw_caption(const char *text, bool top, int edge, int x,
++				int width, int height, float scale,
++				const struct redraw_context *ctx)
++{
++	struct { const char *s; size_t len; int w; } line[CAPTION_LINES];
++	plot_font_style_t fs = {
++		.family = PLOT_FONT_FAMILY_SANS_SERIF,
++		.weight = 400,
++		.flags = FONTF_NONE,
++		.background = 0x000000,
++		.foreground = 0xffffff,
++	};
++	plot_style_t back = {
++		.stroke_type = PLOT_OP_TYPE_NONE,
++		.fill_type = PLOT_OP_TYPE_SOLID,
++		.fill_colour = 0x000000,
++	};
++	int px = height / 20, room = width * 9 / 10, n = 0, i, lh;
++	const char *p = text;
++
++	if (px < (int)(12 * scale))
++		px = (int)(12 * scale);
++	/* a font's size is in points, three quarters of a pixel */
++	fs.size = (plot_style_fixed)(px * 0.75f * PLOT_STYLE_SCALE);
++	lh = px * 13 / 10;
++	while (*p != '\0' && n < CAPTION_LINES) {
++		size_t len = strcspn(p, "\n"), fit;
++		int w = 0;
++
++		while (len > 0 && n < CAPTION_LINES) {
++			fit = len;
++			if (guit->layout->width(&fs, p, len, &w) != NSERROR_OK)
++				return true;
++			if (w > room) {
++				/* the last space that fits, or as much as
++				 * does of a word wider than there is room */
++				if (guit->layout->split(&fs, p, len, room,
++						&fit, &w) != NSERROR_OK ||
++						fit == 0 || fit >= len) {
++					if (guit->layout->position(&fs, p, len,
++							room, &fit, &w) !=
++							NSERROR_OK || fit == 0)
++						fit = len;
++				}
++			}
++			line[n].s = p;
++			line[n].len = fit;
++			line[n].w = w;
++			n++;
++			p += fit;
++			len -= fit;
++			while (len > 0 && *p == ' ') {
++				p++;
++				len--;
++			}
++		}
++		p += len;
++		if (*p == '\n')
++			p++;
++	}
++	for (i = 0; i < n; i++) {
++		int lx = x + (width - line[i].w) / 2;
++		int ly = top ? edge + i * lh : edge - (n - i) * lh;
++		struct rect r = { lx - px / 4, ly, lx + line[i].w + px / 4,
++				  ly + lh };
++
++		if (ctx->plot->rectangle(ctx, &back, &r) != NSERROR_OK ||
++				ctx->plot->text(ctx, &fs, lx, ly + px,
++					line[i].s, line[i].len) != NSERROR_OK)
++			return false;
++	}
++	return true;
++}
++
+ /**
+  * Draw a media element (VitaSurf): a video's current picture, fitted to
+  * its content box by object-fit (contain, as the user agent's sheet
+@@ -3090,6 +3176,32 @@ static bool html_redraw_media(struct box *box, bool video, bool poster,
+ 			}
+ 		}
+ 	}
++	if (video && !poster && have_ui &&
++			(ui.caption[0] != NULL || ui.caption[1] != NULL)) {
++		int gap = height / 25;
++		int foot = y + height - gap - (controls && !ui.controls_hidden ?
++				(int)(32 * scale) : 0);
++		struct rect c = *clip;
++
++		if (c.x0 < x) c.x0 = x;
++		if (c.y0 < y) c.y0 = y;
++		if (c.x1 > x + width) c.x1 = x + width;
++		if (c.y1 > y + height) c.y1 = y + height;
++		if (c.x0 < c.x1 && c.y0 < c.y1) {
++			if (ctx->plot->clip(ctx, &c) != NSERROR_OK)
++				return false;
++			if (ui.caption[1] != NULL && !html_redraw_caption(
++					ui.caption[1], true, y + gap, x, width,
++					height, scale, ctx))
++				return false;
++			if (ui.caption[0] != NULL && !html_redraw_caption(
++					ui.caption[0], false, foot, x, width,
++					height, scale, ctx))
++				return false;
++			if (ctx->plot->clip(ctx, clip) != NSERROR_OK)
++				return false;
++		}
++	}
+ 	if (!controls || !have_ui || ui.controls_hidden) {
+ 		return true;
+ 	}
+@@ -3220,6 +3332,27 @@ static bool html_redraw_media(struct box *box, bool video, bool poster,
+ 					return false;
+ 			}
+ 			tx1 = x + width - bar - pad;
++			if (ui.captions != 0) {
++				/* and the one for captions, a rule under it
++				 * while they show */
++				int cw = 0, cx;
++				struct rect u;
++
++				guit->layout->width(&fs, "CC", 2, &cw);
++				cx = x + width - bar * 2 + (bar - cw) / 2;
++				if (ctx->plot->text(ctx, &fs, cx, by + bar / 2 +
++						(int)(4 * scale), "CC", 2) !=
++						NSERROR_OK)
++					return false;
++				u.x0 = cx;
++				u.x1 = cx + cw;
++				u.y0 = by + bar * 3 / 4;
++				u.y1 = u.y0 + (int)(2 * scale) + 1;
++				if (ui.captions == 2 && ctx->plot->rectangle(
++						ctx, &fore, &u) != NSERROR_OK)
++					return false;
++				tx1 -= bar;
++			}
+ 		}
+ 		if (tx1 - tx0 > (int)(20 * scale) && dur == dur && dur > 0) {
+ 			int ty = by + bar / 2 - (int)(2 * scale);
+diff --git a/content/handlers/javascript/js.h b/content/handlers/javascript/js.h
+index 324377d..aef1ae6 100644
+--- a/content/handlers/javascript/js.h
++++ b/content/handlers/javascript/js.h
+@@ -344,6 +344,10 @@ struct js_media_ui {
+ 	 * untouched (VitaSurf) */
+ 	bool fullscreen;
+ 	bool controls_hidden;
++	/** what its captions say now, at its foot and its top, or NULL, and
++	 * whether it has some (1) and shows them (2) (VitaSurf) */
++	const char *caption[2];
++	int captions;
+ };
+ 
+ /** A media element's player state, or false when it has none. */

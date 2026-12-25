@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<!-- @supports and CSS.supports say no to another browser's properties, though a sheet may use them: with a yes to -webkit-touch-callout stripe.com covered its page in white, as it does for an iPhone. -webkit-box-orient takes inherit. The expected lines are Chrome's. -->
+
+<title>What @supports owns up to</title>
+<script>var out=[];function note(s){out.push(s);}</script>
+<style>
+#a{width:1px}
+@supports (-moz-appearance:none){#a{width:2px}}
+@supports (-webkit-touch-callout:none){#b{width:2px}}
+@supports (-ms-ime-align:auto){#c{width:2px}}
+@supports not (-webkit-touch-callout:none){#d{width:2px}}
+@supports (-webkit-appearance:none) and (not (-moz-appearance:none)){#e{width:2px}}
+@supports (-webkit-mask-image:none){#f{width:2px}}
+@supports (-webkit-overflow-scrolling:touch) or (-webkit-line-clamp:2){#g{width:2px}}
+#h{-webkit-box-orient:vertical;-webkit-box-orient:inherit;-webkit-box-direction:inherit;-webkit-touch-callout:none;width:2px}
+div{width:1px}
+</style>
+<div id=a></div><div id=b></div><div id=c></div><div id=d></div><div id=e></div><div id=f></div><div id=g></div><div id=h></div>
+<script>
+for (const i of 'abcdefgh') note(''+'rule '+i+' '+getComputedStyle(document.getElementById(i)).width);
+for (const d of ['-moz-appearance:none','-moz-user-select:none','-ms-high-contrast:none','-ms-flex:1','-o-transition:none','-webkit-touch-callout:none','-webkit-overflow-scrolling:touch','-webkit-hyphens:auto','-webkit-backdrop-filter:blur(2px)','-webkit-initial-letter:2','-webkit-text-decoration:underline','-webkit-box-lines:single','-webkit-appearance:none','-webkit-line-clamp:3','-webkit-box-orient:vertical','-webkit-box-orient:inherit','-webkit-box-orient:unset','-webkit-box-direction:reverse','-webkit-box-direction:inherit','-webkit-user-select:none','-webkit-text-stroke:1px','-webkit-text-fill-color:red','-webkit-tap-highlight-color:red','-webkit-font-smoothing:auto','-webkit-mask:none','-webkit-transform:none','-webkit-box-reflect:none','line-clamp:3','pitch:low','volume:3','azimuth:0deg','cue:none','inset-area:top','backdrop-filter:blur(2px)','hyphens:auto','color:red','display:grid','gap:1px','aspect-ratio:1','--x:1'])
+note(''+d+' '+CSS.supports(d)+' '+CSS.supports(d.slice(0,d.indexOf(':')),d.slice(d.indexOf(':')+1)));
+</script>
+<script>onload=function(){var want=[
+ "rule a 1px",
+ "rule b 1px",
+ "rule c 1px",
+ "rule d 2px",
+ "rule e 2px",
+ "rule f 2px",
+ "rule g 2px",
+ "rule h 2px",
+ "-moz-appearance:none false false",
+ "-moz-user-select:none false false",
+ "-ms-high-contrast:none false false",
+ "-ms-flex:1 false false",
+ "-o-transition:none false false",
+ "-webkit-touch-callout:none false false",
+ "-webkit-overflow-scrolling:touch false false",
+ "-webkit-hyphens:auto false false",
+ "-webkit-backdrop-filter:blur(2px) false false",
+ "-webkit-initial-letter:2 false false",
+ "-webkit-text-decoration:underline false false",
+ "-webkit-box-lines:single false false",
+ "-webkit-appearance:none true true",
+ "-webkit-line-clamp:3 true true",
+ "-webkit-box-orient:vertical true true",
+ "-webkit-box-orient:inherit true true",
+ "-webkit-box-orient:unset true true",
+ "-webkit-box-direction:reverse true true",
+ "-webkit-box-direction:inherit true true",
+ "-webkit-user-select:none true true",
+ "-webkit-text-stroke:1px true true",
+ "-webkit-text-fill-color:red true true",
+ "-webkit-tap-highlight-color:red true true",
+ "-webkit-font-smoothing:auto true true",
+ "-webkit-mask:none true true",
+ "-webkit-transform:none true true",
+ "-webkit-box-reflect:none false false",
+ "line-clamp:3 false false",
+ "pitch:low false false",
+ "volume:3 false false",
+ "azimuth:0deg false false",
+ "cue:none false false",
+ "inset-area:top false false",
+ "backdrop-filter:blur(2px) true true",
+ "hyphens:auto true true",
+ "color:red true true",
+ "display:grid true true",
+ "gap:1px true true",
+ "aspect-ratio:1 true true",
+ "--x:1 true true"
+ ];
+ for(var i=0;i<Math.max(out.length,want.length);i++)console.log((out[i]===want[i]?'PASS ':'FAIL ')+out[i]+(out[i]===want[i]?'':', Chrome: '+want[i]));};</script>

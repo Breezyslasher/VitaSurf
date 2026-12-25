@@ -1,0 +1,167 @@
+<!DOCTYPE html>
+<!-- Lines whose height is no whole number of pixels (VitaSurf): each had been
+     cut to the pixel under, so ten lines of line-height 1.6 at 13 pixels were
+     200 pixels tall where they are 208. And a top and a bottom padding of
+     9.5 pixels are 19 together.
+     Expected: every line PASS, the values Chrome's, to 3 pixels, leaving out how wide text is. -->
+<html><head><meta charset="utf-8"><title>Line heights and paddings of fractions of a pixel</title><style>
+body { margin: 0; font: 14px/20px "DejaVu Sans" }
+.g0 u { display:block;height:10px }
+.g0 { width:300px;display:flow-root }
+.own { display: flow-root; width: 300px }
+</style></head><body>
+<section class=g0><div style="font-size:14px;line-height:1.21428571em">x</div></section>
+<section class=g0><div style="font-size:14px;line-height:1.21428571em">x<br>x</div></section>
+<section class=g0><div style="font-size:14px;line-height:1.21428571em">x<br>x<br>x</div></section>
+<section class=g0><div style="font-size:14px;line-height:1.21428571em">x<br>x<br>x<br>x<br>x<br>x<br>x<br>x<br>x<br>x</div></section>
+<section class=g0><div style="font-size:14px;line-height:1.4285em">x</div></section>
+<section class=g0><div style="font-size:14px;line-height:1.4285em">x<br>x</div></section>
+<section class=g0><div style="font-size:14px;line-height:1.4285em">x<br>x<br>x</div></section>
+<section class=g0><div style="font-size:14px;line-height:1.4285em">x<br>x<br>x<br>x<br>x<br>x<br>x<br>x<br>x<br>x</div></section>
+<section class=g0><div style="font-size:14px;line-height:1.5">x</div></section>
+<section class=g0><div style="font-size:14px;line-height:1.5">x<br>x</div></section>
+<section class=g0><div style="font-size:14px;line-height:1.5">x<br>x<br>x</div></section>
+<section class=g0><div style="font-size:14px;line-height:1.5">x<br>x<br>x<br>x<br>x<br>x<br>x<br>x<br>x<br>x</div></section>
+<section class=g0><div style="font-size:13px;line-height:1.5">x</div></section>
+<section class=g0><div style="font-size:13px;line-height:1.5">x<br>x</div></section>
+<section class=g0><div style="font-size:13px;line-height:1.5">x<br>x<br>x</div></section>
+<section class=g0><div style="font-size:13px;line-height:1.5">x<br>x<br>x<br>x<br>x<br>x<br>x<br>x<br>x<br>x</div></section>
+<section class=g0><div style="font-size:13px;line-height:1.6">x</div></section>
+<section class=g0><div style="font-size:13px;line-height:1.6">x<br>x</div></section>
+<section class=g0><div style="font-size:13px;line-height:1.6">x<br>x<br>x</div></section>
+<section class=g0><div style="font-size:13px;line-height:1.6">x<br>x<br>x<br>x<br>x<br>x<br>x<br>x<br>x<br>x</div></section>
+<section class=g0><div style="font-size:15px;line-height:1.7">x</div></section>
+<section class=g0><div style="font-size:15px;line-height:1.7">x<br>x</div></section>
+<section class=g0><div style="font-size:15px;line-height:1.7">x<br>x<br>x</div></section>
+<section class=g0><div style="font-size:15px;line-height:1.7">x<br>x<br>x<br>x<br>x<br>x<br>x<br>x<br>x<br>x</div></section>
+<section class=g0><div style="font-size:16px;line-height:1.15">x</div></section>
+<section class=g0><div style="font-size:16px;line-height:1.15">x<br>x</div></section>
+<section class=g0><div style="font-size:16px;line-height:1.15">x<br>x<br>x</div></section>
+<section class=g0><div style="font-size:16px;line-height:1.15">x<br>x<br>x<br>x<br>x<br>x<br>x<br>x<br>x<br>x</div></section>
+<section class=g0><div style="font-size:16px;line-height:1.6">x</div></section>
+<section class=g0><div style="font-size:16px;line-height:1.6">x<br>x</div></section>
+<section class=g0><div style="font-size:16px;line-height:1.6">x<br>x<br>x</div></section>
+<section class=g0><div style="font-size:16px;line-height:1.6">x<br>x<br>x<br>x<br>x<br>x<br>x<br>x<br>x<br>x</div></section>
+<section class=g0><div style="font-size:17px;line-height:1.47059">x</div></section>
+<section class=g0><div style="font-size:17px;line-height:1.47059">x<br>x</div></section>
+<section class=g0><div style="font-size:17px;line-height:1.47059">x<br>x<br>x</div></section>
+<section class=g0><div style="font-size:17px;line-height:1.47059">x<br>x<br>x<br>x<br>x<br>x<br>x<br>x<br>x<br>x</div></section>
+<section class=g0><div style="font-size:14px;line-height:142.857143%">x</div></section>
+<section class=g0><div style="font-size:14px;line-height:142.857143%">x<br>x</div></section>
+<section class=g0><div style="font-size:14px;line-height:142.857143%">x<br>x<br>x</div></section>
+<section class=g0><div style="font-size:14px;line-height:142.857143%">x<br>x<br>x<br>x<br>x<br>x<br>x<br>x<br>x<br>x</div></section>
+<section class=g0><div style="font-size:14px;line-height:19.6px">x</div></section>
+<section class=g0><div style="font-size:14px;line-height:19.6px">x<br>x</div></section>
+<section class=g0><div style="font-size:14px;line-height:19.6px">x<br>x<br>x</div></section>
+<section class=g0><div style="font-size:14px;line-height:19.6px">x<br>x<br>x<br>x<br>x<br>x<br>x<br>x<br>x<br>x</div></section>
+<section class=g0><div style="font-size:14px;line-height:20.4px">x</div></section>
+<section class=g0><div style="font-size:14px;line-height:20.4px">x<br>x</div></section>
+<section class=g0><div style="font-size:14px;line-height:20.4px">x<br>x<br>x</div></section>
+<section class=g0><div style="font-size:14px;line-height:20.4px">x<br>x<br>x<br>x<br>x<br>x<br>x<br>x<br>x<br>x</div></section>
+<section class=g0><div style="font-size:14px;line-height:calc(1em + 5.7px)">x</div></section>
+<section class=g0><div style="font-size:14px;line-height:calc(1em + 5.7px)">x<br>x</div></section>
+<section class=g0><div style="font-size:14px;line-height:calc(1em + 5.7px)">x<br>x<br>x</div></section>
+<section class=g0><div style="font-size:14px;line-height:calc(1em + 5.7px)">x<br>x<br>x<br>x<br>x<br>x<br>x<br>x<br>x<br>x</div></section>
+<section class=g0><div style="font-size:14px;padding:.67857143em 0"><u></u></div></section>
+<section class=g0><div style="font-size:14px;padding:.67857143em 0;height:50px;box-sizing:border-box"><u style="height:100%"></u></div></section>
+<section class=g0><div style="font-size:13px;padding:.5em 0"><u></u></div></section>
+<section class=g0><div style="font-size:13px;padding:.5em 0;height:50px;box-sizing:border-box"><u style="height:100%"></u></div></section>
+<section class=g0><div style="font-size:14px;padding:.78571429em 0"><u></u></div></section>
+<section class=g0><div style="font-size:14px;padding:.78571429em 0;height:50px;box-sizing:border-box"><u style="height:100%"></u></div></section>
+<section class=g0><div style="font-size:14px;padding:.375rem 0"><u></u></div></section>
+<section class=g0><div style="font-size:14px;padding:.375rem 0;height:50px;box-sizing:border-box"><u style="height:100%"></u></div></section>
+<section class=g0><div style="font-size:15px;padding:1.1em 0"><u></u></div></section>
+<section class=g0><div style="font-size:15px;padding:1.1em 0;height:50px;box-sizing:border-box"><u style="height:100%"></u></div></section>
+<section class=g0><div style="font-size:14px;padding:7.5px 0"><u></u></div></section>
+<section class=g0><div style="font-size:14px;padding:7.5px 0;height:50px;box-sizing:border-box"><u style="height:100%"></u></div></section>
+<section class=g0><div style="font-size:12px;padding:.33333em 0"><u></u></div></section>
+<section class=g0><div style="font-size:12px;padding:.33333em 0;height:50px;box-sizing:border-box"><u style="height:100%"></u></div></section>
+<script>
+function boxes(s) {
+  var o = s.getBoundingClientRect();
+  return [[s.offsetWidth, s.offsetHeight]].concat([].map.call(s.querySelectorAll(':not(br):not(span)'), function (e) {
+    var r = e.getBoundingClientRect();
+    return [r.x - o.x, r.y - o.y, r.width, r.height].map(Math.round);
+  }));
+}
+var want = [
+[[300,17],[0,0,300,17]],
+[[300,34],[0,0,300,34]],
+[[300,51],[0,0,300,51]],
+[[300,170],[0,0,300,170]],
+[[300,20],[0,0,300,20]],
+[[300,40],[0,0,300,40]],
+[[300,60],[0,0,300,60]],
+[[300,200],[0,0,300,200]],
+[[300,21],[0,0,300,21]],
+[[300,42],[0,0,300,42]],
+[[300,63],[0,0,300,63]],
+[[300,210],[0,0,300,210]],
+[[300,20],[0,0,300,20]],
+[[300,39],[0,0,300,39]],
+[[300,59],[0,0,300,59]],
+[[300,195],[0,0,300,195]],
+[[300,21],[0,0,300,21]],
+[[300,42],[0,0,300,42]],
+[[300,62],[0,0,300,62]],
+[[300,208],[0,0,300,208]],
+[[300,26],[0,0,300,26]],
+[[300,51],[0,0,300,51]],
+[[300,77],[0,0,300,77]],
+[[300,255],[0,0,300,255]],
+[[300,18],[0,0,300,18]],
+[[300,37],[0,0,300,37]],
+[[300,55],[0,0,300,55]],
+[[300,184],[0,0,300,184]],
+[[300,26],[0,0,300,26]],
+[[300,51],[0,0,300,51]],
+[[300,77],[0,0,300,77]],
+[[300,256],[0,0,300,256]],
+[[300,25],[0,0,300,25]],
+[[300,50],[0,0,300,50]],
+[[300,75],[0,0,300,75]],
+[[300,250],[0,0,300,250]],
+[[300,20],[0,0,300,20]],
+[[300,40],[0,0,300,40]],
+[[300,60],[0,0,300,60]],
+[[300,199],[0,0,300,199]],
+[[300,20],[0,0,300,20]],
+[[300,39],[0,0,300,39]],
+[[300,59],[0,0,300,59]],
+[[300,196],[0,0,300,196]],
+[[300,20],[0,0,300,20]],
+[[300,41],[0,0,300,41]],
+[[300,61],[0,0,300,61]],
+[[300,204],[0,0,300,204]],
+[[300,20],[0,0,300,20]],
+[[300,39],[0,0,300,39]],
+[[300,59],[0,0,300,59]],
+[[300,197],[0,0,300,197]],
+[[300,29],[0,0,300,29],[0,10,300,10]],
+[[300,50],[0,0,300,50],[0,10,300,31]],
+[[300,23],[0,0,300,23],[0,7,300,10]],
+[[300,50],[0,0,300,50],[0,7,300,37]],
+[[300,32],[0,0,300,32],[0,11,300,10]],
+[[300,50],[0,0,300,50],[0,11,300,28]],
+[[300,22],[0,0,300,22],[0,6,300,10]],
+[[300,50],[0,0,300,50],[0,6,300,38]],
+[[300,43],[0,0,300,43],[0,17,300,10]],
+[[300,50],[0,0,300,50],[0,17,300,17]],
+[[300,25],[0,0,300,25],[0,8,300,10]],
+[[300,50],[0,0,300,50],[0,8,300,35]],
+[[300,18],[0,0,300,18],[0,4,300,10]],
+[[300,50],[0,0,300,50],[0,4,300,42]]
+];
+addEventListener('load', function () {
+  [].forEach.call(document.querySelectorAll('section'), function (s, i) {
+    var got = boxes(s), w = want[i], ok = got.length == w.length;
+    for (var j = 0; ok && j < w.length; j++)
+      for (var k = 0; k < w[j].length; k++)
+        /* across, only what is no text's width */
+        if ((w[j].length == 2 || k == 1 || k == 3 || (k == 2 && w[j][2] >= 40)) &&
+            Math.abs(got[j][k] - w[j][k]) > 3) ok = false;
+    console.log((ok ? 'PASS ' : 'FAIL ') + i + ' ' + s.innerHTML.slice(0, 90) +
+      (ok ? '' : ': ' + JSON.stringify(got) + ' not ' + JSON.stringify(w)));
+  });
+});
+</script></body></html>

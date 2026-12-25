@@ -1,0 +1,160 @@
+diff --git a/include/libcss/stylesheet.h b/include/libcss/stylesheet.h
+index b01188e..7054fb7 100644
+--- a/include/libcss/stylesheet.h
++++ b/include/libcss/stylesheet.h
+@@ -608,6 +608,19 @@ eturn CSS_OK on success, CSS_NOMEM on memory exhaustion.
+ css_error css_set_root_hints(const char *element,
+ 		const css_root_hint_attr *attrs, uint32_t n_attrs);
+ 
++/**
++ * Whether any sheet parsed so far reads an attribute (VitaSurf), in a
++ * selector or in content's attr(). Only data-* and aria-* names are kept
++ * note of, whatever sheet, document or time they came from; any other name
++ * is taken to be read, and so is every name once there are too many. An
++ * attribute no sheet reads changes no element's style.
++ *
++ * \param name  The attribute's name
++ * \param len   Its length in bytes
++ * \return false only if no sheet reads it
++ */
++bool css_attribute_read(const char *name, size_t len);
++
+ /**
+  * A value identifying the hints currently set (VitaSurf).
+  *
+diff --git a/src/parse/language.c b/src/parse/language.c
+index 20295a5..7ed3c2e 100644
+--- a/src/parse/language.c
++++ b/src/parse/language.c
+@@ -3150,6 +3150,7 @@ css_error parseAttrib(css_language *c, const parserutils_vector *vector,
+ 		return error;
+ 
+ 	qname.name = token->idata;
++	css__attribute_note(qname.name);
+ 
+ 	consumeWhitespace(vector, ctx);
+ 
+diff --git a/src/parse/properties/content.c b/src/parse/properties/content.c
+index 7c03c6a..43ff0bc 100644
+--- a/src/parse/properties/content.c
++++ b/src/parse/properties/content.c
+@@ -170,6 +170,8 @@ css_error css__parse_content(css_language *c,
+ 					return error;
+ 				}
+ 
++				css__attribute_note(token->idata);
++
+ 				error = CSS_APPEND(CONTENT_ATTR);
+ 				if (error != CSS_OK) {
+ 					*ctx = orig_ctx;
+diff --git a/src/stylesheet.c b/src/stylesheet.c
+index dea0caa..bcf15cd 100644
+--- a/src/stylesheet.c
++++ b/src/stylesheet.c
+@@ -1130,6 +1130,93 @@ static void css__root_hint_note(lwc_string **list, uint32_t *n,
+ 	css__root_hints_sig = css__root_hints_compute();
+ }
+ 
++/*
++ * The data-* and aria-* names sheets read (VitaSurf; css_attribute_read),
++ * lower-cased, in an open-addressed table that is never emptied: a name is
++ * some thirty bytes, and past ATTR_READ_MAX of them all count as read.
++ */
++#define ATTR_READ_MAX 4096
++#define ATTR_READ_SLOTS (ATTR_READ_MAX * 2)
++
++static char **attr_read;
++static uint32_t n_attr_read;
++static bool attr_read_all;
++
++/* data-* or aria-*, in any case */
++static bool css__attribute_noted_kind(const char *name, size_t len)
++{
++	return len > 5 && (strncasecmp(name, "data-", 5) == 0 ||
++			strncasecmp(name, "aria-", 5) == 0);
++}
++
++/* the slot a name is in, or the empty one it would go in */
++static uint32_t css__attribute_slot(const char *name, size_t len)
++{
++	uint32_t h = 2166136261u;
++	size_t i;
++
++	for (i = 0; i < len; i++) {
++		unsigned char c = (unsigned char) name[i];
++
++		if (c >= 'A' && c <= 'Z')
++			c += 'a' - 'A';
++		h = (h ^ c) * 16777619u;
++	}
++	h ^= h >> 15;
++	for (h %= ATTR_READ_SLOTS; attr_read[h] != NULL;
++			h = (h + 1) % ATTR_READ_SLOTS) {
++		if (strncasecmp(attr_read[h], name, len) == 0 &&
++				attr_read[h][len] == '\0')
++			break;
++	}
++	return h;
++}
++
++/* exported internal interface documented in stylesheet.h */
++void css__attribute_note(lwc_string *name)
++{
++	const char *s;
++	size_t len;
++	uint32_t at;
++	char *copy;
++
++	if (name == NULL || attr_read_all)
++		return;
++	s = lwc_string_data(name);
++	len = lwc_string_length(name);
++	if (css__attribute_noted_kind(s, len) == false)
++		return;
++	if (attr_read == NULL) {
++		attr_read = calloc(ATTR_READ_SLOTS, sizeof(attr_read[0]));
++		if (attr_read == NULL) {
++			attr_read_all = true;
++			return;
++		}
++	}
++	at = css__attribute_slot(s, len);
++	if (attr_read[at] != NULL)
++		return;
++	copy = n_attr_read < ATTR_READ_MAX ? malloc(len + 1) : NULL;
++	if (copy == NULL) {
++		attr_read_all = true;
++		return;
++	}
++	memcpy(copy, s, len);
++	copy[len] = '\0';
++	attr_read[at] = copy;
++	n_attr_read++;
++}
++
++/* exported interface documented in libcss/stylesheet.h */
++bool css_attribute_read(const char *name, size_t len)
++{
++	if (attr_read_all || name == NULL ||
++			css__attribute_noted_kind(name, len) == false)
++		return true;
++	return attr_read != NULL &&
++			attr_read[css__attribute_slot(name, len)] != NULL;
++}
++
+ /* exported internal interface documented in stylesheet.h */
+ void css__root_hint_note_attr(lwc_string *name)
+ {
+diff --git a/src/stylesheet.h b/src/stylesheet.h
+index e47e9d0..232daea 100644
+--- a/src/stylesheet.h
++++ b/src/stylesheet.h
+@@ -627,5 +627,8 @@ void css__root_hint_note_attr(lwc_string *name);
+ void css__root_hint_note_id(void);
+ void css__root_hint_note_class(lwc_string *word);
+ 
++/** Note that a sheet reads an attribute (VitaSurf; css_attribute_read) */
++void css__attribute_note(lwc_string *name);
++
+ #endif
+ 

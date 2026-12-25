@@ -1,0 +1,41 @@
+<!doctype html>
+<!-- An inline graphic whose style leaves a side automatic is of the size its attributes give it. -->
+<meta charset=utf-8><script>var out=[];function note(s){if(!/^11 /.test(s))out.push(s);}</script>
+<style>body{margin:0;font:0/0 a}div{width:200px}</style>
+<div><svg width=20 height=40 style="height:auto"></svg></div>
+<div><svg width=20 height=40 style="width:auto"></svg></div>
+<div><svg width=20 height=40 style="width:50px;height:auto"></svg></div>
+<div><svg width=20 height=40 style="height:50px;width:auto"></svg></div>
+<div><svg width=20 height=40 style="height:auto;width:auto"></svg></div>
+<div><svg width=20 height=40 viewBox="0 0 10 10" style="height:auto;width:60px"></svg></div>
+<div><svg width=20 height=40 viewBox="0 0 10 10" style="height:auto"></svg></div>
+<div><svg width=20 viewBox="0 0 10 10" style="height:auto"></svg></div>
+<div><svg width=20 style="height:auto"></svg></div>
+<div><svg height=40 style="height:auto"></svg></div>
+<div><svg width=20 height=40 style="height:50%"></svg></div>
+<div><svg width=2em height=40 style="height:auto;font-size:10px"></svg></div>
+<div><svg width=50% height=40 style="height:auto"></svg></div>
+<div><svg width=20 height=40 style="height:auto;display:block"></svg></div>
+<div style="display:flex"><svg width=20 height=40 style="height:auto"></svg></div>
+<div><svg width=20 height=40 style="max-width:10px;height:auto"></svg></div>
+<div style="width:15px"><svg width=30 height=40 style="max-width:100%;height:auto"></svg></div>
+<script>addEventListener('load',function(){[].forEach.call(document.querySelectorAll('svg'),function(e,k){var r=e.getBoundingClientRect();note(''+k+' '+r.width+'x'+r.height)})})</script>
+<script>onload=function(){var want=[
+ "0 20x40",
+ "1 20x40",
+ "2 50x100",
+ "3 25x50",
+ "4 20x40",
+ "5 60x120",
+ "6 20x40",
+ "7 20x20",
+ "8 20x150",
+ "9 300x40",
+ "10 20x40",
+ "12 100x40",
+ "13 20x40",
+ "14 20x40",
+ "15 10x20",
+ "16 15x20"
+ ];
+ for(var i=0;i<Math.max(out.length,want.length);i++)console.log((out[i]===want[i]?'PASS ':'FAIL ')+out[i]+(out[i]===want[i]?'':', Chrome: '+want[i]));};</script>

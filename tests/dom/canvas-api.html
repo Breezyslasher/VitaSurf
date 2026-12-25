@@ -1,0 +1,237 @@
+<!doctype html>
+<meta charset=utf-8>
+<title>The 2D canvas API</title>
+<!-- What a context, Path2D, ImageData, ImageBitmap and
+OffscreenCanvas answer: their attributes and what those refuse, errors, state,
+hit testing, and files. The answers are Chrome's. -->
+<script>
+var WANT={
+"fill red":"\"#ff0000\"",
+"fill #abc":"\"#aabbcc\"",
+"fill #abcd":"\"rgba(170, 187, 204, 0.867)\"",
+"fill rgba(1,2,3,.5)":"\"rgba(1, 2, 3, 0.5)\"",
+"fill rgb(10% 20% 30% / 40%)":"\"rgba(26, 51, 77, 0.4)\"",
+"fill hsl(120 50% 50%)":"\"#40bf40\"",
+"fill bogus":"\"#010203\"",
+"fill transparent":"\"rgba(0, 0, 0, 0)\"",
+"fill currentcolor":"\"#008080\"",
+"fill REBECCAPURPLE":"\"#663399\"",
+"fill #12345":"\"#010203\"",
+"fill rgba(0,0,0,0.3)":"\"rgba(0, 0, 0, 0.3)\"",
+"fill rgba(0,0,0,0.001)":"\"rgba(0, 0, 0, 0)\"",
+"fill ":"\"#010203\"",
+"font 20px Arial":"\"20px Arial\"",
+"font bold 20px Arial":"\"bold 20px Arial\"",
+"font italic 700 20px \"Open Sans\", sans-serif":"\"italic bold 20px \\\"Open Sans\\\", sans-serif\"",
+"font 12pt serif":"\"16px serif\"",
+"font 1.5em x":"\"30px x\"",
+"font 150% y":"\"30px y\"",
+"font small-caps 300 10px/20px Foo Bar, Baz":"\"300 small-caps 10px \\\"Foo Bar\\\", Baz\"",
+"font oblique 10px a":"\"italic 10px a\"",
+"font normal normal 400 14px b":"\"14px b\"",
+"font 20px":"\"11px q\"",
+"font px Arial":"\"11px q\"",
+"font large z":"\"18px z\"",
+"font 10px \"sans-serif\"":"\"10px \\\"sans-serif\\\"\"",
+"font 10px 'Arial'":"\"10px Arial\"",
+"font bolder 9px a":"\"bold 9px a\"",
+"font lighter 9px a":"\"100 9px a\"",
+"font condensed 9px a":"\"9px a\"",
+"font 2rem a":"\"32px a\"",
+"font 10px a,":"\"11px q\"",
+"font 10PX A":"\"10px A\"",
+"font 900 10.5px a":"\"900 10.5px a\"",
+"font 0px a":"\"0px a\"",
+"font -5px a":"\"11px q\"",
+"font 10px 1a":"\"11px q\"",
+"font italic italic 10px a":"\"11px q\"",
+"font 1in a":"\"96px a\"",
+"font 10px Font Awesome 5 Free":"\"11px q\"",
+"own":"[[],[],\"[object CanvasRenderingContext2D]\",true,true,true,null,null,null]",
+"lineWidth 0":"1",
+"lineWidth -1":"1",
+"lineWidth 5":"5",
+"lineWidth 7":"7",
+"lineWidth NaN":"1",
+"lineWidth Infinity":"1",
+"lineCap round":"\"round\"",
+"lineCap x":"\"butt\"",
+"lineCap square":"\"square\"",
+"lineJoin bevel":"\"bevel\"",
+"lineJoin Round":"\"miter\"",
+"miterLimit 0":"10",
+"miterLimit 3":"3",
+"globalAlpha 2":"1",
+"globalAlpha -1":"1",
+"globalAlpha 0.25":"0.25",
+"globalCompositeOperation xor":"\"xor\"",
+"globalCompositeOperation nope":"\"source-over\"",
+"globalCompositeOperation color-dodge":"\"color-dodge\"",
+"shadowBlur -1":"0",
+"shadowBlur 4":"4",
+"shadowColor red":"\"#ff0000\"",
+"shadowColor zz":"\"rgba(0, 0, 0, 0)\"",
+"shadowColor rgba(1,1,1,.2)":"\"rgba(1, 1, 1, 0.2)\"",
+"textAlign center":"\"center\"",
+"textAlign middle":"\"start\"",
+"textBaseline top":"\"top\"",
+"textBaseline hanging":"\"hanging\"",
+"textBaseline x":"\"alphabetic\"",
+"direction rtl":"\"rtl\"",
+"direction q":"\"inherit\"",
+"letterSpacing 2px":"\"2px\"",
+"letterSpacing 1em":"\"1em\"",
+"letterSpacing x":"\"0px\"",
+"letterSpacing 3":"\"0px\"",
+"wordSpacing 5pt":"\"5pt\"",
+"imageSmoothingQuality high":"\"high\"",
+"imageSmoothingQuality x":"\"low\"",
+"fontKerning none":"\"none\"",
+"lineDashOffset 3":"3",
+"lineDashOffset x":"0",
+"imageSmoothingEnabled 0":"false",
+"imageSmoothingEnabled 1":"true",
+"dash":"[[1,2,3,1,2,3],[1,2,3,1,2,3],[]]",
+"dash bad":"\"!TypeError: Failed to execute 'setLineDash' on 'CanvasRenderingContext2D'\"",
+"dash bad2":"\"!TypeError: Failed to execute 'setLineDash' on 'CanvasRenderingContext2D'\"",
+"save":"[\"#010203\",1,[],0,\"11px q\"]",
+"transform":"[-4,3,-8,9,-22,27,2,0,\"DOMMatrix\"]",
+"arc neg":"\"!IndexSizeError: Failed to execute 'arc' on 'CanvasRenderingContext2D'\"",
+"ellipse neg":"\"!IndexSizeError: Failed to execute 'ellipse' on 'CanvasRenderingContext2D'\"",
+"arcTo neg":"\"!IndexSizeError: Failed to execute 'arcTo' on 'CanvasRenderingContext2D'\"",
+"few":"\"!TypeError: Failed to execute 'fillRect' on 'CanvasRenderingContext2D'\"",
+"few2":"\"!TypeError: Failed to execute 'moveTo' on 'CanvasRenderingContext2D'\"",
+"few3":"\"!TypeError: Failed to execute 'drawImage' on 'CanvasRenderingContext2D'\"",
+"rr":"\"!RangeError: Failed to execute 'roundRect' on 'CanvasRenderingContext2D'\"",
+"rr2":"\"!RangeError: Failed to execute 'roundRect' on 'CanvasRenderingContext2D'\"",
+"rr3":"\"!RangeError: Failed to execute 'roundRect' on 'CanvasRenderingContext2D'\"",
+"grad":"\"!IndexSizeError: Failed to execute 'createRadialGradient' on 'CanvasRenderingContext2D'\"",
+"grad2":"\"!TypeError: Failed to execute 'createLinearGradient' on 'CanvasRenderingContext2D'\"",
+"stop":"\"!IndexSizeError: Failed to execute 'addColorStop' on 'CanvasGradient'\"",
+"stop2":"\"!SyntaxError: Failed to execute 'addColorStop' on 'CanvasGradient'\"",
+"pat":"\"!SyntaxError: Failed to execute 'createPattern' on 'CanvasRenderingContext2D'\"",
+"pat0":"\"!InvalidStateError: Failed to execute 'createPattern' on 'CanvasRenderingContext2D'\"",
+"patx":"\"!TypeError: Failed to execute 'createPattern' on 'CanvasRenderingContext2D'\"",
+"patnull":"\"[object CanvasPattern]\"",
+"di":"\"!TypeError: Failed to execute 'drawImage' on 'CanvasRenderingContext2D'\"",
+"di0":"\"!InvalidStateError: Failed to execute 'drawImage' on 'CanvasRenderingContext2D'\"",
+"di4":"\"!TypeError: Failed to execute 'drawImage' on 'CanvasRenderingContext2D'\"",
+"diimg":"null",
+"gid":"\"!IndexSizeError: Failed to execute 'getImageData' on 'CanvasRenderingContext2D'\"",
+"gid2":"[3,2,24,\"srgb\",[\"data\"]]",
+"id":"[2,3,24,\"[object ImageData]\"]",
+"id0":"\"!IndexSizeError: Failed to construct 'ImageData'\"",
+"id1":"\"!TypeError: Failed to construct 'ImageData'\"",
+"ida":"2",
+"idb":"\"!InvalidStateError: Failed to construct 'ImageData'\"",
+"idc":"\"!IndexSizeError: Failed to construct 'ImageData'\"",
+"idd":"\"!IndexSizeError: Failed to construct 'ImageData'\"",
+"cid":"2",
+"cid0":"\"!IndexSizeError: Failed to execute 'createImageData' on 'CanvasRenderingContext2D'\"",
+"hit":"[true,false,true,true,false,true,true]",
+"hitbad":"\"!TypeError: Failed to execute 'isPointInPath' on 'CanvasRenderingContext2D'\"",
+"fillbad":"\"!TypeError: Failed to execute 'fill' on 'CanvasRenderingContext2D'\"",
+"strokebad":"\"!TypeError: Failed to execute 'stroke' on 'CanvasRenderingContext2D'\"",
+"fillobj":"\"!TypeError: Failed to execute 'fill' on 'CanvasRenderingContext2D'\"",
+"p2d":"[\"[object Path2D]\",[],0,0,2,2]",
+"p2dcall":"\"!TypeError: Failed to construct 'Path2D'\"",
+"ctor":"\"!TypeError: Failed to construct 'CanvasRenderingContext2D'\"",
+"p2dadd":"\"!TypeError: Failed to execute 'addPath' on 'Path2D'\"",
+"illegal":"\"!TypeError: Illegal invocation\"",
+"illegal2":"\"!TypeError: Illegal invocation\"",
+"resize":"[1,\"#000000\",[0,0,0,0]]",
+"resize2":"[44,\"#000000\",[0,0,0,0]]",
+"url0":"\"data:,\"",
+"url":"[\"data:image/png;base64,iVBORw0KGgoAAAANSU\",\"data:image/jpeg;base64,/9j/4AA\",\"data:image/png;base64,\",\"data:image/jpeg;base64\"]",
+"blobbad":"\"!TypeError: Failed to execute 'toBlob' on 'HTMLCanvasElement'\"",
+"oc":"[\"[object OffscreenCanvas]\",\"[object OffscreenCanvasRenderingContext2D]\",true,20,255,true,0,\"#000000\"]",
+"ocbad":"\"!TypeError: Failed to construct 'OffscreenCanvas'\"",
+"ocbad2":"\"!TypeError: Failed to execute 'getContext' on 'OffscreenCanvas'\"",
+"ocneg":"\"!TypeError: Failed to construct 'OffscreenCanvas'\"",
+"oct":"[\"[object ImageBitmap]\",4,255,0,0]",
+"octbad":"\"!InvalidStateError: Failed to execute 'transferToImageBitmap' on 'OffscreenCanvas'\"",
+"tco":"[9,8,\"[object OffscreenCanvas]\"]",
+"tco2":"\"!InvalidStateError: Failed to execute 'transferControlToOffscreen' on 'HTMLCanvasElement'\"",
+"tco3":"\"!InvalidStateError: Failed to execute 'getContext' on 'HTMLCanvasElement'\"",
+"cloneid":"[\"[object ImageData]\",2]",
+"mt":"[0,[],\"[object TextMetrics]\"]",
+"win":"[[\"CanvasRenderingContext2D\",false,true,true,\"function\",0],[\"Path2D\",false,true,true,\"function\",0],[\"ImageData\",false,true,true,\"function\",2],[\"createImageBitmap\",true,true,true,\"function\",1],[\"OffscreenCanvas\",false,true,true,\"function\",2],[\"ImageBitmap\",false,true,true,\"function\",0]]",
+"descr":"[true,4,\"fillRect\",true,\"get fillStyle\",\"[object CanvasRenderingContext2D]\",5,3,0]",
+"ob0":"\"!!IndexSizeError: Failed to execute 'convertToBlob' on 'OffscreenCanvas'\"",
+"cib5":"\"!!TypeError: Failed to execute 'createImageBitmap' on 'Window'\"",
+"cib6":"\"!!InvalidStateError: Failed to execute 'createImageBitmap' on 'Window'\"",
+"cib7":"\"!!RangeError: Failed to execute 'createImageBitmap' on 'Window'\"",
+"cib8":"\"!!InvalidStateError: Failed to execute 'createImageBitmap' on 'Window'\"",
+"cib9":"\"!!TypeError: Failed to execute 'createImageBitmap' on 'Window'\"",
+"ob":"\"!!InvalidStateError: Failed to execute 'convertToBlob' on 'OffscreenCanvas'\"",
+"cib":"[10,6,[]]",
+"cib2":"[4,3]",
+"cib3":"[5,3]",
+"cib4":"[12,9]",
+"cibid":"[9,8,7,255,1,2,3,255]",
+"br":"[\"[object ImageBitmapRenderingContext]\",true,0,null]",
+"clone":"[4,3,0]",
+"blob0":"null",
+"cib10":"\"!!InvalidStateError: The source image could not be decoded.\"",
+"blob":"[\"image/jpeg\",true,\"[object Blob]\"]",
+"cibblob":"[7,5,[9,200,30,255]]"};
+var LEFT=new Set(Object.keys(WANT));
+setTimeout(()=>LEFT.forEach(n=>console.log("FAIL "+n+": no answer")),4000);
+function say(n,v){v=JSON.stringify(v===undefined?null:v);var ok=v===WANT[n];LEFT.delete(n);console.log((ok?'PASS ':'FAIL ')+n+(ok?'':': '+v+', not '+WANT[n]));}
+function err(e){return e.name+': '+String(e.message).split(':')[0];}
+function L(n,f){
+ var v;
+ if(typeof f!=='function'){say(n,f);return;}
+ try{v=f();}catch(e){v='!'+err(e);}
+ if(v&&v.then)v.then(x=>say(n,x),e=>say(n,'!!'+err(e)));else say(n,v);}
+</script>
+<body><canvas id=q width=50 height=40 style="font-size:20px;color:teal"></canvas><script>
+var k=document.getElementById('q'),c=k.getContext('2d');
+function mk(w,h){var x=document.createElement('canvas');x.width=w;x.height=h;return x;}
+var cols=['red','#abc','#abcd','rgba(1,2,3,.5)','rgb(10% 20% 30% / 40%)','hsl(120 50% 50%)','bogus','transparent','currentcolor','REBECCAPURPLE','#12345','rgba(0,0,0,0.3)','rgba(0,0,0,0.001)',''];
+cols.forEach(v=>L('fill '+v,()=>{c.fillStyle='#010203';c.fillStyle=v;return c.fillStyle;}));
+var fonts=['20px Arial','bold 20px Arial','italic 700 20px "Open Sans", sans-serif','12pt serif','1.5em x','150% y','small-caps 300 10px/20px Foo Bar, Baz','oblique 10px a','normal normal 400 14px b','20px','px Arial','large z','10px "sans-serif"',"10px 'Arial'",'bolder 9px a','lighter 9px a','condensed 9px a','2rem a','10px a,','10PX A','900 10.5px a','0px a','-5px a','10px 1a','italic italic 10px a','1in a','10px Font Awesome 5 Free'];
+fonts.forEach(v=>L('font '+v,()=>{c.font='11px q';c.font=v;return c.font;}));
+L('own',()=>[Object.keys(c),Object.getOwnPropertyNames(c),String(c),c instanceof CanvasRenderingContext2D,c.canvas===k,k.getContext('2d')===c,k.getContext('webgl'),k.getContext('bitmaprenderer'),k.getContext('zz')]);
+[['lineWidth',[0,-1,5,'7',NaN,Infinity]],['lineCap',['round','x','square']],['lineJoin',['bevel','Round']],['miterLimit',[0,3]],['globalAlpha',[2,-1,.25]],['globalCompositeOperation',['xor','nope','color-dodge']],['shadowBlur',[-1,4]],['shadowColor',['red','zz','rgba(1,1,1,.2)']],['textAlign',['center','middle']],['textBaseline',['top','hanging','x']],['direction',['rtl','q']],['letterSpacing',['2px','1em','x','3']],['wordSpacing',['5pt']],['imageSmoothingQuality',['high','x']],['fontKerning',['none']],['lineDashOffset',[3,'x']],['imageSmoothingEnabled',[0,1]]].forEach(p=>p[1].forEach(v=>L(p[0]+' '+v,()=>{var x=mk(1,1).getContext('2d');x[p[0]]=v;return x[p[0]];})));
+L('dash',()=>{var r=[];c.setLineDash([1,2,3]);r.push(c.getLineDash());c.setLineDash([1,-2]);r.push(c.getLineDash());c.setLineDash([]);r.push(c.getLineDash());return r;});
+L('dash bad',()=>c.setLineDash());L('dash bad2',()=>c.setLineDash(5));
+L('save',()=>{c.save();c.fillStyle='red';c.lineWidth=9;c.setLineDash([4,4]);c.translate(5,5);c.font='33px a';c.save();c.restore();c.restore();c.restore();return [c.fillStyle,c.lineWidth,c.getLineDash(),c.getTransform().e,c.font];});
+L('transform',()=>{c.save();c.scale(2,3);c.rotate(Math.PI/2);c.translate(4,5);c.transform(1,2,3,4,5,6);var m=c.getTransform();c.setTransform({a:2,d:2});var n=c.getTransform();c.restore();return [m.a,m.b,m.c,m.d,m.e,m.f].map(x=>+x.toFixed(6)).concat(n.a,n.f,n.constructor.name);});
+L('arc neg',()=>c.arc(1,1,-1,0,1));L('ellipse neg',()=>c.ellipse(1,1,1,-1,0,0,1));L('arcTo neg',()=>c.arcTo(1,1,2,2,-3));
+L('few',()=>c.fillRect(1,2));L('few2',()=>c.moveTo(1));L('few3',()=>c.drawImage(k));
+L('rr',()=>c.roundRect(0,0,9,9,[1,2,3,4,5]));L('rr2',()=>c.roundRect(0,0,9,9,-1));L('rr3',()=>c.roundRect(0,0,9,9,[]));
+L('grad',()=>c.createRadialGradient(0,0,-1,0,0,1));L('grad2',()=>c.createLinearGradient(0,0,NaN,1));
+L('stop',()=>c.createLinearGradient(0,0,1,1).addColorStop(2,'red'));L('stop2',()=>c.createLinearGradient(0,0,1,1).addColorStop(.5,'zz'));
+L('pat',()=>c.createPattern(mk(2,2),'zz'));L('pat0',()=>c.createPattern(mk(0,2),''));L('patx',()=>c.createPattern({},''));L('patnull',()=>String(c.createPattern(mk(2,2),null)));
+L('di',()=>c.drawImage({},0,0));L('di0',()=>c.drawImage(mk(0,1),0,0));L('di4',()=>c.drawImage(mk(1,1),0,0,1));L('diimg',()=>c.drawImage(new Image(),0,0));
+L('gid',()=>c.getImageData(0,0,0,1));L('gid2',()=>{var d=c.getImageData(5,5,-3,-2);return [d.width,d.height,d.data.length,d.colorSpace,Object.keys(d)];});
+L('id',()=>{var d=new ImageData(2,3);return [d.width,d.height,d.data.length,String(d)];});L('id0',()=>new ImageData(0,1));L('id1',()=>new ImageData(1));
+L('ida',()=>new ImageData(new Uint8ClampedArray(16),2).height);L('idb',()=>new ImageData(new Uint8ClampedArray(15),2));L('idc',()=>new ImageData(new Uint8ClampedArray(16),3));L('idd',()=>new ImageData(new Uint8ClampedArray(16),2,3));
+L('cid',()=>c.createImageData(-2,3).width);L('cid0',()=>c.createImageData(0,3));
+L('hit',()=>{c.beginPath();c.rect(10,10,20,20);c.lineWidth=4;return [c.isPointInPath(15,15),c.isPointInPath(5,5),c.isPointInPath(10,10),c.isPointInStroke(9,15),c.isPointInStroke(15,15),c.isPointInPath(new Path2D('M0 0h9v9h-9z'),4,4),c.isPointInPath(15,15,'evenodd')];});
+L('hitbad',()=>c.isPointInPath(1,1,'zz'));L('fillbad',()=>c.fill('zz'));L('strokebad',()=>c.stroke(3));L('fillobj',()=>c.fill({}));
+L('p2d',()=>[String(new Path2D()),Object.keys(new Path2D()),Path2D.length,CanvasRenderingContext2D.length,OffscreenCanvas.length,ImageData.length]);L('p2dcall',()=>Path2D());L('ctor',()=>new CanvasRenderingContext2D());L('p2dadd',()=>new Path2D().addPath(3));
+L('illegal',()=>CanvasRenderingContext2D.prototype.fillRect.call({},1,2,3,4));L('illegal2',()=>CanvasRenderingContext2D.prototype.fillStyle);
+L('resize',()=>{c.fillStyle='red';c.fillRect(0,0,50,50);c.lineWidth=7;k.width=k.width;return [c.lineWidth,c.fillStyle,Array.from(c.getImageData(1,1,1,1).data)];});
+L('resize2',()=>{c.fillStyle='red';c.fillRect(0,0,50,50);k.setAttribute('height','44');return [k.height,c.fillStyle,Array.from(c.getImageData(1,1,1,1).data)];});
+L('url0',()=>mk(0,5).toDataURL());L('url',()=>{var x=mk(3,2);x.getContext('2d').fillRect(0,0,3,2);return [x.toDataURL().slice(0,40),x.toDataURL('image/jpeg').slice(0,30),x.toDataURL('image/bogus').slice(0,22),x.toDataURL('IMAGE/JPEG',.1).slice(0,22)];});
+L('blob',()=>new Promise(r=>mk(3,3).toBlob(b=>r([b.type,b.size>20,String(b)]),'image/jpeg')));L('blob0',()=>new Promise(r=>mk(0,3).toBlob(r)));L('blobbad',()=>k.toBlob());
+L('ob',()=>new OffscreenCanvas(2,3).convertToBlob().then(b=>[b.type,b.size>20]));L('ob0',()=>new OffscreenCanvas(0,3).convertToBlob());
+L('oc',()=>{var o=new OffscreenCanvas(20,10),x=o.getContext('2d');x.fillStyle='red';x.fillRect(0,0,9,9);var r=[String(o),String(x),x.canvas===o,o.width,x.getImageData(1,1,1,1).data[0],o instanceof EventTarget];o.width=5;r.push(x.getImageData(1,1,1,1).data[0],x.fillStyle);return r;});
+L('ocbad',()=>new OffscreenCanvas(5));L('ocbad2',()=>new OffscreenCanvas(5,5).getContext('zz'));L('ocneg',()=>new OffscreenCanvas(-1,3));
+L('oct',()=>{var o=new OffscreenCanvas(4,4);o.getContext('2d').fillRect(0,0,4,4);var b=o.transferToImageBitmap(),x=mk(4,4).getContext('2d');x.drawImage(b,0,0);var r=[String(b),b.width,x.getImageData(0,0,1,1).data[3],o.getContext('2d').getImageData(0,0,1,1).data[3]];b.close();r.push(b.width);return r;});
+L('octbad',()=>new OffscreenCanvas(5,5).transferToImageBitmap());
+L('tco',()=>{var x=mk(9,8),o=x.transferControlToOffscreen();return [o.width,o.height,String(o)];});L('tco2',()=>k.transferControlToOffscreen());L('tco3',()=>{var x=mk(9,8);x.transferControlToOffscreen();x.getContext('2d');});
+L('cib',()=>{var x=mk(10,6);x.getContext('2d').fillRect(0,0,10,6);return createImageBitmap(x).then(b=>[b.width,b.height,Object.keys(b)]);});
+L('cib2',()=>createImageBitmap(mk(10,6),2,2,4,3).then(b=>[b.width,b.height]));L('cib3',()=>createImageBitmap(mk(10,6),{resizeWidth:5}).then(b=>[b.width,b.height]));L('cib4',()=>createImageBitmap(mk(10,6),2,2,-4,3,{resizeHeight:9}).then(b=>[b.width,b.height]));
+L('cib5',()=>createImageBitmap({}));L('cib6',()=>createImageBitmap(mk(0,6)));L('cib7',()=>createImageBitmap(mk(3,6),0,0,0,2));L('cib8',()=>createImageBitmap(new Image()));L('cib9',()=>createImageBitmap());L('cib10',()=>createImageBitmap(new Blob(['nope'],{type:'image/png'})));
+L('cibblob',()=>new Promise(r=>{var x=mk(7,5),y=x.getContext('2d');y.fillStyle='rgb(9,200,30)';y.fillRect(0,0,7,5);x.toBlob(r);}).then(b=>createImageBitmap(b)).then(b=>{var y=mk(7,5).getContext('2d');y.drawImage(b,0,0);return [b.width,b.height,Array.from(y.getImageData(3,3,1,1).data)];}));
+L('cibid',()=>createImageBitmap(new ImageData(new Uint8ClampedArray([1,2,3,255,9,8,7,255]),1),{imageOrientation:'flipY'}).then(b=>{var y=mk(1,2).getContext('2d');y.drawImage(b,0,0);return Array.from(y.getImageData(0,0,1,2).data);}));
+L('br',()=>{var x=mk(6,6),b=x.getContext('bitmaprenderer');return createImageBitmap(mk(6,6)).then(m=>{b.transferFromImageBitmap(m);return [String(b),b.canvas===x,m.width,x.getContext('2d')];});});
+L('clone',()=>createImageBitmap(mk(4,3)).then(b=>{var d=structuredClone(b),e=structuredClone(b,{transfer:[b]});return [d.width,e.height,b.width];}));
+L('cloneid',()=>{var d=structuredClone(new ImageData(2,2));return [String(d),d.width];});
+L('mt',()=>{c.font='16px sans-serif';var m=c.measureText('');return [m.width,Object.keys(m),String(m)];});
+L('win',()=>['CanvasRenderingContext2D','Path2D','ImageData','createImageBitmap','OffscreenCanvas','ImageBitmap'].map(n=>{var d=Object.getOwnPropertyDescriptor(window,n);return [n,d.enumerable,d.writable,d.configurable,typeof d.value,d.value.length];}));
+L('descr',()=>{var d=Object.getOwnPropertyDescriptor(CanvasRenderingContext2D.prototype,'fillRect'),e=Object.getOwnPropertyDescriptor(CanvasRenderingContext2D.prototype,'fillStyle');return [d.enumerable,d.value.length,d.value.name,e.enumerable,e.get.name,String(CanvasRenderingContext2D.prototype),CanvasRenderingContext2D.prototype.arc.length,CanvasRenderingContext2D.prototype.drawImage.length,CanvasRenderingContext2D.prototype.fill.length];});
+</script>

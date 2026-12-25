@@ -1,0 +1,336 @@
+diff --git a/src/svgtiny.c b/src/svgtiny.c
+index 80fdb2e..f9ed842 100644
+--- a/src/svgtiny.c
++++ b/src/svgtiny.c
+@@ -1121,6 +1121,24 @@ svgtiny_add_path(float *p, unsigned int n, struct svgtiny_parse_state *from)
+ 		}
+ 		return svgtiny_add_hit_path(p, n, &state);
+ 	}
++	if (state.extent != NULL && n != 0 && !state.undisplayed) {
++		struct svgtiny_extent e, *all = state.extent;
++		float *q = malloc(n * sizeof(*q));
++
++		if (q == NULL) {
++			free(p);
++			return svgtiny_OUT_OF_MEMORY;
++		}
++		memcpy(q, p, n * sizeof(*q));
++		svgtiny_transform_path(q, n, &state);
++		if (svgtiny_path_extent(q, n, &e)) {
++			if (e.x0 < all->x0) all->x0 = e.x0;
++			if (e.y0 < all->y0) all->y0 = e.y0;
++			if (e.x1 > all->x1) all->x1 = e.x1;
++			if (e.y1 > all->y1) all->y1 = e.y1;
++		}
++		free(q);
++	}
+ 	if (n == 0 || state.undisplayed || state.hidden ||
+ 			state.opacity <= 0.002f) {
+ 		free(p);
+@@ -2854,6 +2872,7 @@ initialise_parse_state(struct svgtiny_parse_state *state,
+ 	svgtiny_initial_style(state);
+ 	state->clip = NULL;
+ 	state->geometry = false;
++	state->extent = NULL;
+ 	state->owner = diagram;
+ 	state->depth = 0;
+ 	state->measured = NULL;
+diff --git a/src/svgtiny_gradient.c b/src/svgtiny_gradient.c
+index 8c746b0..0ecf6da 100644
+--- a/src/svgtiny_gradient.c
++++ b/src/svgtiny_gradient.c
+@@ -451,19 +451,166 @@ static svgtiny_code gradient_make(dom_element *element, bool radial,
+ 	return svgtiny_OK;
+ }
+ 
+-/** Move the paths of a scratch diagram into a clip of the diagram's. */
++/** The 13 numbers of a rectangle's path, or NULL. */
++static float *box_path(float x0, float y0, float x1, float y1)
++{
++	float *p = malloc(13 * sizeof(*p));
++
++	if (p == NULL)
++		return NULL;
++	p[0] = svgtiny_PATH_MOVE;
++	p[1] = p[10] = x0;
++	p[2] = p[5] = y0;
++	p[3] = p[6] = p[9] = svgtiny_PATH_LINE;
++	p[4] = p[7] = x1;
++	p[8] = p[11] = y1;
++	p[12] = svgtiny_PATH_CLOSE;
++	return p;
++}
++
++/** The first child element, with a reference, or NULL. */
++static dom_element *first_element(dom_element *of)
++{
++	dom_node *first = NULL;
++
++	if (dom_node_get_first_child(of, &first) != DOM_NO_ERR)
++		return NULL;
++	return svgtiny_element_from(first);
++}
++
++/** The next element, taking the reference of the one given. */
++static dom_element *next_element(dom_element *after)
++{
++	dom_node *next = NULL;
++
++	if (dom_node_get_next_sibling(after, &next) != DOM_NO_ERR)
++		next = NULL;
++	dom_node_unref(after);
++	return svgtiny_element_from(next);
++}
++
++/**
++ * Whether what is in a mask is one group with a filter that does nothing
++ * but change its opacity along a line: a matte turned over, as animations
++ * of pictures have it. No other filter is drawn.
++ *
++ * \param ends  updated to what is let through where the group has nothing,
++ *              and where it is opaque
++ */
++static bool mask_turned(dom_element *mask, struct svgtiny_parse_state *state,
++		float ends[2])
++{
++	dom_element *group = first_element(mask), *filter = NULL;
++	dom_element *child, *next;
++	dom_string *v = NULL;
++	unsigned int steps = 0;
++	bool is = false;
++
++	if (group == NULL)
++		return false;
++	if (dom_element_get_attribute(group, state->interned_filter, &v) ==
++			DOM_NO_ERR && v != NULL) {
++		filter = svgtiny_element_by_url(dom_string_data(v),
++				dom_string_byte_length(v), state);
++		dom_string_unref(v);
++	}
++	/* and it is the only one */
++	group = next_element(group);
++	if (group != NULL) {
++		dom_node_unref(group);
++		return false;
++	}
++	if (filter == NULL || !element_is(filter, state->interned_filter))
++		return false;
++
++	for (child = first_element(filter); child != NULL;
++			child = next_element(child)) {
++		if (steps++ != 0 || !element_is(child,
++				state->interned_feComponentTransfer)) {
++			is = false;
++			continue;
++		}
++		for (next = first_element(child); next != NULL;
++				next = next_element(next)) {
++			const char *at, *end, *stop;
++			unsigned int n = 0;
++			float t[2];
++
++			v = NULL;
++			if (!element_is(next, state->interned_feFuncA) ||
++					!attribute_is(next,
++						state->interned_type,
++						state->interned_table) ||
++					dom_element_get_attribute(next,
++						state->interned_tableValues,
++						&v) != DOM_NO_ERR || v == NULL)
++				continue;
++			at = dom_string_data(v);
++			end = at + dom_string_byte_length(v);
++			while (at < end) {
++				float value;
++
++				if (*at == ' ' || *at == ',' || *at == '\t' ||
++						*at == '\n' || *at == '\r') {
++					at++;
++					continue;
++				}
++				stop = end;
++				if (svgtiny_parse_number(at, &stop, &value) !=
++						svgtiny_OK || stop == at)
++					break;
++				at = stop;
++				if (n < 2)
++					t[n] = value < 0 ? 0 : value > 1 ? 1 :
++							value;
++				n++;
++			}
++			is = n == 2 && at == end;
++			if (is) {
++				ends[0] = t[0];
++				ends[1] = t[1];
++			}
++			dom_string_unref(v);
++		}
++	}
++	return is && steps == 1;
++}
++
++/**
++ * Move the paths of a scratch diagram into a clip of the diagram's.
++ *
++ * \param turned  what a mask lets through where it has nothing and where it
++ *                is opaque; NULL for none and all
++ * \param all     its content's box, outside which that lets nothing through
++ */
+ static svgtiny_code clip_take(struct svgtiny_diagram *from, bool mask,
+-		bool by_alpha, struct svgtiny_parse_state *state)
++		bool by_alpha, const float *turned,
++		const struct svgtiny_extent *all,
++		struct svgtiny_parse_state *state)
+ {
+ 	struct svgtiny_clip *clip;
+ 	unsigned int i;
+ 
+ 	clip = calloc(1, sizeof(*clip) +
+-			from->shape_count * sizeof(clip->part[0]));
++			(from->shape_count + 1) * sizeof(clip->part[0]));
+ 	if (clip == NULL)
+ 		return svgtiny_OUT_OF_MEMORY;
+ 	clip->mask = mask;
+ 	clip->next = state->clip;
++	if (turned != NULL) {
++		if (all->x1 > all->x0 && all->y1 > all->y0) {
++			clip->part[0].path = box_path(all->x0, all->y0,
++					all->x1, all->y1);
++			if (clip->part[0].path == NULL) {
++				free(clip);
++				return svgtiny_OUT_OF_MEMORY;
++			}
++			clip->part[0].path_length = 13;
++			clip->part[0].value = turned[0];
++			clip->part[0].weight = 1;
++			clip->n = 1;
++		}
++	}
+ 	for (i = 0; i < from->shape_count; i++) {
+ 		struct svgtiny_shape *s = &from->shape[i];
+ 		struct svgtiny_clip_part *part = &clip->part[clip->n];
+@@ -486,7 +633,7 @@ static svgtiny_code clip_take(struct svgtiny_diagram *from, bool mask,
+ 		part->path = s->path;
+ 		part->path_length = s->path_length;
+ 		part->even_odd = s->fill_even_odd;
+-		part->value = by_alpha ? 1 :
++		part->value = turned != NULL ? turned[1] : by_alpha ? 1 :
+ 				(0.2125f * svgtiny_RED(s->fill) +
+ 				 0.7154f * svgtiny_GREEN(s->fill) +
+ 				 0.0721f * svgtiny_BLUE(s->fill)) / 255;
+@@ -519,20 +666,13 @@ svgtiny_code svgtiny_clip_rect(struct svgtiny_parse_state *state,
+ {
+ 	struct svgtiny_clip *clip = calloc(1, sizeof(*clip) +
+ 			sizeof(clip->part[0]));
+-	float *p = malloc(13 * sizeof(*p));
++	float *p = box_path(x, y, x + width, y + height);
+ 
+ 	if (clip == NULL || p == NULL) {
+ 		free(clip);
+ 		free(p);
+ 		return svgtiny_OUT_OF_MEMORY;
+ 	}
+-	p[0] = svgtiny_PATH_MOVE;
+-	p[1] = p[10] = x;
+-	p[2] = p[5] = y;
+-	p[3] = p[6] = p[9] = svgtiny_PATH_LINE;
+-	p[4] = p[7] = x + width;
+-	p[8] = p[11] = y + height;
+-	p[12] = svgtiny_PATH_CLOSE;
+ 	svgtiny_transform_path(p, 13, state);
+ 	clip->n = 1;
+ 	clip->part[0].path = p;
+@@ -557,8 +697,11 @@ svgtiny_code svgtiny_apply_clip(struct svgtiny_parse_state *state,
+ 		dom_element *ref = mask ? state->mask_ref : state->clip_ref;
+ 		struct svgtiny_diagram scratch;
+ 		struct svgtiny_parse_state sub;
++		struct svgtiny_extent all = { FLT_MAX, FLT_MAX,
++				-FLT_MAX, -FLT_MAX };
+ 		svgtiny_code code;
+-		bool box;
++		float ends[2];
++		bool box, turned;
+ 
+ 		if (mask)
+ 			state->mask_ref = NULL;
+@@ -602,10 +745,14 @@ svgtiny_code svgtiny_apply_clip(struct svgtiny_parse_state *state,
+ 		svgtiny_apply_clip(&sub, NULL, 0);
+ 		state->clip = sub.clip;
+ 		sub.clip = NULL;
++		turned = mask && sub.mask_alpha &&
++				mask_turned(ref, state, ends);
++		sub.extent = turned ? &all : NULL;
+ 		code = svgtiny_parse_children(ref, &sub);
+ 		if (code == svgtiny_OK)
+ 			code = clip_take(&scratch, mask, mask &&
+-					sub.mask_alpha, state);
++					sub.mask_alpha,
++					turned ? ends : NULL, &all, state);
+ 		scratch_free(&scratch);
+ 		if (code != svgtiny_OK)
+ 			return code;
+diff --git a/src/svgtiny_internal.h b/src/svgtiny_internal.h
+index 82312a7..9702e98 100644
+--- a/src/svgtiny_internal.h
++++ b/src/svgtiny_internal.h
+@@ -132,6 +132,9 @@ struct svgtiny_parse_state {
+ 	/* reading a clipping path: shapes count whatever their paint */
+ 	bool geometry;
+ 	bool clip_even_odd;	/* clip-rule */
++	/* grown by the box of every shape that is read, seen or not, for a
++	 * filter to know what it is of; NULL when nothing asks */
++	struct svgtiny_extent *extent;
+ 
+ 	enum svgtiny_cap stroke_cap;
+ 	enum svgtiny_join stroke_join;
+@@ -247,6 +250,9 @@ svgtiny_code svgtiny_parse_stylesheet_rules(dom_element *node,
+ 		struct svgtiny_parse_state *state,
+ 		struct svgtiny_parse_internal_operation *ops);
+ svgtiny_code svgtiny_parse_none(const char *cursor, const char *textend);
++/** The element a url(#...) names; the document holds it. NULL for none. */
++dom_element *svgtiny_element_by_url(const char *text, size_t textlen,
++		struct svgtiny_parse_state *state);
+ svgtiny_code svgtiny_parse_number(const char *text, const char **textend,
+ 		float *value);
+ 
+diff --git a/src/svgtiny_parse.c b/src/svgtiny_parse.c
+index 1ddaf36..b0e3cbf 100644
+--- a/src/svgtiny_parse.c
++++ b/src/svgtiny_parse.c
+@@ -966,6 +966,19 @@ parse_element_url(const char **cursorout,
+ 	return svgtiny_OK;
+ }
+ 
++/* library internal interface */
++dom_element *svgtiny_element_by_url(const char *text, size_t textlen,
++		struct svgtiny_parse_state *state)
++{
++	const char *cursor = text, *end = text + textlen;
++	dom_element *ref = NULL;
++
++	advance_whitespace(&cursor, end);
++	if (parse_element_url(&cursor, end, state, &ref) != svgtiny_OK)
++		return NULL;
++	return ref;
++}
++
+ 
+ 
+ /**
+diff --git a/src/svgtiny_strings.h b/src/svgtiny_strings.h
+index 3f0b416..c962cef 100644
+--- a/src/svgtiny_strings.h
++++ b/src/svgtiny_strings.h
+@@ -87,6 +87,12 @@ SVGTINY_STRING_ACTION(orient)
+ SVGTINY_STRING_ACTION(fx)
+ SVGTINY_STRING_ACTION(fy)
+ SVGTINY_STRING_ACTION(fr)
++SVGTINY_STRING_ACTION(filter)
++SVGTINY_STRING_ACTION(feComponentTransfer)
++SVGTINY_STRING_ACTION(feFuncA)
++SVGTINY_STRING_ACTION(tableValues)
++SVGTINY_STRING_ACTION(table)
++SVGTINY_STRING_ACTION(type)
+ SVGTINY_STRING_ACTION2(switch_element,switch)
+ SVGTINY_STRING_ACTION2(clip_path,clip-path)
+ SVGTINY_STRING_ACTION2(clip_rule,clip-rule)

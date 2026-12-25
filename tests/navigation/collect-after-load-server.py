@@ -23,6 +23,10 @@ memory does. Open it, then /next: there must be no crash. A context
 QuickJS could not make for want of memory had been freed while still on
 its collector's list, and the next collection read it (patch 0490).
 
+/long runs one script of 3 s, once NetSurf has let /big go. When the heap runs short in it, what /big left
+is freed while it runs (heap_retired_rescue), and not first when it ends:
+retired-heap-test.sh.
+
 The server prints each request with the time since it started.
 """
 import http.server, sys, time
@@ -42,6 +46,11 @@ PAGES = {
     '/next': b"<!DOCTYPE html><title>next</title><p>next</p><script>"
              b"console.log('collect: next ran')</script>"
              b"<img src='/slow.png'>",
+    '/long': b"<!DOCTYPE html><title>long</title><script>"
+             b"setTimeout(function(){console.log('collect: long begins');"
+             b"var e=Date.now()+3000,n=0;while(Date.now()<e)n++;"
+             b"console.log('collect: long ends')},6500)</script>"
+             b"<img src='/slow.png?12'>",
 }
 
 
@@ -52,7 +61,7 @@ class H(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         print('%7.2f %s' % (time.time() - T0, self.path), flush=True)
         if self.path.startswith('/slow.png'):
-            time.sleep(4)
+            time.sleep(12 if '12' in self.path else 4)
             self.send_response(404)
             self.send_header('Content-Length', '0')
             self.end_headers()

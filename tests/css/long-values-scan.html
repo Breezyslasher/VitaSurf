@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<title>Sheets with very long values, read in step with their length</title>
+<!-- The passes over a sheet's text before it is parsed take each part of it a
+     fixed number of times. A font of 400 KB in an unquoted url() had been read
+     back to its start from each of its slashes: ebay.com and npr.org stopped
+     the browser for minutes on the Vita. -->
+<p id=e>x</p>
+<script>
+function time(text) {
+  var t = performance.now(), s = document.createElement('style');
+  s.textContent = text + '#e{color:rgb(1,2,3)}';
+  document.head.appendChild(s);
+  var ok = getComputedStyle(e).color == 'rgb(1, 2, 3)';
+  t = performance.now() - t;
+  s.remove();
+  return ok ? t : NaN;
+}
+function run(name, make) {
+  var t = time(make(400000));
+  console.log((t < 400 ? 'PASS ' : 'FAIL ') + name + (t < 400 ? '' : ': ' + Math.round(t) + ' ms'));
+}
+var font = 'd09GMgABAAAAA/x+AAoAAAAA'.repeat(20000);
+run('a font', function () { return '@font-face{font-family:q;src:url(data:font/woff2;charset=utf-8;base64,' + font + ') format("woff2")}.a:not(.b){.c{top:0}}'; });
+run('slashes in a url', function (n) { return '.a{background:url(x' + '/;'.repeat(n / 2) + ');.c{top:0}}'; });
+run('comment starts in a url', function (n) { return '.a{background:url(x' + '/*'.repeat(n / 2) + ');.c{top:0}}'; });
+run('slashes after a bracket', function (n) { return '.a{grid-area:f(1)' + '/1'.repeat(n / 2) + ';.c{top:0}}'; });
+run('slashes in a bracket', function (n) { return '.a{grid-area:f(' + '1/'.repeat(n / 2) + ');.c{top:0}}'; });
+run('a quoted url', function (n) { return '.a{background:url("' + '/;'.repeat(n / 2) + '");.c{top:0}}'; });
+run('escapes', function (n) { return '.a{background:url(x' + '\\a '.repeat(n / 3) + ');.c{top:0}}'; });
+run('declarations', function (n) { return '.a{' + 'background:url(x);'.repeat(n / 18) + '.c{top:0}}'; });
+run('a list of selectors', function (n) { return Array(n / 100 | 0).fill('.a:not(.b)').join(',') + '{top:0}'; });
+</script>

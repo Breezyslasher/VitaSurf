@@ -32,6 +32,9 @@ if [ "${1:-}" = "deps" ] || [ ! -f "$NATIVE/lib/libdom.a" ] ||
     VITASURF_NATIVE=1 "$ROOT/scripts/build-quickjs.sh"
     VITASURF_NATIVE=1 "$ROOT/scripts/build-wamr.sh"
 fi
+if [ "${1:-}" = "deps" ] || [ ! -f "$NATIVE/lib/libvitadav1d.a" ]; then
+    VITASURF_NATIVE=1 "$ROOT/scripts/build-av-codecs.sh"
+fi
 
 export PKG_CONFIG_PATH="$NATIVE/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
 export PATH="$ROOT/out/host/bin:$PATH"
@@ -46,16 +49,16 @@ CFLAGS_ALL="-O1 -g -std=gnu99 -Wno-format-truncation
     -I$ROOT/vita/input -I$ROOT/vita/surface -I$ROOT/deps/netsurf
     -I$ROOT/deps/netsurf/include -I$ROOT/deps/netsurf/frontends
     -I$ROOT/deps/netsurf/build/Linux-monkey -I$NATIVE/include
-    -I$NATIVE/include/wamr -I$ROOT/deps/monocypher/src
+    -I$NATIVE/include/wamr -I$NATIVE/include/vitaav -I$ROOT/deps/monocypher/src
     -I$ROOT/deps/monocypher/src/optional ${HARNESS_CFLAGS:-}"
 # the frontend's generated headers (testament.h) come from its make
 [ -f "$ROOT/deps/netsurf/build/Linux-monkey/testament.h" ] || {
     mkdir -p "$ROOT/deps/netsurf/build/Linux-monkey"
 }
 
-SRC="qjs qjs_alloc canvas wasm websocket intl url ifaces precompile worklet
-    precompile_alloc precompile2_alloc"
-MEDIA="mp4 audio_demux demux codec codec_native audio_out bytestore player
+SRC="qjs qjs_alloc qjs_jit canvas wasm websocket intl url ifaces precompile worklet xmldoc blobfetch
+    zstream precompile_alloc precompile2_alloc"
+MEDIA="avif mp4 audio_demux webm ogg demux yuv codec codec_soft codec_native audio_out bytestore player
     media_fetch h264 mse cenc webaudio"
 files=()
 for f in $SRC; do files+=("$ROOT/vita/js/$f.c"); done
@@ -70,11 +73,13 @@ for f in "${files[@]}"; do
     o="$OUT/obj/$(basename "$f" .c).o"
     objs+=("$o")
     # each object's .d says which headers it read
+    # (read to the end: leaving off at the first newer one broke the pipe,
+    # and with pipefail the object was sometimes taken for up to date)
     if [ -f "$o" ] && [ -f "${o%.o}.d" ] && ! {
             sed -e 's/^[^:]*://' -e 's/\\$//' "${o%.o}.d" | tr ' ' '\n' |
             while read -r dep; do
-                [ -z "$dep" ] || [ ! "$dep" -nt "$o" ] || { echo stale; break; }
-            done | grep -q stale; }; then
+                [ -z "$dep" ] || [ ! "$dep" -nt "$o" ] || echo stale
+            done | grep -c stale > /dev/null; }; then
         continue
     fi
     extra=()
@@ -98,7 +103,8 @@ ar rcs "$OUT/libvitajs.a" "${objs[@]}"
 NETSURF="$ROOT/deps/netsurf"
 cp "$HERE/Makefile.config" "$NETSURF/Makefile.config"
 libs="$OUT/libvitajs.a ${QJSLIB:-$NATIVE/lib/libquickjs.a}
-    $NATIVE/lib/libvitawamr.a -lfreetype -lmbedcrypto -lavcodec -lavutil
+    $NATIVE/lib/libvitawamr.a $NATIVE/lib/libvitavorbis.a
+    $NATIVE/lib/libvitaopus.a $NATIVE/lib/libvitavpx.a $NATIVE/lib/libvitadav1d.a -lfreetype -lmbedcrypto -lavcodec -lavutil
     -lcurl -lssl -lcrypto -lz -lm -lpthread ${HARNESS_LDFLAGS:-}"
 # a new library alone does not make make link again
 rm -f "$NETSURF/nsmonkey"

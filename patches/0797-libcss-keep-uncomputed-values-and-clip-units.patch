@@ -1,0 +1,975 @@
+diff --git a/include/libcss/computed.h b/include/libcss/computed.h
+index 93ed1cd..c458442 100644
+--- a/include/libcss/computed.h
++++ b/include/libcss/computed.h
+@@ -152,6 +152,25 @@ bool css_computed_expr_px(
+ /** The id of a grid line or area name, 0 if it has none yet. */
+ uint32_t css_grid_line_name_find(const char *name, size_t len);
+ 
++/**
++ * The value a style's rules gave a property that nothing here computes
++ * (VitaSurf): will-change, scroll-margin-top, user-select and such, as the
++ * text it was declared with, lengths and CSS-wide keywords as written.
++ * scroll-margin, scroll-padding and overscroll-behavior are kept as their
++ * longhands.
++ *
++ * \param style  the style
++ * \param name   the property, in lower case, without -webkit- where Chrome
++ *               has it without
++ * \param len    its length
++ * \return the value, the style's to keep, or NULL when no rule gave it one
++ */
++lwc_string *css_computed_kept(const css_computed_style *style,
++		const char *name, size_t len);
++
++/** Whether a style has any such value (VitaSurf). */
++bool css_computed_has_kept(const css_computed_style *style);
++
+ css_error css_computed_style_destroy(css_computed_style *style);
+ 
+ /**
+diff --git a/src/parse/important.c b/src/parse/important.c
+index 83d8e34..badd637 100644
+--- a/src/parse/important.c
++++ b/src/parse/important.c
+@@ -10,6 +10,7 @@
+ #include "bytecode/bytecode.h"
+ #include "bytecode/opcodes.h"
+ #include "parse/important.h"
++#include "select/kept.h"
+ 
+ /**
+  * Parse !important
+@@ -91,7 +92,10 @@ void css__make_style_important(css_style *style)
+ 			/* All VALUE_IS_CALC have the form OPV UNIT STRIDX */
+ 			offset += 2;
+ 		} else if (hasFlagValue(opv) == false) {
+-			switch (op) {
++			switch ((unsigned int) op) {
++			case CSS_OP_KEPT:
++				offset += 2; /* name, value */
++				break;
+ 			case CSS_PROP_AZIMUTH:
+ 				if ((value & ~AZIMUTH_BEHIND) == AZIMUTH_ANGLE)
+ 					offset += 2; /* length + units */
+diff --git a/src/parse/language.c b/src/parse/language.c
+index 91a76a6..06d3474 100644
+--- a/src/parse/language.c
++++ b/src/parse/language.c
+@@ -22,6 +22,7 @@
+ #include "parse/propstrings.h"
+ #include "parse/properties/properties.h"
+ #include "select/custom.h"
++#include "select/kept.h"
+ #include "parse/properties/utils.h"
+ 
+ #include "utils/parserutilserror.h"
+@@ -1327,6 +1328,26 @@ unsigned int css_deferred_compiles;
+ unsigned int css_deferred_prop_steps;
+ unsigned int css_deferred_cache_hits;
+ 
++/* a property computed here in another form, whose text a script asks for */
++static bool keeps_text_too(lwc_string *property)
++{
++	const char *n = lwc_string_data(property);
++
++	switch (lwc_string_length(property)) {
++	case 5: return memcmp(n, "scale", 5) == 0;
++	case 6: return memcmp(n, "rotate", 6) == 0 ||
++			memcmp(n, "quotes", 6) == 0;
++	case 9: return memcmp(n, "translate", 9) == 0 ||
++			memcmp(n, "text-wrap", 9) == 0;
++	case 18: return memcmp(n, "-webkit-box-orient", 18) == 0;
++	default: return false;
++	}
++}
++
++static css_error keep_declaration(css_language *c, css_style *style,
++		const parserutils_vector *vector, int32_t at, int32_t end,
++		lwc_string *property);
++
+ /*
+  * A declaration whose var() cannot be resolved, or whose value does not
+  * parse once it is, is invalid at computed-value time: CSS Variables has
+@@ -1463,6 +1484,10 @@ css_error css__language_compile_deferred(css_language *c,
+ 	}
+ 
+ 	error = handler(c, subst, &sctx, style);
++	if (error == CSS_OK && (style->used == 0 || keeps_text_too(
++			c->strings[FIRST_PROP + decl->prop_index - 1])))
++		error = keep_declaration(c, style, subst, 0, sctx,
++				c->strings[FIRST_PROP + decl->prop_index - 1]);
+ 	if (error == CSS_OK) {
+ 		consumeWhitespace(subst, &sctx);
+ 		if (parserutils_vector_iterate(subst, &sctx) != NULL) {
+@@ -5198,6 +5223,257 @@ static void gap_sample(css_language *c, lwc_string *name,
+ 	css__stylesheet_gap_sample(c->sheet, name, buf);
+ }
+ 
++/*
++ * The value of a property nothing computes, as text (VitaSurf; see kept.h):
++ * the tokens from \a at up to \a end, a space for white space, commas
++ * followed by one.
++ */
++static size_t kept_text(const parserutils_vector *vector, int32_t at,
++		int32_t end, char *buf, size_t size)
++{
++	const css_token *t;
++	size_t n = 0;
++
++	while (at < end &&
++			(t = parserutils_vector_iterate(vector, &at)) != NULL) {
++		const char *pre = "", *post = "", *d = "";
++		size_t len = 0, need;
++
++		if (t->type == CSS_TOKEN_S) {
++			if (n > 0 && n < size && buf[n - 1] != ' ' &&
++					buf[n - 1] != '(')
++				buf[n++] = ' ';
++			continue;
++		}
++		if (t->idata != NULL) {
++			d = lwc_string_data(t->idata);
++			len = lwc_string_length(t->idata);
++		}
++		switch (t->type) {
++		case CSS_TOKEN_FUNCTION: post = "("; break;
++		case CSS_TOKEN_HASH: pre = "#"; break;
++		case CSS_TOKEN_STRING: pre = post = "\""; break;
++		case CSS_TOKEN_PERCENTAGE: post = "%"; break;
++		case CSS_TOKEN_URI: pre = "url(\""; post = "\")"; break;
++		case CSS_TOKEN_CHAR:
++			if (len == 1 && (d[0] == ',' || d[0] == ')') &&
++					n > 0 && buf[n - 1] == ' ')
++				n--;
++			if (len == 1 && d[0] == ',')
++				post = " ";
++			break;
++		default: break;
++		}
++		need = strlen(pre) + len + strlen(post);
++		if (n + need > size)
++			return 0;
++		memcpy(buf + n, pre, strlen(pre));
++		n += strlen(pre);
++		memcpy(buf + n, d, len);
++		n += len;
++		memcpy(buf + n, post, strlen(post));
++		n += strlen(post);
++	}
++	while (n > 0 && buf[n - 1] == ' ')
++		n--;
++	return n;
++}
++
++static css_error keep_one(css_language *c, css_style *style,
++		const char *name, size_t nlen, const char *value, size_t vlen)
++{
++	lwc_string *n, *v;
++	uint32_t ni, vi;
++	css_error error;
++
++	if (lwc_intern_string(name, nlen, &n) != lwc_error_ok)
++		return CSS_NOMEM;
++	if (lwc_intern_string(value, vlen, &v) != lwc_error_ok) {
++		lwc_string_unref(n);
++		return CSS_NOMEM;
++	}
++	error = css__stylesheet_string_add(c->sheet, n, &ni);
++	if (error != CSS_OK) {
++		lwc_string_unref(v);
++		return error;
++	}
++	error = css__stylesheet_string_add(c->sheet, v, &vi);
++	if (error == CSS_OK)
++		error = css__stylesheet_style_appendOPV(style, CSS_OP_KEPT,
++				0, 1);
++	if (error == CSS_OK)
++		error = css__stylesheet_style_append(style, ni);
++	if (error == CSS_OK)
++		error = css__stylesheet_style_append(style, vi);
++	return error;
++}
++
++/* the word of a value that starts at or after *at, by white space outside
++ * brackets */
++static size_t kept_word(const char *s, size_t len, size_t *at)
++{
++	size_t i = *at, from;
++	int depth = 0;
++
++	while (i < len && s[i] == ' ')
++		i++;
++	from = i;
++	for (; i < len && (s[i] != ' ' || depth > 0); i++)
++		depth += s[i] == '(' ? 1 : s[i] == ')' ? -1 : 0;
++	*at = from;
++	return i - from;
++}
++
++/*
++ * Keep a declaration that parsed and says nothing to the engine (VitaSurf):
++ * a scroll-margin or the like as its longhands, the logical sides as the
++ * physical ones they are in a left-to-right page.
++ */
++static css_error keep_declaration(css_language *c, css_style *style,
++		const parserutils_vector *vector, int32_t at, int32_t end,
++		lwc_string *property)
++{
++	static const char *const box[] = { "scroll-margin", "scroll-padding" };
++	static const char *const side[] = { "-top", "-right", "-bottom",
++		"-left" };
++	/* each logical name's sides, as bits of side[], start first */
++	static const struct {
++		const char *name;
++		uint8_t start, end;
++	} logical[] = {
++		{ "", 0, 0 },
++		{ "-block", 0, 2 }, { "-inline", 3, 1 },
++		{ "-block-start", 0, 0 }, { "-block-end", 2, 2 },
++		{ "-inline-start", 3, 3 }, { "-inline-end", 1, 1 }
++	};
++	const char *name = lwc_string_data(property);
++	size_t len = lwc_string_length(property), i, k;
++	char text[CSS_KEPT_TEXT];
++	size_t n = kept_text(vector, at, end, text, sizeof(text));
++	css_error error;
++
++	if (n == 0)
++		return CSS_OK;
++	/* Chrome answers the unprefixed name for -webkit-'s, and has never
++	 * heard of the others' */
++	if (len > 5 && (strncmp(name, "-moz-", 5) == 0 ||
++			strncmp(name, "-ms-", 4) == 0))
++		return CSS_OK;
++	if (len > 8 && strncmp(name, "-webkit-", 8) == 0) {
++		static const char *const same[] = { "user-select",
++			"text-size-adjust", "print-color-adjust",
++			"perspective", "perspective-origin",
++			"transform-style",
++			"mask-repeat", "mask-composite" };
++
++		for (i = 0; i < sizeof(same) / sizeof(same[0]); i++) {
++			if (strlen(same[i]) == len - 8 &&
++					strncmp(same[i], name + 8,
++						len - 8) == 0) {
++				name += 8;
++				len -= 8;
++				break;
++			}
++		}
++	}
++	for (i = 0; i < 2; i++) {
++		size_t bl = strlen(box[i]), w[4], wl[4], words = 0;
++		char full[32];
++
++		if (len < bl || strncmp(name, box[i], bl) != 0)
++			continue;
++		for (k = 0; k < sizeof(logical) / sizeof(logical[0]); k++) {
++			if (strlen(logical[k].name) == len - bl &&
++					strncmp(logical[k].name, name + bl,
++						len - bl) == 0)
++				break;
++		}
++		if (k == sizeof(logical) / sizeof(logical[0]))
++			break;	/* a physical side by itself */
++		for (w[0] = 0; words < 4; words++) {
++			if (words > 0)
++				w[words] = w[words - 1] + wl[words - 1];
++			wl[words] = kept_word(text, n, &w[words]);
++			if (wl[words] == 0)
++				break;
++		}
++		if (words == 0)
++			return CSS_OK;
++		if (k == 0) {
++			static const uint8_t from[4][4] = { { 0, 0, 0, 0 },
++				{ 0, 1, 0, 1 }, { 0, 1, 2, 1 }, { 0, 1, 2, 3 } };
++			size_t s;
++
++			for (s = 0; s < 4; s++) {
++				uint8_t f = from[words - 1][s];
++
++				snprintf(full, sizeof(full), "%s%s", box[i],
++						side[s]);
++				error = keep_one(c, style, full, strlen(full),
++						text + w[f], wl[f]);
++				if (error != CSS_OK)
++					return error;
++			}
++			return CSS_OK;
++		}
++		snprintf(full, sizeof(full), "%s%s", box[i],
++				side[logical[k].start]);
++		error = keep_one(c, style, full, strlen(full), text + w[0],
++				wl[0]);
++		if (error != CSS_OK || logical[k].end == logical[k].start)
++			return error;
++		snprintf(full, sizeof(full), "%s%s", box[i],
++				side[logical[k].end]);
++		k = words > 1 ? 1 : 0;
++		return keep_one(c, style, full, strlen(full), text + w[k],
++				wl[k]);
++	}
++	if (len == 9 && strncmp(name, "text-wrap", 9) == 0) {
++		size_t a = 0, al;
++
++		/* the style; white-space has the mode */
++		for (; (al = kept_word(text, n, &a)) != 0; a += al) {
++			if ((al != 4 || strncmp(text + a, "wrap", 4) != 0) &&
++					(al != 6 || strncmp(text + a, "nowrap",
++						6) != 0))
++				return keep_one(c, style, "text-wrap-style", 15,
++						text + a, al);
++		}
++		return keep_one(c, style, "text-wrap-style", 15, "auto", 4);
++	}
++	if (len == 22 && strncmp(name, "contain-intrinsic-size", 22) == 0) {
++		size_t a = 0, al = kept_word(text, n, &a), b = a + al, bl;
++
++		/* auto goes with the length after it */
++		if (al == 4 && strncmp(text + a, "auto", 4) == 0) {
++			bl = kept_word(text, n, &b);
++			al = b + bl - a;
++			b += bl;
++		}
++		bl = kept_word(text, n, &b);
++		if (bl == 4 && strncmp(text + b, "auto", 4) == 0)
++			bl = n - b;
++		error = keep_one(c, style, "contain-intrinsic-width", 23,
++				text + a, al);
++		if (error != CSS_OK)
++			return error;
++		return keep_one(c, style, "contain-intrinsic-height", 24,
++				bl > 0 ? text + b : text + a, bl > 0 ? bl : al);
++	}
++	if (len == 19 && strncmp(name, "overscroll-behavior", 19) == 0) {
++		size_t a = 0, al = kept_word(text, n, &a), b = a + al,
++			bl = kept_word(text, n, &b);
++
++		error = keep_one(c, style, "overscroll-behavior-x", 21,
++				text + a, al);
++		if (error != CSS_OK)
++			return error;
++		return keep_one(c, style, "overscroll-behavior-y", 21,
++				text + (bl > 0 ? b : a), bl > 0 ? bl : al);
++	}
++	return keep_one(c, style, name, len, text, n);
++}
++
+ /*
+  * The property a name is (VitaSurf): a table keyed by the interned
+  * caseless form of each property's name, where a declaration had been
+@@ -5336,6 +5612,18 @@ css_error parseProperty(css_language *c, const css_token *property,
+ 	if (handler != css__parse_ignored && style->used == 0)
+ 		css__stylesheet_note_gap(c->sheet, c->strings[i], 2);
+ 
++	/* and what it said is kept, for whoever asks (VitaSurf); translate,
++	 * rotate and scale are folded into one transform, and quotes' own
++	 * text is not */
++	if (style->used == 0 || keeps_text_too(c->strings[i])) {
++		error = keep_declaration(c, style, vector, value_at, *ctx,
++				c->strings[i]);
++		if (error != CSS_OK) {
++			css__stylesheet_style_destroy(style);
++			return error;
++		}
++	}
++
+ 	/* Determine if this declaration is important or not */
+ 	error = css__parse_important(c, vector, ctx, &flags);
+ 	if (error != CSS_OK) {
+diff --git a/src/select/Makefile b/src/select/Makefile
+index 46237b9..ea2a782 100644
+--- a/src/select/Makefile
++++ b/src/select/Makefile
+@@ -3,6 +3,6 @@
+ select_generator:
+ 	python3 src/select/select_generator.py
+ 
+-DIR_SOURCES := arena.c calc.c computed.c custom.c dispatch.c hash.c select.c strings.c font_face.c format_list_style.c unit.c
++DIR_SOURCES := arena.c calc.c computed.c custom.c dispatch.c hash.c kept.c select.c strings.c font_face.c format_list_style.c unit.c
+ 
+ include $(NSBUILD)/Makefile.subdir
+diff --git a/src/select/arena.c b/src/select/arena.c
+index 5056f80..6dc6c51 100644
+--- a/src/select/arena.c
++++ b/src/select/arena.c
+@@ -14,6 +14,7 @@
+ #include "select/arena_hash.h"
+ #include "select/computed.h"
+ #include "select/custom.h"
++#include "select/kept.h"
+ #include "select/autogenerated_overlay.h"
+ 
+ #define TU_SIZE 3037
+@@ -34,7 +35,8 @@ static inline uint32_t css__arena_hash_style(struct css_computed_style *s)
+ 	 */
+ 	uint32_t c = css__custom_map_sig(s->custom);
+ 
+-	return h ^ (c * 0x9e3779b1u);
++	h ^= c * 0x9e3779b1u;
++	return h ^ (uint32_t) ((uintptr_t) s->kept >> 4);
+ }
+ 
+ 
+@@ -165,6 +167,9 @@ static inline bool css__arena_style_is_equal(
+ 		return false;
+ 	}
+ 
++	if (a->kept != b->kept)
++		return false;
++
+ 	if (memcmp(&a->i, &b->i, sizeof(struct css_computed_style_i)) != 0) {
+ 		return false;
+ 	}
+@@ -468,6 +473,7 @@ bool css_computed_style_same_layout(const css_computed_style *a,
+ 	/* the variables are inherited, not laid out; a child that uses
+ 	 * one is restyled and compared in its own right */
+ 	tmp.custom = b->custom;
++	tmp.kept = b->kept;
+ 
+ 	return css__arena_style_is_equal(&tmp,
+ 			(struct css_computed_style *) b);
+@@ -599,6 +605,7 @@ static void same_boxes_overlay(css_computed_style *tmp,
+ 	overlay_orphans(tmp, b);
+ 	overlay_widows(tmp, b);
+ 	tmp->custom = b->custom;
++	tmp->kept = b->kept;
+ }
+ 
+ bool css_computed_style_same_boxes(const css_computed_style *a,
+diff --git a/src/select/autogenerated_computed.h b/src/select/autogenerated_computed.h
+index b8220e1..efba324 100644
+--- a/src/select/autogenerated_computed.h
++++ b/src/select/autogenerated_computed.h
+@@ -601,6 +601,8 @@ struct css_computed_style {
+ 
+ 	/* the variables in force on this element (VitaSurf) */
+ 	struct css_custom_map *custom;
++	/* what it declares of properties nothing computes (VitaSurf) */
++	struct css_kept *kept;
+ 
+ 	struct css_computed_style *next;
+ 	uint32_t count;
+diff --git a/src/select/autogenerated_propget.h b/src/select/autogenerated_propget.h
+index e874f3e..3e652e1 100644
+--- a/src/select/autogenerated_propget.h
++++ b/src/select/autogenerated_propget.h
+@@ -1417,10 +1417,10 @@ static inline uint8_t get_clip(
+ 		rect->top_auto = (bits & 0x20);
+ 
+ 		rect->top = style->i.clip_a;
+-		rect->tunit = bits & 0x3e00000 >> 21;
++		rect->tunit = (bits & 0x3e00000) >> 21;
+ 
+ 		rect->right = style->i.clip_b;
+-		rect->runit = bits & 0x1f0000 >> 16;
++		rect->runit = (bits & 0x1f0000) >> 16;
+ 
+ 		rect->bottom = style->i.clip_c;
+ 		rect->bunit = (bits & 0xf800) >> 11;
+diff --git a/src/select/computed.c b/src/select/computed.c
+index 8ac05ff..8f44de7 100644
+--- a/src/select/computed.c
++++ b/src/select/computed.c
+@@ -13,6 +13,7 @@
+ #include "select/computed.h"
+ #include "select/custom.h"
+ #include "select/dispatch.h"
++#include "select/kept.h"
+ #include "select/propget.h"
+ #include "select/propset.h"
+ #include "select/unit.h"
+@@ -111,6 +112,8 @@ css_error css_computed_style_destroy(css_computed_style *style)
+ 	/* the variables this element was given (VitaSurf) */
+ 	css__custom_map_unref(style->custom);
+ 	style->custom = NULL;
++	css__kept_unref(style->kept);
++	style->kept = NULL;
+ 
+ 	if (style->counter_increment != NULL) {
+ 		css_computed_counter *c;
+@@ -314,6 +317,7 @@ css_error css__computed_style_clone(
+ 
+ 	/* the variables come with it (VitaSurf) */
+ 	clone->custom = css__custom_map_ref(orig->custom);
++	clone->kept = css__kept_ref(orig->kept);
+ 
+ 	for (size_t i = 0; i < CSS_N_PROPERTIES; i++) {
+ 		error = prop_dispatch[i].copy(orig, clone);
+@@ -484,6 +488,8 @@ css_error css_computed_style_compose(
+ 	composed->custom = css__custom_map_ref(
+ 			(child->custom != NULL) ? child->custom :
+ 			(parent != NULL ? parent->custom : NULL));
++	/* none of these is inherited here; a reader asks the ancestors */
++	composed->kept = css__kept_ref(child->kept);
+ 
+ 	/* Iterate through the properties */
+ 	for (i = 0; i < CSS_N_PROPERTIES; i++) {
+@@ -591,6 +597,7 @@ css_error css_computed_style_compose_first_letter(
+ 	if (error != CSS_OK)
+ 		return error;
+ 	s->custom = css__custom_map_ref(letter->custom);
++	s->kept = css__kept_ref(letter->kept);
+ 	for (i = 0; i < CSS_N_PROPERTIES; i++) {
+ 		error = prop_dispatch[i].copy(letter, s);
+ 		if (error != CSS_OK) {
+diff --git a/src/select/kept.c b/src/select/kept.c
+new file mode 100644
+index 0000000..93167de
+--- /dev/null
++++ b/src/select/kept.c
+@@ -0,0 +1,112 @@
++/*
++ * This file is part of LibCSS.
++ * Licensed under the MIT License,
++ *		  http://www.opensource.org/licenses/mit-license.php
++ * Copyright 2026 VitaSurf contributors
++ */
++
++#include <stdlib.h>
++#include <string.h>
++
++#include "select/kept.h"
++#include "select/computed.h"
++
++#include <libcss/computed.h>
++
++#define KEPT_BINS 251
++
++static css_kept *kept_table[KEPT_BINS];
++
++static int kept_order(const void *a, const void *b)
++{
++	uintptr_t x = (uintptr_t) ((const css_kept_entry *) a)->name;
++	uintptr_t y = (uintptr_t) ((const css_kept_entry *) b)->name;
++
++	return x < y ? -1 : x > y;
++}
++
++css_kept *css__kept_intern(css_kept_entry *e, uint32_t n)
++{
++	uint32_t h = 2166136261u, i;
++	css_kept *k;
++
++	if (n == 0)
++		return NULL;
++	qsort(e, n, sizeof(*e), kept_order);
++	for (i = 0; i < n; i++) {
++		h = (h ^ lwc_string_hash_value(e[i].name)) * 16777619u;
++		h = (h ^ lwc_string_hash_value(e[i].value)) * 16777619u;
++	}
++	for (k = kept_table[h % KEPT_BINS]; k != NULL; k = k->next) {
++		if (k->hash == h && k->count == n &&
++				memcmp(k->entry, e, n * sizeof(*e)) == 0)
++			return css__kept_ref(k);
++	}
++	k = malloc(sizeof(*k) + n * sizeof(*e));
++	if (k == NULL)
++		return NULL;
++	k->refcount = 1;
++	k->count = n;
++	k->hash = h;
++	memcpy(k->entry, e, n * sizeof(*e));
++	for (i = 0; i < n; i++) {
++		lwc_string_ref(e[i].name);
++		lwc_string_ref(e[i].value);
++	}
++	k->next = kept_table[h % KEPT_BINS];
++	kept_table[h % KEPT_BINS] = k;
++
++	return k;
++}
++
++css_kept *css__kept_ref(css_kept *k)
++{
++	if (k != NULL)
++		k->refcount++;
++	return k;
++}
++
++void css__kept_unref(css_kept *k)
++{
++	css_kept **at;
++	uint32_t i;
++
++	if (k == NULL || --k->refcount > 0)
++		return;
++	for (at = &kept_table[k->hash % KEPT_BINS]; *at != NULL;
++			at = &(*at)->next) {
++		if (*at == k) {
++			*at = k->next;
++			break;
++		}
++	}
++	for (i = 0; i < k->count; i++) {
++		lwc_string_unref(k->entry[i].name);
++		lwc_string_unref(k->entry[i].value);
++	}
++	free(k);
++}
++
++/* exported interface documented in include/libcss/computed.h */
++lwc_string *css_computed_kept(const css_computed_style *style,
++		const char *name, size_t len)
++{
++	uint32_t i;
++
++	if (style == NULL || style->kept == NULL)
++		return NULL;
++	for (i = 0; i < style->kept->count; i++) {
++		lwc_string *n = style->kept->entry[i].name;
++
++		if (lwc_string_length(n) == len &&
++				memcmp(lwc_string_data(n), name, len) == 0)
++			return style->kept->entry[i].value;
++	}
++	return NULL;
++}
++
++/* exported interface documented in include/libcss/computed.h */
++bool css_computed_has_kept(const css_computed_style *style)
++{
++	return style != NULL && style->kept != NULL;
++}
+diff --git a/src/select/kept.h b/src/select/kept.h
+new file mode 100644
+index 0000000..828cfcf
+--- /dev/null
++++ b/src/select/kept.h
+@@ -0,0 +1,58 @@
++/*
++ * This file is part of LibCSS.
++ * Licensed under the MIT License,
++ *		  http://www.opensource.org/licenses/mit-license.php
++ * Copyright 2026 VitaSurf contributors
++ */
++
++/*
++ * The values of properties nothing here computes (VitaSurf): will-change,
++ * scroll-margin-top, user-select and the rest are accepted, and what won the
++ * cascade is kept as the text it was declared with, for a script that reads
++ * the computed style and for the client (css_computed_kept). A style no such
++ * declaration reached has none and costs nothing. Equal sets are one set, so
++ * comparing two styles' is comparing their addresses.
++ */
++
++#ifndef css_select_kept_h_
++#define css_select_kept_h_
++
++#include <libwapcaplet/libwapcaplet.h>
++
++#include "bytecode/bytecode.h"
++
++/* The opcode of a kept declaration: past every property's, so that no table
++ * by property has a row for it. Its name and value follow it, as numbers in
++ * the sheet's string table. */
++#define CSS_OP_KEPT ((opcode_t) CSS_N_PROPERTIES)
++
++/* the most characters of a value kept, and declarations kept a style */
++#define CSS_KEPT_TEXT 200
++#define CSS_KEPT_MAX 64
++
++typedef struct css_kept_entry {
++	lwc_string *name;
++	lwc_string *value;
++} css_kept_entry;
++
++typedef struct css_kept {
++	uint32_t refcount;
++	uint32_t count;
++	uint32_t hash;
++	struct css_kept *next;
++	css_kept_entry entry[];
++} css_kept;
++
++/**
++ * The one set of these entries.
++ *
++ * \param e  the entries, which are put in order
++ * \param n  how many; 0 gives NULL
++ * \return a reference, or NULL
++ */
++css_kept *css__kept_intern(css_kept_entry *e, uint32_t n);
++
++css_kept *css__kept_ref(css_kept *k);
++void css__kept_unref(css_kept *k);
++
++#endif
+diff --git a/src/select/overrides.py b/src/select/overrides.py
+index 79c3f7b..d704126 100644
+--- a/src/select/overrides.py
++++ b/src/select/overrides.py
+@@ -31,10 +31,10 @@ static inline uint8_t get_clip(
+ 		rect->top_auto = (bits & 0x20);
+ 
+ 		rect->top = style->i.clip_a;
+-		rect->tunit = bits & 0x3e00000 >> 21;
++		rect->tunit = (bits & 0x3e00000) >> 21;
+ 
+ 		rect->right = style->i.clip_b;
+-		rect->runit = bits & 0x1f0000 >> 16;
++		rect->runit = (bits & 0x1f0000) >> 16;
+ 
+ 		rect->bottom = style->i.clip_c;
+ 		rect->bunit = (bits & 0xf800) >> 11;
+diff --git a/src/select/select.c b/src/select/select.c
+index 69b1f8d..5a72a01 100644
+--- a/src/select/select.c
++++ b/src/select/select.c
+@@ -26,6 +26,7 @@
+ #include "select/computed.h"
+ #include "select/dispatch.h"
+ #include "select/hash.h"
++#include "select/kept.h"
+ #include "select/mq.h"
+ #include "select/propset.h"
+ #include "select/font_face.h"
+@@ -380,6 +381,9 @@ static css_error match_details(css_select_ctx *ctx, void *node,
+ static css_error match_detail(css_select_ctx *ctx, void *node,
+ 		const css_selector_detail *detail, css_select_state *state,
+ 		bool *match, css_pseudo_element *pseudo_element);
++static void finish_kept(css_select_state *state);
++static bool outranks(prop_state *existing, bool important,
++		css_select_state *state, enum flag_value explicit_default);
+ static css_error cascade_style(const css_style *style,
+ 		css_select_state *state);
+ static css_error self_same(css_select_state *state,
+@@ -2306,6 +2310,9 @@ static void css_select__finalise_selection_state(
+ 		css_select_state *state)
+ {
+ 	/* declarations held over for the cascade (VitaSurf) */
++	free(state->kept);
++	state->kept = NULL;
++	state->n_kept = state->kept_alloc = 0;
+ 	free(state->deferred);
+ 	state->deferred = NULL;
+ 	state->n_deferred = 0;
+@@ -3521,6 +3528,8 @@ static css_error select_style(css_select_ctx *ctx, void *node,
+ 			}
+ 		}
+ 	}
++	if (state.n_kept > 0)
++		finish_kept(&state);
+ 	/* and hand them on, so this element's children inherit them: the
+ 	 * one map kept for these variables, so styles that read the same
+ 	 * hold the same (VitaSurf) */
+@@ -6064,6 +6073,73 @@ css_error match_detail(css_select_ctx *ctx, void *node,
+ }
+ 
+ 
++/* A property nothing computes (VitaSurf; see kept.h): what wins of each is
++ * noted by name, for the pseudo-element the rule is of. */
++static css_error cascade_kept(uint32_t opv, css_style *style,
++		css_select_state *state)
++{
++	lwc_string *name = NULL, *value = NULL;
++	struct kept_won *w;
++	uint32_t i;
++
++	css__stylesheet_string_get(style->sheet, *style->bytecode, &name);
++	advance_bytecode(style, sizeof(css_code_t));
++	css__stylesheet_string_get(style->sheet, *style->bytecode, &value);
++	advance_bytecode(style, sizeof(css_code_t));
++	if (name == NULL || value == NULL)
++		return CSS_OK;
++
++	for (i = 0; i < state->n_kept; i++) {
++		if (state->kept[i].name == name &&
++				state->kept[i].pseudo == state->current_pseudo)
++			break;
++	}
++	if (i == state->n_kept) {
++		if (state->n_kept == state->kept_alloc) {
++			uint32_t room = state->kept_alloc == 0 ? 8 :
++					state->kept_alloc * 2;
++
++			if (room > CSS_KEPT_MAX * 4)
++				return CSS_OK;
++			w = realloc(state->kept, room * sizeof(*w));
++			if (w == NULL)
++				return CSS_NOMEM;
++			state->kept = w;
++			state->kept_alloc = room;
++		}
++		memset(&state->kept[i], 0, sizeof(*w));
++		state->kept[i].name = name;
++		state->kept[i].pseudo = state->current_pseudo;
++		state->n_kept++;
++	}
++	w = &state->kept[i];
++	/* the style keeps references: an inline sheet goes before it does */
++	if (outranks(&w->won, isImportant(opv), state, FLAG_VALUE__NONE))
++		w->value = value;
++
++	return CSS_OK;
++}
++
++/* the kept values of each style, as the one set of them there is */
++static void finish_kept(css_select_state *state)
++{
++	css_kept_entry e[CSS_KEPT_MAX];
++	uint32_t i, n;
++	int p;
++
++	for (p = 0; p < CSS_PSEUDO_ELEMENT_COUNT; p++) {
++		if (state->results->styles[p] == NULL)
++			continue;
++		for (i = n = 0; i < state->n_kept && n < CSS_KEPT_MAX; i++) {
++			if (state->kept[i].pseudo != (css_pseudo_element) p)
++				continue;
++			e[n].name = state->kept[i].name;
++			e[n++].value = state->kept[i].value;
++		}
++		state->results->styles[p]->kept = css__kept_intern(e, n);
++	}
++}
++
+ css_error cascade_style(const css_style *style, css_select_state *state)
+ {
+ 	css_style s = *style;
+@@ -6083,7 +6159,10 @@ css_error cascade_style(const css_style *style, css_select_state *state)
+ 
+ 		op = getOpcode(opv);
+ 
+-		error = prop_dispatch[op].cascade(opv, &s, state);
++		if (op == CSS_OP_KEPT)
++			error = cascade_kept(opv, &s, state);
++		else
++			error = prop_dispatch[op].cascade(opv, &s, state);
+ 		if (error != CSS_OK)
+ 			return error;
+ 	}
+@@ -6094,11 +6173,10 @@ css_error cascade_style(const css_style *style, css_select_state *state)
+ 	return CSS_OK;
+ }
+ 
+-bool css__outranks_existing(uint16_t op, bool important, css_select_state *state,
+-		enum flag_value explicit_default)
++static bool outranks(prop_state *existing, bool important,
++		css_select_state *state, enum flag_value explicit_default)
+ {
+-	prop_state *existing = &state->props[op][state->current_pseudo];
+-	bool outranks = false;
++	bool wins = false;
+ 
+ 	/* Sorting on origin & importance gives the following:
+ 	 *
+@@ -6138,7 +6216,7 @@ bool css__outranks_existing(uint16_t op, bool important, css_select_state *state
+ 
+ 	if (existing->set == 0) {
+ 		/* Property hasn't been set before, new one wins */
+-		outranks = true;
++		wins = true;
+ 	} else {
+ 		assert(CSS_ORIGIN_UA < CSS_ORIGIN_USER);
+ 		assert(CSS_ORIGIN_USER < CSS_ORIGIN_AUTHOR);
+@@ -6149,7 +6227,7 @@ bool css__outranks_existing(uint16_t op, bool important, css_select_state *state
+ 			 * one is USER, i. */
+ 			if (existing->important == 0 ||
+ 					existing->origin != CSS_ORIGIN_USER) {
+-				outranks = true;
++				wins = true;
+ 			}
+ 		} else if (existing->origin == state->current_origin) {
+ 			/* Origins are identical, consider importance, except
+@@ -6162,11 +6240,11 @@ bool css__outranks_existing(uint16_t op, bool important, css_select_state *state
+ 						existing->specificity &&
+ 						state->current_order >=
+ 						existing->order)) {
+-					outranks = true;
++					wins = true;
+ 				}
+ 			} else if (existing->important == 0 && important) {
+ 				/* New is more important than old. */
+-				outranks = true;
++				wins = true;
+ 			} else if (existing->important && important == false) {
+ 				/* Old is more important than new */
+ 			} else if (state->current_layer != existing->layer) {
+@@ -6180,7 +6258,7 @@ bool css__outranks_existing(uint16_t op, bool important, css_select_state *state
+ 						existing->layer :
+ 						state->current_layer >
+ 						existing->layer)
+-					outranks = true;
++					wins = true;
+ 			} else {
+ 				/* Same importance, consider specificity,
+ 				 * then which came later: the cascade runs in
+@@ -6192,7 +6270,7 @@ bool css__outranks_existing(uint16_t op, bool important, css_select_state *state
+ 						existing->specificity &&
+ 						state->current_order >=
+ 						existing->order)) {
+-					outranks = true;
++					wins = true;
+ 				}
+ 			}
+ 		} else {
+@@ -6201,12 +6279,12 @@ bool css__outranks_existing(uint16_t op, bool important, css_select_state *state
+ 			 * one is USER, i. */
+ 			if (state->current_origin == CSS_ORIGIN_USER &&
+ 					important) {
+-				outranks = true;
++				wins = true;
+ 			}
+ 		}
+ 	}
+ 
+-	if (outranks) {
++	if (wins) {
+ 		/* The new property is about to replace the old one.
+ 		 * Update our state to reflect this. */
+ 		existing->set = 1;
+@@ -6222,7 +6300,14 @@ bool css__outranks_existing(uint16_t op, bool important, css_select_state *state
+ 			state->revert_missed = true;
+ 	}
+ 
+-	return outranks;
++	return wins;
++}
++
++bool css__outranks_existing(uint16_t op, bool important, css_select_state *state,
++		enum flag_value explicit_default)
++{
++	return outranks(&state->props[op][state->current_pseudo], important,
++			state, explicit_default);
+ }
+ 
+ /******************************************************************************
+diff --git a/src/select/select.h b/src/select/select.h
+index 0e1fe02..7ad4df7 100644
+--- a/src/select/select.h
++++ b/src/select/select.h
+@@ -158,7 +158,18 @@ struct revert_data {
+ /**
+  * Selection state
+  */
++/* a kept property's winning declaration (VitaSurf; kept.h) */
++struct kept_won {
++	lwc_string *name;
++	lwc_string *value;
++	css_pseudo_element pseudo;
++	prop_state won;
++};
++
+ typedef struct css_select_state {
++	struct kept_won *kept;
++	uint32_t n_kept;
++	uint32_t kept_alloc;
+ 	void *node;			/* Node we're selecting for */
+ 	/* CSS_NODE_STATE_*, asked once rather than per candidate
+ 	 * (VitaSurf) */
+diff --git a/src/select/select_generator.py b/src/select/select_generator.py
+index 0e9ee37..0720ab7 100644
+--- a/src/select/select_generator.py
++++ b/src/select/select_generator.py
+@@ -506,6 +506,8 @@ class CSSGroup:
+ 
+         t.append('/* the variables in force on this element (VitaSurf) */')
+         t.append('struct css_custom_map *custom;')
++        t.append('/* what it declares of properties nothing computes (VitaSurf) */')
++        t.append('struct css_kept *kept;')
+         t.append()
+         t.append('struct css_computed_style *next;')
+         t.append('uint32_t count;')

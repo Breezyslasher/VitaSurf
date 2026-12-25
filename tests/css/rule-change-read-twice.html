@@ -1,0 +1,18 @@
+<!doctype html>
+<!-- A rule changed, a style read, and the rule changed again in one task: each read has the change before it. The expected lines are Chrome's. -->
+<script>var out=[];function note(s){if(!/NOTHINGDROPPED/.test(s))out.push(s);}</script>
+<style id=s>#t{color:rgb(1,2,3);width:10px}</style><div id=t>x</div>
+<script>function L(s){note(''+s);}
+var sh=document.getElementById('s').sheet,t=sh.cssRules[0].style,c=getComputedStyle(document.getElementById('t')),S=document.getElementById('s');
+t.color='blue';L(c.color);t.color='';L(c.color+sh.cssRules[0].cssText);t.color='red';L(c.color);t.cssText='color:green';L(c.color+sh.cssRules[0].cssText);t.color='nonsense';L(c.color);t.cssText='color:lime';L(c.color);t.color='nonsense2';t.color='rgb(3,3,3)';L(c.color);
+</script>
+<script>onload=function(){var want=[
+ "rgb(0, 0, 255)",
+ "rgb(0, 0, 0)#t { width: 10px; }",
+ "rgb(255, 0, 0)",
+ "rgb(0, 128, 0)#t { color: green; }",
+ "rgb(0, 128, 0)",
+ "rgb(0, 255, 0)",
+ "rgb(3, 3, 3)"
+ ];
+ for(var i=0;i<Math.max(out.length,want.length);i++)console.log((out[i]===want[i]?'PASS ':'FAIL ')+out[i]+(out[i]===want[i]?'':', Chrome: '+want[i]));};</script>

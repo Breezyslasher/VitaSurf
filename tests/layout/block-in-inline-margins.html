@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<!-- The margins of a block inside a link collapse with those around the link: the empty line each side of it had kept them in, so a paragraph of a linked picture was its margins too tall, as on dev.to. The expected lines are Chrome's. -->
+
+<script>var out=[];function note(s){out.push(s);}</script>
+<style>body{margin:0;font:16px/20px sans-serif}p{margin:20px 0}img{display:block;width:100px;height:30px;margin:7px 0 18px;background:red}h4{margin:20px 0;height:10px}.w{border:1px solid}.s{display:block;height:20px;margin:15px 0}</style>
+<div class=w id=w1><p id=p1><a href="#"><img></a></p><p id=p2>x</p></div>
+<div class=w id=w2><p id=p3><a href="#"><img></a>
+</p><h4 id=p4></h4></div>
+<div class=w id=w3><p id=p5><img></p><h4 id=p6></h4></div>
+<div class=w id=w4><p id=p7>t<a href="#"><img></a></p><h4 id=p8></h4></div>
+<div class=w id=w5><p id=p9><a href="#"><img></a>t</p><h4 id=p10></h4></div>
+<div class=w id=w6><p id=p11><span><b><span class=s></span></b></span></p><h4 id=p12></h4></div>
+<div class=w id=w7><p id=p13> <a href="#"> <img> </a> </p><h4 id=p14></h4></div>
+<div class=w id=w8><p id=p15 style="margin:0"><a href="#"><img></a></p><p id=p16 style="margin:0">x</p></div>
+<div class=w id=w9><div><a href="#"><img></a></div><div><a href="#"><img></a></div></div>
+<script>for(const e of document.querySelectorAll('[id],img,.s')){const r=e.getBoundingClientRect(),w=e.closest('.w').getBoundingClientRect();note(''+(e.id||e.tagName)+' '+Math.round(r.top-w.top)+' '+Math.round(r.height))}</script>
+<style>.e{margin:20px 0}</style><div class=w id=x1><div class=e id=x2><span></span></div><div class=e id=x3><span style="padding:1px"></span></div><div class=e id=x4>x</div><div class=e id=x5><span style="margin-right:3px"><i></i></span></div><h4 id=x6></h4><div class=e id=x7><a name=q></a><h4 id=x8></h4></div><div class=e id=x9><span id=xa></span> <span id=xb></span></div><p id=xd><br></p></div>
+<script>for(const e of document.querySelectorAll('#x1,#x1 [id],#x1 img')){const r=e.getBoundingClientRect(),w=x1.getBoundingClientRect();note(''+(e.id||e.tagName)+' '+Math.round(r.top-w.top)+' '+Math.round(r.height))}</script>
+<script>onload=function(){var want=[
+ "w1 0 112",
+ "p1 21 30",
+ "IMG 21 30",
+ "p2 71 20",
+ "w2 0 102",
+ "p3 21 30",
+ "IMG 21 30",
+ "p4 71 10",
+ "w3 0 102",
+ "p5 21 30",
+ "IMG 21 30",
+ "p6 71 10",
+ "w4 0 129",
+ "p7 21 57",
+ "IMG 48 30",
+ "p8 98 10",
+ "w5 0 140",
+ "p9 21 68",
+ "IMG 21 30",
+ "p10 109 10",
+ "w6 0 92",
+ "p11 21 20",
+ "SPAN 21 20",
+ "p12 61 10",
+ "w7 0 102",
+ "p13 21 30",
+ "IMG 21 30",
+ "p14 71 10",
+ "w8 0 77",
+ "p15 8 30",
+ "IMG 8 30",
+ "p16 56 20",
+ "w9 0 105",
+ "IMG 8 30",
+ "IMG 56 30",
+ "x1 0 242",
+ "x2 21 0",
+ "x3 21 20",
+ "x4 61 20",
+ "x5 101 20",
+ "x6 141 10",
+ "x7 171 10",
+ "x8 171 10",
+ "x9 201 0",
+ "xa 201 0",
+ "xb 201 0",
+ "xd 201 20"
+ ];
+ for(var i=0;i<Math.max(out.length,want.length);i++)console.log((out[i]===want[i]?'PASS ':'FAIL ')+out[i]+(out[i]===want[i]?'':', Chrome: '+want[i]));};</script>

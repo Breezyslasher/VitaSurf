@@ -1,0 +1,198 @@
+diff --git a/include/libcss/properties.h b/include/libcss/properties.h
+index 57e21b2..c3b8248 100644
+--- a/include/libcss/properties.h
++++ b/include/libcss/properties.h
+@@ -664,7 +664,8 @@ enum css_box_shadow_2_e {
+  *
+  * INSET_SHAPE is such a shape inside the inset its lengths say: inset() with
+  * corners, or a polygon in percentages. SHAPE is any other, and has no text
+- * where it is one that is not drawn, like a url().
++ * where it is one that is not drawn. A url() is as it was written, which is
++ * what an element of a graphic is clipped with.
+  */
+ #define CSS_KEPT_CLIP_PATH " clip-path"
+ 
+@@ -1402,6 +1403,16 @@ enum css_empty_cells_e {
+ 	CSS_EMPTY_CELLS_HIDE			= 0x2
+ };
+ 
++/**
++ * fill and stroke with a paint server (VitaSurf), url("#gradient"): the type
++ * is NONE and the colour CSS_PAINT_SERVER, and css_computed_kept() of these
++ * has the value on the element it was declared for, the fallback after it;
++ * one that inherits it has no text.
++ */
++#define CSS_PAINT_SERVER 1
++#define CSS_KEPT_FILL " fill"
++#define CSS_KEPT_STROKE " stroke"
++
+ enum css_fill_e {
+ 	CSS_FILL_INHERIT			= 0x0,
+ 	CSS_FILL_NONE				= 0x1,
+diff --git a/src/bytecode/opcodes.h b/src/bytecode/opcodes.h
+index a132b87..17ce6d5 100644
+--- a/src/bytecode/opcodes.h
++++ b/src/bytecode/opcodes.h
+@@ -383,6 +383,7 @@ enum op_fill {
+ 	FILL_TRANSPARENT		= 0x0000,
+ 	FILL_CURRENT_COLOR		= 0x0001,
+ 	FILL_NONE			= 0x0002,
++	FILL_SERVER			= 0x0003,
+ 	FILL_SET			= 0x0080
+ };
+ 
+@@ -390,6 +391,7 @@ enum op_stroke {
+ 	STROKE_TRANSPARENT		= 0x0000,
+ 	STROKE_CURRENT_COLOR		= 0x0001,
+ 	STROKE_NONE			= 0x0002,
++	STROKE_SERVER			= 0x0003,
+ 	STROKE_SET			= 0x0080
+ };
+ 
+diff --git a/src/parse/properties/clip_path.c b/src/parse/properties/clip_path.c
+index 01a45ab..d5a8058 100644
+--- a/src/parse/properties/clip_path.c
++++ b/src/parse/properties/clip_path.c
+@@ -299,8 +299,12 @@ css_error css__parse_clip_path(css_language *c,
+ 	if (token->type == CSS_TOKEN_URI) {
+ 		error = css__stylesheet_style_appendOPV(result,
+ 				CSS_PROP_CLIP_PATH, 0, CLIP_PATH_SHAPE);
+-		return error != CSS_OK ? error :
+-				clip_path_keep(c, result, "", 0);
++		if (error != CSS_OK)
++			return error;
++		at = snprintf(shape, sizeof(shape), "url(\"%s\")",
++				lwc_string_data(token->idata));
++		return clip_path_keep(c, result, shape,
++				at < sizeof(shape) ? at : 0);
+ 	}
+ 
+ 	if (token->type != CSS_TOKEN_FUNCTION) {
+diff --git a/src/parse/properties/paint.c b/src/parse/properties/paint.c
+index de70da0..aa1fbf8 100644
+--- a/src/parse/properties/paint.c
++++ b/src/parse/properties/paint.c
+@@ -6,6 +6,7 @@
+  */
+ 
+ #include <assert.h>
++#include <stdio.h>
+ #include <string.h>
+ 
+ #include "bytecode/bytecode.h"
+@@ -25,11 +26,75 @@
+  * there and cannot be seen. 243 declarations of fill and 49 of stroke
+  * across the stylesheets measured here.
+  *
+- * Only the forms that name a colour are taken: a colour, currentColor,
+- * or none. A paint server -- url(#gradient) -- is left alone, so the
+- * graphic's own attributes still decide, which is what happened before.
++ * A colour, currentColor, none, or a paint server -- url(#gradient) and
++ * what to paint with where there is no such one -- which is kept as text
++ * for whoever draws the graphic (libcss/properties.h). What Illustrator and
++ * Sketch write, ".cls-1{fill:url(#a)}", had been drawn black.
+  */
+ 
++/** Parse a paint server, its url() being the token. */
++static css_error parse_server(css_language *c,
++		const parserutils_vector *vector, int32_t *ctx,
++		css_style *result, enum css_properties_e property,
++		const css_token *token)
++{
++	char text[256];
++	const css_token *next;
++	uint16_t value = 0;
++	uint32_t color = 0;
++	css_error error;
++	bool match;
++	int n, more = 0;
++
++	n = snprintf(text, sizeof(text), "url(\"%s\")",
++			lwc_string_data(token->idata));
++	if (n < 0 || n >= (int) sizeof(text) - 48)
++		return CSS_INVALID;
++
++	consumeWhitespace(vector, ctx);
++	next = parserutils_vector_peek(vector, *ctx);
++	if (next != NULL && next->type == CSS_TOKEN_IDENT &&
++			lwc_string_caseless_isequal(next->idata,
++				c->strings[NONE], &match) == lwc_error_ok &&
++			match) {
++		parserutils_vector_iterate(vector, ctx);
++		more = snprintf(text + n, sizeof(text) - n, " none");
++	} else if (next != NULL && tokenIsChar(next, '!') == false &&
++			tokenIsChar(next, ';') == false &&
++			next->type != CSS_TOKEN_EOF) {
++		error = css__parse_colour_specifier(c, vector, ctx, &value,
++				&color);
++		if (error != CSS_OK)
++			return error;
++		if (value == COLOR_CURRENT_COLOR)
++			more = snprintf(text + n, sizeof(text) - n,
++					" currentColor");
++		else if ((color >> 24) == 0xff)
++			more = snprintf(text + n, sizeof(text) - n,
++					" rgb(%u, %u, %u)",
++					(unsigned) (color >> 16) & 0xff,
++					(unsigned) (color >> 8) & 0xff,
++					(unsigned) color & 0xff);
++		else
++			more = snprintf(text + n, sizeof(text) - n,
++					" rgba(%u, %u, %u, %.3f)",
++					(unsigned) (color >> 16) & 0xff,
++					(unsigned) (color >> 8) & 0xff,
++					(unsigned) color & 0xff,
++					((color >> 24) & 0xff) / 255.0);
++	}
++
++	error = css__stylesheet_style_appendOPV(result, property, 0,
++			FILL_SERVER);
++	if (error != CSS_OK)
++		return error;
++	return property == CSS_PROP_FILL ?
++			css__keep_value(c, result, CSS_KEPT_FILL,
++				strlen(CSS_KEPT_FILL), text, n + more) :
++			css__keep_value(c, result, CSS_KEPT_STROKE,
++				strlen(CSS_KEPT_STROKE), text, n + more);
++}
++
+ /** Parse fill or stroke, which take the same values. */
+ static css_error parse_paint(css_language *c,
+ 		const parserutils_vector *vector, int32_t *ctx,
+@@ -73,6 +138,8 @@ static css_error parse_paint(css_language *c,
+ 			match) {
+ 		error = css__stylesheet_style_appendOPV(result, property, 0,
+ 							none_value);
++	} else if (token->type == CSS_TOKEN_URI) {
++		error = parse_server(c, vector, ctx, result, property, token);
+ 	} else {
+ 		uint16_t value = 0;
+ 		uint32_t color = 0;
+diff --git a/src/select/properties/paint.c b/src/select/properties/paint.c
+index ba27579..513b65e 100644
+--- a/src/select/properties/paint.c
++++ b/src/select/properties/paint.c
+@@ -32,6 +32,10 @@ static css_error cascade_paint(uint32_t opv, css_style *style,
+ 
+ 		if (v == none_value) {
+ 			value = none_type;
++		} else if (v == FILL_SERVER) {
++			/* its text is kept beside it; stroke's is alike */
++			value = none_type;
++			color = CSS_PAINT_SERVER;
+ 		} else if (v == COLOR_CURRENT_COLOR) {
+ 			value = current_type;
+ 		} else if (v == COLOR_SET) {
+diff --git a/src/select/select.c b/src/select/select.c
+index a5bdeda..dd19afd 100644
+--- a/src/select/select.c
++++ b/src/select/select.c
+@@ -886,6 +886,8 @@ static css_error anim_keep(const css_style *s, css_select_state *state)
+ 		enum css_properties_e prop;
+ 	} parts[] = {
+ 		{ CSS_KEPT_CLIP_PATH, CSS_PROP_CLIP_PATH },
++		{ CSS_KEPT_FILL, CSS_PROP_FILL },
++		{ CSS_KEPT_STROKE, CSS_PROP_STROKE },
+ 		{ CSS_KEPT_BOX_SHADOW, CSS_PROP_BOX_SHADOW },
+ 		{ CSS_KEPT_TEXT_SHADOW, CSS_PROP_TEXT_SHADOW },
+ 		{ CSS_KEPT_MASK_SIZE, CSS_PROP_MASK_SIZE },

@@ -1,0 +1,43 @@
+<!doctype html><meta charset=utf-8><title>The browser's own styles</title><body style="margin:8px;font:16px/20px sans-serif">
+<!-- What elements look like with no style of the page's, which most pages count
+     on: the browser's sheet was NetSurf's own, from before HTML 4 (inserted
+     text green, a details inline and always open, progress bars not drawn). The
+     values are Chrome's. -->
+<script>
+const WANT={"<p>":"16px 0px 16px 0px", "<blockquote>":"16px 40px 16px 40px", "<figure>":"16px 40px 16px 40px", "<dl>":"16px 0px 16px 0px", "<fieldset>":"0px 2px 0px 2px", "<dd>":"40px 0px block", "<ul>":"0px 40px block", "<ol>":"0px 40px block", "<menu>":"0px 40px block", "<dir>":"0px 40px block", "<dt>":"0px 0px block", "<summary>":"0px 0px block", "<details>":"0px 0px block", "<hgroup>":"0px 0px block", "<search>":"0px 0px block", "<legend>":"0px 2px block", "<ins>":"rgb(0, 0, 0) 400 normal normal underline", "<del>":"rgb(0, 0, 0) 400 normal normal line-through", "<dfn>":"rgb(0, 0, 0) 400 italic normal none", "<abbr>":"rgb(0, 0, 0) 400 normal normal none", "<kbd>":"rgb(0, 0, 0) 400 normal normal none", "<mark>":"rgb(0, 0, 0) 400 normal normal none", "<nobr>":"rgb(0, 0, 0) 400 normal nowrap none", "<b>":"rgb(0, 0, 0) 700 normal normal none", "<em>":"rgb(0, 0, 0) 400 italic normal none", "<abbr title=x>":"underline dotted", "<ul><li><ul t>":"circle 0px", "<ol><li><ul><li><ul t>":"square 0px", "<ol><li><ol t>":"decimal 0px", "<template>":"none", "<link>":"none", "<param>":"none", "<area>":"none", "<b style=\"letter-spacing:3px;text-transform:uppercase\"><input t></b>":"400 normal none", "<input type=submit>":"6px 1px 2px outset default", "<details open><summary t>":"list-item inside disclosure-open", "<details><summary t>":"disclosure-closed", "color":"h27 0,0,50,27", "textarea":"h51 0,0,262,46", "rows and cols":"h111 0,0,142,106", "rows with no height":"h31 0,0,106,26", "progress":"h20 0,2,160,16", "meter":"h20 0,2,80,16", "caption":"h40 0,0,200,40 0,0,200,10 75,0,50,10 3,13,194,24", "caption below":"h40 0,0,200,40 0,30,200,10 3,3,194,24", "caption alone":"h10 0,0,50,10 0,0,50,10", "caption of a collapsed table":"h30 0,0,200,30 0,0,200,10 0,10,200,20", "table with padding":"h51 0,0,200,46 12,12,176,22 0,46,600,5", "details open":"h50 0,0,600,50 0,0,600,20 0,20,600,30", "details turned":"20,70,20,40,20", "inside marker":"true,false,true,true", "progress moved":"-1 0.25 0,2,160,16"};
+/* a pixel either way: letters are of another font */
+const near=(a,b)=>{const n=/-?\d+/g,x=String(a).match(n)||[],y=b.match(n)||[];return a!==undefined&&a.replace(n,'')===b.replace(n,'')&&x.every((v,i)=>Math.abs(v-y[i])<=1)};
+const say=(k,v)=>{v=String(v);if(!WANT){console.log('W '+JSON.stringify(k)+':'+JSON.stringify(v)+',');return}
+ console.log((near(WANT[k],v)?'PASS ':'FAIL ')+k+' | '+v+(near(WANT[k],v)?'':' want '+WANT[k]))};
+const put=h=>{const d=document.createElement('div');d.style.cssText='display:flow-root;width:600px';d.innerHTML=h;document.body.append(d);return d};
+const box=(e,d)=>{const r=e.getBoundingClientRect(),b=d.getBoundingClientRect();return [r.left-b.left,r.top-b.top,r.width,r.height].map(Math.round).join()};
+const st=(h,...p)=>{const d=put(h),c=getComputedStyle(d.querySelector('[t]')||d.firstElementChild);say(h,p.map(k=>c[k]).join(' '));d.remove()};
+const at=(k,h,s)=>{const d=put(h);say(k,'h'+Math.round(d.getBoundingClientRect().height)+' '+s.split(' ').map(q=>box(d.querySelector(q),d)).join(' '));d.remove()};
+onload=()=>setTimeout(()=>{
+const M=['marginTop','marginRight','marginBottom','marginLeft'],m=['marginLeft','paddingLeft','display'];
+for(const t of ['p','blockquote','figure','dl','fieldset'])st('<'+t+'>',...M);
+for(const t of ['dd','ul','ol','menu','dir','dt','summary','details','hgroup','search','legend'])st('<'+t+'>',...m);
+for(const t of ['ins','del','dfn','abbr','kbd','mark','nobr','b','em'])st('<'+t+'>','color','fontWeight','fontStyle','whiteSpace','textDecorationLine');
+st('<abbr title=x>','textDecorationLine','textDecorationStyle');
+st('<ul><li><ul t>','listStyleType','marginTop');st('<ol><li><ul><li><ul t>','listStyleType','marginTop');st('<ol><li><ol t>','listStyleType','marginTop');
+for(const t of ['template','link','param','area'])st('<'+t+'>','display');
+st('<b style="letter-spacing:3px;text-transform:uppercase"><input t></b>','fontWeight','letterSpacing','textTransform');
+st('<input type=submit>','paddingLeft','paddingTop','borderTopWidth','borderTopStyle','cursor');
+st('<details open><summary t>','display','listStylePosition','listStyleType');st('<details><summary t>','listStyleType');
+at('color','<input type=color>','input');
+at('textarea','<textarea style="font:20px/20px monospace;padding:2px"></textarea>','textarea');
+at('rows and cols','<textarea rows=5 cols=10 style="font:20px/20px monospace"></textarea>','textarea');
+at('rows with no height','<textarea rows=1 style="height:auto;width:100px;font:20px/20px monospace"></textarea>','textarea');
+at('progress','<progress value=.5></progress>','progress');at('meter','<meter value=.5>x</meter>','meter');
+at('caption','<table width=200 border=1><caption><i style="display:block;width:50px;height:10px"></i></caption><tr><td height=20>','table caption i tbody');
+at('caption below','<table width=200 border=1><caption style="caption-side:bottom;height:10px"></caption><tr><td height=20>','table caption tbody');
+at('caption alone','<table><caption><i style="display:block;width:50px;height:10px"></i></caption></table>','table caption');
+at('caption of a collapsed table','<table width=200 style=border-collapse:collapse><caption style=height:10px></caption><tr><td height=20 style=padding:0>','table caption td');
+at('table with padding','<table width=200 style=padding:10px><tr><td height=20></table><i style=display:block;height:5px></i>','table td i');
+at('details open','<details open><summary style=height:20px>s</summary><i style=display:block;height:30px></i></details>','details summary i');
+{const d=put('<details><summary style=height:20px>s</summary>own text<i style=display:flex;height:30px></i></details>'),e=d.firstChild,h=()=>Math.round(e.getBoundingClientRect().height);
+ const a=[h()];e.open=true;a.push(h());e.open=false;a.push(h());e.querySelector('i').remove();e.open=true;a.push(h());e.open=false;a.push(h());say('details turned',a.join());d.remove()}
+{const d=put('<ul style="list-style:inside;margin:0;padding:0"><li>one</ul>'),li=d.querySelector('li'),r=document.createRange(),x=()=>{r.selectNodeContents(li);const v=r.getBoundingClientRect().left-li.getBoundingClientRect().left;return v>8&&v<40};
+ const a=[x()];li.style.listStylePosition='outside';a.push(x());li.style.listStylePosition='inside';a.push(x());li.textContent='two';a.push(x());say('inside marker',a.join());d.remove()}
+{const d=put('<progress></progress>'),p=d.firstChild,a=[p.position];p.value=.25;a.push(p.position,box(p,d));say('progress moved',a.join(' '));d.remove()}
+console.log('default-styles: done')},50);</script>

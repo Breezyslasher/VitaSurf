@@ -1,0 +1,149 @@
+diff --git a/desktop/browser_private.h b/desktop/browser_private.h
+index d9ef678..22ce0ee 100644
+--- a/desktop/browser_private.h
++++ b/desktop/browser_private.h
+@@ -310,6 +310,11 @@ struct browser_window {
+ 	/** current javascript context */
+ 	struct jsheap *jsheap;
+ 
++	/** a top window's own number, never used again, and that of the
++	 *  one whose script opened it, or 0 (VitaSurf) */
++	unsigned int window_id;
++	unsigned int opener_id;
++
+ 	/** cache of the currently displayed status text. */
+ 	struct {
+ 		char *text; /**< Current status bar text. */
+@@ -512,4 +517,14 @@ nserror browser_window__reload_current_parameters(struct browser_window *bw);
+ bool browser_window_scripts_frozen(struct browser_window *bw,
+ 				   struct content *c);
+ 
++/**
++ * A top window by its number, or NULL if it is no more (VitaSurf).
++ */
++struct browser_window *browser_window_by_id(unsigned int id);
++
++/**
++ * The top windows there are, in no order; NULL past the last (VitaSurf).
++ */
++struct browser_window *browser_window_top(int i);
++
+ #endif
+diff --git a/desktop/browser_window.c b/desktop/browser_window.c
+index abecdc4..48b4e32 100644
+--- a/desktop/browser_window.c
++++ b/desktop/browser_window.c
+@@ -3476,8 +3476,29 @@ static int bw_nroots;
+ static bool browser_window_cookie_site(nsurl *referer, char *site,
+ 				       size_t len);
+ 
++/* exported interface, documented in desktop/browser_private.h */
++struct browser_window *browser_window_top(int i)
++{
++	return i >= 0 && i < bw_nroots ? bw_roots[i] : NULL;
++}
++
++/* exported interface, documented in desktop/browser_private.h */
++struct browser_window *browser_window_by_id(unsigned int id)
++{
++	int i;
++
++	for (i = 0; id != 0 && i < bw_nroots; i++) {
++		if (bw_roots[i]->window_id == id)
++			return bw_roots[i];
++	}
++	return NULL;
++}
++
+ static void browser_window_root_add(struct browser_window *bw)
+ {
++	static unsigned int last_id;
++
++	bw->window_id = ++last_id;
+ 	if (bw_nroots < BW_MAX_ROOTS) {
+ 		bw_roots[bw_nroots++] = bw;
+ 	}
+diff --git a/frontends/framebuffer/gui.c b/frontends/framebuffer/gui.c
+index a7b2620..3c726ea 100644
+--- a/frontends/framebuffer/gui.c
++++ b/frontends/framebuffer/gui.c
+@@ -3247,6 +3247,30 @@ static void gui_window_remove_from_window_list(struct gui_window *gw)
+ }
+ 
+ 
++/* exported interface documented in framebuffer/gui.h */
++void fb_window_show(struct gui_window *gw)
++{
++	struct gui_window *w;
++
++	/* the one shown is the list's first, which full screen and the like
++	 * are done to */
++	if (window_list != gw) {
++		vitasurf_set_fullscreen(false);
++		gui_window_remove_from_window_list(gw);
++		gui_window_add_to_window_list(gw);
++	}
++	for (w = window_list; w != NULL; w = w->next)
++		fbtk_set_mapping(w->window, w == gw);
++	fbtk_request_redraw(gw->window);
++}
++
++/* exported interface documented in framebuffer/gui.h */
++struct gui_window *fb_window_first(void)
++{
++	return window_list;
++}
++
++
+ static struct gui_window *
+ gui_window_create(struct browser_window *bw,
+ 		struct gui_window *existing,
+@@ -3265,16 +3289,16 @@ gui_window_create(struct browser_window *bw,
+ 
+ 	create_normal_browser_window(gw, nsoption_int(fb_furniture_size));
+ 
+-#ifdef __vita__
+-	vita_input_attach(gw);
+-#endif
+-
+ 	/* map and request redraw of gui window */
+ 	fbtk_set_mapping(gw->window, true);
+ 
+ 	/* Add it to the window list */
+ 	gui_window_add_to_window_list(gw);
+ 
++#ifdef __vita__
++	vita_input_attach(gw);
++#endif
++
+ 	return gw;
+ }
+ 
+@@ -3283,6 +3307,10 @@ gui_window_destroy(struct gui_window *gw)
+ {
+ 	gui_window_remove_from_window_list(gw);
+ 
++#ifdef __vita__
++	/* another is shown before its widgets go (VitaSurf) */
++	vita_input_detach(gw);
++#endif
+ 	fbtk_destroy_widget(gw->window);
+ 
+ 	free(gw);
+diff --git a/frontends/framebuffer/gui.h b/frontends/framebuffer/gui.h
+index 2d1f14f..5e4b009 100644
+--- a/frontends/framebuffer/gui.h
++++ b/frontends/framebuffer/gui.h
+@@ -63,6 +63,12 @@ void gui_resize(struct fbtk_widget_s *root, int width, int height);
+  */
+ void vitasurf_set_fullscreen(bool on);
+ 
++/** Show one window, the others hidden, and have it first (VitaSurf). */
++void fb_window_show(struct gui_window *gw);
++
++/** The window shown, or NULL if there is none (VitaSurf). */
++struct gui_window *fb_window_first(void);
++
+ #endif /* NETSURF_FB_GUI_H */
+ 
+ /*

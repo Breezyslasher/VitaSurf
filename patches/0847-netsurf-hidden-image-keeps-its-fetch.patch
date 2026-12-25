@@ -1,0 +1,107 @@
+diff --git a/content/handlers/html/object.c b/content/handlers/html/object.c
+index 8b4ce78..a499087 100644
+--- a/content/handlers/html/object.c
++++ b/content/handlers/html/object.c
+@@ -563,6 +563,63 @@ static bool loose_in_document(html_content *c, dom_node *node)
+ 	return in;
+ }
+ 
++static struct content_html_object *html_object_take_early(html_content *c,
++		nsurl *url, content_type permitted_types);
++
++/**
++ * Give an image with no box the fetch begun as it went into the document
++ * (html_process_inserted_img), which no box will take. Its own had asked for
++ * the picture again, and an address that answers once refused it.
++ *
++ * \return whether there was one
++ */
++static bool loose_take_early(struct html_loose_image *l, nsurl *url)
++{
++	html_content *c = l->c;
++	struct content_html_object *o, **pp;
++
++	o = html_object_take_early(c, url, CONTENT_IMAGE);
++	if (o == NULL)
++		return false;
++	for (pp = &c->object_list; *pp != o; pp = &(*pp)->next)
++		;
++	*pp = o->next;
++	c->num_objects--;
++	l->handle = o->content;
++	free(o);
++	hlcache_handle_replace_callback(l->handle, loose_callback, l);
++	if (content_get_status(l->handle) == CONTENT_STATUS_DONE) {
++		/* nothing more will come of it: what its DONE would do */
++		vitasurf_images_done++;
++		l->width = content_get_width(l->handle);
++		l->height = content_get_height(l->handle);
++		loose_end(l, true);
++	} else {
++		c->base.active++;
++	}
++	return true;
++}
++
++/** Whether an image that waits for the boxes to be made is to show this. */
++static bool loose_wants(html_content *c, nsurl *url)
++{
++	const struct html_loose_image *l;
++	bool same = false;
++
++	if (c->document == NULL || c->aborted)
++		return false;	/* the page is going, its base with it */
++	for (l = c->loose_images; l != NULL && !same; l = l->next) {
++		nsurl *u = NULL;
++
++		if (l->state != LOOSE_QUEUED || html_image_source(c, l->node,
++				&u) != NSERROR_OK || u == NULL)
++			continue;
++		same = nsurl_compare(url, u, NSURL_COMPLETE);
++		nsurl_unref(u);
++	}
++	return same;
++}
++
+ /* exported interface documented in html/object.h */
+ bool html_loose_images_run(html_content *c, bool laid_out)
+ {
+@@ -596,6 +653,10 @@ bool html_loose_images_run(html_content *c, bool laid_out)
+ 		child.charset = c->encoding;
+ 		child.quirks = c->base.quirks;
+ 		l->state = LOOSE_LOADING;
++		if (loose_take_early(l, url)) {
++			nsurl_unref(url);
++			continue;
++		}
+ 		c->base.active++;
+ 		if (object_retrieve(c, url, l->node, loose_callback, l, &child,
+ 				CONTENT_IMAGE, &handle) != NSERROR_OK) {
+@@ -1467,10 +1528,24 @@ struct content_html_object *html_object_reuse_end(html_content *c)
+ 			next = o->reuse_next;
+ 			o->reuse_next = NULL;
+ 			o->aside = false;
+-			if (!o->reused) {
+-				o->next = left;
+-				left = o;
++			if (o->reused)
++				continue;
++			if (o->box == NULL && o->content != NULL &&
++					o->lazy_url == NULL && !o->background &&
++					!o->mask && o->permitted_types ==
++						CONTENT_IMAGE &&
++					loose_wants(c, hlcache_handle_get_url(
++						o->content))) {
++				/* begun for an image that turns out to have
++				 * no box, which takes it once the page is
++				 * laid out (loose_take_early) */
++				o->next = c->object_list;
++				c->object_list = o;
++				c->num_objects++;
++				continue;
+ 			}
++			o->next = left;
++			left = o;
+ 		}
+ 	}
+ 	if (c->reuse_slots != &reuse_one_slot) {

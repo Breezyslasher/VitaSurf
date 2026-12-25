@@ -1,0 +1,104 @@
+<!doctype html>
+<!-- FontFace and document.fonts: interfaces, descriptors, which faces a font shorthand is set in, and a face made of bytes. The expected lines are Chrome's. -->
+<meta charset=utf-8><script>var out=[];function note(s){if(!/NOTHINGDROPPED/.test(s))out.push(s);}</script>
+<style>
+@font-face{font-family:Fam;src:url(data:font/ttf;base64,AAEAAAAAAAAAAAAAAAAAAAAA);font-weight:normal}
+@font-face{font-family:Fam;src:url(data:font/ttf;base64,AAEAAAAAAAAAAAAAAAAAAAAA);font-weight:bold;font-stretch:condensed}
+@font-face{font-family:Sub;src:url(data:font/ttf;base64,AAEAAAAAAAAAAAAAAAAAAAAA);unicode-range:U+400-4FF}
+@font-face{font-family:Sub;src:url(data:font/ttf;base64,AAEAAAAAAAAAAAAAAAAAAAAA);unicode-range:U+0-FF,U+131}
+</style><body><p>x</p>
+<script>
+function l(s){note(''+s);}var F=document.fonts;
+function d(f){return [f.family,f.weight,f.style,f.stretch,f.display,f.unicodeRange,f.status].join('|');}
+function t(n,f){try{l(n+' '+f());}catch(e){l(n+' '+e.name+': '+e.message);}}
+l(Object.getOwnPropertyNames(FontFace.prototype).sort());l(Object.getOwnPropertyNames(FontFaceSet.prototype).sort());l(Object.getOwnPropertyNames(FontFaceSetLoadEvent.prototype).sort()+FontFaceSetLoadEvent.length);
+l(Object.getOwnPropertyDescriptor(Document.prototype,'fonts')?'docproto':'no');l(Object.keys(F).length+' '+Object.getPrototypeOf(FontFaceSet.prototype).constructor.name+(F instanceof EventTarget));
+t('ctor0',function(){new FontFace()});t('ctor1',function(){new FontFace('a')});t('call',function(){FontFace('a','url(b)')});t('set',function(){new FontFaceSet()});t('ev',function(){new FontFaceSetLoadEvent()});
+t('ev2',function(){var e=new FontFaceSetLoadEvent('x',{fontfaces:[]});return e.type+Object.isFrozen(e.fontfaces)+e.fontfaces.length;});
+[['weight','bold'],['weight','bogus'],['weight','350'],['weight','200 800'],['style','italic'],['style','oblique 10deg'],['style','x'],['stretch','75%'],['stretch','condensed'],['unicodeRange','U+41'],['unicodeRange','u+0041-005a, U+4??'],['unicodeRange','zz'],['display','swap'],['display','zz'],['featureSettings','"liga" 0'],['ascentOverride','90%'],['lineGapOverride','x']].forEach(function(p){
+ t('desc '+p,function(){var o={};o[p[0]]=p[1];var f=new FontFace('A','url(f1.ttf)',o);return f[p[0]]+' '+f.status;});
+ t('prop '+p,function(){var f=new FontFace('A','url(f1.ttf)');f[p[0]]=p[1];return f[p[0]];});});
+t('fam',function(){return ['A B','"A B"','a, b','1x','','A\\ B','serif'].map(function(n){try{return new FontFace(n,'url(x)').family;}catch(e){return e.message}}).join('|');});
+t('src',function(){var f=new FontFace('A','bogus');f.loaded.catch(function(e){l('srcrej '+e.name+': '+e.message);});return f.status;});
+t('buf',function(){var f=new FontFace('A',new ArrayBuffer(4));f.loaded.catch(function(e){l('bufrej '+e.name+': '+e.message);});return f.status;});
+t('unset',function(){var f=new FontFace('A','url(x)');return ['family','style','weight','stretch','unicodeRange','variant','featureSettings','variationSettings','display','ascentOverride','descentOverride','lineGapOverride','sizeAdjust','status'].map(function(k){return f[k]}).join('|');});
+t('all',function(){return Array.from(F).map(d).join(' ; ');});
+t('check',function(){return ['12px Fam','bold 12px fam','12px Sub','12px Nope, Fam','12px "Fam"','italic small-caps bold condensed 16px/2 Fam','Fam','12px','2em Fam','','12px Nope, serif'].map(function(x){try{return F.check(x)}catch(e){return e.name+e.message}}).join('|');});
+t('checkt',function(){return F.check('12px Sub','\u0410')+' '+F.check('12px Sub','\u4e00')+' '+F.check('12px Sub','');});
+t('add',function(){F.add({});});t('fe',function(){var r='';F.forEach(function(v,k,s){r+=(v===k)+''+(s===F);});return r;});
+t('ent',function(){var e=F.entries().next().value;return e.length+''+(e[0]===e[1])+Object.prototype.toString.call(F.entries())+(F.values().next().value===F.keys().next().value)+(F[Symbol.iterator]===F.values);});
+F.load('12px Fam').then(function(r){l('r1 '+r.map(d));return F.load('bold 12px Fam');}).then(function(r){l('r2 '+r.map(d));return F.load('500 12px Fam, Sub','a\u0410');}).then(function(r){l('r3 '+r.map(d));return F.load('zz');}).then(null,function(e){l('rej '+e.name+': '+e.message);
+ var f=new FontFace('Buf',new Uint8Array(8));return f.load();}).then(null,function(e){l('buf '+e.name+': '+e.message);return fetch('data:font/ttf;base64,AAEAAAAAAAAAAAAAAAAAAAAA').then(function(r){return r.arrayBuffer();});}).then(function(b){
+ var f=new FontFace('Good',b);l('good '+f.status);return f.loaded.then(function(){l('good '+f.status+F.check('12px Good')+F.has(f));F.add(f);l(F.check('12px Good')+' '+(F.add(f)===F)+F.size);l(F.delete(f)+''+F.delete(f)+F.size);});}).then(function(){l('end')},function(e){l('ERR '+e)});
+</script>
+<script>onload=function(){var tries=0,want=[
+ "ascentOverride,constructor,descentOverride,display,family,featureSettings,lineGapOverride,load,loaded,sizeAdjust,status,stretch,style,unicodeRange,variant,variationSettings,weight,width",
+ "add,check,clear,constructor,delete,entries,forEach,has,keys,load,onloading,onloadingdone,onloadingerror,ready,size,status,values",
+ "constructor,fontfaces1",
+ "docproto",
+ "0 EventTargettrue",
+ "ctor0 TypeError: Failed to construct 'FontFace': 2 arguments required, but only 0 present.",
+ "ctor1 TypeError: Failed to construct 'FontFace': 2 arguments required, but only 1 present.",
+ "call TypeError: Failed to construct 'FontFace': Please use the 'new' operator, this DOM object constructor cannot be called as a function.",
+ "set TypeError: Failed to construct 'FontFaceSet': Illegal constructor",
+ "ev TypeError: Failed to construct 'FontFaceSetLoadEvent': 1 argument required, but only 0 present.",
+ "ev2 xtrue0",
+ "desc weight,bold bold unloaded",
+ "prop weight,bold bold",
+ "desc weight,bogus normal error",
+ "prop weight,bogus SyntaxError: Failed to set the 'weight' property on 'FontFace': Failed to set 'bogus' as a property value.",
+ "desc weight,350 350 unloaded",
+ "prop weight,350 350",
+ "desc weight,200 800 200 800 unloaded",
+ "prop weight,200 800 200 800",
+ "desc style,italic italic unloaded",
+ "prop style,italic italic",
+ "desc style,oblique 10deg oblique 10deg unloaded",
+ "prop style,oblique 10deg oblique 10deg",
+ "desc style,x normal error",
+ "prop style,x SyntaxError: Failed to set the 'style' property on 'FontFace': Failed to set 'x' as a property value.",
+ "desc stretch,75% 75% unloaded",
+ "prop stretch,75% 75%",
+ "desc stretch,condensed condensed unloaded",
+ "prop stretch,condensed condensed",
+ "desc unicodeRange,U+41 U+41 unloaded",
+ "prop unicodeRange,U+41 U+41",
+ "desc unicodeRange,u+0041-005a, U+4?? U+41-5A, U+400-4FF unloaded",
+ "prop unicodeRange,u+0041-005a, U+4?? U+41-5A, U+400-4FF",
+ "desc unicodeRange,zz U+0-10FFFF error",
+ "prop unicodeRange,zz SyntaxError: Failed to set the 'unicodeRange' property on 'FontFace': Failed to set 'zz' as a property value.",
+ "desc display,swap swap unloaded",
+ "prop display,swap swap",
+ "desc display,zz auto error",
+ "prop display,zz SyntaxError: Failed to set the 'display' property on 'FontFace': Failed to set 'zz' as a property value.",
+ "desc featureSettings,\"liga\" 0 \"liga\" 0 unloaded",
+ "prop featureSettings,\"liga\" 0 \"liga\" 0",
+ "desc ascentOverride,90% 90% unloaded",
+ "prop ascentOverride,90% 90%",
+ "desc lineGapOverride,x normal error",
+ "prop lineGapOverride,x SyntaxError: Failed to set the 'lineGapOverride' property on 'FontFace': Failed to set 'x' as a property value.",
+ "fam \"A B\"|\"\\\"A B\\\"\"|\"a, b\"|\"1x\"|\"\"|\"A\\\\ B\"|\"serif\"",
+ "src error",
+ "buf error",
+ "unset A|normal|normal|normal|U+0-10FFFF|normal|normal|normal|auto|normal|normal|normal|100%|unloaded",
+ "all Fam|normal|normal|normal|auto|U+0-10FFFF|unloaded ; Fam|bold|normal|condensed|auto|U+0-10FFFF|unloaded ; Sub|normal|normal|normal|auto|U+400-4FF|unloaded ; Sub|normal|normal|normal|auto|U+0-FF, U+131|unloaded",
+ "check false|false|false|false|false|false|SyntaxErrorFailed to execute 'check' on 'FontFaceSet': Could not resolve 'Fam' as a font.|SyntaxErrorFailed to execute 'check' on 'FontFaceSet': Could not resolve '12px' as a font.|false|SyntaxErrorFailed to execute 'check' on 'FontFaceSet': Could not resolve '' as a font.|true",
+ "checkt false true true",
+ "add TypeError: Failed to execute 'add' on 'FontFaceSet': parameter 1 is not of type 'FontFace'.",
+ "fe truetruetruetruetruetruetruetrue",
+ "ent 2true[object FontFaceSet Iterator]truetrue",
+ "srcrej SyntaxError: The source provided ('bogus') could not be parsed as a value list.",
+ "bufrej SyntaxError: Invalid font data in ArrayBuffer.",
+ "r1 Fam|normal|normal|normal|auto|U+0-10FFFF|loaded",
+ "r2 Fam|normal|normal|normal|auto|U+0-10FFFF|loaded",
+ "r3 Fam|normal|normal|normal|auto|U+0-10FFFF|loaded,Sub|normal|normal|normal|auto|U+400-4FF|loaded,Sub|normal|normal|normal|auto|U+0-FF, U+131|loaded",
+ "rej SyntaxError: Could not resolve 'zz' as a font.",
+ "buf SyntaxError: Invalid font data in ArrayBuffer.",
+ "good loaded",
+ "good loadedtruefalse",
+ "true true5",
+ "truefalse4",
+ "end"
+ ];
+ (function look(){if(out.length<want.length&&++tries<60){setTimeout(look,100);return;}
+ for(var i=0;i<Math.max(out.length,want.length);i++)console.log((out[i]===want[i]?'PASS ':'FAIL ')+out[i]+(out[i]===want[i]?'':', Chrome: '+want[i]));})();};</script>

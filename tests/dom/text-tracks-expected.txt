@@ -1,0 +1,44 @@
+tt: TextTrack | 0 EventTarget activeCues:r addCue:f1 constructor:f0 cues:r id:r kind:r label:r language:r mode:rw oncuechange:rw removeCue:f1
+tt: TextTrackCue | 0 EventTarget constructor:f0 endTime:rw id:rw onenter:rw onexit:rw pauseOnExit:rw startTime:rw track:r
+tt: TextTrackList | 0 EventTarget constructor:f0 getTrackById:f1 length:r onaddtrack:rw onchange:rw onremovetrack:rw
+tt: TextTrackCueList | 0 undefined constructor:f0 getCueById:f1 length:r
+tt: list | ["[object TextTrackList]",2,true,true,"[object TextTrack]",true,"undefined"]
+tt: track | ["captions","One","en","t1","showing","disabled",true,null]
+tt: mode after a while | ["showing",2,"disabled",0]
+tt: chosen | ["showing",2,"disabled"]
+tt: cues | 5
+tt: cue 0 | ["first",0.2,0.6,"<v Ann>Hello <i.big>there</i> &amp; you &lt;x&gt;&nbsp;y","start",10,50,"auto",true,"",false]
+tt: html 0 | <span title="Ann">Hello <i class="big">there</i> &amp; you &lt;x&gt;&nbsp;y</span>
+tt: cue 1 | ["",0.5,1,"Second\nline two","center","auto",100,0,true,"",false]
+tt: html 1 | Second
+tt: cue 2 | ["3",1.2,1.3,"short","center","auto",100,85,false,"rl",false]
+tt: html 2 | short
+tt: cue 3 | ["",1.25,1.9,"no blank before <00:01.400>timed <c.a.b>cls</c> <ruby>k<rt>r</rt></ruby> <x>unk</x>","center","auto",100,"auto",true,"",false]
+tt: html 3 | no blank before <?timestamp 00:00:01.400>timed <span class="a b">cls</span> <ruby>k<rt>r</rt></ruby> unk
+tt: cue 4 | ["",3600,7200,"far","center","auto",100,"auto",true,"",false]
+tt: html 4 | far
+tt: getCueById | [true,null,{}]
+tt: a bad file | [3,0]
+tt: added | ["hidden","metadata","mine","fr","",0,3,true]
+tt: sorted | ["long","a","b"]
+tt: moved | ["b","long","a"]
+tt: addCue wrong | TypeError: Failed to execute 'addCue' on 'TextTrack': parameter 1 is not of type 'TextTrackCue'.
+tt: removeCue wrong | NotFoundError: Failed to execute 'removeCue' on 'TextTrack': The specified cue is not listed in the TextTrack's list of cues.
+tt: VTTCue() | TypeError: Failed to construct 'VTTCue': 3 arguments required, but only 2 present.
+tt: VTTCue NaN | TypeError: Failed to construct 'VTTCue': The provided double value is non-finite.
+tt: TextTrackCue() | TypeError: Failed to construct 'TextTrackCue': Illegal constructor
+tt: kind | TypeError: Failed to execute 'addTextTrack' on 'HTMLMediaElement': The provided value 'what' is not a valid enum value of type TextTrackKind.
+tt: fresh | [true,null,"auto","auto",100,"center",true]
+tt: size 200 | IndexSizeError: Failed to set the 'size' property on 'VTTCue': The value provided (200) is outside the range [0, 100].
+tt: align | center
+tt: position | IndexSizeError: Failed to set the 'position' property on 'VTTCue': The value provided (-1) is outside the range [0, 100].
+tt: line | 5
+tt: events so far | ["addtrack:One","addtrack:Two","change","t1 load 2","change","t2 error 3"]
+tt: enter exit | ["+<v Ann","+long","+a","+Second","-<v Ann","-a","-Second","+b","+short","+no bla","-short","-long","-no bla","-b"]
+tt: changes | ["x change long/a","x change long","x change long/b","x change b","x change "]
+tt: element heard | true
+tt: sought | [["<v Ann","Second"],["long","a"]]
+tt: removed | [["long","b"],null]
+tt: disabled | [null,null]
+tt: taken out | [2,["change","removetrack:Two"]]
+tt: done | 

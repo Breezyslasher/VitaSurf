@@ -1,0 +1,15 @@
+<!DOCTYPE html>
+<!-- An inline given another display by a late sheet is taken out of its line
+     and built there again alone (restyle_shown_again): first, last, in the
+     middle, empty, with text, with a block after it. Each value is Chrome's,
+     from pages with the sheet there from the start. -->
+<html><head><meta charset=utf-8><style>body{margin:0}.w{position:relative;width:300px;line-height:20px}i,b,a{font-size:0}table{border-spacing:0}th,td{padding:0;font-size:0}button{padding:0;border:0;font-size:0}s{display:inline-block;width:10px;height:10px;text-decoration:none}</style></head><body>
+<div id=x></div><div id=y></div><script>
+var H='<div class=w><a class=m></a><div>one</div><p>two</p></div><div class=w><s></s><a class=k><s></s><s></s></a><s></s></div><div class=w><div>q</div><a class=k><s></s></a></div><div class=w><a class=k><s></s></a><s></s></div><div class=w><s></s> <a class=n><s></s></a> <s></s></div><div class=w><s></s><a class=e></a><s></s></div><table class=w><tr><th><button class=b>x</button><div>t</div></th><td><s></s></td></tr></table><div class=w style="display:flex"><button class=b>x</button><s></s></div><div class=w><button class=b>x</button> <s></s></div>',
+C='.m{display:block;position:absolute;top:0;bottom:0;left:0;right:0}.k{display:block;padding:3px}.n{display:inline-block;padding:4px}button{padding:0;border:0;font-size:0}.b::before{content:"";display:inline-block;width:12px;height:5px}.e{display:inline-block;width:7px;height:7px}';
+function sheet(t){var s=document.createElement('style');s.textContent=t;document.head.appendChild(s);}
+function shape(r){var o=r.getBoundingClientRect(),s='';r.querySelectorAll('*').forEach(function(e){var b=e.getBoundingClientRect();s+=[b.left-o.left,b.top-o.top,b.width,b.height].map(Math.round).join(',')+' ';});return s+Math.round(o.height);}
+x.innerHTML=H;onload=function(){setTimeout(function(){shape(x);sheet(C);setTimeout(function(){var g=shape(x);y.innerHTML=H;var w=shape(y),G=g.split(' '),W=w.split(' '),E=x.querySelectorAll('*');
+ for(var i=0,bad=0;i<W.length;i++)if(G[i]!==W[i]){bad++;console.log('inline-display-late: FAIL '+(E[i]?E[i].outerHTML.slice(0,60):'height')+': '+G[i]+' want '+W[i]);}
+ console.log('inline-display-late: '+(bad?'FAIL':'PASS')+' as built with the sheet, '+W.length);console.log('inline-display-late: '+(document.querySelector('.m').offsetHeight>30?'PASS':'FAIL')+' spread over its block');console.log('inline-display-late: done');},150);},100);};
+</script></body></html>

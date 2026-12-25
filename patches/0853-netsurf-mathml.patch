@@ -1,0 +1,3567 @@
+diff --git a/content/handlers/css/hints.c b/content/handlers/css/hints.c
+index 6dd02ec..6d3afe3 100644
+--- a/content/handlers/css/hints.c
++++ b/content/handlers/css/hints.c
+@@ -26,6 +26,7 @@
+ #include "utils/utils.h"
+ 
+ #include "css/hints.h"
++#include "html/mathml.h"
+ #include "css/select.h"
+ 
+ #define LOG_STATS
+@@ -1955,6 +1956,106 @@ static void css_hint_list(
+ }
+ 
+ 
++/**
++ * MathML's attributes, and the size of the level an element is at
++ * (VitaSurf): math-depth and math-style worked out here, as no style of
++ * a page's says them.
++ */
++static void css_hint_math(dom_node *node)
++{
++	struct css_hint *hint = &hint_ctx.hints[hint_ctx.len];
++	enum math_kind kind = mathml_kind(node);
++	dom_string *v;
++	css_color colour;
++	float len;
++
++	if (kind == MATH_NONE)
++		return;
++	if (mathml_length(node, "mathsize", 16, 16, &len) && len > 0 &&
++			len < 2000) {
++		/* in pixels, but for those of its font, or of its parent's */
++		char c = 0;
++
++		v = mathml_attribute(node, "mathsize");
++		if (v != NULL) {
++			size_t n = dom_string_byte_length(v);
++
++			c = n > 1 ? dom_string_data(v)[n - 1] : 0;
++			if (n > 1 && dom_string_data(v)[n - 2] == 'r')
++				c = 0;
++			dom_string_unref(v);
++		}
++		hint->prop = CSS_PROP_FONT_SIZE;
++		hint->status = CSS_FONT_SIZE_DIMENSION;
++		if (c == '%' || c == 'm') {
++			hint->data.length.value = FLTTOFIX(len * 100 / 16);
++			hint->data.length.unit = CSS_UNIT_PCT;
++		} else {
++			hint->data.length.value = FLTTOFIX(len);
++			hint->data.length.unit = CSS_UNIT_PX;
++		}
++		css_hint_advance(&hint);
++	} else if (kind != MATH_ROOT) {
++		dom_node *parent = NULL;
++		int in = 0, at = 0;
++		bool display;
++
++		mathml_style(node, &at, &display);
++		if (dom_node_get_parent_node(node, &parent) == DOM_NO_ERR &&
++				parent != NULL) {
++			enum math_kind pk = mathml_kind(parent);
++
++			mathml_style(parent, &in, &display);
++			if (pk >= MATH_FRACTION && pk <= MATH_MULTI)
++				nscss_note_preceding(node);
++			dom_node_unref(parent);
++		}
++		if (at != in) {
++			hint->prop = CSS_PROP_FONT_SIZE;
++			hint->status = CSS_FONT_SIZE_DIMENSION;
++			hint->data.length.value = FLTTOFIX(100 *
++					mathml_level_scale(in, at));
++			hint->data.length.unit = CSS_UNIT_PCT;
++			css_hint_advance(&hint);
++		}
++	}
++	v = mathml_attribute(node, "mathcolor");
++	if (v != NULL) {
++		if (nscss_parse_colour(dom_string_data(v), &colour)) {
++			hint->prop = CSS_PROP_COLOR;
++			hint->data.color = colour;
++			hint->status = CSS_COLOR_COLOR;
++			css_hint_advance(&hint);
++		}
++		dom_string_unref(v);
++	}
++	v = mathml_attribute(node, "mathbackground");
++	if (v != NULL) {
++		if (nscss_parse_colour(dom_string_data(v), &colour)) {
++			hint->prop = CSS_PROP_BACKGROUND_COLOR;
++			hint->data.color = colour;
++			hint->status = CSS_BACKGROUND_COLOR_COLOR;
++			css_hint_advance(&hint);
++		}
++		dom_string_unref(v);
++	}
++	v = mathml_attribute(node, "mathvariant");
++	if (v != NULL) {
++		if (strncasecmp(dom_string_data(v), "bold", 4) == 0) {
++			hint->prop = CSS_PROP_FONT_WEIGHT;
++			hint->status = CSS_FONT_WEIGHT_BOLD;
++			css_hint_advance(&hint);
++		}
++		dom_string_unref(v);
++	}
++	if (mathml_italic(node)) {
++		hint->prop = CSS_PROP_FONT_STYLE;
++		hint->status = CSS_FONT_STYLE_ITALIC;
++		css_hint_advance(&hint);
++	}
++}
++
++
+ /* Exported function, documented in css/hints.h */
+ css_error node_presentational_hint(void *pw, void *node,
+ 		uint32_t *nhints, css_hint **hints)
+@@ -1992,6 +2093,7 @@ css_error node_presentational_hint(void *pw, void *node,
+ 		}
+ 		if (name != NULL)
+ 			css_hint_svg_paint(pw, node);
++		css_hint_math(node);
+ 		if (ns != NULL)
+ 			dom_string_unref(ns);
+ 		if (name != NULL)
+diff --git a/content/handlers/css/select.c b/content/handlers/css/select.c
+index 1c3e910..259dcf9 100644
+--- a/content/handlers/css/select.c
++++ b/content/handlers/css/select.c
+@@ -1116,6 +1116,12 @@ static void note_order(void *pw, void *node, unsigned what)
+ 	dom_node_unref(parent);
+ }
+ 
++/* exported interface documented in css/select.h */
++void nscss_note_preceding(struct dom_node *node)
++{
++	note_order(NULL, node, CSS_ORDER_PREV | CSS_ORDER_PRECEDING);
++}
++
+ /*
+  * A :has() was tried on a node (VitaSurf): it is marked, and its parent
+  * too when the argument looked at its later siblings, so that a change
+diff --git a/content/handlers/css/select.h b/content/handlers/css/select.h
+index 1e9d17d..5b6f613 100644
+--- a/content/handlers/css/select.h
++++ b/content/handlers/css/select.h
+@@ -206,4 +206,11 @@ unsigned nscss_top_layer_kinds(const struct dom_node *node);
+ /** An element's place in the top layer, from 1 at the bottom, or 0. */
+ unsigned nscss_top_layer_rank(const struct dom_node *node);
+ 
++/**
++ * Note that an element's style is by how many come before it (VitaSurf), as
++ * a selector's looking there does, for what a presentational hint takes from
++ * its place: a change among them styles it again.
++ */
++void nscss_note_preceding(struct dom_node *node);
++
+ #endif
+diff --git a/content/handlers/html/Makefile b/content/handlers/html/Makefile
+index 335b507..f0d9ee0 100644
+--- a/content/handlers/html/Makefile
++++ b/content/handlers/html/Makefile
+@@ -24,6 +24,9 @@ S_HTML := box_construct.c	\
+ 	layout_shape.c		\
+ 	layout_flex.c		\
+ 	layout_grid.c		\
++	layout_math.c		\
++	mathml.c		\
++	redraw_math.c		\
+ 	layout_multicol.c	\
+ 	layout_anchor.c		\
+ 	scroll_anchor.c		\
+diff --git a/content/handlers/html/box.h b/content/handlers/html/box.h
+index ff712b0..b400854 100644
+--- a/content/handlers/html/box.h
++++ b/content/handlers/html/box.h
+@@ -152,6 +152,8 @@ typedef enum {
+ 	, TABLE_CAPTION = 1 << 27 /* a table's row group that holds nothing
+ 				 * but its caption, which is as wide as the
+ 				 * table and outside its border (VitaSurf) */
++	, MATH_BOX = 1 << 29	/* an element of MathML, its enum math_kind in
++				 * columns (VitaSurf): see layout_math.h */
+ 	, IS_METER = 1 << 28	/* a progress or meter element, whose bar is
+ 				 * drawn from its attributes (VitaSurf) */
+ } box_flags;
+diff --git a/content/handlers/html/box_construct.c b/content/handlers/html/box_construct.c
+index ee025cc..d3d315f 100644
+--- a/content/handlers/html/box_construct.c
++++ b/content/handlers/html/box_construct.c
+@@ -60,6 +60,7 @@
+ #include "netsurf/browser_window.h"
+ #include "netsurf/content.h"
+ #include "html/box_construct.h"
++#include "html/layout_math.h"
+ #include "html/box_special.h"
+ #include "html/webfont.h"
+ #include "html/box_normalise.h"
+@@ -1230,6 +1231,18 @@ static bool box_select_drawn_by_page(dom_node *n)
+ 				CSS_APPEARANCE_NONE;
+ }
+ 
++/** What kind of element of MathML a node is (VitaSurf): asked of every
++ * element, so what is HTML's is told apart by its tag first. */
++static enum math_kind box_math_kind(dom_node *n)
++{
++	dom_html_element_type tag;
++
++	if (dom_html_element_get_tag_type(n, &tag) == DOM_NO_ERR &&
++			tag != DOM_HTML_ELEMENT_TYPE__UNKNOWN)
++		return MATH_NONE;
++	return mathml_kind(n);
++}
++
+ /**
+  * Construct the box required for a generated element.
+  *
+@@ -2003,6 +2016,35 @@ box_construct_element(struct box_construct_ctx *ctx, bool *convert_children)
+ 			box->flags |= GRID_CONTAINER;
+ 		}
+ 
++		/* MathML (VitaSurf): each element of it is a box of its kind,
++		 * whatever the display of a table's parts is in the page's
++		 * style, and its tokens hold a line */
++		if (box->type != BOX_NONE) {
++			enum math_kind math = box_math_kind(ctx->n);
++
++			/* a token holds text and HTML: MathML put in one that
++			 * is no math element is as plain as an unknown tag */
++			if (math != MATH_NONE && (math == MATH_ROOT ||
++					math_box_holds_math(
++						props.containing_block))) {
++				box->flags |= MATH_BOX;
++				box->flags &= ~GRID_CONTAINER;
++				box->columns = math;
++				box->rows = 0;
++				if (math == MATH_ROOT)
++					box->type = css_display ==
++						CSS_DISPLAY_BLOCK ||
++						css_display ==
++						CSS_DISPLAY_FLEX ? BOX_FLEX :
++						BOX_INLINE_FLEX;
++				else
++					box->type = math == MATH_TOKEN ||
++						math == MATH_TEXT ||
++						math == MATH_OPERATOR ?
++						BOX_BLOCK : BOX_FLEX;
++			}
++		}
++
+ 		if (props.containing_block->type == BOX_FLEX ||
+ 		    props.containing_block->type == BOX_INLINE_FLEX) {
+ 			/* Blockification */
+@@ -4794,6 +4836,14 @@ static bool box_hide_element(html_content *c, struct box *box)
+ 		hide_why = "display: contents";
+ 		return false;
+ 	}
++	/* what is before it and after it is one line once it has gone, and
++	 * would stay two */
++	if (box->prev != NULL && box->next != NULL &&
++			box->prev->type == BOX_INLINE_CONTAINER &&
++			box->next->type == BOX_INLINE_CONTAINER) {
++		hide_why = "the text around it becomes one line";
++		return false;
++	}
+ 	if (!show_iframes_ok(c) && ((box->flags & IFRAME) ||
+ 			box->iframe != NULL)) {
+ 		hide_why = "it is a frame of a window that is not the page's";
+diff --git a/content/handlers/html/html.c b/content/handlers/html/html.c
+index 8095d90..662149b 100644
+--- a/content/handlers/html/html.c
++++ b/content/handlers/html/html.c
+@@ -83,6 +83,7 @@
+ #include "html/form_internal.h"
+ #include "html/imagemap.h"
+ #include "html/layout.h"
++#include "html/mathml.h"
+ #include "html/textselection.h"
+ #include "html/frame_doc.h"
+ #include "html/image_source.h"
+@@ -8890,6 +8891,29 @@ static bool html_node_is_svg(dom_node *n)
+ 	return svg;
+ }
+ 
++/** Style an element of MathML whose text has changed (VitaSurf): node is
++ * the text or the element. */
++static enum box_restyle html_math_restyle_text(html_content *c,
++		dom_node *node, unsigned *budget)
++{
++	enum box_restyle r = BOX_RESTYLE_SAME;
++	dom_node_type type;
++	dom_node *e = NULL;
++
++	if (dom_node_get_node_type(node, &type) != DOM_NO_ERR)
++		return r;
++	if (type == DOM_ELEMENT_NODE)
++		e = dom_node_ref(node);
++	else if (dom_node_get_parent_node(node, &e) != DOM_NO_ERR)
++		e = NULL;
++	if (e == NULL)
++		return r;
++	if (mathml_kind(e) == MATH_TOKEN && box_for_node(e) != NULL)
++		r = box_restyle(c, e, false, budget);
++	dom_node_unref(e);
++	return r;
++}
++
+ /** An outer <svg>'s attributes that change only what it paints, not its
+  * size (VitaSurf); a class or a style is restyled as any element's is. */
+ static bool html_svg_attr_paints(const char *name)
+@@ -9492,6 +9516,11 @@ static bool html_restyle_attrs_batch(html_content *c,
+ 				keep_abs = was_abs;
+ 				goto content_done;
+ 			}
++			/* a letter alone in an mi is in italics, which its
++			 * style says by its text (VitaSurf) */
++			r = html_math_restyle_text(c, ch->node, &budget);
++			if (r > res)
++				res = r;
+ 			has_hit = ch->child != NULL &&
+ 					html_child_has_hit(c, &has_cache,
+ 						ch->node, ch->child);
+@@ -10234,7 +10263,7 @@ content_done:
+ 		{
+ 			css_dynamic_key *under = NULL;
+ 			uint32_t n_under = 0;
+-			bool keyed = false, kids = false;
++			bool keyed = false, kids = false, math;
+ 
+ 			subtree = html_reach_hit(c, CSS_REACH_DESCENDANTS, &rc);
+ 			deep = html_reach_hit(c, CSS_REACH_SIBLINGS_DEEP, &rc);
+@@ -10258,8 +10287,22 @@ content_done:
+ 					css_computed_position(self->style) !=
+ 						CSS_POSITION_ABSOLUTE))
+ 				self = NULL;
+-			r = box_restyle(c, ch->node, subtree && !keyed,
+-					&budget);
++			/* an attribute of MathML's own (VitaSurf): the sizes
++			 * and slants of what is in the element are by it,
++			 * and its layout reads it */
++			math = !html_attr_any(name) &&
++				mathml_kind(ch->node) != MATH_NONE;
++			if (math && keyed)
++				keyed = false;
++			r = box_restyle(c, ch->node, (subtree && !keyed) ||
++					math, &budget);
++			if (math && r < BOX_RESTYLE_REFLOW) {
++				struct box *b = box_for_node(ch->node);
++
++				for (; b != NULL; b = b->parent)
++					b->max_width = UNKNOWN_MAX_WIDTH;
++				r = BOX_RESTYLE_REFLOW;
++			}
+ 			own = r;
+ 			if (r > res)
+ 				res = r;
+diff --git a/content/handlers/html/layout.c b/content/handlers/html/layout.c
+index aed746e..771b3a3 100644
+--- a/content/handlers/html/layout.c
++++ b/content/handlers/html/layout.c
+@@ -74,6 +74,7 @@
+ #include "html/form_internal.h"
+ #include "html/layout.h"
+ #include "html/layout_shape.h"
++#include "html/layout_math.h"
+ #include "html/layout_internal.h"
+ #include "html/table.h"
+ #include "html/bidi.h"
+@@ -2315,6 +2316,23 @@ static void layout_minmax_block(
+ 		}
+ 	}
+ 
++	/* math has one width (VitaSurf), which its whole layout says; what
++	 * is in it is asked of no width but its tokens' */
++	if (math_box_kind(block) == MATH_ROOT && !(block->parent != NULL &&
++			math_box_inner(block->parent) &&
++			block->parent->type == BOX_FLEX)) {
++		int w = 0;
++
++		/* the content is not const to a layout, which this is */
++		if (!layout_math_width(block, (html_content *) (uintptr_t)
++				content, &w))
++			w = 0;
++		min = max = w;
++		block->flags |= HAS_HEIGHT;
++	} else if (math_box_inner(block) && block->type == BOX_FLEX) {
++		min = max = 0;
++	}
++
+ 	/*
+ 	 * A grid's widths are its columns' (VitaSurf). Summing every
+ 	 * item as if they all sat side by side made a grid whose items
+@@ -4938,6 +4956,10 @@ static bool layout_line_baseline_in(const struct box *box, bool last,
+ 			}
+ 			continue;
+ 		}
++		if (math_box_kind(c) == MATH_ROOT) {
++			*out = c->y + layout_math_baseline(c);
++			return true;
++		}
+ 		if ((c->type == BOX_BLOCK || c->type == BOX_FLEX) &&
+ 				c->object == NULL && c->style != NULL &&
+ 				!box_overflow_contains(box_overflow_y(c))) {
+@@ -4953,6 +4975,13 @@ static bool layout_line_baseline_in(const struct box *box, bool last,
+ 	return false;
+ }
+ 
++/* exported interface documented in html/layout_internal.h */
++bool layout_line_baseline(const struct box *box, html_content *content,
++		int *out)
++{
++	return layout_line_baseline_in(box, false, content, 0, out);
++}
++
+ /**
+  * The baseline of an atomic inline from its margin box's top (VitaSurf):
+  * an inline-block's last line's, an inline flex container's first line's,
+@@ -4969,6 +4998,9 @@ static int layout_atomic_baseline(const struct box *d, html_content *content,
+ 
+ 	if (d->gadget != NULL && d->gadget->type == GADGET_TEXTAREA)
+ 		return outer;
++	if (math_box_kind(d) == MATH_ROOT)
++		return d->margin[TOP] + d->border[TOP].width +
++				layout_math_baseline(d);
+ 	if (d->gadget != NULL && d->style != NULL &&
+ 			(d->gadget->type == GADGET_TEXTBOX ||
+ 			 d->gadget->type == GADGET_PASSWORD ||
+diff --git a/content/handlers/html/layout_flex.c b/content/handlers/html/layout_flex.c
+index 1168902..0369f03 100644
+--- a/content/handlers/html/layout_flex.c
++++ b/content/handlers/html/layout_flex.c
+@@ -41,6 +41,7 @@
+ #include "html/private.h"
+ #include "html/box_inspect.h"
+ #include "html/layout_internal.h"
++#include "html/layout_math.h"
+ 
+ /**
+  * Flex item data
+@@ -2187,6 +2188,9 @@ bool layout_flex(struct box *flex, int available_width,
+ 	if (flex->flags & GRID_CONTAINER) {
+ 		return layout_grid(flex, available_width, content);
+ 	}
++	if (flex->flags & MATH_BOX) {
++		return layout_math(flex, available_width, content);
++	}
+ 
+ 	ctx = layout_flex_ctx__create(content, flex);
+ 	if (ctx == NULL) {
+diff --git a/content/handlers/html/layout_internal.h b/content/handlers/html/layout_internal.h
+index beb3d4d..e5ccd81 100644
+--- a/content/handlers/html/layout_internal.h
++++ b/content/handlers/html/layout_internal.h
+@@ -58,6 +58,13 @@ bool layout_block_context_single(
+  * Layout a multi-column box (VitaSurf, layout_multicol.c): its content
+  * as one column a column wide, then dealt into balanced columns.
+  */
++/**
++ * The baseline of the first line in a box, from its padding box's top, or
++ * false where it has none (VitaSurf).
++ */
++bool layout_line_baseline(const struct box *box, html_content *content,
++		int *out);
++
+ bool layout_multicol(struct box *box, int viewport_height,
+ 		html_content *content);
+ 
+diff --git a/content/handlers/html/layout_math.c b/content/handlers/html/layout_math.c
+new file mode 100644
+index 0000000..cca7b9d
+--- /dev/null
++++ b/content/handlers/html/layout_math.c
+@@ -0,0 +1,1333 @@
++/*
++ * Copyright 2026 VitaSurf contributors
++ *
++ * This file is part of NetSurf, http://www.netsurf-browser.org/
++ *
++ * NetSurf is free software; you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License as published by
++ * the Free Software Foundation; version 2 of the License.
++ *
++ * NetSurf is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program.  If not, see <http://www.gnu.org/licenses/>.
++ */
++
++/**
++ * \file
++ * The layout of MathML (VitaSurf), after MathML Core's section 3. Each
++ * box is measured as a width, an ascent and a descent about its baseline,
++ * those of a token being its letters' own. The constants are what the
++ * MATH table of the fonts here, DejaVu's, has.
++ */
++
++#include <math.h>
++#include <stdlib.h>
++#include <string.h>
++
++#include "utils/talloc.h"
++#include "utils/log.h"
++#include "utils/utils.h"
++#include "netsurf/layout.h"
++#include "netsurf/plot_style.h"
++#include "desktop/gui_internal.h"
++
++#include "html/html.h"
++#include "html/private.h"
++#include "html/box.h"
++#include "html/font.h"
++#include "html/box_inspect.h"
++#include "html/layout_internal.h"
++#include "html/layout_math.h"
++
++/* the MATH table's constants, over the em */
++#define EM(units) ((units) / 2048.0f)
++#define AXIS EM(642)
++#define RULE EM(90)
++#define SCRIPT_GAP EM(360)
++#define SCRIPT_SPACE EM(85)
++#define SUB_TOP EM(1063)
++#define SUP_BOTTOM EM(1063)
++#define DISPLAY_GAP EM(270)
++#define STACK_GAP EM(270)
++#define STACK_DISPLAY_GAP EM(630)
++#define RADICAL_GAP EM(90)
++#define RADICAL_DISPLAY_GAP EM(355)
++#define KERN_BEFORE EM(568)
++#define KERN_AFTER EM(-1137)
++#define BAR_GAP EM(270)
++#define ACCENT_BASE EM(1063)
++/* that table has none, and a limit's letters touched its operator */
++#define LIMIT_GAP EM(225)
++
++/* nested deeper than this, a box is given no size */
++#define DEEP 100
++
++struct metrics {
++	float w, asc, desc;
++};
++
++/* what an operator is to be stretched to */
++struct stretch {
++	bool across;
++	float asc, desc;	/* down: about the baseline */
++	float w;
++};
++
++struct math_ctx {
++	html_content *content;
++	const css_unit_ctx *unit;
++	int depth;
++};
++
++static bool lay(struct math_ctx *c, struct box *b, const struct stretch *s,
++		struct metrics *m);
++
++/* exported interface documented in html/layout_math.h */
++int layout_math_baseline(const struct box *b)
++{
++	return b->padding[TOP] + (int) b->start_column;
++}
++
++static float em_of(const struct math_ctx *c, const struct box *b)
++{
++	const css_computed_style *st = b->style;
++
++	while (st == NULL && b->parent != NULL) {
++		b = b->parent;
++		st = b->style;
++	}
++	if (st == NULL)
++		return 16;
++	return FIXTOFLT(css_unit_len2device_px(st, c->unit, INTTOFIX(1),
++			CSS_UNIT_EM));
++}
++
++static bool in_flow(const struct box *b)
++{
++	if (b->type == BOX_NONE)
++		return false;
++	return b->style == NULL ||
++		(css_computed_position(b->style) != CSS_POSITION_ABSOLUTE &&
++		 css_computed_position(b->style) != CSS_POSITION_FIXED);
++}
++
++static struct box *next_in_flow(struct box *b)
++{
++	while (b != NULL && !in_flow(b))
++		b = b->next;
++	return b;
++}
++
++static int count_in_flow(const struct box *b)
++{
++	const struct box *c;
++	int n = 0;
++
++	for (c = b->children; c != NULL; c = c->next)
++		n += in_flow(c);
++	return n;
++}
++
++static int above(const struct box *b)
++{
++	return b->margin[TOP] + b->border[TOP].width + b->padding[TOP];
++}
++
++static int below(const struct box *b)
++{
++	return b->margin[BOTTOM] + b->border[BOTTOM].width +
++		b->padding[BOTTOM];
++}
++
++static int beside(const struct box *b)
++{
++	return b->margin[LEFT] + b->border[LEFT].width + b->padding[LEFT] +
++		b->margin[RIGHT] + b->border[RIGHT].width + b->padding[RIGHT];
++}
++
++/* put a child's margin box at x in its parent's content box, its baseline
++ * at y */
++static void place(struct box *parent, struct box *b,
++		const struct metrics *m, float x, float y)
++{
++	b->x = parent->padding[LEFT] + (int) lroundf(x) + b->margin[LEFT] +
++		b->border[LEFT].width;
++	b->y = parent->padding[TOP] + (int) lroundf(y - m->asc) +
++		b->margin[TOP] + b->border[TOP].width;
++}
++
++/* a box's margins, padding and borders */
++static void find_edges(struct math_ctx *c, struct box *b)
++{
++	int i;
++
++	if (b->style == NULL)
++		return;
++	layout_find_dimensions(c->unit, 0, -1, b, b->style, NULL, NULL, NULL,
++			NULL, NULL, NULL, b->margin, b->padding, b->border);
++	for (i = 0; i < 4; i++) {
++		if (b->margin[i] == AUTO)
++			b->margin[i] = 0;
++	}
++}
++
++/* the content's metrics into the box, and then the margin box's */
++static bool finish(struct box *b, struct metrics *m)
++{
++	b->width = (int) ceilf(m->w - 0.01f);
++	if (b->width < 0)
++		b->width = 0;
++	b->start_column = (unsigned int) (int) lroundf(m->asc);
++	b->height = (int) lroundf(m->asc + m->desc);
++	if (b->height < 0)
++		b->height = 0;
++	m->w += beside(b);
++	m->asc += above(b);
++	m->desc += below(b);
++	return true;
++}
++
++/* --- embellished operators ------------------------------------------------- */
++
++static bool space_like(const struct box *b, int depth)
++{
++	const struct box *c;
++
++	switch (math_box_kind(b)) {
++	case MATH_SPACE:
++	case MATH_TEXT:
++		return true;
++	case MATH_ROW:
++	case MATH_PADDED:
++		if (depth > DEEP || b->children == NULL)
++			return false;
++		for (c = b->children; c != NULL; c = c->next) {
++			if (in_flow(c) && !space_like(c, depth + 1))
++				return false;
++		}
++		return true;
++	default:
++		return false;
++	}
++}
++
++/* the operator at the core of an embellished one, or NULL where the box
++ * is none */
++static struct box *core_of(struct box *b, int depth)
++{
++	struct box *c, *core = NULL;
++
++	if (depth > DEEP)
++		return NULL;
++	switch (math_box_kind(b)) {
++	case MATH_OPERATOR:
++		return b;
++	case MATH_FRACTION:
++	case MATH_SUB:
++	case MATH_SUP:
++	case MATH_SUBSUP:
++	case MATH_UNDER:
++	case MATH_OVER:
++	case MATH_UNDEROVER:
++	case MATH_MULTI:
++		c = next_in_flow(b->children);
++		return c != NULL ? core_of(c, depth + 1) : NULL;
++	case MATH_ROW:
++	case MATH_PADDED:
++		for (c = next_in_flow(b->children); c != NULL;
++				c = next_in_flow(c->next)) {
++			struct box *in = core_of(c, depth + 1);
++
++			if (in != NULL) {
++				if (core != NULL)
++					return NULL;
++				core = in;
++			} else if (!space_like(c, depth + 1)) {
++				return NULL;
++			}
++		}
++		return core;
++	default:
++		return NULL;
++	}
++}
++
++static void operator_of(struct math_ctx *c, struct box *core,
++		struct math_operator *op)
++{
++	mathml_operator(core->node, (enum math_form) core->rows,
++			em_of(c, core), op);
++}
++
++/* --- tokens ------------------------------------------------------------------ */
++
++/* the one run of text a token is, or NULL where it is more than that */
++static struct box *only_text(const struct box *b)
++{
++	struct box *c = b->children, *t;
++
++	if (c == NULL || c->next != NULL || c->type != BOX_INLINE_CONTAINER)
++		return NULL;
++	t = c->children;
++	if (t == NULL || t->next != NULL || t->type != BOX_TEXT ||
++			t->text == NULL)
++		return NULL;
++	return t;
++}
++
++/* the letters' own ascent and descent */
++static void ink_of(struct math_ctx *c, const struct box *t, float *asc,
++		float *desc)
++{
++	const struct gui_layout_table *f = c->content->font_func;
++	plot_font_style_t fs;
++	struct rect r;
++
++	font_plot_style_from_css(c->unit, t->style != NULL ? t->style :
++			t->parent->parent->style, &fs);
++	if (f->ink != NULL && f->ink(&fs, t->text, t->length, &r) ==
++			NSERROR_OK) {
++		*asc = (float) -r.y0;
++		*desc = (float) r.y1;
++	} else {
++		float px = em_of(c, t->style != NULL ? t : t->parent->parent);
++
++		*asc = px * 0.75f;
++		*desc = px * 0.2f;
++	}
++}
++
++static bool lay_token(struct math_ctx *c, struct box *b, struct metrics *m)
++{
++	struct box *t = only_text(b), *k;
++	int base = 0;
++	bool ok = true, line;
++
++	memset(m, 0, sizeof(*m));
++	b->width = b->max_width - beside(b);
++	if (b->width < 0)
++		b->width = 0;
++	if (b->children == NULL && b->object == NULL)
++		return finish(b, m);
++	b->height = AUTO;
++	switch (b->type) {
++	case BOX_BLOCK:
++		ok = layout_block_context(b, -1, c->content);
++		break;
++	case BOX_TABLE:
++		b->float_container = b->parent;
++		ok = layout_table(b, b->max_width, c->content);
++		b->float_container = NULL;
++		break;
++	case BOX_FLEX:
++		b->float_container = b->parent;
++		ok = layout_flex(b, b->max_width, c->content);
++		b->float_container = NULL;
++		break;
++	default:
++		break;
++	}
++	if (!ok)
++		return false;
++	if (b->height == AUTO)
++		b->height = 0;
++	line = layout_line_baseline(b, c->content, &base);
++	m->w = (float) b->width;
++	if (line)
++		base -= b->padding[TOP];
++	else
++		base = b->height;
++	if (t != NULL && line) {
++		ink_of(c, t, &m->asc, &m->desc);
++		for (k = b->children; k != NULL; k = k->next)
++			k->y += (int) lroundf(m->asc) - base;
++	} else {
++		m->asc = (float) base;
++		m->desc = (float) (b->height - base);
++	}
++	return finish(b, m);
++}
++
++static bool lay_operator(struct math_ctx *c, struct box *b,
++		const struct stretch *s, struct metrics *m)
++{
++	struct math_operator op;
++	float em = em_of(c, b), axis = AXIS * em;
++	int *note = b->memo2_out, level;
++	struct box *t = only_text(b);
++	bool display;
++
++	operator_of(c, b, &op);
++	note[MATH_NOTE_DRAW] = MATH_DRAW_TEXT;
++	note[MATH_NOTE_CHAR] = (int) op.ch;
++	if (op.ch >= 0x2061 && op.ch <= 0x2064) {
++		/* applying a function, multiplying, and the like: said and
++		 * not seen, and no font need have them */
++		note[MATH_NOTE_DRAW] = MATH_DRAW_NOTHING;
++		memset(m, 0, sizeof(*m));
++		if (!lay_token(c, b, m))
++			return false;
++		memset(m, 0, sizeof(*m));
++		return finish(b, m);
++	}
++	if (!lay_token(c, b, m))
++		return false;
++	/* its content's own */
++	m->w -= beside(b);
++	m->asc -= above(b);
++	m->desc -= below(b);
++	if (t == NULL)
++		return finish(b, m);
++	if (op.across && op.ch >= 0x23dc && op.ch <= 0x23e1) {
++		/* a brace lying down is in none of the fonts */
++		note[MATH_NOTE_DRAW] = MATH_DRAW_SHAPE;
++		m->w = em;
++		m->asc = 0.3f * em;
++		m->desc = 0;
++	}
++	if (s != NULL && op.stretchy && s->across == op.across &&
++			math_shape_known(op.ch, op.across)) {
++		if (op.across) {
++			if (s->w > m->w) {
++				m->w = s->w;
++				note[MATH_NOTE_DRAW] = MATH_DRAW_SHAPE;
++			}
++		} else {
++			float up = s->asc, down = s->desc, size;
++
++			if (op.symmetric) {
++				float half = fmaxf(up - axis, down + axis);
++
++				up = half + axis;
++				down = half - axis;
++			}
++			size = up + down;
++			if (size < op.minsize && op.minsize > 0) {
++				up = size <= 0 ? op.minsize / 2 + axis :
++					fmaxf(0, (up - axis) * op.minsize /
++						size + axis);
++				down = op.minsize - up;
++			} else if (op.maxsize >= 0 && size > op.maxsize &&
++					size > 0) {
++				up = fmaxf(0, (up - axis) * op.maxsize / size +
++						axis);
++				down = op.maxsize - up;
++			}
++			size = up + down;
++			/* a shape only where the letter is too short by more
++			 * than can be seen */
++			if (size > (m->asc + m->desc) * 1.08f) {
++				m->asc = up;
++				m->desc = down;
++				note[MATH_NOTE_DRAW] = MATH_DRAW_SHAPE;
++			}
++		}
++	} else if (op.largeop) {
++		mathml_style(b->node, &level, &display);
++		if (display) {
++			bool integral = op.ch >= 0x222b && op.ch <= 0x2233;
++			float by = integral ? 1.7f : 1.42f, half;
++
++			note[MATH_NOTE_DRAW] = MATH_DRAW_LARGE;
++			note[MATH_NOTE_SCALE] = (int) (by * 1000);
++			half = (m->asc + m->desc) * by / 2;
++			/* where its own baseline comes, for the painter */
++			note[MATH_NOTE_Y] = (int) lroundf(m->asc * by);
++			m->w *= by;
++			if (op.symmetric) {
++				m->asc = half + axis;
++				m->desc = half - axis;
++			} else {
++				m->asc *= by;
++				m->desc *= by;
++			}
++		}
++	}
++	return finish(b, m);
++}
++
++/* --- rows ---------------------------------------------------------------------- */
++
++/* what is worked out of each child of a row */
++struct item {
++	struct box *box, *core;
++	struct math_operator op;
++	struct metrics m;
++	float x;
++	bool grows;
++};
++
++/* tell each operator among a box's children where it is */
++static void row_forms(struct item *it, int n)
++{
++	int i, first = -1, last = -1, count = 0;
++
++	for (i = 0; i < n; i++) {
++		if (space_like(it[i].box, 0))
++			continue;
++		if (first < 0)
++			first = i;
++		last = i;
++		count++;
++	}
++	for (i = 0; i < n; i++) {
++		if (it[i].core == NULL)
++			continue;
++		it[i].core->rows = count > 1 && i == first ?
++			MATH_FORM_PREFIX : (count > 1 && i == last ?
++				MATH_FORM_POSTFIX : MATH_FORM_INFIX);
++	}
++}
++
++/*
++ * The children of a box as a row from x in its content box: their metrics
++ * together in m, without the box's own edges, and their places but for the
++ * baseline, which is at m->asc.
++ */
++static bool lay_row(struct math_ctx *c, struct box *children,
++		int n, bool spaces, const struct stretch *s, float x0,
++		struct metrics *m, struct item *it)
++{
++	struct stretch to = { false, 0, 0, 0 };
++	struct box *k = next_in_flow(children);
++	float x = x0;
++	bool any = false, grow = false;
++	int i;
++
++	memset(m, 0, sizeof(*m));
++	for (i = 0; i < n && k != NULL; i++, k = next_in_flow(k->next)) {
++		it[i].box = k;
++		it[i].core = core_of(k, 0);
++	}
++	n = i;
++	row_forms(it, n);
++	for (i = 0; i < n; i++) {
++		const struct stretch *own = NULL;
++
++		it[i].grows = false;
++		if (it[i].core != NULL) {
++			operator_of(c, it[i].core, &it[i].op);
++			own = s;
++			it[i].grows = s == NULL && it[i].op.stretchy &&
++				!it[i].op.across;
++		}
++		if (it[i].grows) {
++			grow = true;
++			continue;
++		}
++		if (!lay(c, it[i].box, own, &it[i].m))
++			return false;
++		to.asc = any ? fmaxf(to.asc, it[i].m.asc) : it[i].m.asc;
++		to.desc = any ? fmaxf(to.desc, it[i].m.desc) : it[i].m.desc;
++		any = true;
++	}
++	for (i = 0; grow && i < n; i++) {
++		if (it[i].grows && !lay(c, it[i].box, &to, &it[i].m))
++			return false;
++	}
++	for (i = 0; i < n; i++) {
++		if (it[i].core != NULL && spaces)
++			x += it[i].op.lspace;
++		it[i].x = x;
++		x += it[i].m.w;
++		if (it[i].core != NULL && spaces)
++			x += it[i].op.rspace;
++		m->asc = i > 0 ? fmaxf(m->asc, it[i].m.asc) : it[i].m.asc;
++		m->desc = i > 0 ? fmaxf(m->desc, it[i].m.desc) : it[i].m.desc;
++	}
++	m->w = x - x0 > 0 ? x - x0 : 0;
++	return true;
++}
++
++/* a row's items, few of them on the stack */
++#define ROW_ITEMS 8
++
++struct items {
++	struct item few[ROW_ITEMS];
++	struct item *it;
++	int n;
++};
++
++static bool items_for(struct items *r, const struct box *b)
++{
++	r->n = count_in_flow(b);
++	r->it = r->n <= ROW_ITEMS ? r->few : malloc((size_t) r->n *
++			sizeof(*r->it));
++	if (r->it != NULL)
++		memset(r->it, 0, (size_t) r->n * sizeof(*r->it));
++	return r->it != NULL;
++}
++
++static void items_done(struct items *r)
++{
++	if (r->it != r->few)
++		free(r->it);
++}
++
++static void place_row(struct box *b, const struct item *it, int n, float dx,
++		float baseline)
++{
++	int i;
++
++	for (i = 0; i < n; i++) {
++		if (it[i].box != NULL)
++			place(b, it[i].box, &it[i].m, it[i].x + dx, baseline);
++	}
++}
++
++static bool lay_mrow(struct math_ctx *c, struct box *b,
++		const struct stretch *s, struct metrics *m)
++{
++	struct items r;
++	enum math_kind kind = math_box_kind(b);
++	bool ok;
++
++	if (!items_for(&r, b))
++		return false;
++	ok = lay_row(c, b->children, r.n, kind == MATH_ROOT ||
++			core_of(b, 0) == NULL, s, 0, m, r.it);
++	if (ok && kind == MATH_PADDED) {
++		float em = em_of(c, b), shift = 0, up = 0;
++		float w = m->w, asc = m->asc, desc = m->desc;
++
++		mathml_length(b->node, "width", em, w, &w);
++		mathml_length(b->node, "height", em, asc, &asc);
++		mathml_length(b->node, "depth", em, desc, &desc);
++		mathml_length(b->node, "lspace", em, w, &shift);
++		mathml_length(b->node, "voffset", em, asc, &up);
++		m->w = fmaxf(w, 0);
++		m->asc = asc;
++		m->desc = desc;
++		place_row(b, r.it, r.n, shift, m->asc - up);
++	} else if (ok) {
++		place_row(b, r.it, r.n, 0, m->asc);
++	}
++	items_done(&r);
++	return ok && finish(b, m);
++}
++
++static bool lay_space(struct math_ctx *c, struct box *b, struct metrics *m)
++{
++	float em = em_of(c, b);
++	struct items r;
++	bool ok;
++
++	/* it has nothing in it, but a script may put something there */
++	if (!items_for(&r, b))
++		return false;
++	ok = lay_row(c, b->children, r.n, true, NULL, 0, m, r.it);
++	if (ok)
++		place_row(b, r.it, r.n, 0, m->asc);
++	items_done(&r);
++	if (!ok)
++		return false;
++	memset(m, 0, sizeof(*m));
++	mathml_length(b->node, "width", em, 0, &m->w);
++	mathml_length(b->node, "height", em, 0, &m->asc);
++	mathml_length(b->node, "depth", em, 0, &m->desc);
++	if (m->w < 0)
++		m->w = 0;
++	return finish(b, m);
++}
++
++/* --- fractions and roots ----------------------------------------------------------- */
++
++static void note_line(struct box *b, float x, float y, float w, float t)
++{
++	b->memo2_out[MATH_NOTE_X] = (int) lroundf(x);
++	b->memo2_out[MATH_NOTE_Y] = (int) lroundf(y);
++	b->memo2_out[MATH_NOTE_W] = (int) lroundf(w);
++	b->memo2_out[MATH_NOTE_T] = (int) lroundf(t * 64);
++}
++
++static bool lay_fraction(struct math_ctx *c, struct box *b,
++		const struct stretch *s, struct metrics *m)
++{
++	struct box *num = next_in_flow(b->children);
++	struct box *den = next_in_flow(num->next);
++	float em = em_of(c, b), t = RULE * em, up, down;
++	struct metrics n, d;
++	bool display;
++	int level;
++
++	if (!lay(c, num, core_of(num, 0) != NULL ? s : NULL, &n) ||
++			!lay(c, den, NULL, &d))
++		return false;
++	mathml_style(b->node, &level, &display);
++	mathml_length(b->node, "linethickness", em, t, &t);
++	if (t < 0)
++		t = 0;
++	if (t > 0) {
++		float gap = (display ? DISPLAY_GAP : RULE) * em;
++
++		up = fmaxf(0, AXIS * em + t / 2 + gap + n.desc);
++		down = fmaxf(0, t / 2 + gap + d.asc - AXIS * em);
++	} else {
++		float want = (display ? STACK_DISPLAY_GAP : STACK_GAP) * em;
++		float more = want + d.asc + n.desc;
++
++		up = down = 0;
++		if (more > 0) {
++			up = more / 2;
++			down = more - more / 2;
++		}
++	}
++	m->w = fmaxf(n.w, d.w);
++	m->asc = fmaxf(fmaxf(up + n.asc, d.asc - down), t > 0 ?
++			AXIS * em + t / 2 : -1e6f);
++	m->desc = fmaxf(fmaxf(n.desc - up, d.desc + down), t > 0 ?
++			t / 2 - AXIS * em : -1e6f);
++	place(b, num, &n, (m->w - n.w) / 2, m->asc - up);
++	place(b, den, &d, (m->w - d.w) / 2, m->asc + down);
++	note_line(b, 0, m->asc - AXIS * em, m->w, t);
++	return finish(b, m);
++}
++
++static bool lay_root(struct math_ctx *c, struct box *b, struct metrics *m)
++{
++	bool nth = math_box_kind(b) == MATH_NTH_ROOT, display;
++	float em = em_of(c, b), t = RULE * em, gap, top, sign, x = 0;
++	struct box *index = NULL;
++	struct metrics in, id;
++	struct items r;
++	int level;
++
++	mathml_style(b->node, &level, &display);
++	gap = (display ? RADICAL_DISPLAY_GAP : RADICAL_GAP) * em;
++	if (!items_for(&r, b))
++		return false;
++	memset(&id, 0, sizeof(id));
++	if (nth) {
++		struct box *base = next_in_flow(b->children);
++
++		index = next_in_flow(base->next);
++		if (!lay(c, index, NULL, &id)) {
++			items_done(&r);
++			return false;
++		}
++		r.n = 1;
++	}
++	/* the sign's width: the font's, for one that is drawn */
++	sign = 0.6377f * em;
++	if (!lay_row(c, b->children, r.n, true, NULL, 0, &in, r.it)) {
++		items_done(&r);
++		return false;
++	}
++	top = in.asc + gap + t + RULE * em;
++	if (nth) {
++		float size = top + in.desc, before = KERN_BEFORE * em;
++		float after = fmaxf(-id.w, KERN_AFTER * em), up;
++
++		x = before + id.w + after;
++		/* the index's baseline, above the sign's foot */
++		up = 0.6f * size + id.desc - in.desc;
++		m->asc = fmaxf(top, up + id.asc);
++		m->desc = fmaxf(in.desc, id.desc - up);
++		place(b, index, &id, before, m->asc - up);
++	} else {
++		m->asc = top;
++		m->desc = in.desc;
++	}
++	m->w = x + sign + in.w;
++	place_row(b, r.it, r.n, x + sign, m->asc);
++	items_done(&r);
++	note_line(b, x + sign, m->asc - top + RULE * em, in.w, t);
++	b->memo2_out[MATH_NOTE_SURD] = (int) lroundf(x);
++	/* down to the foot of what is in it */
++	b->memo2_out[MATH_NOTE_SCALE] = (int) lroundf(m->asc + in.desc);
++	return finish(b, m);
++}
++
++/* --- scripts ------------------------------------------------------------------------- */
++
++/* how far a pair of scripts goes down and up from a base's baseline */
++static void script_shifts(float em, const struct metrics *base,
++		const struct metrics *sub, const struct metrics *sup,
++		float *down, float *up)
++{
++	*down = sub != NULL ? fmaxf(fmaxf(0, sub->asc - SUB_TOP * em),
++			base->desc) : 0;
++	*up = sup != NULL ? fmaxf(fmaxf(0, SUP_BOTTOM * em + sup->desc),
++			base->asc) : 0;
++	if (sub != NULL && sup != NULL) {
++		float gap = (*down - sub->asc) + (*up - sup->desc);
++		float d = SUP_BOTTOM * em - (*up - sup->desc);
++
++		if (gap < SCRIPT_GAP * em) {
++			if (d > 0) {
++				d = fminf(d, SCRIPT_GAP * em - gap);
++				*up += d;
++				gap += d;
++			}
++			if (gap < SCRIPT_GAP * em)
++				*down += SCRIPT_GAP * em - gap;
++		}
++	}
++}
++
++static bool lay_scripts(struct math_ctx *c, struct box *b,
++		const struct stretch *s, struct metrics *m)
++{
++	enum math_kind kind = math_box_kind(b);
++	struct items r;
++	float em = em_of(c, b), x = 0, down = 0, up = 0;
++	int i, n, pre;
++	bool ok = false;
++
++	if (!items_for(&r, b))
++		return false;
++	n = r.n;
++	{
++		struct box *k = next_in_flow(b->children);
++
++		for (i = 0; i < n; i++, k = next_in_flow(k->next))
++			r.it[i].box = k;
++	}
++	for (i = 0; i < n; i++) {
++		struct box *core = i > 0 ? core_of(r.it[i].box, 0) : NULL;
++
++		if (core != NULL)
++			core->rows = MATH_FORM_POSTFIX;
++		if (!lay(c, r.it[i].box, i == 0 &&
++				core_of(r.it[0].box, 0) != NULL ? s : NULL,
++				&r.it[i].m))
++			goto out;
++	}
++	/* what limits become beside their base is a pair as well */
++	pre = n;
++	if (kind == MATH_MULTI) {
++		for (i = 1; i < n; i++) {
++			if (math_box_kind(r.it[i].box) == MATH_PRESCRIPTS) {
++				pre = i;
++				break;
++			}
++		}
++	}
++	*m = r.it[0].m;
++	/* every pair is as far from the baseline as the farthest */
++	for (i = 1; i < n; i++) {
++		const struct metrics *sub = NULL, *sup = NULL;
++		float d, u;
++
++		if (i == pre)
++			continue;
++		if (kind == MATH_SUP || kind == MATH_OVER) {
++			sup = &r.it[i].m;
++		} else {
++			sub = &r.it[i].m;
++			if (i + 1 < n && i + 1 != pre)
++				sup = &r.it[i + 1].m;
++		}
++		script_shifts(em, &r.it[0].m, sub, sup, &d, &u);
++		down = fmaxf(down, d);
++		up = fmaxf(up, u);
++		if (sub != NULL && sup != NULL)
++			i++;
++	}
++	/* before the base, in the order they are written */
++	for (i = pre + 1; i < n; i += 2) {
++		float w = r.it[i].m.w;
++
++		if (i + 1 < n)
++			w = fmaxf(w, r.it[i + 1].m.w);
++		r.it[i].x = x + SCRIPT_SPACE * em + w - r.it[i].m.w;
++		if (i + 1 < n)
++			r.it[i + 1].x = x + SCRIPT_SPACE * em + w -
++				r.it[i + 1].m.w;
++		x += w + SCRIPT_SPACE * em;
++	}
++	r.it[0].x = x;
++	x += r.it[0].m.w;
++	for (i = 1; i < pre; i++) {
++		float w = r.it[i].m.w;
++
++		r.it[i].x = x;
++		if (kind != MATH_SUP && kind != MATH_OVER && i + 1 < pre) {
++			i++;
++			r.it[i].x = x;
++			w = fmaxf(w, r.it[i].m.w);
++		}
++		x += w + SCRIPT_SPACE * em;
++	}
++	if (pre < n) {
++		r.it[pre].x = r.it[0].x;
++	}
++	m->w = x;
++	for (i = 1; i < n; i++) {
++		bool raised = kind == MATH_SUP || kind == MATH_OVER ||
++			(i < pre ? (i & 1) == 0 : ((i - pre) & 1) == 0);
++
++		if (i == pre)
++			continue;
++		if (raised) {
++			m->asc = fmaxf(m->asc, r.it[i].m.asc + up);
++			m->desc = fmaxf(m->desc, r.it[i].m.desc - up);
++		} else {
++			m->asc = fmaxf(m->asc, r.it[i].m.asc - down);
++			m->desc = fmaxf(m->desc, r.it[i].m.desc + down);
++		}
++	}
++	for (i = 0; i < n; i++) {
++		bool raised = kind == MATH_SUP || kind == MATH_OVER ||
++			(i < pre ? (i & 1) == 0 : ((i - pre) & 1) == 0);
++		float y = i == 0 || i == pre ? 0 : (raised ? -up : down);
++
++		place(b, r.it[i].box, &r.it[i].m, r.it[i].x, m->asc + y);
++	}
++	ok = finish(b, m);
++out:
++	items_done(&r);
++	return ok;
++}
++
++/* the parts of an under and over: the base, what is under it and over it */
++static bool lay_limits(struct math_ctx *c, struct box *b,
++		const struct stretch *s, struct metrics *m)
++{
++	enum math_kind kind = math_box_kind(b);
++	struct box *part[3] = { NULL, NULL, NULL }, *core;
++	struct metrics pm[3];
++	struct stretch to = { true, 0, 0, 0 };
++	struct math_operator op;
++	float em = em_of(c, b), half = 0, base_y;
++	bool grows[3] = { false, false, false }, any = false, large, across;
++	int i, level;
++	bool display;
++
++	memset(pm, 0, sizeof(pm));
++	memset(&op, 0, sizeof(op));
++	part[0] = next_in_flow(b->children);
++	part[kind == MATH_OVER ? 2 : 1] = next_in_flow(part[0]->next);
++	if (kind == MATH_UNDEROVER)
++		part[2] = next_in_flow(part[1]->next);
++	core = core_of(part[0], 0);
++	if (core != NULL) {
++		operator_of(c, core, &op);
++		mathml_style(b->node, &level, &display);
++		if (op.movablelimits && !display)
++			return lay_scripts(c, b, s, m);
++	}
++	large = core != NULL && op.largeop;
++	across = core != NULL && op.stretchy && op.across;
++	for (i = 0; i < 3; i++) {
++		struct box *k = part[i] != NULL ? core_of(part[i], 0) : NULL;
++		struct math_operator o;
++
++		if (part[i] == NULL)
++			continue;
++		if (k != NULL) {
++			if (i > 0)
++				k->rows = MATH_FORM_POSTFIX;
++			operator_of(c, k, &o);
++			grows[i] = (i > 0 || s == NULL) && o.stretchy &&
++				o.across;
++			if (grows[i])
++				continue;
++		}
++		if (!lay(c, part[i], i == 0 && k != NULL ? s : NULL, &pm[i]))
++			return false;
++		to.w = fmaxf(to.w, pm[i].w);
++		any = true;
++	}
++	(void) any;
++	for (i = 0; i < 3; i++) {
++		if (grows[i] && !lay(c, part[i], &to, &pm[i]))
++			return false;
++	}
++	*m = pm[0];
++	for (i = 0; i < 3; i++)
++		half = fmaxf(half, pm[i].w / 2);
++	m->w = half * 2;
++	base_y = 0;
++	if (part[1] != NULL) {
++		float gap = large ? LIMIT_GAP * em : (across ? RULE * em :
++			(mathml_flag(b->node, "accentunder") == 1 ? 0 :
++			 BAR_GAP * em));
++		float y = pm[0].desc + gap + pm[1].asc;
++
++		m->desc = fmaxf(m->desc, y + pm[1].desc +
++				(large || across ? 0 : RULE * em));
++		part[1]->rows = part[1]->rows;
++		pm[1].desc += 0;
++		base_y = y;
++	}
++	if (part[2] != NULL) {
++		float gap = large ? LIMIT_GAP * em : (across ? RULE * em :
++			(mathml_flag(b->node, "accent") == 1 ?
++			 fmaxf(0, ACCENT_BASE * em - pm[0].asc) :
++			 BAR_GAP * em));
++		float y = pm[0].asc + gap + pm[2].desc;
++
++		m->asc = fmaxf(m->asc, y + pm[2].asc +
++				(large || across ? 0 : RULE * em));
++		place(b, part[2], &pm[2], half - pm[2].w / 2, m->asc - y);
++	}
++	place(b, part[0], &pm[0], half - pm[0].w / 2, m->asc);
++	if (part[1] != NULL)
++		place(b, part[1], &pm[1], half - pm[1].w / 2, m->asc + base_y);
++	return finish(b, m);
++}
++
++/* --- tables ---------------------------------------------------------------------------- */
++
++#define MAX_COLUMNS 64
++
++/* which way a cell's content goes: -1 left, 0 the middle, 1 right */
++static int cell_align(struct box *table, struct box *row, struct box *cell,
++		int column)
++{
++	struct box *of[3] = { cell, row, table };
++	int i;
++
++	for (i = 0; i < 3; i++) {
++		dom_string *v;
++		const char *p, *end;
++		int k = 0, r = 2;
++
++		if (of[i] == NULL || of[i]->node == NULL ||
++				math_box_kind(of[i]) == MATH_NONE)
++			continue;
++		v = mathml_attribute(of[i]->node, "columnalign");
++		if (v == NULL)
++			continue;
++		/* a word for each column, the last for those after it */
++		p = dom_string_data(v);
++		end = p + dom_string_byte_length(v);
++		while (p < end) {
++			while (p < end && *p == ' ')
++				p++;
++			if (p == end)
++				break;
++			r = *p == 'l' ? -1 : (*p == 'r' ? 1 : 0);
++			if (k++ == (i == 0 ? 0 : column))
++				break;
++			while (p < end && *p != ' ')
++				p++;
++		}
++		dom_string_unref(v);
++		if (r != 2)
++			return r;
++	}
++	if (cell->style != NULL) {
++		switch (css_computed_text_align(cell->style)) {
++		case CSS_TEXT_ALIGN_LEFT:
++		case CSS_TEXT_ALIGN_LIBCSS_LEFT:
++		case CSS_TEXT_ALIGN_JUSTIFY:
++			return -1;
++		case CSS_TEXT_ALIGN_RIGHT:
++		case CSS_TEXT_ALIGN_LIBCSS_RIGHT:
++			return 1;
++		default:
++			break;
++		}
++	}
++	return 0;
++}
++
++static int cell_span(const struct box *cell)
++{
++	dom_string *v = math_box_kind(cell) == MATH_TABLE_CELL ?
++		mathml_attribute(cell->node, "columnspan") : NULL;
++	int n = 1;
++
++	if (v != NULL) {
++		n = atoi(dom_string_data(v));
++		dom_string_unref(v);
++	}
++	return n < 1 ? 1 : (n > MAX_COLUMNS ? MAX_COLUMNS : n);
++}
++
++/* move what is in a cell by so much */
++static void shift_children(struct box *b, int dx, int dy)
++{
++	struct box *k;
++
++	for (k = b->children; k != NULL; k = k->next) {
++		k->x += dx;
++		k->y += dy;
++	}
++}
++
++static bool lay_table(struct math_ctx *c, struct box *b, struct metrics *m)
++{
++	float cols[MAX_COLUMNS], em = em_of(c, b), y = 0, width = 0;
++	struct box *row, *cell;
++	int pass, k, i, n_cols = 0;
++
++	memset(cols, 0, sizeof(cols));
++	/* the cells, and the columns as wide as those of one column */
++	for (pass = 0; pass < 2; pass++) {
++		for (row = next_in_flow(b->children); row != NULL;
++				row = next_in_flow(row->next)) {
++			bool is_row = math_box_kind(row) == MATH_TABLE_ROW;
++
++			if (pass == 0)
++				find_edges(c, row);
++			k = 0;
++			for (cell = is_row ? next_in_flow(row->children) : row;
++					cell != NULL;
++					cell = is_row ? next_in_flow(
++						cell->next) : NULL) {
++				int span = cell_span(cell);
++				struct metrics cm;
++				float have = 0;
++
++				/* what is past the last column is in it */
++				if (k > MAX_COLUMNS - 1)
++					k = MAX_COLUMNS - 1;
++				if (span > MAX_COLUMNS - k)
++					span = MAX_COLUMNS - k;
++				if (pass == 0) {
++					if (!lay(c, cell, NULL, &cm))
++						return false;
++					if (span == 1)
++						cols[k] = fmaxf(cols[k], cm.w);
++				} else if (span > 1) {
++					for (i = 0; i < span; i++)
++						have += cols[k + i];
++					cm.w = (float) (cell->width +
++							beside(cell));
++					if (cm.w > have)
++						cols[k + span - 1] += cm.w -
++							have;
++				}
++				k += span;
++			}
++			if (k > n_cols)
++				n_cols = k;
++		}
++	}
++	for (i = 0; i < n_cols; i++) {
++		cols[i] = ceilf(cols[i]);
++		width += cols[i];
++	}
++	/* the rows, their cells' baselines together */
++	for (row = next_in_flow(b->children); row != NULL;
++			row = next_in_flow(row->next)) {
++		bool is_row = math_box_kind(row) == MATH_TABLE_ROW;
++		int asc = 0, desc = 0, x = 0;
++		bool any = false;
++
++		for (pass = 0; pass < 2; pass++) {
++			k = 0;
++			x = 0;
++			for (cell = is_row ? next_in_flow(row->children) : row;
++					cell != NULL;
++					cell = is_row ? next_in_flow(
++						cell->next) : NULL) {
++				int span = cell_span(cell), w = 0, over;
++				int up = above(cell) + (int) cell->start_column;
++				int down = cell->height + above(cell) +
++					below(cell) - up;
++
++				/* what is past the last column is in it */
++				if (k > MAX_COLUMNS - 1)
++					k = MAX_COLUMNS - 1;
++				if (span > MAX_COLUMNS - k)
++					span = MAX_COLUMNS - k;
++				for (i = 0; i < span; i++)
++					w += (int) cols[k + i];
++				if (pass == 0) {
++					asc = any && asc > up ? asc : up;
++					desc = any && desc > down ? desc : down;
++					any = true;
++					k += span;
++					continue;
++				}
++				over = w - beside(cell) - cell->width;
++				if (over > 0) {
++					int al = cell_align(b, is_row ? row :
++							NULL, cell, k);
++
++					shift_children(cell, al < 0 ? 0 :
++						(al > 0 ? over : over / 2), 0);
++					cell->width += over;
++				}
++				shift_children(cell, 0, asc - up);
++				cell->height = asc + desc - above(cell) -
++					below(cell);
++				cell->start_column = (unsigned int) (asc -
++						above(cell));
++				cell->x = cell->margin[LEFT] +
++					cell->border[LEFT].width + x;
++				cell->y = cell->margin[TOP] +
++					cell->border[TOP].width;
++				if (is_row) {
++					cell->x += row->padding[LEFT];
++					cell->y += row->padding[TOP];
++				} else {
++					cell->x += b->padding[LEFT];
++					cell->y += b->padding[TOP] + (int) y;
++				}
++				x += w;
++				k += span;
++			}
++		}
++		if (is_row) {
++			row->width = (int) width;
++			row->height = asc + desc;
++			row->start_column = (unsigned int) asc;
++			row->x = b->padding[LEFT] + row->margin[LEFT] +
++				row->border[LEFT].width;
++			row->y = b->padding[TOP] + (int) y +
++				row->margin[TOP] + row->border[TOP].width;
++			y += (float) (above(row) + below(row));
++		}
++		y += (float) (asc + desc);
++	}
++	/* the middle of it on the axis */
++	m->w = width;
++	m->asc = roundf(y / 2 + AXIS * em);
++	m->desc = y - m->asc;
++	return finish(b, m);
++}
++
++/* --- all of them ------------------------------------------------------------------------- */
++
++static bool lay(struct math_ctx *c, struct box *b, const struct stretch *s,
++		struct metrics *m)
++{
++	enum math_kind kind = math_box_kind(b);
++	int n;
++	bool ok;
++
++	memset(m, 0, sizeof(*m));
++	find_edges(c, b);
++	b->memo2_out[MATH_NOTE_DRAW] = MATH_DRAW_TEXT;
++	b->memo2_out[MATH_NOTE_T] = 0;
++	b->float_container = NULL;
++	if (c->depth > DEEP) {
++		b->width = b->height = 0;
++		return true;
++	}
++	c->depth++;
++	n = kind >= MATH_FRACTION ? count_in_flow(b) : 0;
++	switch (kind) {
++	case MATH_NONE:
++	case MATH_TOKEN:
++	case MATH_TEXT:
++	case MATH_ROOT:	/* one in another, as a token may hold */
++		ok = lay_token(c, b, m);
++		break;
++	case MATH_OPERATOR:
++		ok = lay_operator(c, b, s, m);
++		break;
++	case MATH_SPACE:
++		ok = lay_space(c, b, m);
++		break;
++	case MATH_FRACTION:
++		ok = n == 2 ? lay_fraction(c, b, s, m) : lay_mrow(c, b, s, m);
++		break;
++	case MATH_SQRT:
++		ok = lay_root(c, b, m);
++		break;
++	case MATH_NTH_ROOT:
++		ok = n == 2 ? lay_root(c, b, m) : lay_mrow(c, b, s, m);
++		break;
++	case MATH_SUB:
++	case MATH_SUP:
++		ok = n == 2 ? lay_scripts(c, b, s, m) : lay_mrow(c, b, s, m);
++		break;
++	case MATH_SUBSUP:
++		ok = n == 3 ? lay_scripts(c, b, s, m) : lay_mrow(c, b, s, m);
++		break;
++	case MATH_UNDER:
++	case MATH_OVER:
++		ok = n == 2 ? lay_limits(c, b, s, m) : lay_mrow(c, b, s, m);
++		break;
++	case MATH_UNDEROVER:
++		ok = n == 3 ? lay_limits(c, b, s, m) : lay_mrow(c, b, s, m);
++		break;
++	case MATH_MULTI:
++		ok = n > 0 ? lay_scripts(c, b, s, m) : lay_mrow(c, b, s, m);
++		break;
++	case MATH_TABLE:
++		ok = lay_table(c, b, m);
++		break;
++	default:
++		ok = lay_mrow(c, b, s, m);
++		break;
++	}
++	c->depth--;
++	return ok;
++}
++
++/*
++ * What is kept of a math element's layout. It has one width, whatever the
++ * room, so it is laid out once and only moved after that, until something
++ * in it changes: which has its widest width asked for again, as any box's
++ * is (layout_minmax_block). It hangs from the box's col, a table's.
++ */
++struct kept {
++	int width, height;
++	int shift;		/* its children are moved across by this */
++};
++
++static struct kept *kept_of(const struct box *math)
++{
++	return (struct kept *) (void *) math->col;
++}
++
++/* exported interface documented in html/layout_math.h */
++bool layout_math_width(struct box *math, struct html_content *content,
++		int *width)
++{
++	struct math_ctx c = { content, &content->unit_len_ctx, 0 };
++	struct kept *k = kept_of(math);
++	struct metrics m;
++
++	if (k == NULL) {
++		k = talloc(math, struct kept);
++		if (k == NULL)
++			return false;
++		math->col = (struct column *) (void *) k;
++	}
++	/* none until this one is done */
++	k->width = -1;
++	if (!lay_mrow(&c, math, NULL, &m))
++		return false;
++	k->width = math->width;
++	k->height = math->height;
++	k->shift = 0;
++	*width = math->width;
++	return true;
++}
++
++/* exported interface documented in html/layout_math.h */
++bool layout_math(struct box *math, int available_width,
++		struct html_content *content)
++{
++	int room = math->width, shift = 0, w;
++	struct kept *k = kept_of(math);
++	int left = math->padding[LEFT], top = math->padding[TOP];
++
++	if (math->style != NULL) {
++		layout_find_dimensions(&content->unit_len_ctx, available_width,
++				-1, math, math->style, NULL, NULL, NULL, NULL,
++				NULL, NULL, math->margin, math->padding,
++				math->border);
++	}
++	if (k == NULL || k->width < 0 || left != math->padding[LEFT] ||
++			top != math->padding[TOP]) {
++		if (!layout_math_width(math, content, &w))
++			return false;
++		k = kept_of(math);
++	}
++	math->width = k->width;
++	math->height = k->height;
++	/* one that has a line to itself is in the middle of it */
++	if (room >= 0 && room != AUTO && math->type == BOX_FLEX) {
++		if (room > k->width)
++			shift = (room - k->width) / 2;
++		math->width = room;
++	}
++	if (shift != k->shift) {
++		shift_children(math, shift - k->shift, 0);
++		k->shift = shift;
++	}
++	return true;
++}
+diff --git a/content/handlers/html/layout_math.h b/content/handlers/html/layout_math.h
+new file mode 100644
+index 0000000..3268683
+--- /dev/null
++++ b/content/handlers/html/layout_math.h
+@@ -0,0 +1,105 @@
++/*
++ * Copyright 2026 VitaSurf contributors
++ *
++ * This file is part of NetSurf, http://www.netsurf-browser.org/
++ *
++ * NetSurf is free software; you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License as published by
++ * the Free Software Foundation; version 2 of the License.
++ *
++ * NetSurf is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program.  If not, see <http://www.gnu.org/licenses/>.
++ */
++
++/**
++ * \file
++ * Laying out and drawing MathML (VitaSurf).
++ *
++ * A box of MathML has the flag MATH_BOX, and its enum math_kind in
++ * columns. A math element is a flex container by its type, which
++ * layout_flex() hands over here; what is in it is laid out by it alone.
++ */
++
++#ifndef NETSURF_HTML_LAYOUT_MATH_H
++#define NETSURF_HTML_LAYOUT_MATH_H
++
++#include <stdbool.h>
++
++#include "html/mathml.h"
++
++struct box;
++struct html_content;
++struct rect;
++struct redraw_context;
++
++/** How an operator is drawn. */
++enum math_draw {
++	MATH_DRAW_TEXT = 0,	/**< as the text it is */
++	MATH_DRAW_NOTHING,	/**< it is not seen */
++	MATH_DRAW_SHAPE,	/**< stretched, as a shape of its box's size */
++	MATH_DRAW_LARGE		/**< its text, larger */
++};
++
++/** What the painter is told of a box, kept in its memo2_out. */
++enum math_note {
++	MATH_NOTE_DRAW,		/**< an operator's enum math_draw */
++	MATH_NOTE_CHAR,		/**< its character */
++	MATH_NOTE_SCALE,	/**< a large one's, in thousandths */
++	MATH_NOTE_X,		/**< a line's place in the content box */
++	MATH_NOTE_Y,
++	MATH_NOTE_W,
++	MATH_NOTE_T,		/**< its thickness, in 64ths of a pixel */
++	MATH_NOTE_SURD		/**< where a root's sign starts */
++};
++
++static inline enum math_kind math_box_kind(const struct box *b)
++{
++	return (b->flags & MATH_BOX) ? (enum math_kind) b->columns : MATH_NONE;
++}
++
++/** Whether a box is laid out by the math it is in. */
++static inline bool math_box_inner(const struct box *b)
++{
++	return (b->flags & MATH_BOX) && b->columns != MATH_ROOT;
++}
++
++/** Whether what is in a box of MathML is MathML: a token's is not. */
++static inline bool math_box_holds_math(const struct box *b)
++{
++	enum math_kind k = math_box_kind(b);
++
++	return k != MATH_NONE && k != MATH_TOKEN && k != MATH_TEXT &&
++		k != MATH_OPERATOR;
++}
++
++/** The baseline of a math element's box, from its padding box's top. */
++int layout_math_baseline(const struct box *b);
++
++/** Lay out a math element. */
++bool layout_math(struct box *math, int available_width,
++		struct html_content *content);
++
++/** The width a math element's content takes: it has only the one. */
++bool layout_math_width(struct box *math, struct html_content *content,
++		int *width);
++
++/** Whether an operator is drawn as a shape when it is stretched. */
++bool math_shape_known(uint32_t ch, bool across);
++
++/**
++ * Draw what a box of MathML has besides its children: a fraction's line,
++ * a root's sign, a stretched operator.
++ *
++ * \param x, y  its padding box's corner, in drawing units
++ * \param done  set where its children are not to be drawn
++ */
++bool html_redraw_math(const struct html_content *html, struct box *box,
++		int x, int y, float scale, const struct rect *clip,
++		const struct redraw_context *ctx, bool *done);
++
++#endif
+diff --git a/content/handlers/html/mathml.c b/content/handlers/html/mathml.c
+new file mode 100644
+index 0000000..9b5e39c
+--- /dev/null
++++ b/content/handlers/html/mathml.c
+@@ -0,0 +1,704 @@
++/*
++ * Copyright 2026 VitaSurf contributors
++ *
++ * This file is part of NetSurf, http://www.netsurf-browser.org/
++ *
++ * NetSurf is free software; you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License as published by
++ * the Free Software Foundation; version 2 of the License.
++ *
++ * NetSurf is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program.  If not, see <http://www.gnu.org/licenses/>.
++ */
++
++/**
++ * \file
++ * MathML's elements, their attributes and the dictionary of operators
++ * (VitaSurf), after MathML Core.
++ */
++
++#include <stdlib.h>
++#include <string.h>
++#include <strings.h>
++
++#include <dom/dom.h>
++
++#include "utils/utf8.h"
++#include "html/mathml.h"
++
++/* math in math in math: what is deeper is taken as it is there */
++#define DEEP 200
++
++struct op_range {
++	uint16_t first, last;
++	char category;
++};
++
++/* generated from the operator dictionary of MathML Core: 230 ranges */
++static const struct op_range op_ranges[] = {
++	{ 0x2190, 0x2195, 'A' }, { 0x219a, 0x21ae, 'A' }, { 0x21b0, 0x21b5, 'A' },
++	{ 0x21b9, 0x21b9, 'A' }, { 0x21bc, 0x21d5, 'A' }, { 0x21da, 0x21f0, 'A' },
++	{ 0x21f3, 0x21ff, 'A' }, { 0x2794, 0x2794, 'A' }, { 0x2799, 0x2799, 'A' },
++	{ 0x279b, 0x27a1, 'A' }, { 0x27a5, 0x27a6, 'A' }, { 0x27a8, 0x27af, 'A' },
++	{ 0x27b1, 0x27b1, 'A' }, { 0x27b3, 0x27b3, 'A' }, { 0x27b5, 0x27b5, 'A' },
++	{ 0x27b8, 0x27b8, 'A' }, { 0x27ba, 0x27be, 'A' }, { 0x27f0, 0x27f1, 'A' },
++	{ 0x27f4, 0x27ff, 'A' }, { 0x2900, 0x2920, 'A' }, { 0x2934, 0x2937, 'A' },
++	{ 0x2942, 0x2975, 'A' }, { 0x297c, 0x297f, 'A' }, { 0x2b04, 0x2b07, 'A' },
++	{ 0x2b0c, 0x2b11, 'A' }, { 0x2b30, 0x2b3e, 'A' }, { 0x2b40, 0x2b4c, 'A' },
++	{ 0x2b60, 0x2b65, 'A' }, { 0x2b6a, 0x2b6d, 'A' }, { 0x2b70, 0x2b73, 'A' },
++	{ 0x2b7a, 0x2b7d, 'A' }, { 0x2b80, 0x2b87, 'A' }, { 0x2b95, 0x2b95, 'A' },
++	{ 0x2ba0, 0x2baf, 'A' }, { 0x2bb8, 0x2bb8, 'A' },
++	{ 0x002b, 0x002b, 'B' }, { 0x002d, 0x002d, 'B' }, { 0x00b1, 0x00b1, 'B' },
++	{ 0x00f7, 0x00f7, 'B' }, { 0x0322, 0x0322, 'B' }, { 0x2044, 0x2044, 'B' },
++	{ 0x2212, 0x2216, 'B' }, { 0x2227, 0x222a, 'B' }, { 0x2236, 0x2236, 'B' },
++	{ 0x2238, 0x2238, 'B' }, { 0x228c, 0x228e, 'B' }, { 0x2293, 0x2296, 'B' },
++	{ 0x2298, 0x2298, 'B' }, { 0x229d, 0x229f, 'B' }, { 0x22bb, 0x22bd, 'B' },
++	{ 0x22ce, 0x22cf, 'B' }, { 0x22d2, 0x22d3, 'B' }, { 0x2795, 0x2797, 'B' },
++	{ 0x29b8, 0x29b8, 'B' }, { 0x29bc, 0x29bc, 'B' }, { 0x29c4, 0x29c5, 'B' },
++	{ 0x29f5, 0x29fb, 'B' }, { 0x2a1f, 0x2a2e, 'B' }, { 0x2a38, 0x2a3a, 'B' },
++	{ 0x2a3e, 0x2a3e, 'B' }, { 0x2a40, 0x2a4f, 'B' }, { 0x2a51, 0x2a63, 'B' },
++	{ 0x2adb, 0x2adb, 'B' }, { 0x2af6, 0x2af6, 'B' }, { 0x2afb, 0x2afb, 'B' },
++	{ 0x2afd, 0x2afd, 'B' },
++	{ 0x0025, 0x0025, 'C' }, { 0x002a, 0x002a, 'C' }, { 0x002e, 0x002e, 'C' },
++	{ 0x003f, 0x0040, 'C' }, { 0x005e, 0x005e, 'C' }, { 0x00b7, 0x00b7, 'C' },
++	{ 0x00d7, 0x00d7, 'C' }, { 0x0323, 0x0323, 'C' }, { 0x032e, 0x032e, 'C' },
++	{ 0x2022, 0x2022, 'C' }, { 0x2043, 0x2043, 'C' }, { 0x2217, 0x2219, 'C' },
++	{ 0x2240, 0x2240, 'C' }, { 0x2297, 0x2297, 'C' }, { 0x2299, 0x229b, 'C' },
++	{ 0x22a0, 0x22a1, 'C' }, { 0x22ba, 0x22ba, 'C' }, { 0x22c4, 0x22c7, 'C' },
++	{ 0x22c9, 0x22cc, 'C' }, { 0x2305, 0x2306, 'C' }, { 0x27cb, 0x27cb, 'C' },
++	{ 0x27cd, 0x27cd, 'C' }, { 0x29c6, 0x29c8, 'C' }, { 0x29d4, 0x29d7, 'C' },
++	{ 0x29e2, 0x29e2, 'C' }, { 0x2a1d, 0x2a1e, 'C' }, { 0x2a2f, 0x2a37, 'C' },
++	{ 0x2a3b, 0x2a3d, 'C' }, { 0x2a3f, 0x2a3f, 'C' }, { 0x2a50, 0x2a50, 'C' },
++	{ 0x2a64, 0x2a65, 'C' }, { 0x2adc, 0x2add, 'C' }, { 0x2afe, 0x2afe, 'C' },
++	{ 0x0021, 0x0021, 'D' }, { 0x002b, 0x002b, 'D' }, { 0x002d, 0x002d, 'D' },
++	{ 0x00ac, 0x00ac, 'D' }, { 0x00b1, 0x00b1, 'D' }, { 0x0331, 0x0331, 'D' },
++	{ 0x2018, 0x2018, 'D' }, { 0x201c, 0x201c, 'D' }, { 0x2200, 0x2201, 'D' },
++	{ 0x2203, 0x2204, 'D' }, { 0x2207, 0x2207, 'D' }, { 0x2212, 0x2213, 'D' },
++	{ 0x221f, 0x2222, 'D' }, { 0x2234, 0x2235, 'D' }, { 0x223c, 0x223c, 'D' },
++	{ 0x22be, 0x22bf, 'D' }, { 0x2310, 0x2310, 'D' }, { 0x2319, 0x2319, 'D' },
++	{ 0x2795, 0x2796, 'D' }, { 0x27c0, 0x27c0, 'D' }, { 0x299b, 0x29af, 'D' },
++	{ 0x2aec, 0x2aed, 'D' },
++	{ 0x0021, 0x0022, 'E' }, { 0x0025, 0x0027, 'E' }, { 0x0060, 0x0060, 'E' },
++	{ 0x00a8, 0x00a8, 'E' }, { 0x00b0, 0x00b0, 'E' }, { 0x00b2, 0x00b4, 'E' },
++	{ 0x00b8, 0x00b9, 'E' }, { 0x02ca, 0x02cb, 'E' }, { 0x02d8, 0x02da, 'E' },
++	{ 0x02dd, 0x02dd, 'E' }, { 0x0311, 0x0311, 'E' }, { 0x0320, 0x0320, 'E' },
++	{ 0x0325, 0x0325, 'E' }, { 0x0327, 0x0327, 'E' }, { 0x0331, 0x0331, 'E' },
++	{ 0x2019, 0x201b, 'E' }, { 0x201d, 0x201f, 'E' }, { 0x2032, 0x2037, 'E' },
++	{ 0x2057, 0x2057, 'E' }, { 0x20db, 0x20dc, 'E' }, { 0x23cd, 0x23cd, 'E' },
++	{ 0x0028, 0x0028, 'F' }, { 0x005b, 0x005b, 'F' }, { 0x007b, 0x007c, 'F' },
++	{ 0x2016, 0x2016, 'F' }, { 0x2308, 0x2308, 'F' }, { 0x230a, 0x230a, 'F' },
++	{ 0x2329, 0x2329, 'F' }, { 0x2772, 0x2772, 'F' }, { 0x27e6, 0x27e6, 'F' },
++	{ 0x27e8, 0x27e8, 'F' }, { 0x27ea, 0x27ea, 'F' }, { 0x27ec, 0x27ec, 'F' },
++	{ 0x27ee, 0x27ee, 'F' }, { 0x2980, 0x2980, 'F' }, { 0x2983, 0x2983, 'F' },
++	{ 0x2985, 0x2985, 'F' }, { 0x2987, 0x2987, 'F' }, { 0x2989, 0x2989, 'F' },
++	{ 0x298b, 0x298b, 'F' }, { 0x298d, 0x298d, 'F' }, { 0x298f, 0x298f, 'F' },
++	{ 0x2991, 0x2991, 'F' }, { 0x2993, 0x2993, 'F' }, { 0x2995, 0x2995, 'F' },
++	{ 0x2997, 0x2997, 'F' }, { 0x2999, 0x2999, 'F' }, { 0x29d8, 0x29d8, 'F' },
++	{ 0x29da, 0x29da, 'F' }, { 0x29fc, 0x29fc, 'F' },
++	{ 0x0029, 0x0029, 'G' }, { 0x005d, 0x005d, 'G' }, { 0x007c, 0x007d, 'G' },
++	{ 0x2016, 0x2016, 'G' }, { 0x2309, 0x2309, 'G' }, { 0x230b, 0x230b, 'G' },
++	{ 0x232a, 0x232a, 'G' }, { 0x2773, 0x2773, 'G' }, { 0x27e7, 0x27e7, 'G' },
++	{ 0x27e9, 0x27e9, 'G' }, { 0x27eb, 0x27eb, 'G' }, { 0x27ed, 0x27ed, 'G' },
++	{ 0x27ef, 0x27ef, 'G' }, { 0x2980, 0x2980, 'G' }, { 0x2984, 0x2984, 'G' },
++	{ 0x2986, 0x2986, 'G' }, { 0x2988, 0x2988, 'G' }, { 0x298a, 0x298a, 'G' },
++	{ 0x298c, 0x298c, 'G' }, { 0x298e, 0x298e, 'G' }, { 0x2990, 0x2990, 'G' },
++	{ 0x2992, 0x2992, 'G' }, { 0x2994, 0x2994, 'G' }, { 0x2996, 0x2996, 'G' },
++	{ 0x2998, 0x2999, 'G' }, { 0x29d9, 0x29d9, 'G' }, { 0x29db, 0x29db, 'G' },
++	{ 0x29fd, 0x29fd, 'G' },
++	{ 0x222b, 0x2233, 'H' }, { 0x2a0b, 0x2a1c, 'H' },
++	{ 0x005e, 0x005f, 'I' }, { 0x007e, 0x007e, 'I' }, { 0x00af, 0x00af, 'I' },
++	{ 0x02c6, 0x02c7, 'I' }, { 0x02c9, 0x02c9, 'I' }, { 0x02cd, 0x02cd, 'I' },
++	{ 0x02dc, 0x02dc, 'I' }, { 0x02f7, 0x02f7, 'I' }, { 0x0302, 0x0302, 'I' },
++	{ 0x203e, 0x203e, 'I' }, { 0x2322, 0x2323, 'I' }, { 0x23b4, 0x23b5, 'I' },
++	{ 0x23dc, 0x23e1, 'I' },
++	{ 0x220f, 0x2211, 'J' }, { 0x22c0, 0x22c3, 'J' }, { 0x2a00, 0x2a0a, 'J' },
++	{ 0x2a1d, 0x2a1e, 'J' }, { 0x2afc, 0x2afc, 'J' }, { 0x2aff, 0x2aff, 'J' },
++	{ 0x002f, 0x002f, 'K' }, { 0x005c, 0x005c, 'K' }, { 0x005f, 0x005f, 'K' },
++	{ 0x2061, 0x2064, 'K' }, { 0x2206, 0x2206, 'K' },
++	{ 0x2145, 0x2146, 'L' }, { 0x2202, 0x2202, 'L' }, { 0x221a, 0x221c, 'L' },
++	{ 0x002c, 0x002c, 'M' }, { 0x003a, 0x003b, 'M' },
++};
++
++static const struct {
++	const char *name;
++	enum math_kind kind;
++} kinds[] = {
++	{ "math", MATH_ROOT }, { "mi", MATH_TOKEN }, { "mn", MATH_TOKEN },
++	{ "mo", MATH_OPERATOR }, { "mtext", MATH_TEXT },
++	{ "ms", MATH_TOKEN }, { "mspace", MATH_SPACE },
++	{ "mfrac", MATH_FRACTION }, { "msqrt", MATH_SQRT },
++	{ "mroot", MATH_NTH_ROOT }, { "msub", MATH_SUB },
++	{ "msup", MATH_SUP }, { "msubsup", MATH_SUBSUP },
++	{ "munder", MATH_UNDER }, { "mover", MATH_OVER },
++	{ "munderover", MATH_UNDEROVER }, { "mmultiscripts", MATH_MULTI },
++	{ "mprescripts", MATH_PRESCRIPTS }, { "mtable", MATH_TABLE },
++	{ "mtr", MATH_TABLE_ROW }, { "mlabeledtr", MATH_TABLE_ROW },
++	{ "mtd", MATH_TABLE_CELL }, { "mpadded", MATH_PADDED },
++	/* these hold HTML or text */
++	{ "annotation", MATH_TOKEN }, { "annotation-xml", MATH_TOKEN },
++};
++
++/* exported interface documented in html/mathml.h */
++enum math_kind mathml_kind(struct dom_node *node)
++{
++	dom_node_type type;
++	dom_string *ns = NULL, *name = NULL;
++	enum math_kind kind = MATH_NONE;
++	size_t i;
++
++	if (node == NULL || dom_node_get_node_type(node, &type) != DOM_NO_ERR ||
++			type != DOM_ELEMENT_NODE)
++		return MATH_NONE;
++	if (dom_node_get_namespace(node, &ns) != DOM_NO_ERR || ns == NULL)
++		return MATH_NONE;
++	if (dom_string_isequal(ns, dom_namespaces[DOM_NAMESPACE_MATHML]) &&
++			dom_node_get_local_name(node, &name) == DOM_NO_ERR &&
++			name != NULL) {
++		const char *s = dom_string_data(name);
++		size_t len = dom_string_byte_length(name);
++
++		kind = MATH_ROW;
++		for (i = 0; i < sizeof(kinds) / sizeof(kinds[0]); i++) {
++			if (strlen(kinds[i].name) == len &&
++					strncasecmp(kinds[i].name, s, len) == 0) {
++				kind = kinds[i].kind;
++				break;
++			}
++		}
++	}
++	dom_string_unref(ns);
++	if (name != NULL)
++		dom_string_unref(name);
++	return kind;
++}
++
++/* exported interface documented in html/mathml.h */
++struct dom_string *mathml_attribute(struct dom_node *node, const char *name)
++{
++	static struct {
++		const char *name;
++		dom_string *str;
++	} names[32];
++	dom_string *value = NULL;
++	size_t i;
++
++	/* the names asked for are this file's and the layout's own */
++	for (i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
++		if (names[i].name == NULL) {
++			if (dom_string_create_interned((const uint8_t *) name,
++					strlen(name), &names[i].str) !=
++					DOM_NO_ERR)
++				return NULL;
++			names[i].name = name;
++		}
++		if (strcmp(names[i].name, name) == 0) {
++			if (dom_element_get_attribute(node, names[i].str,
++					&value) != DOM_NO_ERR)
++				return NULL;
++			return value;
++		}
++	}
++	return NULL;
++}
++
++/* exported interface documented in html/mathml.h */
++int mathml_flag(struct dom_node *node, const char *name)
++{
++	dom_string *v = mathml_attribute(node, name);
++	int r = -1;
++
++	if (v != NULL) {
++		size_t n = dom_string_byte_length(v);
++
++		if (n == 4 && strncasecmp(dom_string_data(v), "true", 4) == 0)
++			r = 1;
++		else if (n == 5 &&
++			 strncasecmp(dom_string_data(v), "false", 5) == 0)
++			r = 0;
++		dom_string_unref(v);
++	}
++	return r;
++}
++
++/* exported interface documented in html/mathml.h */
++bool mathml_length(struct dom_node *node, const char *name, float em,
++		   float whole, float *len)
++{
++	static const struct {
++		const char *unit;
++		float px;
++	} units[] = {
++		{ "px", 1 }, { "pt", 96.0f / 72 }, { "pc", 16 }, { "in", 96 },
++		{ "cm", 96 / 2.54f }, { "mm", 9.6f / 2.54f },
++		{ "q", 2.4f / 2.54f },
++	}, spaces[] = {
++		/* MathML 3's names for them, in eighteenths of an em */
++		{ "veryverythinmathspace", 1 }, { "verythinmathspace", 2 },
++		{ "thinmathspace", 3 }, { "mediummathspace", 4 },
++		{ "thickmathspace", 5 }, { "verythickmathspace", 6 },
++		{ "veryverythickmathspace", 7 },
++	};
++	dom_string *v = mathml_attribute(node, name);
++	char buf[32], *end;
++	size_t n, i, from = 0;
++	float f;
++	bool ok = false;
++
++	if (v == NULL)
++		return false;
++	n = dom_string_byte_length(v);
++	while (from < n && strchr(" \t\n\r\f",
++			dom_string_data(v)[from]) != NULL)
++		from++;
++	n -= from;
++	if (n > 0 && n < sizeof(buf)) {
++		memcpy(buf, dom_string_data(v) + from, n);
++		buf[n] = '\0';
++		while (n > 0 && strchr(" \t\n\r\f", buf[n - 1]) != NULL)
++			buf[--n] = '\0';
++		f = strtof(buf, &end);
++		if (end != buf && f > -1e6f && f < 1e6f &&
++				buf[strspn(buf, "+-.0123456789eE")] != 'x') {
++			ok = true;
++			if (strcasecmp(end, "em") == 0) {
++				*len = f * em;
++			} else if (strcasecmp(end, "rem") == 0) {
++				*len = f * 16;
++			} else if (strcasecmp(end, "ex") == 0) {
++				*len = f * em * 0.52f;
++			} else if (strcasecmp(end, "ch") == 0) {
++				*len = f * em * 0.6f;
++			} else if (strcmp(end, "%") == 0) {
++				*len = f * whole / 100;
++			} else if (*end == '\0') {
++				/* a number alone was a multiple once */
++				ok = f == 0;
++				*len = 0;
++			} else {
++				ok = false;
++				for (i = 0; i < sizeof(units) /
++						sizeof(units[0]); i++) {
++					if (strcasecmp(end,
++							units[i].unit) == 0) {
++						*len = f * units[i].px;
++						ok = true;
++					}
++				}
++			}
++		} else {
++			for (i = 0; i < sizeof(spaces) / sizeof(spaces[0]);
++					i++) {
++				if (strcasecmp(buf, spaces[i].unit) == 0) {
++					*len = spaces[i].px * em / 18;
++					ok = true;
++				}
++			}
++		}
++	}
++	dom_string_unref(v);
++	return ok;
++}
++
++/* the place of an element among its parent's elements */
++static int element_index(dom_node *node)
++{
++	dom_node *prev = NULL, *e = dom_node_ref(node);
++	dom_node_type type;
++	int n = 0, steps;
++
++	for (steps = 0; steps < 2000 && dom_node_get_previous_sibling(e,
++			&prev) == DOM_NO_ERR && prev != NULL; steps++) {
++		dom_node_unref(e);
++		e = prev;
++		prev = NULL;
++		if (dom_node_get_node_type(e, &type) == DOM_NO_ERR &&
++				type == DOM_ELEMENT_NODE)
++			n++;
++	}
++	dom_node_unref(e);
++	return n;
++}
++
++static void style_in(struct dom_node *node, int *level, bool *display,
++		int depth)
++{
++	enum math_kind kind = mathml_kind(node);
++	dom_string *v;
++	int f;
++
++	*level = 0;
++	*display = false;
++	if (kind == MATH_NONE)
++		return;
++	if (kind == MATH_ROOT) {
++		v = mathml_attribute(node, "display");
++		if (v != NULL) {
++			*display = dom_string_byte_length(v) == 5 &&
++				strncasecmp(dom_string_data(v), "block",
++					    5) == 0;
++			dom_string_unref(v);
++		}
++	} else if (depth < DEEP) {
++		dom_node *parent = NULL;
++		enum math_kind in;
++		int i;
++
++		if (dom_node_get_parent_node(node, &parent) != DOM_NO_ERR ||
++				parent == NULL)
++			return;
++		style_in(parent, level, display, depth + 1);
++		in = mathml_kind(parent);
++		switch (in) {
++		case MATH_FRACTION:
++			if (!*display)
++				(*level)++;
++			*display = false;
++			break;
++		case MATH_NTH_ROOT:
++			if (element_index(node) > 0) {
++				*level += 2;
++				*display = false;
++			}
++			break;
++		case MATH_SUB:
++		case MATH_SUP:
++		case MATH_SUBSUP:
++		case MATH_MULTI:
++			if (element_index(node) > 0) {
++				(*level)++;
++				*display = false;
++			}
++			break;
++		case MATH_UNDER:
++		case MATH_OVER:
++		case MATH_UNDEROVER:
++			i = element_index(node);
++			if (i > 0) {
++				/* an accent keeps its size */
++				const char *a = in == MATH_OVER ||
++					(in == MATH_UNDEROVER && i == 2) ?
++					"accent" : "accentunder";
++
++				if (mathml_flag(parent, a) != 1)
++					(*level)++;
++				*display = false;
++			}
++			break;
++		default:
++			break;
++		}
++		dom_node_unref(parent);
++		if (kind == MATH_TABLE)
++			*display = false;
++	}
++	f = mathml_flag(node, "displaystyle");
++	if (f >= 0)
++		*display = f == 1;
++	v = mathml_attribute(node, "scriptlevel");
++	if (v != NULL) {
++		char buf[12];
++		size_t n = dom_string_byte_length(v);
++
++		if (n > 0 && n < sizeof(buf)) {
++			memcpy(buf, dom_string_data(v), n);
++			buf[n] = '\0';
++			if (buf[0] == '+' || buf[0] == '-')
++				*level += atoi(buf);
++			else if (buf[0] >= '0' && buf[0] <= '9')
++				*level = atoi(buf);
++		}
++		dom_string_unref(v);
++	}
++	if (*level > 20)
++		*level = 20;
++	if (*level < -20)
++		*level = -20;
++}
++
++/* exported interface documented in html/mathml.h */
++void mathml_style(struct dom_node *node, int *level, bool *display)
++{
++	style_in(node, level, display, 0);
++}
++
++/* exported interface documented in html/mathml.h */
++float mathml_level_scale(int from, int to)
++{
++	/* the first two levels as DejaVu's MATH table has them, which is
++	 * the font of a page that brings none */
++	float s = 1;
++	int l;
++
++	for (l = from; l < to; l++)
++		s *= l == 0 ? 0.8f : (l == 1 ? 0.75f : 0.71f);
++	for (l = to; l < from; l++)
++		s /= l == 0 ? 0.8f : (l == 1 ? 0.75f : 0.71f);
++	return s;
++}
++
++/* an element's text without the space around it, in buf: its length, or 0
++ * where it is empty, long or has more than text in it */
++static size_t only_text(dom_node *node, char *buf, size_t size)
++{
++	dom_node *c = NULL;
++	dom_node_type type;
++	dom_string *s = NULL;
++	size_t n = 0, from = 0;
++
++	if (dom_node_get_first_child(node, &c) != DOM_NO_ERR || c == NULL)
++		return 0;
++	if (dom_node_get_node_type(c, &type) == DOM_NO_ERR &&
++			type == DOM_TEXT_NODE) {
++		dom_node *next = NULL;
++
++		dom_node_get_next_sibling(c, &next);
++		if (next != NULL)
++			dom_node_unref(next);
++		else
++			dom_node_get_node_value(c, &s);
++	}
++	dom_node_unref(c);
++	if (s == NULL)
++		return 0;
++	n = dom_string_byte_length(s);
++	while (from < n && strchr(" \t\n\r\f", dom_string_data(s)[from]) !=
++			NULL)
++		from++;
++	while (n > from && strchr(" \t\n\r\f", dom_string_data(s)[n - 1]) !=
++			NULL)
++		n--;
++	n -= from;
++	if (n >= size)
++		n = 0;
++	memcpy(buf, dom_string_data(s) + from, n);
++	buf[n] = '\0';
++	dom_string_unref(s);
++	return n;
++}
++
++/* exported interface documented in html/mathml.h */
++bool mathml_italic(struct dom_node *node)
++{
++	char buf[16];
++	size_t n;
++	uint32_t u;
++	dom_string *name = NULL, *v;
++	bool mi;
++
++	if (dom_node_get_local_name(node, &name) != DOM_NO_ERR || name == NULL)
++		return false;
++	mi = dom_string_byte_length(name) == 2 &&
++		strncasecmp(dom_string_data(name), "mi", 2) == 0;
++	dom_string_unref(name);
++	if (!mi)
++		return false;
++	v = mathml_attribute(node, "mathvariant");
++	if (v != NULL) {
++		bool upright = dom_string_byte_length(v) > 0 &&
++			strncasecmp(dom_string_data(v), "italic", 6) != 0 &&
++			strncasecmp(dom_string_data(v), "bold-italic", 11) != 0;
++
++		dom_string_unref(v);
++		if (upright)
++			return false;
++	}
++	n = only_text(node, buf, sizeof(buf));
++	if (n == 0 || utf8_next(buf, n, 0) != n)
++		return false;
++	u = utf8_to_ucs4(buf, n);
++	/* the letters that have an italic form in Unicode's block of them */
++	return (u >= 'A' && u <= 'Z') || (u >= 'a' && u <= 'z') ||
++		(u >= 0x391 && u <= 0x3c9) || u == 0x131 || u == 0x237 ||
++		u == 0x3d1 || u == 0x3d5 || u == 0x3d6 || u == 0x3f0 ||
++		u == 0x3f1 || u == 0x3f5;
++}
++
++/* --- operators ------------------------------------------------------------ */
++
++static enum math_form category_form(char c)
++{
++	switch (c) {
++	case 'A': case 'B': case 'C': case 'K': case 'M':
++		return MATH_FORM_INFIX;
++	case 'E': case 'G': case 'I':
++		return MATH_FORM_POSTFIX;
++	default:
++		return MATH_FORM_PREFIX;
++	}
++}
++
++/* the category of an operator in a form, or 0 for the default one */
++static char category(uint32_t key, enum math_form form)
++{
++	size_t i;
++
++	for (i = 0; i < sizeof(op_ranges) / sizeof(op_ranges[0]); i++) {
++		if (key >= op_ranges[i].first && key <= op_ranges[i].last &&
++				category_form(op_ranges[i].category) == form)
++			return op_ranges[i].category;
++	}
++	return 0;
++}
++
++/* those that stretch across: MathML Core's list of them, in ranges */
++static bool stretches_across(uint32_t u)
++{
++	static const uint16_t r[][2] = {
++		{ 0x3d, 0x3d }, { 0x5e, 0x5f }, { 0x7e, 0x7e },
++		{ 0xaf, 0xaf }, { 0x2c6, 0x2c7 }, { 0x2c9, 0x2c9 },
++		{ 0x2cd, 0x2cd }, { 0x2dc, 0x2dc }, { 0x2f7, 0x2f7 },
++		{ 0x302, 0x302 }, { 0x332, 0x332 }, { 0x203e, 0x203e },
++		{ 0x20d0, 0x20d1 }, { 0x20d6, 0x20d7 }, { 0x20e1, 0x20e1 },
++		{ 0x2190, 0x2190 }, { 0x2192, 0x2192 }, { 0x2194, 0x2194 },
++		{ 0x2198, 0x219e }, { 0x21a0, 0x21a0 }, { 0x21a2, 0x21a4 },
++		{ 0x21a6, 0x21a6 }, { 0x21a9, 0x21ae }, { 0x21b4, 0x21b4 },
++		{ 0x21b9, 0x21b9 }, { 0x21bc, 0x21bd }, { 0x21c0, 0x21c1 },
++		{ 0x21c4, 0x21c4 }, { 0x21c6, 0x21c7 }, { 0x21c9, 0x21c9 },
++		{ 0x21cb, 0x21d0 }, { 0x21d2, 0x21d2 }, { 0x21d4, 0x21d4 },
++		{ 0x21da, 0x21dd }, { 0x21e0, 0x21e0 }, { 0x21e2, 0x21e2 },
++		{ 0x21e4, 0x21e6 }, { 0x21e8, 0x21e8 }, { 0x21f0, 0x21f0 },
++		{ 0x21f4, 0x21f4 }, { 0x21f6, 0x21ff }, { 0x2322, 0x2323 },
++		{ 0x23b4, 0x23b5 }, { 0x23dc, 0x23e1 }, { 0x2500, 0x2500 },
++		{ 0x2794, 0x2794 }, { 0x2799, 0x2799 }, { 0x279b, 0x27a1 },
++		{ 0x27a5, 0x27a6 }, { 0x27a8, 0x27af }, { 0x27b1, 0x27b1 },
++		{ 0x27b3, 0x27b3 }, { 0x27b5, 0x27b5 }, { 0x27b8, 0x27b8 },
++		{ 0x27ba, 0x27be }, { 0x27f4, 0x27ff }, { 0x2900, 0x2907 },
++		{ 0x290c, 0x2911 }, { 0x2914, 0x2920 }, { 0x2942, 0x2948 },
++		{ 0x294a, 0x294b }, { 0x294e, 0x294e }, { 0x2950, 0x2950 },
++		{ 0x2952, 0x2953 }, { 0x2956, 0x2957 }, { 0x295a, 0x295b },
++		{ 0x295e, 0x295f }, { 0x2962, 0x2962 }, { 0x2964, 0x2964 },
++		{ 0x2966, 0x296d }, { 0x2970, 0x2975 }, { 0x297c, 0x297d },
++		{ 0x2b04, 0x2b05 }, { 0x2b0c, 0x2b0c }, { 0x2b30, 0x2b3e },
++		{ 0x2b40, 0x2b4c }, { 0x2b60, 0x2b60 }, { 0x2b62, 0x2b62 },
++		{ 0x2b64, 0x2b64 }, { 0x2b6a, 0x2b6a }, { 0x2b6c, 0x2b6c },
++		{ 0x2b70, 0x2b70 }, { 0x2b72, 0x2b72 }, { 0x2b7a, 0x2b7a },
++		{ 0x2b7c, 0x2b7c }, { 0x2b80, 0x2b80 }, { 0x2b82, 0x2b82 },
++		{ 0x2b84, 0x2b84 }, { 0x2b86, 0x2b86 }, { 0x2b95, 0x2b95 },
++		{ 0xfe35, 0xfe38 },
++	};
++	size_t i;
++
++	for (i = 0; i < sizeof(r) / sizeof(r[0]); i++) {
++		if (u >= r[i][0] && u <= r[i][1])
++			return true;
++	}
++	return false;
++}
++
++/* exported interface documented in html/mathml.h */
++void mathml_operator(struct dom_node *node, enum math_form form, float em,
++		     struct math_operator *op)
++{
++	static const char two[] = "!!!=&&***=+++=---=->///=:=<=<>==>=||";
++	char buf[16], cat = 0;
++	size_t n = only_text(node, buf, sizeof(buf));
++	dom_string *v;
++	uint32_t key = 0;
++	float space;
++	bool said = false;
++	int f;
++
++	memset(op, 0, sizeof(*op));
++	op->maxsize = -1;
++	if (n > 0 && utf8_next(buf, n, 0) == n) {
++		key = op->ch = utf8_to_ucs4(buf, n);
++		if (key >= 0x320 && key <= 0x331)
++			key = 0;
++		if (key == 0x1eef0 || key == 0x1eef1)
++			key = 0;
++	} else if (n == 2) {
++		for (f = 0; two[f] != '\0'; f += 2) {
++			if (memcmp(two + f, buf, 2) == 0)
++				key = 0x320 + (uint32_t) f / 2;
++		}
++	}
++	v = mathml_attribute(node, "form");
++	if (v != NULL) {
++		static const char *const names[] = { "infix", "prefix",
++			"postfix" };
++
++		for (f = 0; f < 3; f++) {
++			if (dom_string_byte_length(v) == strlen(names[f]) &&
++					strncasecmp(names[f],
++						dom_string_data(v),
++						strlen(names[f])) == 0) {
++				form = MATH_FORM_INFIX + f;
++				said = true;
++			}
++		}
++		dom_string_unref(v);
++	}
++	if (form == MATH_FORM_NONE)
++		form = MATH_FORM_INFIX;
++	if (key != 0) {
++		cat = category(key, form);
++		if (cat == 0 && !said)
++			cat = category(key, MATH_FORM_INFIX);
++		if (cat == 0 && !said)
++			cat = category(key, MATH_FORM_POSTFIX);
++		if (cat == 0 && !said)
++			cat = category(key, MATH_FORM_PREFIX);
++	}
++	space = em / 18;
++	switch (cat) {
++	case 'A':
++		op->stretchy = true;
++		op->lspace = op->rspace = 5 * space;
++		break;
++	case 'B':
++		op->lspace = op->rspace = 4 * space;
++		break;
++	case 'C':
++		op->lspace = op->rspace = 3 * space;
++		break;
++	case 'D':
++	case 'E':
++	case 'K':
++		break;
++	case 'F':
++	case 'G':
++		op->stretchy = op->symmetric = true;
++		break;
++	case 'H':
++		op->symmetric = op->largeop = true;
++		op->lspace = op->rspace = 3 * space;
++		break;
++	case 'I':
++		op->stretchy = true;
++		break;
++	case 'J':
++		op->symmetric = op->largeop = op->movablelimits = true;
++		op->lspace = op->rspace = 3 * space;
++		break;
++	case 'L':
++		op->lspace = 3 * space;
++		break;
++	case 'M':
++		op->rspace = 3 * space;
++		break;
++	default:
++		op->lspace = op->rspace = 5 * space;
++		break;
++	}
++	op->across = op->ch != 0 && stretches_across(op->ch);
++#define FLAG(name) \
++	f = mathml_flag(node, #name); \
++	if (f >= 0) \
++		op->name = f == 1
++	FLAG(stretchy);
++	FLAG(symmetric);
++	FLAG(largeop);
++	FLAG(movablelimits);
++#undef FLAG
++	mathml_length(node, "lspace", em, op->lspace, &op->lspace);
++	mathml_length(node, "rspace", em, op->rspace, &op->rspace);
++	mathml_length(node, "minsize", em, em, &op->minsize);
++	mathml_length(node, "maxsize", em, em, &op->maxsize);
++	if (op->minsize < 0)
++		op->minsize = 0;
++}
+diff --git a/content/handlers/html/mathml.h b/content/handlers/html/mathml.h
+new file mode 100644
+index 0000000..8f64259
+--- /dev/null
++++ b/content/handlers/html/mathml.h
+@@ -0,0 +1,119 @@
++/*
++ * Copyright 2026 VitaSurf contributors
++ *
++ * This file is part of NetSurf, http://www.netsurf-browser.org/
++ *
++ * NetSurf is free software; you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License as published by
++ * the Free Software Foundation; version 2 of the License.
++ *
++ * NetSurf is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program.  If not, see <http://www.gnu.org/licenses/>.
++ */
++
++/**
++ * \file
++ * What MathML's elements and attributes say (VitaSurf), after MathML
++ * Core (W3C). The layout is layout_math.c's.
++ */
++
++#ifndef NETSURF_HTML_MATHML_H
++#define NETSURF_HTML_MATHML_H
++
++#include <stdbool.h>
++#include <stdint.h>
++
++struct dom_node;
++struct dom_string;
++
++/** How an element of MathML is laid out. */
++enum math_kind {
++	MATH_NONE = 0,		/**< not MathML */
++	MATH_ROOT,		/**< math */
++	MATH_ROW,		/**< mrow, mstyle, merror, and what is unknown */
++	MATH_TOKEN,		/**< mi, mn, ms */
++	MATH_TEXT,		/**< mtext */
++	MATH_OPERATOR,		/**< mo */
++	MATH_SPACE,		/**< mspace */
++	MATH_FRACTION,		/**< mfrac */
++	MATH_SQRT,		/**< msqrt */
++	MATH_NTH_ROOT,		/**< mroot */
++	MATH_SUB,		/**< msub */
++	MATH_SUP,		/**< msup */
++	MATH_SUBSUP,		/**< msubsup */
++	MATH_UNDER,		/**< munder */
++	MATH_OVER,		/**< mover */
++	MATH_UNDEROVER,		/**< munderover */
++	MATH_MULTI,		/**< mmultiscripts */
++	MATH_PRESCRIPTS,	/**< mprescripts */
++	MATH_TABLE,		/**< mtable */
++	MATH_TABLE_ROW,		/**< mtr */
++	MATH_TABLE_CELL,	/**< mtd */
++	MATH_PADDED		/**< mpadded */
++};
++
++/** An operator's place among what is around it. */
++enum math_form {
++	MATH_FORM_NONE = 0,
++	MATH_FORM_INFIX,
++	MATH_FORM_PREFIX,
++	MATH_FORM_POSTFIX
++};
++
++/** What there is to know of an operator. */
++struct math_operator {
++	uint32_t ch;		/**< its one character, or 0 */
++	bool stretchy, symmetric, largeop, movablelimits;
++	bool across;		/**< it stretches across, not down */
++	float lspace, rspace;	/**< in pixels */
++	float minsize;		/**< in pixels */
++	float maxsize;		/**< in pixels, or -1 for no limit */
++};
++
++/** What kind of element of MathML a node is. */
++enum math_kind mathml_kind(struct dom_node *node);
++
++/**
++ * The scriptlevel and displaystyle a node of MathML has, from what it is
++ * in and its own attributes.
++ */
++void mathml_style(struct dom_node *node, int *level, bool *display);
++
++/** The size of text at a script level to that at the one it is in. */
++float mathml_level_scale(int from, int to);
++
++/** Whether an mi is a single letter, which is set in italics. */
++bool mathml_italic(struct dom_node *node);
++
++/** An attribute of a node by its name, which the caller unrefs, or NULL. */
++struct dom_string *mathml_attribute(struct dom_node *node, const char *name);
++
++/**
++ * A length an attribute gives.
++ *
++ * \param em    the font's size in pixels
++ * \param whole what a percentage is of
++ * \return whether it gives one
++ */
++bool mathml_length(struct dom_node *node, const char *name, float em,
++		   float whole, float *len);
++
++/** Whether an attribute is there and "true", or -1 where it is neither. */
++int mathml_flag(struct dom_node *node, const char *name);
++
++/**
++ * An operator's properties.
++ *
++ * \param node an mo
++ * \param form where it is, unless it says so itself
++ * \param em   its font's size in pixels
++ */
++void mathml_operator(struct dom_node *node, enum math_form form, float em,
++		     struct math_operator *op);
++
++#endif
+diff --git a/content/handlers/html/redraw.c b/content/handlers/html/redraw.c
+index b721444..cf2dd26 100644
+--- a/content/handlers/html/redraw.c
++++ b/content/handlers/html/redraw.c
+@@ -73,6 +73,7 @@
+ #include "html/object.h"
+ #include "html/layout_internal.h"
+ #include "html/layout.h"
++#include "html/layout_math.h"
+ #include "html/bidi.h"
+ #include "image/image_cache.h"
+ 
+@@ -10775,6 +10776,10 @@ outline_done:
+ 					html_composite_boxes_draw, &cw, &cdone))
+ 				return false;
+ 		}
++		if (!cdone && (box->flags & MATH_BOX) &&
++				!html_redraw_math(html, box, x, y, scale, &r,
++					ctx, &cdone))
++			return false;
+ 		if (!cdone && !html_redraw_box_children(html, box, x_parent,
+ 				y_parent, &r, scale, current_background_color,
+ 				ctx))
+diff --git a/content/handlers/html/redraw_math.c b/content/handlers/html/redraw_math.c
+new file mode 100644
+index 0000000..1c26af9
+--- /dev/null
++++ b/content/handlers/html/redraw_math.c
+@@ -0,0 +1,458 @@
++/*
++ * Copyright 2026 VitaSurf contributors
++ *
++ * This file is part of NetSurf, http://www.netsurf-browser.org/
++ *
++ * NetSurf is free software; you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License as published by
++ * the Free Software Foundation; version 2 of the License.
++ *
++ * NetSurf is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program.  If not, see <http://www.gnu.org/licenses/>.
++ */
++
++/**
++ * \file
++ * What MathML draws besides letters (VitaSurf): the lines of fractions
++ * and roots, and the brackets, braces and arrows that are stretched, which
++ * are drawn as shapes of the size wanted, no font having them at any.
++ */
++
++#include <math.h>
++#include <string.h>
++
++#include "utils/utils.h"
++#include "utils/errors.h"
++#include "netsurf/plotters.h"
++#include "netsurf/plot_style.h"
++
++#include "html/html.h"
++#include "html/private.h"
++#include "html/box.h"
++#include "html/font.h"
++#include "html/layout_math.h"
++
++/** The shapes an operator may be stretched as. */
++enum shape {
++	SHAPE_NONE,
++	/* these stand up, and lie down turned over the diagonal */
++	SHAPE_PAREN, SHAPE_BRACKET, SHAPE_CEILING, SHAPE_FLOOR, SHAPE_BRACE,
++	SHAPE_ANGLE, SHAPE_BAR, SHAPE_BARS, SHAPE_ARROW, SHAPE_ARROWS,
++	SHAPE_DOUBLE_ARROW, SHAPE_DOUBLE_ARROWS,
++	/* these lie down */
++	SHAPE_HAT, SHAPE_CARON, SHAPE_TILDE
++};
++
++static const struct shape_of {
++	uint32_t ch;
++	enum shape shape;
++	bool across;
++	bool mirror;	/* its opening the other way */
++	bool flip;	/* its head at the other end */
++} shapes[] = {
++	{ '(', SHAPE_PAREN, false, false, false },
++	{ ')', SHAPE_PAREN, false, true, false },
++	{ '[', SHAPE_BRACKET, false, false, false },
++	{ ']', SHAPE_BRACKET, false, true, false },
++	{ '{', SHAPE_BRACE, false, false, false },
++	{ '}', SHAPE_BRACE, false, true, false },
++	{ 0x2308, SHAPE_CEILING, false, false, false },
++	{ 0x2309, SHAPE_CEILING, false, true, false },
++	{ 0x230a, SHAPE_FLOOR, false, false, false },
++	{ 0x230b, SHAPE_FLOOR, false, true, false },
++	{ 0x27e8, SHAPE_ANGLE, false, false, false },
++	{ 0x27e9, SHAPE_ANGLE, false, true, false },
++	{ 0x2329, SHAPE_ANGLE, false, false, false },
++	{ 0x232a, SHAPE_ANGLE, false, true, false },
++	{ 0x3008, SHAPE_ANGLE, false, false, false },
++	{ 0x3009, SHAPE_ANGLE, false, true, false },
++	{ '|', SHAPE_BAR, false, false, false },
++	{ 0x2223, SHAPE_BAR, false, false, false },
++	{ 0x2016, SHAPE_BARS, false, false, false },
++	{ 0x2225, SHAPE_BARS, false, false, false },
++	{ 0x2191, SHAPE_ARROW, false, false, true },
++	{ 0x2193, SHAPE_ARROW, false, false, false },
++	{ 0x2195, SHAPE_ARROWS, false, false, false },
++	{ 0x21d1, SHAPE_DOUBLE_ARROW, false, false, true },
++	{ 0x21d3, SHAPE_DOUBLE_ARROW, false, false, false },
++	{ 0x21d5, SHAPE_DOUBLE_ARROWS, false, false, false },
++	{ 0x2190, SHAPE_ARROW, true, false, true },
++	{ 0x2192, SHAPE_ARROW, true, false, false },
++	{ 0x2194, SHAPE_ARROWS, true, false, false },
++	{ 0x27f5, SHAPE_ARROW, true, false, true },
++	{ 0x27f6, SHAPE_ARROW, true, false, false },
++	{ 0x27f7, SHAPE_ARROWS, true, false, false },
++	{ 0x20d6, SHAPE_ARROW, true, false, true },
++	{ 0x20d7, SHAPE_ARROW, true, false, false },
++	{ 0x20e1, SHAPE_ARROWS, true, false, false },
++	{ 0x21d0, SHAPE_DOUBLE_ARROW, true, false, true },
++	{ 0x21d2, SHAPE_DOUBLE_ARROW, true, false, false },
++	{ 0x21d4, SHAPE_DOUBLE_ARROWS, true, false, false },
++	{ 0x27f8, SHAPE_DOUBLE_ARROW, true, false, true },
++	{ 0x27f9, SHAPE_DOUBLE_ARROW, true, false, false },
++	{ 0x27fa, SHAPE_DOUBLE_ARROWS, true, false, false },
++	{ '=', SHAPE_BARS, true, false, false },
++	{ '_', SHAPE_BAR, true, false, false },
++	{ 0xaf, SHAPE_BAR, true, false, false },
++	{ 0x2c9, SHAPE_BAR, true, false, false },
++	{ 0x2cd, SHAPE_BAR, true, false, false },
++	{ 0x332, SHAPE_BAR, true, false, false },
++	{ 0x203e, SHAPE_BAR, true, false, false },
++	{ 0x2500, SHAPE_BAR, true, false, false },
++	{ '^', SHAPE_HAT, true, false, false },
++	{ 0x2c6, SHAPE_HAT, true, false, false },
++	{ 0x302, SHAPE_HAT, true, false, false },
++	{ 0x2c7, SHAPE_CARON, true, false, false },
++	{ '~', SHAPE_TILDE, true, false, false },
++	{ 0x2dc, SHAPE_TILDE, true, false, false },
++	{ 0x23b4, SHAPE_BRACKET, true, false, false },
++	{ 0x23b5, SHAPE_BRACKET, true, true, false },
++	{ 0x23dc, SHAPE_PAREN, true, false, false },
++	{ 0x23dd, SHAPE_PAREN, true, true, false },
++	{ 0x23de, SHAPE_BRACE, true, false, false },
++	{ 0x23df, SHAPE_BRACE, true, true, false },
++	{ 0x23e0, SHAPE_BRACKET, true, false, false },
++	{ 0x23e1, SHAPE_BRACKET, true, true, false },
++};
++
++static const struct shape_of *shape_of(uint32_t ch, bool across)
++{
++	size_t i;
++
++	for (i = 0; i < sizeof(shapes) / sizeof(shapes[0]); i++) {
++		if (shapes[i].ch == ch && shapes[i].across == across)
++			return &shapes[i];
++	}
++	return NULL;
++}
++
++/* exported interface documented in html/layout_math.h */
++bool math_shape_known(uint32_t ch, bool across)
++{
++	return shape_of(ch, across) != NULL;
++}
++
++/* --- paths --------------------------------------------------------------- */
++
++struct pen {
++	const struct redraw_context *ctx;
++	plot_style_t style;
++	float p[160];
++	unsigned int n;
++	/* the corner and the size of what is drawn, w across and h along
++	 * the way it is stretched */
++	float x, y, w, h;
++	bool turned, mirror, flip;
++	bool ok;
++};
++
++static void point(struct pen *k, float x, float y)
++{
++	if (k->mirror)
++		x = k->w - x;
++	if (k->flip)
++		y = k->h - y;
++	k->p[k->n++] = k->x + (k->turned ? y : x);
++	k->p[k->n++] = k->y + (k->turned ? x : y);
++}
++
++static void to(struct pen *k, int command, float x, float y)
++{
++	k->p[k->n++] = (float) command;
++	point(k, x, y);
++}
++
++static void curve(struct pen *k, float ax, float ay, float bx, float by,
++		float x, float y)
++{
++	k->p[k->n++] = PLOTTER_PATH_BEZIER;
++	point(k, ax, ay);
++	point(k, bx, by);
++	point(k, x, y);
++}
++
++static void fill(struct pen *k)
++{
++	static const float same[6] = { 1, 0, 0, 1, 0, 0 };
++
++	k->p[k->n++] = PLOTTER_PATH_CLOSE;
++	if (k->ctx->plot->path(k->ctx, &k->style, k->p, k->n, same) !=
++			NSERROR_OK)
++		k->ok = false;
++	k->n = 0;
++}
++
++#define MOVE(x, y) to(k, PLOTTER_PATH_MOVE, x, y)
++#define LINE(x, y) to(k, PLOTTER_PATH_LINE, x, y)
++
++static void bar(struct pen *k, float x0, float y0, float x1, float y1)
++{
++	MOVE(x0, y0);
++	LINE(x1, y0);
++	LINE(x1, y1);
++	LINE(x0, y1);
++	fill(k);
++}
++
++static void draw_shape(struct pen *k, enum shape shape, float t, float em)
++{
++	float w = k->w, h = k->h, m, a, b, q;
++
++	switch (shape) {
++	case SHAPE_PAREN:
++		/* the outside's middle at a tenth of the width, the inside's
++		 * a stroke in from it */
++		a = (w * 0.1f - w * 0.9f / 4) / 0.75f;
++		b = (w * 0.1f + t * 1.6f - w * 0.9f / 4) / 0.75f;
++		MOVE(w * 0.9f - t * 0.6f, 0);
++		curve(k, a, h * 0.27f, a, h * 0.73f, w * 0.9f - t * 0.6f, h);
++		LINE(w * 0.9f, h);
++		curve(k, b, h * 0.73f, b, h * 0.27f, w * 0.9f, 0);
++		fill(k);
++		break;
++	case SHAPE_BRACKET:
++	case SHAPE_CEILING:
++	case SHAPE_FLOOR:
++		a = w * 0.25f;
++		b = w * 0.85f;
++		bar(k, a, 0, a + t, h);
++		if (shape != SHAPE_FLOOR)
++			bar(k, a, 0, b, t);
++		if (shape != SHAPE_CEILING)
++			bar(k, a, h - t, b, h);
++		break;
++	case SHAPE_BRACE:
++		m = w * 0.5f - t / 2;
++		a = w * 0.05f;
++		b = w * 0.95f;
++		q = fminf(h / 4, em * 0.4f);
++		MOVE(b, 0);
++		curve(k, m, 0, m, q * 0.2f, m, q);
++		LINE(m, h / 2 - q);
++		curve(k, m, h / 2 - q * 0.2f, m, h / 2, a, h / 2);
++		curve(k, m, h / 2, m, h / 2 + q * 0.2f, m, h / 2 + q);
++		LINE(m, h - q);
++		curve(k, m, h - q * 0.2f, m, h, b, h);
++		LINE(b, h - t * 0.5f);
++		curve(k, m + t, h - t * 0.5f, m + t * 1.3f, h - q * 0.4f,
++				m + t * 1.3f, h - q);
++		LINE(m + t * 1.3f, h / 2 + q);
++		curve(k, m + t * 1.3f, h / 2 + q * 0.3f, m, h / 2 + t * 0.6f,
++				a + t, h / 2);
++		curve(k, m, h / 2 - t * 0.6f, m + t * 1.3f, h / 2 - q * 0.3f,
++				m + t * 1.3f, h / 2 - q);
++		LINE(m + t * 1.3f, q);
++		curve(k, m + t * 1.3f, q * 0.4f, m + t, t * 0.5f, b, t * 0.5f);
++		fill(k);
++		break;
++	case SHAPE_ANGLE:
++		a = w * 0.15f;
++		b = w * 0.85f;
++		MOVE(b - t, 0);
++		LINE(a, h / 2);
++		LINE(b - t, h);
++		LINE(b, h);
++		LINE(a + t * 1.1f, h / 2);
++		LINE(b, 0);
++		fill(k);
++		break;
++	case SHAPE_BAR:
++		bar(k, (w - t) / 2, 0, (w + t) / 2, h);
++		break;
++	case SHAPE_BARS:
++		a = fmaxf(fminf(w / 4, em * 0.12f), t);
++		bar(k, w / 2 - a - t / 2, 0, w / 2 - a + t / 2, h);
++		bar(k, w / 2 + a - t / 2, 0, w / 2 + a + t / 2, h);
++		break;
++	case SHAPE_ARROW:
++	case SHAPE_ARROWS:
++	case SHAPE_DOUBLE_ARROW:
++	case SHAPE_DOUBLE_ARROWS: {
++		bool both = shape == SHAPE_ARROWS ||
++				shape == SHAPE_DOUBLE_ARROWS;
++		bool two = shape == SHAPE_DOUBLE_ARROW ||
++				shape == SHAPE_DOUBLE_ARROWS;
++		float head = fminf(em * 0.35f, h / (both ? 2 : 1));
++		float half = fminf(em * 0.22f, w / 2), from;
++		int i;
++
++		if (half < t * 1.5f)
++			half = t * 1.5f;
++		from = both ? head * 0.6f : 0;
++		a = two ? half * 0.45f : 0;
++		bar(k, w / 2 - a - t / 2, from, w / 2 - a + t / 2,
++				h - head * 0.6f);
++		if (two)
++			bar(k, w / 2 + a - t / 2, from, w / 2 + a + t / 2,
++					h - head * 0.6f);
++		for (i = 0; i <= both; i++) {
++			bool was = k->flip;
++
++			if (i == 1)
++				k->flip = !was;
++			MOVE(w / 2, h);
++			LINE(w / 2 - half, h - head);
++			LINE(w / 2, h - head * 0.7f);
++			LINE(w / 2 + half, h - head);
++			fill(k);
++			k->flip = was;
++		}
++		break;
++	}
++	case SHAPE_HAT:
++	case SHAPE_CARON:
++		/* these are drawn lying down, w up and h along */
++		if (shape == SHAPE_CARON)
++			k->mirror = true;
++		MOVE(w, 0);
++		LINE(0, h / 2);
++		LINE(w, h);
++		LINE(w, h - fminf(h * 0.12f, em * 0.15f));
++		LINE(fminf(t * 1.3f, w * 0.6f), h / 2);
++		LINE(w, fminf(h * 0.12f, em * 0.15f));
++		fill(k);
++		break;
++	case SHAPE_TILDE:
++		MOVE(w * 0.8f, 0);
++		curve(k, -w * 0.7f, h * 0.3f, w * 1.2f, h * 0.7f, 0, h);
++		LINE(w * 0.2f, h);
++		curve(k, w * 1.7f, h * 0.7f, -w * 0.2f, h * 0.3f, w, 0);
++		fill(k);
++		break;
++	case SHAPE_NONE:
++		break;
++	}
++}
++
++/* a root's sign, from x to the line's start, down to foot */
++static void draw_root(struct pen *k, float t, float em)
++{
++	float w = k->w, h = k->h, low = h - fminf(h * 0.47f, em * 0.8f);
++
++	MOVE(0, low + h * 0.02f + t);
++	LINE(w * 0.24f, low);
++	LINE(w * 0.48f, h - fminf(h * 0.16f, em * 0.3f));
++	LINE(w - t * 0.8f, 0);
++	LINE(w + 0.5f, 0);
++	LINE(w + 0.5f, t);
++	LINE(w, t);
++	LINE(w * 0.52f, h);
++	LINE(w * 0.42f, h);
++	LINE(w * 0.16f, low + t * 1.8f);
++	LINE(w * 0.03f, low + t * 2.2f);
++	fill(k);
++}
++
++/* exported interface documented in html/layout_math.h */
++bool html_redraw_math(const struct html_content *html, struct box *box,
++		int x, int y, float scale, const struct rect *clip,
++		const struct redraw_context *ctx, bool *done)
++{
++	const int *note = box->memo2_out;
++	enum math_kind kind = math_box_kind(box);
++	plot_font_style_t fs;
++	struct pen k;
++	float em, t;
++
++	*done = false;
++	if (!math_box_inner(box) || box->style == NULL)
++		return true;
++	switch (kind) {
++	case MATH_OPERATOR:
++		if (note[MATH_NOTE_DRAW] == MATH_DRAW_TEXT)
++			return true;
++		*done = true;
++		if (note[MATH_NOTE_DRAW] == MATH_DRAW_NOTHING)
++			return true;
++		break;
++	case MATH_FRACTION:
++	case MATH_SQRT:
++	case MATH_NTH_ROOT:
++		if (note[MATH_NOTE_T] == 0)
++			return true;
++		break;
++	default:
++		return true;
++	}
++	if (css_computed_visibility(box->style) != CSS_VISIBILITY_VISIBLE)
++		return true;
++
++	font_plot_style_from_css(&html->unit_len_ctx, box->style, &fs);
++	em = FIXTOFLT(css_unit_len2device_px(box->style, &html->unit_len_ctx,
++			INTTOFIX(1), CSS_UNIT_EM)) * scale;
++	x += (int) (box->padding[LEFT] * scale);
++	y += (int) (box->padding[TOP] * scale);
++
++	if (kind == MATH_OPERATOR &&
++			note[MATH_NOTE_DRAW] == MATH_DRAW_LARGE) {
++		const struct box *text = box->children != NULL ?
++				box->children->children : NULL;
++
++		if (text == NULL || text->text == NULL)
++			return true;
++		fs.size = (int) (fs.size * scale * note[MATH_NOTE_SCALE] /
++				1000);
++		return ctx->plot->text(ctx, &fs, x, y + (int) lroundf(
++				note[MATH_NOTE_Y] * scale), text->text,
++				text->length) == NSERROR_OK;
++	}
++
++	memset(&k, 0, sizeof(k));
++	k.ctx = ctx;
++	k.ok = true;
++	k.style.fill_type = PLOT_OP_TYPE_SOLID;
++	k.style.fill_colour = fs.foreground;
++	k.style.stroke_type = PLOT_OP_TYPE_NONE;
++	(void) clip;
++
++	if (kind == MATH_OPERATOR) {
++		const struct shape_of *s = shape_of((uint32_t)
++				note[MATH_NOTE_CHAR],
++				box->width > 0 && shape_of((uint32_t)
++					note[MATH_NOTE_CHAR], true) != NULL);
++
++		if (s == NULL)
++			return true;
++		k.turned = s->across;
++		k.mirror = s->mirror;
++		k.flip = s->flip;
++		k.x = (float) x;
++		k.y = (float) y;
++		k.w = (s->across ? box->height : box->width) * scale;
++		k.h = (s->across ? box->width : box->height) * scale;
++		t = fmaxf(em * 0.065f, 1);
++		draw_shape(&k, s->shape, t, em);
++		return k.ok;
++	}
++
++	/* a line: whole pixels, one at least */
++	{
++		struct rect r;
++		int thick = (int) lroundf(note[MATH_NOTE_T] * scale / 64);
++
++		if (thick < 1)
++			thick = 1;
++		r.x0 = x + (int) lroundf(note[MATH_NOTE_X] * scale);
++		r.x1 = x + (int) lroundf((note[MATH_NOTE_X] +
++				note[MATH_NOTE_W]) * scale);
++		r.y0 = y + (int) lroundf(note[MATH_NOTE_Y] * scale);
++		if (kind == MATH_FRACTION)
++			r.y0 -= thick / 2;
++		r.y1 = r.y0 + thick;
++		if (ctx->plot->rectangle(ctx, &k.style, &r) != NSERROR_OK)
++			return false;
++		if (kind != MATH_FRACTION) {
++			k.x = x + note[MATH_NOTE_SURD] * scale;
++			k.y = (float) r.y0;
++			k.w = (float) r.x0 - k.x;
++			k.h = y + note[MATH_NOTE_SCALE] * scale - k.y;
++			draw_root(&k, (float) thick, em);
++		}
++	}
++	return k.ok;
++}
+diff --git a/frontends/framebuffer/font_freetype.c b/frontends/framebuffer/font_freetype.c
+index 137e812..42bcf34 100644
+--- a/frontends/framebuffer/font_freetype.c
++++ b/frontends/framebuffer/font_freetype.c
+@@ -152,6 +152,15 @@ typedef struct fb_faceid_s {
+ 	 */
+ 	bool variable;
+ 	int var_weight;
++	/*
++	 * The face leant over, for italics where there is no italic of it
++	 * (VitaSurf), as browsers do: made when first wanted, and drawn
++	 * from the same bytes. Serif and monospace text had been upright
++	 * wherever it was to be in italics, and so had a page's own font
++	 * of one style.
++	 */
++	struct fb_faceid_s *leaning;
++	bool leans;
+ } fb_faceid_t;
+ 
+ /**
+@@ -339,6 +348,12 @@ ft_face_requester(FTC_FaceID face_id,
+         if (error) {
+                 NSLOG(netsurf, INFO, "Could not find font (code %d)", error);
+         } else {
++		if (fb_face->leans) {
++			/* a quarter across for one up, as Chrome leans it */
++			FT_Matrix lean = { 0x10000, 0x4000, 0, 0x10000 };
++
++			FT_Set_Transform(*face, &lean, NULL);
++		}
+ 		/* a variable face at the weight it was made for (VitaSurf) */
+ 		if (fb_face->var_weight > 0) {
+ 			fb_face_set_weight(library, *face,
+@@ -427,6 +442,7 @@ static void fb_web_face_free(fb_faceid_t *f)
+ {
+ 	if (f == NULL)
+ 		return;
++	fb_web_face_free(f->leaning);
+ 	FTC_Manager_RemoveFaceID(ft_cmanager, (FTC_FaceID) f);
+ 	fb_adv_forget((FTC_FaceID) f);
+ 	fb_shape_forget(f);
+@@ -499,6 +515,8 @@ static fb_faceid_t *fb_web_face_weighted(struct fb_webface *wf, int weight)
+ 	return f;
+ }
+ 
++static fb_faceid_t *fb_face_leaning(fb_faceid_t *f);
++
+ /**
+  * The web face a style's family list names, if any (VitaSurf): the
+  * first family with a face, and of its faces the one closest in weight
+@@ -534,8 +552,12 @@ static fb_faceid_t *fb_web_face_from(const plot_font_style_t *fstyle, int *from)
+ 			}
+ 		}
+ 		if (best != NULL) {
++			fb_faceid_t *f = fb_web_face_weighted(best,
++					fstyle->weight);
++
+ 			*from = i + 1;
+-			return fb_web_face_weighted(best, fstyle->weight);
++			return want_italic && !best->italic ?
++					fb_face_leaning(f) : f;
+ 		}
+ 	}
+ 
+@@ -550,6 +572,33 @@ static fb_faceid_t *fb_web_face_for(const plot_font_style_t *fstyle)
+ 	return fb_web_face_from(fstyle, &from);
+ }
+ 
++static bool fb_face_ready(fb_faceid_t *fb_face);
++
++/** A face leant over, or the face itself where it cannot be (VitaSurf). */
++static fb_faceid_t *fb_face_leaning(fb_faceid_t *f)
++{
++	fb_faceid_t *l;
++
++	if (f == NULL || f->leans)
++		return f;
++	if (f->leaning == NULL) {
++		/* its bytes, once they have been read */
++		if (!fb_face_ready(f) || (l = calloc(1, sizeof(*l))) == NULL)
++			return f;
++		l->fontfile = f->fontfile;
++		l->index = f->index;
++		l->data = f->data;
++		l->len = f->len;
++		l->filedata = f->filedata;
++		l->filelen = f->filelen;
++		l->variable = f->variable;
++		l->var_weight = f->var_weight;
++		l->leans = true;
++		f->leaning = l;
++	}
++	return f->leaning;
++}
++
+ /**
+  * Load a face the first time it is wanted (VitaSurf), and say whether
+  * it can be used. A face that FreeType will not parse says so once, and
+@@ -673,7 +722,7 @@ bool fb_font_init(void)
+          * FT_New_Face parsing the file again at fifty to ninety
+          * milliseconds a go.
+          */
+-        FT_UInt max_faces = FB_FACE_COUNT + 6;
++        FT_UInt max_faces = FB_FACE_COUNT + 10;
+ 	fb_faceid_t *fb_face;
+ 
+         /* freetype library initialise */
+@@ -880,6 +929,16 @@ bool fb_font_finalise(void)
+ 				fb_faces[j] = NULL;
+ 		}
+ 
++		if (fb_faces[i]->leaning != NULL) {
++			/* its bytes and its name are this one's */
++			fb_faceid_t *l = fb_faces[i]->leaning;
++
++			free(l->liga);
++			free(l->liga_pool);
++			free(l->liga_starts);
++			free(l->liga_seconds);
++			free(l);
++		}
+ 		free(fb_faces[i]->fontfile);
+ 		free(fb_faces[i]->filedata);
+ 		free(fb_faces[i]->liga);
+@@ -960,6 +1019,14 @@ static void fb_fill_scalar(const plot_font_style_t *fstyle, FTC_Scaler srec)
+ 	}
+ 
+         srec->face_id = (FTC_FaceID)fb_faces[selected_face];
++	/* the sans face alone has italics of its own */
++	if ((fstyle->flags & (FONTF_ITALIC | FONTF_OBLIQUE)) != 0 &&
++			selected_face >= FB_FACE_SERIF) {
++		fb_faceid_t *lean = fb_face_leaning(fb_faces[selected_face]);
++
++		if (fb_face_ready(lean))
++			srec->face_id = (FTC_FaceID) lean;
++	}
+ 
+ 	srec->width = srec->height = (fstyle->size * 64) / PLOT_STYLE_SCALE;
+ 	srec->pixel = 0;
+@@ -2651,6 +2718,46 @@ fb_font_split(const plot_font_style_t *fstyle,
+ 	return NSERROR_OK;
+ }
+ 
++/* what a string's letters cover (VitaSurf), which MathML is laid out by */
++static nserror fb_font_ink(const plot_font_style_t *fstyle, const char *string,
++		size_t length, struct rect *ink)
++{
++	size_t o = 0;
++	int x = 0;
++	bool any = false;
++
++	memset(ink, 0, sizeof(*ink));
++	while (o < length) {
++		uint32_t u = utf8_to_ucs4(string + o, length - o);
++		size_t next = utf8_next(string, length, o);
++		FT_Glyph glyph = fb_getglyph(fstyle, u);
++		int adv = 0;
++
++		if (glyph != NULL && glyph->format == FT_GLYPH_FORMAT_BITMAP) {
++			FT_BitmapGlyph g = (FT_BitmapGlyph) glyph;
++			struct rect r = { x + g->left, -g->top,
++				x + g->left + (int) g->bitmap.width,
++				(int) g->bitmap.rows - g->top };
++
++			if (r.x1 > r.x0 && r.y1 > r.y0) {
++				if (!any) {
++					*ink = r;
++				} else {
++					ink->x0 = min(ink->x0, r.x0);
++					ink->y0 = min(ink->y0, r.y0);
++					ink->x1 = max(ink->x1, r.x1);
++					ink->y1 = max(ink->y1, r.y1);
++				}
++				any = true;
++			}
++		}
++		fb_font_width(fstyle, string + o, next - o, &adv);
++		x += adv;
++		o = next;
++	}
++	return NSERROR_OK;
++}
++
+ static struct gui_layout_table layout_table = {
+ 	.width = fb_font_width,
+ 	.position = fb_font_position,
+@@ -2658,6 +2765,7 @@ static struct gui_layout_table layout_table = {
+ 	.add_face = fb_font_add_face,
+ 	.remove_face = fb_font_remove_face,
+ 	.aspect = fb_font_aspect,
++	.ink = fb_font_ink,
+ };
+ 
+ struct gui_layout_table *framebuffer_layout_table = &layout_table;
+diff --git a/frontends/monkey/layout.c b/frontends/monkey/layout.c
+index 7b1f4c2..8669b80 100644
+--- a/frontends/monkey/layout.c
++++ b/frontends/monkey/layout.c
+@@ -32,6 +32,7 @@
+ #include "utils/cjk_break.h"
+ #include "utils/utf8.h"
+ #include "netsurf/plot_style.h"
++#include "netsurf/types.h"
+ #include "netsurf/layout.h"
+ 
+ #include "monkey/layout.h"
+@@ -428,11 +429,60 @@ static nserror nsfont_remove_face(const char *family, int weight, bool italic)
+ 	return NSERROR_OK;
+ }
+ 
++/* what a string's letters cover (VitaSurf): with no font to ask, as much as
++ * letters do, three quarters of an em up and a fifth down */
++static nserror nsfont_ink(const plot_font_style_t *fstyle, const char *string,
++		size_t length, struct rect *ink)
++{
++	size_t o = 0;
++	int x = 0, px = fstyle->size / PLOT_STYLE_SCALE;
++	bool any = false;
++
++	memset(ink, 0, sizeof(*ink));
++	while (o < length) {
++		uint32_t u = utf8_to_ucs4(string + o, length - o);
++		struct rect g = { x, -(px * 3) / 4, x + px, px / 5 };
++		bool has = u != ' ' && u != 0xa0;
++
++#ifdef VITASURF_MONKEY_FREETYPE
++		if (ft_ready()) {
++			FT_Face face = ft_face[fstyle->weight >= 600];
++
++			FT_Set_Pixel_Sizes(face, 0, ft_px(fstyle));
++			has = FT_Load_Char(face, u, FT_LOAD_RENDER) == 0 &&
++				face->glyph->bitmap.rows > 0;
++			if (has) {
++				g.x0 = x + face->glyph->bitmap_left;
++				g.x1 = g.x0 + (int) face->glyph->bitmap.width;
++				g.y0 = -face->glyph->bitmap_top;
++				g.y1 = g.y0 + (int) face->glyph->bitmap.rows;
++			}
++			x += ft_advance(fstyle, u);
++		} else
++#endif
++			x += px;
++		if (has) {
++			if (!any) {
++				*ink = g;
++			} else {
++				if (g.x0 < ink->x0) ink->x0 = g.x0;
++				if (g.x1 > ink->x1) ink->x1 = g.x1;
++				if (g.y0 < ink->y0) ink->y0 = g.y0;
++				if (g.y1 > ink->y1) ink->y1 = g.y1;
++			}
++			any = true;
++		}
++		o = utf8_next(string, length, o);
++	}
++	return NSERROR_OK;
++}
++
+ static struct gui_layout_table layout_table = {
+ 	.width = nsfont_width,
+ 	.position = nsfont_position_in_string,
+ 	.split = nsfont_split,
+ 	.aspect = nsfont_aspect,
++	.ink = nsfont_ink,
+ };
+ 
+ __attribute__((constructor)) static void nsfont_webfonts(void)
+diff --git a/include/netsurf/layout.h b/include/netsurf/layout.h
+index 51f8c47..1d9357d 100644
+--- a/include/netsurf/layout.h
++++ b/include/netsurf/layout.h
+@@ -33,6 +33,7 @@
+ #define _NETSURF_LAYOUT_H_
+ 
+ struct plot_font_style;
++struct rect;
+ 
+ struct gui_layout_table
+ {
+@@ -129,6 +130,20 @@ struct gui_layout_table
+ 	 */
+ 	nserror (*aspect)(const struct plot_font_style *fstyle, int metric,
+ 			float *aspect);
++
++	/**
++	 * What a string's letters cover (VitaSurf), in pixels from where it
++	 * starts on its baseline, down being more. Optional.
++	 *
++	 * \param[in] fstyle  style for this text
++	 * \param[in] string  UTF-8 string
++	 * \param[in] length  its length in bytes
++	 * \param[out] ink    the least rectangle that holds them, empty at
++	 *                    0, 0 for a string of nothing but spaces
++	 * \return NSERROR_OK if the font says.
++	 */
++	nserror (*ink)(const struct plot_font_style *fstyle, const char *string,
++			size_t length, struct rect *ink);
+ };
+ 
+ #endif
+diff --git a/resources/default.css b/resources/default.css
+index 7255ad4..f3b8e0c 100644
+--- a/resources/default.css
++++ b/resources/default.css
+@@ -294,3 +294,22 @@ video { object-fit: contain; }
+ /* an SVG in the page clips what is past its edges, and so shrinks in a flex
+  * container, as Chrome has it (VitaSurf) */
+ svg:not(:root) { overflow: hidden; }
++
++/* MathML, as MathML Core's user agent style sheet has it (VitaSurf); the
++ * sizes of its levels are css/hints.c's, its layout is layout_math.c's */
++math { display: inline-flex; font-family: serif; font-style: normal;
++	font-weight: normal; line-height: normal; letter-spacing: normal;
++	word-spacing: normal; text-indent: 0; text-align: left;
++	white-space: nowrap; direction: ltr; }
++math[display="block"] { display: flex; }
++mrow, mi, mn, mo, mtext, ms, mspace, mfrac, msqrt, mroot, mstyle, merror,
++mpadded, mphantom, msub, msup, msubsup, munder, mover, munderover,
++mmultiscripts, mprescripts, mtable, mtr, mtd, maction, semantics
++	{ display: block; }
++mfrac { padding: 0 1px; }
++mtd { padding: 0.5ex 0.4em; text-align: center; }
++merror { border: 1px solid red; background-color: lightyellow; }
++mphantom { visibility: hidden; }
++annotation, annotation-xml, semantics > :not(:first-child),
++maction > :not(:first-child) { display: none; }
++ms:before, ms:after { content: "\0022"; }

@@ -1,0 +1,14 @@
+<!DOCTYPE html><title>readystatechange</title>
+<pre id=out></pre>
+<script>
+var seen = ["inline " + document.readyState];
+document.addEventListener("readystatechange", function () { seen.push("change " + document.readyState); });
+document.addEventListener("DOMContentLoaded", function () { seen.push("dcl " + document.readyState); });
+addEventListener("load", function () {
+	seen.push("load " + document.readyState);
+	var want = "inline loading,change interactive,dcl interactive,change complete,load complete";
+	var line = (String(seen) === want ? "PASS " : "FAIL ") + seen;
+	document.getElementById("out").textContent = line;
+	console.log(line);
+});
+</script>

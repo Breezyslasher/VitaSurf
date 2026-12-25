@@ -1,0 +1,92 @@
+diff --git a/content/handlers/html/box_special.c b/content/handlers/html/box_special.c
+index c53ad7f..377ea5f 100644
+--- a/content/handlers/html/box_special.c
++++ b/content/handlers/html/box_special.c
+@@ -2463,6 +2463,35 @@ static void svg_serialise_children(struct svg_buf *b, dom_node *node,
+ 		const css_computed_style *style);
+ static void svg_serialise_close(struct svg_buf *b, dom_node *node);
+ 
++/**
++ * Say the size an outer <svg>'s width or height attribute gives it, beside
++ * the 100% written for it, where the stylesheet has a side of it automatic
++ * (VitaSurf): the two are the graphic's natural size and shape then, as
++ * svg_scan_root_size reads them. Trello's logo, under svg { width: auto; height: auto }, was as
++ * large as its viewBox.
++ */
++static void svg_natural_side(struct svg_buf *b, const css_computed_style *style,
++		dom_node *attr, bool width)
++{
++	css_fixed len = 0;
++	css_unit unit = CSS_UNIT_PX;
++	dom_string *value = NULL;
++
++	if (style == NULL || (css_computed_width(style, &len, &unit) !=
++				CSS_WIDTH_AUTO &&
++			css_computed_height(style, &len, &unit) !=
++				CSS_HEIGHT_AUTO))
++		return;
++	if (dom_node_get_node_value(attr, &value) != DOM_NO_ERR ||
++			value == NULL)
++		return;
++	svg_buf_lit(b, width ? "\" data-vs-width=\"" :
++			"\" data-vs-height=\"");
++	svg_buf_escaped(b, dom_string_data(value),
++			dom_string_byte_length(value));
++	dom_string_unref(value);
++}
++
+ /** Write the attributes of an element, and the root's namespaces. */
+ /*
+  * The paint the stylesheet chose (VitaSurf).
+@@ -3220,6 +3249,7 @@ static void svg_serialise_attributes(struct svg_buf *b, dom_node *node,
+ 					 * drawing shrunk back into it, off its
+ 					 * centre */
+ 					svg_buf_lit(b, "100%");
++					svg_natural_side(b, style, attr, nl == 5);
+ 				} else if (dom_node_get_node_value(attr,
+ 						&value) == DOM_NO_ERR &&
+ 						value != NULL) {
+diff --git a/content/handlers/image/svg.c b/content/handlers/image/svg.c
+index 9c4ffa6..3e78896 100644
+--- a/content/handlers/image/svg.c
++++ b/content/handlers/image/svg.c
+@@ -584,7 +584,9 @@ static bool svg_scan_root_size(struct content *c, int *width, int *height,
+ 	size_t size, i;
+ 	const char *text;
+ 	float w = 0, h = 0, vb[4] = { 0, 0, 0, 0 };
++	float ow = 0, oh = 0;
+ 	bool have_w = false, have_h = false, have_vb = false;
++	bool own_w = false, own_h = false;
+ 
+ 	data = content__get_source_data(c, &size);
+ 	if (data == NULL || size == 0) {
+@@ -667,6 +669,14 @@ static bool svg_scan_root_size(struct content *c, int *width, int *height,
+ 		} else if (name_len == 6 &&
+ 			   strncasecmp(name, "height", 6) == 0) {
+ 			have_h = svg_scan_length(value, value_len, &h);
++		} else if (name_len == 13 &&
++			   strncasecmp(name, "data-vs-width", 13) == 0) {
++			/* an inline graphic's, whose own width is written as
++			 * all of its box (svg_natural_side) */
++			own_w = svg_scan_length(value, value_len, &ow);
++		} else if (name_len == 14 &&
++			   strncasecmp(name, "data-vs-height", 14) == 0) {
++			own_h = svg_scan_length(value, value_len, &oh);
+ 		} else if (name_len == 7 &&
+ 			   strncasecmp(name, "viewBox", 7) == 0) {
+ 			char box[128];
+@@ -698,6 +708,14 @@ static bool svg_scan_root_size(struct content *c, int *width, int *height,
+ 		}
+ 	}
+ 
++	if (own_w) {
++		w = ow;
++		have_w = true;
++	}
++	if (own_h) {
++		h = oh;
++		have_h = true;
++	}
+ 	*ratio_only = false;
+ 	if (have_w && have_h) {
+ 		*width = (int) w;

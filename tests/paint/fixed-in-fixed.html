@@ -1,0 +1,69 @@
+<!DOCTYPE html><meta charset=utf-8><title>Fixed boxes inside fixed boxes</title>
+<!-- A page whose body is fixed while a dialog is open, as spiegel.de has it, and fixed boxes in others: each has its place among what is in the box, by a z-index however large.
+     The points and colours are Chrome's. -->
+<!-- painted: 70,85=#3333dd 149,26=#cccccc 104,87=#3333dd 131,90=#cccccc 26,87=#cccccc 13,117=#cccccc
+  130,43=#cccccc 69,34=#dd3333 131,60=#cccccc 48,76=#3333dd 109,104=#cccccc 13,95=#cccccc
+  272,25=#dd3333 180,98=#eeeeee 188,45=#eeeeee 206,114=#cccccc 278,43=#dd3333 180,55=#eeeeee
+  232,82=#3333dd 179,22=#eeeeee 198,86=#eeeeee 286,95=#3333dd 168,61=#cccccc 249,71=#dd3333
+  417,116=#cccccc 377,91=#eeeeee 338,29=#cccccc 386,75=#eeeeee 349,65=#cccccc 315,38=#cccccc
+  350,81=#cccccc 442,91=#3333dd 416,17=#cccccc 439,29=#dd3333 367,101=#eeeeee 322,90=#cccccc
+  514,46=#cccccc 569,90=#eeeeee 569,106=#eeeeee 595,57=#dd3333 488,52=#3333dd 586,22=#cccccc
+  542,113=#cccccc 469,118=#cccccc 531,51=#cccccc 498,16=#cccccc 513,96=#cccccc 547,92=#cccccc
+  706,106=#cccccc 629,107=#cccccc 730,18=#cccccc 645,105=#cccccc 672,106=#cccccc 714,31=#cccccc
+  717,14=#cccccc 745,119=#eeeeee 700,95=#cccccc 703,25=#cccccc 613,53=#dd3333 622,90=#3333dd
+  879,61=#eeeeee 863,35=#eeeeee 860,118=#eeeeee 898,54=#eeeeee 837,14=#eeeeee 798,44=#eeeeee
+  822,91=#eeeeee 855,64=#eeeeee 790,15=#eeeeee 807,104=#eeeeee 869,83=#eeeeee 829,110=#eeeeee
+  84,171=#cccccc 54,151=#cccccc 118,219=#33aa33 98,164=#cccccc 33,175=#dd3333 102,200=#33aa33
+  17,209=#cccccc 66,141=#eeeeee 72,227=#33aa33 122,181=#cccccc 139,184=#cccccc 77,196=#dd3333
+  177,168=#eeeeee 181,145=#eeeeee 279,204=#3333dd 238,216=#dd3333 269,238=#3333dd 168,218=#cccccc
+  291,140=#eeeeee 192,238=#eeeeee 223,175=#dd3333 203,172=#cccccc 287,242=#3333dd 207,144=#eeeeee
+  312,158=#cccccc 366,209=#eeeeee 351,223=#cccccc 398,170=#cccccc 332,228=#cccccc 323,152=#cccccc
+  387,246=#eeeeee 414,186=#dd3333 420,152=#cccccc 430,226=#3333dd 369,147=#eeeeee 362,170=#eeeeee
+  567,206=#eeeeee 548,208=#cccccc 579,141=#eeeeee 526,144=#eeeeee 570,169=#eeeeee 528,248=#cccccc
+  514,245=#cccccc 558,154=#eeeeee 474,244=#cccccc 549,147=#eeeeee 462,233=#3333dd 479,157=#cccccc
+  647,159=#cccccc 689,207=#cccccc 622,180=#cccccc 610,209=#dd3333 744,176=#eeeeee 619,218=#dd3333
+  720,223=#cccccc 659,220=#dd3333 738,239=#cccccc 660,180=#cccccc 711,144=#eeeeee 697,156=#cccccc
+  852,229=#eeeeee 804,210=#eeeeee 835,173=#eeeeee 870,157=#eeeeee 766,213=#eeeeee 813,204=#eeeeee
+  882,218=#eeeeee 760,159=#eeeeee 773,174=#eeeeee 784,221=#eeeeee 815,177=#eeeeee 836,145=#eeeeee
+  91,309=#dd3333 50,315=#dd3333 23,313=#dd3333 91,273=#eeeeee 131,368=#3333dd 36,376=#dd3333
+  70,312=#dd3333 43,277=#eeeeee 23,370=#dd3333 149,327=#dd3333 79,378=#3333dd 28,292=#eeeeee
+  184,274=#eeeeee 244,345=#eeeeee 194,293=#eeeeee 161,362=#3333dd 221,372=#3333dd 249,329=#eeeeee
+  217,315=#eeeeee 207,326=#eeeeee 234,362=#3333dd 169,345=#3333dd 168,326=#dd3333 269,271=#eeeeee
+  337,337=#eeeeee 423,379=#eeeeee 429,315=#eeeeee 338,375=#eeeeee 322,313=#eeeeee 319,355=#eeeeee
+  446,336=#eeeeee 402,348=#eeeeee 405,282=#eeeeee 434,325=#eeeeee 356,297=#eeeeee 355,278=#eeeeee
+  472,282=#eeeeee 517,330=#eeeeee 567,304=#eeeeee 573,335=#eeeeee 539,365=#eeeeee 486,297=#eeeeee
+  591,362=#eeeeee 581,277=#eeeeee 561,273=#eeeeee 505,376=#eeeeee 493,364=#eeeeee 499,283=#eeeeee
+  697,281=#eeeeee 662,360=#eeeeee 699,373=#eeeeee 610,338=#eeeeee 678,345=#eeeeee 645,277=#3333dd
+  710,271=#eeeeee 745,279=#eeeeee 649,377=#eeeeee 722,328=#eeeeee 742,332=#eeeeee 726,293=#eeeeee
+  829,352=#eeeeee 842,307=#eeeeee 821,339=#eeeeee 839,288=#eeeeee 764,329=#eeeeee 876,296=#eeeeee
+  823,297=#eeeeee 892,341=#eeeeee 806,347=#eeeeee 776,274=#eeeeee 797,309=#eeeeee 789,360=#eeeeee
+  116,478=#eeeeee 100,477=#eeeeee 31,501=#eeeeee 122,416=#3333dd 24,403=#eeeeee 83,458=#eeeeee
+  16,472=#eeeeee 67,496=#eeeeee 49,441=#3333dd 142,427=#3333dd 46,424=#3333dd 14,434=#eeeeee
+  253,431=#eeeeee 248,505=#eeeeee 221,460=#eeeeee 179,482=#eeeeee 212,430=#3333dd 253,405=#33aa33
+  288,450=#eeeeee 200,477=#eeeeee 236,412=#3333dd 249,416=#33aa33 185,413=#3333dd 265,428=#eeeeee
+  394,404=#33aa33 417,426=#eeeeee 337,438=#eeeeee 444,476=#eeeeee 355,405=#33aa33 362,431=#eeeeee
+  436,461=#eeeeee 417,506=#eeeeee 362,474=#eeeeee 316,485=#eeeeee 369,449=#eeeeee 386,475=#eeeeee
+  558,430=#eeeeee 501,498=#eeeeee 507,459=#eeeeee 598,435=#eeeeee 533,432=#eeeeee 551,451=#eeeeee
+  548,498=#eeeeee 599,462=#eeeeee 523,419=#eeeeee 582,456=#eeeeee 480,456=#eeeeee 475,507=#eeeeee
+  612,483=#eeeeee 662,448=#eeeeee 699,440=#eeeeee 684,463=#eeeeee 720,446=#eeeeee 645,485=#eeeeee
+  668,495=#eeeeee 747,437=#eeeeee 680,490=#eeeeee 711,464=#eeeeee 706,502=#eeeeee 676,445=#eeeeee
+  847,491=#eeeeee 782,400=#eeeeee 882,501=#eeeeee 800,420=#eeeeee 839,426=#eeeeee 895,453=#eeeeee
+  863,463=#eeeeee 862,496=#eeeeee 850,436=#eeeeee 890,488=#eeeeee 790,408=#eeeeee 764,483=#eeeeee -->
+
+<style>body{margin:0;position:fixed;width:100%;height:544px;overflow:hidden;background:#eeeeee}
+.c{position:fixed;width:160px;height:120px;background:#cccccc}
+.r{background:#dd3333}.g{background:#33aa33}.b{background:#3333dd}.y{background:#dddd33}
+.c>div{width:80px;height:60px;left:10px;top:10px}
+.rel{position:relative}.abs{position:absolute}.fix{position:fixed}</style>
+<body>
+<div class=c style="left:10px;top:10px"><div class="fix b" style="left:40px;top:40px;z-index:9"></div><div class="rel r"></div></div>
+<div class=c style="left:200px;top:10px"><div class="fix b" style="left:230px;top:40px"></div><div class="rel r"></div></div>
+<div class=c style="left:390px;top:10px"><div class="fix b" style="left:420px;top:40px;z-index:2"></div><div class="rel r" style="z-index:3"></div></div>
+<div class=c style="left:580px;top:10px"><div class="rel r"></div><div class="fix b" style="left:610px;top:40px;z-index:-1"></div></div>
+<div class=c style="left:10px;top:150px"><div class="fix b" style="left:40px;top:180px;z-index:2"><div class="fix g" style="left:60px;top:190px;width:80px;height:60px;z-index:50"></div></div><div class="abs r" style="z-index:3;width:60px"></div></div>
+<div class=c style="left:200px;top:150px"><div class="abs y" style="left:30px;top:30px"></div><div class="rel r" style="opacity:.999"></div><div class="fix b" style="left:250px;top:200px;z-index:1"></div></div>
+<div class=c style="left:390px;top:150px"><div class="rel" style="z-index:1"><div class="fix b" style="left:420px;top:180px;width:80px;height:60px;z-index:99"></div></div><div class="abs r" style="z-index:2"></div></div>
+<div class=c style="left:580px;top:150px;overflow:hidden"><div class="fix b" style="left:610px;top:240px;z-index:5"></div><div class="rel r" style="top:40px"></div></div>
+<div class="fix b" style="left:40px;top:330px;width:200px;height:120px;z-index:2147483647"></div>
+<div class="rel r" style="top:300px;left:10px;width:180px;height:100px"></div>
+<div class="abs g" style="top:380px;left:100px;width:300px;height:40px;z-index:6000001"></div>

@@ -1,0 +1,160 @@
+diff --git a/src/parse/nesting.c b/src/parse/nesting.c
+index 4c215ce..c45e239 100644
+--- a/src/parse/nesting.c
++++ b/src/parse/nesting.c
+@@ -210,6 +210,17 @@ static bool nest_in_url(const char *s, size_t from, size_t i)
+ 	}
+ 	if (k < from + 4 || strncasecmp(s + k - 4, "url", 3) != 0)
+ 		return false;
++	/* not one a comment has: the nearest comment mark before it opens
++	 * one, which is no part of a url() itself */
++	for (j = k - 4; j > from + 1; j--) {
++		if (s[j - 1] == '/' && s[j - 2] == '*')
++			break;
++		if (s[j - 1] == '*' && s[j - 2] == '/') {
++			if (!nest_in_url(s, from, j - 2))
++				return false;
++			break;
++		}
++	}
+ 	for (j = k; j < i && (s[j] == ' ' || s[j] == '\t' || s[j] == '\n' ||
+ 			s[j] == '\r' || s[j] == '\f'); j++)
+ 		;
+@@ -958,14 +969,59 @@ static bool sel_prefix(const char *s, size_t n, const char *p)
+ 
+ #define SEL_MAX_ITEMS 64
+ 
++/**
++ * A selector prelude without its comments (VitaSurf), or false when it has
++ * none, or is an at-rule's, where one keeps two words apart. An apostrophe in
++ * a comment had been taken for the start of a string, and the rule after
++ * "it's" was lost.
++ */
++static bool sel_strip_comments(struct sbuf *b, const char *s, size_t n)
++{
++	size_t i, start = 0, first = 0;
++	bool any = false;
++
++	for (i = 0; i < n; ) {
++		size_t end = nest_step(s, n, i);
++
++		if (s[i] == '/' && i + 1 < n && s[i + 1] == '*') {
++			sb_put(b, s + start, i - start);
++			start = end < n ? end : n;
++			any = true;
++		}
++		i = end;
++	}
++	if (any)
++		sb_put(b, s + start, n - start);
++	while (first < b->n && sel_ws(b->p[first]))
++		first++;
++	if (any && !b->fail && (first >= b->n || b->p[first] != '@'))
++		return true;
++	free(b->p);
++	b->p = NULL;
++	b->n = b->cap = 0;
++	return false;
++}
++
+ /** Rewrite one selector prelude into b. */
+ static void sel_rewrite_prelude(struct sbuf *b, const char *s, size_t n)
+ {
++	struct sbuf bare = { NULL, 0, 0, false };
+ 	size_t i = 0;
+ 
++	if (sel_strip_comments(&bare, s, n)) {
++		sel_rewrite_prelude(b, bare.p, bare.n);
++		free(bare.p);
++		return;
++	}
++
+ 	while (i < n) {
+ 		char c = s[i];
+ 
++		if (c == '\\' && i + 1 < n) {
++			sb_put(b, s + i, 2);
++			i += 2;
++			continue;
++		}
+ 		if (c == '"' || c == '\'') {
+ 			size_t j = i + 1;
+ 
+@@ -1120,7 +1176,7 @@ static void sel_rewrite_prelude(struct sbuf *b, const char *s, size_t n)
+ 			size_t j = i + 1;
+ 
+ 			while (j < n && s[j] != ':' && s[j] != '"' &&
+-					s[j] != '\'')
++					s[j] != '\'' && s[j] != '\\')
+ 				j++;
+ 			sb_put(b, s + i, j - i);
+ 			i = j;
+@@ -1132,6 +1188,7 @@ static void sel_rewrite_prelude(struct sbuf *b, const char *s, size_t n)
+  * preludes and declarations */
+ static const uint8_t sel_special[256] = {
+ 	['/'] = 1, ['"'] = 1, ['\''] = 1, ['{'] = 1, ['}'] = 1, [';'] = 1,
++	['\\'] = 1,
+ };
+ 
+ css_error css__rewrite_selectors(const char *src, size_t len,
+@@ -1174,6 +1231,13 @@ css_error css__rewrite_selectors(const char *src, size_t len,
+ 			break;
+ 		c = src[i];
+ 
++		/* an escaped quote, brace or semicolon is a name's (VitaSurf):
++		 * Tailwind's list-image-[url('data:...')] began a string that
++		 * took the rules after it */
++		if (c == '\\') {
++			i += 2;
++			continue;
++		}
+ 		if (i + 1 < len && nest_in_url(src, start, i)) {
+ 			i = nest_url_end(src, len, i);
+ 			continue;
+@@ -1294,10 +1358,16 @@ static size_t scope_insert_at(const char *s, size_t n)
+ static void scope_limit_prelude(struct sbuf *b, const char *pre, size_t n,
+ 		const char *root, size_t rl, const char *limit, size_t ll)
+ {
++	struct sbuf bare = { NULL, 0, 0, false };
+ 	const char *it[SEL_MAX_ITEMS];
+ 	size_t il[SEL_MAX_ITEMS], a = 0;
+ 	int k, m;
+ 
++	if (sel_strip_comments(&bare, pre, n)) {
++		scope_limit_prelude(b, bare.p, bare.n, root, rl, limit, ll);
++		free(bare.p);
++		return;
++	}
+ 	while (a < n && sel_ws(pre[a]))
+ 		a++;
+ 	k = a < n && pre[a] != '@' ?
+@@ -1333,12 +1403,18 @@ static void scope_limit_prelude_complex(struct sbuf *b, const char *pre,
+ 		size_t n, const char *root, size_t rl, const char *limit,
+ 		size_t ll)
+ {
++	struct sbuf bare = { NULL, 0, 0, false };
+ 	const char *it[SEL_MAX_ITEMS], *ri[SEL_MAX_ITEMS];
+ 	const char *li[SEL_MAX_ITEMS];
+ 	size_t il[SEL_MAX_ITEMS], rn[SEL_MAX_ITEMS], ln[SEL_MAX_ITEMS];
+ 	size_t a = 0;
+ 	int k, m, nr, nl, x, y, tail;
+ 
++	if (sel_strip_comments(&bare, pre, n)) {
++		scope_limit_prelude_complex(b, bare.p, bare.n, root, rl, limit, ll);
++		free(bare.p);
++		return;
++	}
+ 	while (a < n && sel_ws(pre[a]))
+ 		a++;
+ 	k = a < n && pre[a] != '@' ?
+@@ -1419,6 +1495,10 @@ css_error css__rewrite_scope(const char *src, size_t len,
+ 	while (i < len) {
+ 		char c = src[i];
+ 
++		if (c == '\\') {
++			i += 2;
++			continue;
++		}
+ 		if (i + 1 < len && nest_in_url(src, pre, i)) {
+ 			i = nest_url_end(src, len, i);
+ 			continue;

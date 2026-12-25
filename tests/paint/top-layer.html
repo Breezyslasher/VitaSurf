@@ -1,0 +1,11 @@
+<!doctype html><title>What is over everything else</title>
+<!-- paint: 100,100=#00ff00 310,110=#0000ff 5,300=#ff00ff -->
+<!-- a modal dialog is over a fixed box with a larger z-index, though it is
+     in a box that clips and is under it; a popover is over the dialog -->
+<style>body{margin:0}#w{position:relative;z-index:1;overflow:hidden;width:50px;height:50px}
+#z{position:fixed;left:0;top:0;width:400px;height:200px;z-index:9999;background:#f00}
+#p{position:fixed;left:0;top:280px;width:40px;height:40px;background:#f0f}
+dialog{margin:0;border:0;padding:0;left:50px;right:auto;top:50px;bottom:auto;width:200px;height:100px;background:#0f0}
+[popover]{margin:0;border:0;padding:0;left:300px;top:100px;width:50px;height:50px;background:#00f}</style>
+<div id=w><dialog id=d></dialog></div><div id=v popover></div><div id=z></div><div id=p popover=manual></div>
+<script>d.showModal();v.showPopover();p.showPopover();</script>

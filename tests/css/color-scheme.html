@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<!-- light-dark() goes by the element's color-scheme, its own or inherited, and
+     a page's or a part's dark one has the browser's own colours dark: text,
+     links and form fields. Each answer is Chrome's. -->
+<html><head><meta charset="utf-8"><title>color-scheme</title><style>
+:root { --x: light-dark(rgb(1,0,0), rgb(2,0,0)); --y: var(--x) }
+.d { color-scheme: dark } .l { color-scheme: light } .b { color-scheme: light dark } .n { color-scheme: normal } .o { color-scheme: only dark }
+i { color: light-dark(rgb(1,0,0), rgb(2,0,0)); background: var(--y); border: 1px solid light-dark(red, blue) }
+</style></head><body>
+<i>none</i><div class="d"><i>dark</i><div class="l"><i>light in dark</i></div><div><i>deeper</i></div><i class="n">normal in dark</i></div>
+<div class="b"><i>either</i></div><div class="o"><i>only dark</i></div><i class="d">its own</i><i style="color-scheme:dark">in its style</i>
+<div id="t"><i>later</i></div><p id="u" style="color:light-dark(rgb(1,0,0),rgb(2,0,0))">x</p>
+<div class="d" id="c"><input><input disabled><button>b</button><select><option>a</select><textarea></textarea><a href="nowhere-to-go">a</a></div>
+<script>
+function t(n, g, w) { console.log('color-scheme: ' + (g === w ? 'PASS ' : 'FAIL ') + n + (g === w ? '' : ': ' + g + ' want ' + w)); }
+function s(e) { var c = getComputedStyle(e); return c.color.match(/\d/)[0] + c.backgroundColor.match(/\d/)[0] + (c.borderTopColor == 'rgb(0, 0, 255)' ? 'b' : c.borderTopColor == 'rgb(255, 0, 0)' ? 'r' : c.borderTopColor); }
+var W = { 'none': '11r', 'dark': '22b', 'light in dark': '11r', 'deeper': '22b', 'normal in dark': '11r', 'either': '11r', 'only dark': '22b', 'its own': '22b', 'in its style': '22b', 'later': '11r' };
+function C(e) { var c = getComputedStyle(e); return c.color + ' ' + c.backgroundColor + ' ' + (c.borderTopWidth == '0px' || c.borderTopColor == c.color ? '' : c.borderTopColor); }
+onload = function () {
+  document.querySelectorAll('i').forEach(function (e) { t(e.textContent, s(e), W[e.textContent]); });
+  var k = document.getElementById('c').children;
+  t('a field', C(k[0]), 'rgb(255, 255, 255) rgb(59, 59, 59) rgb(133, 133, 133)');
+  t('one that is off', C(k[1]), 'rgb(170, 170, 170) rgba(59, 59, 59, 0.3) rgba(118, 118, 118, 0.3)');
+  t('a button', getComputedStyle(k[2]).backgroundColor, 'rgb(107, 107, 107)');
+  t('a select', C(k[3]), 'rgb(255, 255, 255) rgb(107, 107, 107) rgb(133, 133, 133)');
+  t('a textarea', C(k[4]), 'rgb(255, 255, 255) rgb(59, 59, 59) rgb(133, 133, 133)');
+  t('a link', getComputedStyle(k[5]).color, 'rgb(158, 158, 255)');
+  t('text in a dark part', getComputedStyle(document.getElementById('c')).color, 'rgb(0, 0, 0)');
+  setTimeout(function () {
+    document.getElementById('t').className = 'd'; document.getElementById('u').style.colorScheme = 'dark';
+    t('a class put on', s(document.querySelector('#t i')), '22b');
+    t('put in its style', getComputedStyle(document.getElementById('u')).color, 'rgb(2, 0, 0)');
+    document.documentElement.className = 'd';
+    t('the page', s(document.querySelector('i')), '22b');
+    t('its text', getComputedStyle(document.body).color, 'rgb(255, 255, 255)');
+    t('a part that is light', s(document.querySelector('.l i')), '11r');
+    document.documentElement.className = '';
+    t('and back', s(document.querySelector('i')) + getComputedStyle(document.body).color, '11rrgb(0, 0, 0)');
+    var f = document.createElement('iframe');
+    f.srcdoc = '<meta name="color-scheme" content="dark"><meta name="color-scheme" content="light"><p style="background:light-dark(red,rgb(0, 128, 0))">x';
+    f.onload = function () {
+      var c = f.contentWindow.getComputedStyle(f.contentDocument.querySelector('p'));
+      t('a page that says so in its head', c.color + ' ' + c.backgroundColor, 'rgb(255, 255, 255) rgb(0, 128, 0)');
+      console.log('color-scheme: done');
+    };
+    document.body.appendChild(f);
+  }, 200);
+};
+</script></body></html>

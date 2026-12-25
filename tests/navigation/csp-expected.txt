@@ -1,0 +1,105 @@
+csp: no policy: Function 3, a style by script 5px, another nonce ran, attribute ran, base /elsewhere/, eval 2, fetch answered, frame shown, hashed ran
+csp: no policy: here ran, image loaded, image data loaded, image from there loaded, inline ran, nonced ran, nonced file ran, put in by script ran, styles 7px,9px, there ran, xhr answered
+csp: no policy: told {}
+csp: nothing but itself: Function EvalError, a style by script 5px, another nonce no, attribute no, base /elsewhere/, eval EvalError, fetch answered, frame shown, hashed no
+csp: nothing but itself: here ran, image loaded, image data error, image from there error, inline no, nonced ran, nonced file ran, put in by script ran, styles 284px,284px, there no, xhr answered
+csp: nothing but itself: told {"img-src /i.gif":1,"img-src data":1,"script-src eval":2,"script-src-attr inline":1,"script-src-elem /js/there.js":1,"script-src-elem inline":3,"style-src-elem inline":2}
+csp: nothing at all: Function EvalError, a style by script 5px, another nonce no, attribute no, base /elsewhere/, eval EvalError, fetch TypeError, frame not shown, hashed no
+csp: nothing at all: here no, image error, image data error, image from there error, inline no, nonced ran, nonced file ran, put in by script error, styles 284px,284px, there no, xhr error
+csp: nothing at all: told {"connect-src /text":2,"frame-src /framed":1,"img-src /i.gif":2,"img-src data":1,"script-src eval":2,"script-src-attr inline":1,"script-src-elem /js/dynamic.js":1,"script-src-elem /js/here.js":1,"script-src-elem /js/there.js":1,"script-src-elem inline":3,"style-src-elem inline":2}
+csp: unsafe-inline: Function EvalError, a style by script 5px, another nonce ran, attribute ran, base /elsewhere/, eval EvalError, fetch answered, frame shown, hashed ran
+csp: unsafe-inline: here ran, image loaded, image data loaded, image from there loaded, inline ran, nonced ran, nonced file ran, put in by script ran, styles 7px,9px, there no, xhr answered
+csp: unsafe-inline: told {"script-src eval":2,"script-src-elem /js/there.js":1}
+csp: unsafe-inline beside a nonce: Function EvalError, a style by script 5px, another nonce no, attribute no, base /elsewhere/, eval EvalError, fetch answered, frame shown, hashed no
+csp: unsafe-inline beside a nonce: here no, image loaded, image data loaded, image from there loaded, inline no, nonced ran, nonced file ran, put in by script error, styles 7px,9px, there no, xhr answered
+csp: unsafe-inline beside a nonce: told {"script-src eval":2,"script-src-attr inline":1,"script-src-elem /js/dynamic.js":1,"script-src-elem /js/here.js":1,"script-src-elem /js/there.js":1,"script-src-elem inline":3}
+csp: a nonce: Function EvalError, a style by script 5px, another nonce no, attribute no, base /elsewhere/, eval EvalError, fetch answered, frame shown, hashed no
+csp: a nonce: here no, image loaded, image data loaded, image from there loaded, inline no, nonced ran, nonced file ran, put in by script error, styles 7px,284px, there no, xhr answered
+csp: a nonce: told {"script-src eval":2,"script-src-attr inline":1,"script-src-elem /js/dynamic.js":1,"script-src-elem /js/here.js":1,"script-src-elem /js/there.js":1,"script-src-elem inline":3,"style-src-elem inline":1}
+csp: sha256: Function EvalError, a style by script 5px, another nonce no, attribute no, base /elsewhere/, eval EvalError, fetch answered, frame shown, hashed ran
+csp: sha256: here no, image loaded, image data loaded, image from there loaded, inline no, nonced ran, nonced file ran, put in by script error, styles 7px,9px, there no, xhr answered
+csp: sha256: told {"script-src eval":2,"script-src-attr inline":1,"script-src-elem /js/dynamic.js":1,"script-src-elem /js/here.js":1,"script-src-elem /js/there.js":1,"script-src-elem inline":2}
+csp: sha384: Function EvalError, a style by script 5px, another nonce no, attribute no, base /elsewhere/, eval EvalError, fetch answered, frame shown, hashed ran
+csp: sha384: here no, image loaded, image data loaded, image from there loaded, inline no, nonced ran, nonced file ran, put in by script error, styles 7px,9px, there no, xhr answered
+csp: sha384: told {"script-src eval":2,"script-src-attr inline":1,"script-src-elem /js/dynamic.js":1,"script-src-elem /js/here.js":1,"script-src-elem /js/there.js":1,"script-src-elem inline":2}
+csp: sha512: Function EvalError, a style by script 5px, another nonce no, attribute no, base /elsewhere/, eval EvalError, fetch answered, frame shown, hashed ran
+csp: sha512: here no, image loaded, image data loaded, image from there loaded, inline no, nonced ran, nonced file ran, put in by script error, styles 7px,9px, there no, xhr answered
+csp: sha512: told {"script-src eval":2,"script-src-attr inline":1,"script-src-elem /js/dynamic.js":1,"script-src-elem /js/here.js":1,"script-src-elem /js/there.js":1,"script-src-elem inline":2}
+csp: strict-dynamic: Function EvalError, a style by script 5px, another nonce no, attribute no, base /elsewhere/, eval EvalError, fetch answered, frame shown, hashed no
+csp: strict-dynamic: here no, image loaded, image data loaded, image from there loaded, inline no, nonced ran, nonced file ran, put in by script ran, styles 7px,9px, there no, xhr answered
+csp: strict-dynamic: told {"script-src eval":2,"script-src-attr inline":1,"script-src-elem /js/here.js":1,"script-src-elem /js/there.js":1,"script-src-elem inline":3}
+csp: eval allowed: Function 3, a style by script 5px, another nonce no, attribute no, base /elsewhere/, eval 2, fetch answered, frame shown, hashed no
+csp: eval allowed: here no, image loaded, image data loaded, image from there loaded, inline no, nonced ran, nonced file ran, put in by script error, styles 7px,9px, there no, xhr answered
+csp: eval allowed: told {"script-src-attr inline":1,"script-src-elem /js/dynamic.js":1,"script-src-elem /js/here.js":1,"script-src-elem /js/there.js":1,"script-src-elem inline":3}
+csp: another host: Function EvalError, a style by script 5px, another nonce no, attribute no, base /elsewhere/, eval EvalError, fetch TypeError, frame not shown, hashed no
+csp: another host: here no, image error, image data error, image from there loaded, inline no, nonced ran, nonced file ran, put in by script error, styles 7px,284px, there ran, xhr error
+csp: another host: told {"connect-src /text":2,"frame-src /framed":1,"img-src /i.gif":1,"img-src data":1,"script-src eval":2,"script-src-attr inline":1,"script-src-elem /js/dynamic.js":1,"script-src-elem /js/here.js":1,"script-src-elem inline":3,"style-src-elem inline":1}
+csp: a path: Function EvalError, a style by script 5px, another nonce no, attribute no, base /elsewhere/, eval EvalError, fetch answered, frame shown, hashed no
+csp: a path: here ran, image error, image data error, image from there error, inline no, nonced ran, nonced file ran, put in by script ran, styles 7px,9px, there no, xhr answered
+csp: a path: told {"img-src /i.gif":2,"img-src data":1,"script-src eval":2,"script-src-attr inline":1,"script-src-elem /js/there.js":1,"script-src-elem inline":3}
+csp: a scheme: Function EvalError, a style by script 5px, another nonce no, attribute no, base /elsewhere/, eval EvalError, fetch answered, frame shown, hashed no
+csp: a scheme: here ran, image loaded, image data error, image from there loaded, inline no, nonced ran, nonced file ran, put in by script ran, styles 7px,284px, there ran, xhr answered
+csp: a scheme: told {"img-src data":1,"script-src eval":2,"script-src-attr inline":1,"script-src-elem inline":3,"style-src-elem inline":1}
+csp: data:: Function EvalError, a style by script 5px, another nonce no, attribute no, base /elsewhere/, eval EvalError, fetch answered, frame shown, hashed no
+csp: data:: here no, image error, image data loaded, image from there error, inline no, nonced ran, nonced file ran, put in by script error, styles 7px,9px, there no, xhr answered
+csp: data:: told {"img-src /i.gif":2,"script-src eval":2,"script-src-attr inline":1,"script-src-elem /js/dynamic.js":1,"script-src-elem /js/here.js":1,"script-src-elem /js/there.js":1,"script-src-elem inline":3}
+csp: anything: Function EvalError, a style by script 5px, another nonce no, attribute no, base /elsewhere/, eval EvalError, fetch answered, frame shown, hashed no
+csp: anything: here ran, image loaded, image data error, image from there loaded, inline no, nonced ran, nonced file ran, put in by script ran, styles 7px,284px, there ran, xhr answered
+csp: anything: told {"img-src data":1,"script-src eval":2,"script-src-attr inline":1,"script-src-elem inline":3,"style-src-elem inline":1}
+csp: images from nowhere: Function 3, a style by script 5px, another nonce ran, attribute ran, base /elsewhere/, eval 2, fetch answered, frame shown, hashed ran
+csp: images from nowhere: here ran, image error, image data error, image from there error, inline ran, nonced ran, nonced file ran, put in by script ran, styles 7px,9px, there ran, xhr answered
+csp: images from nowhere: told {"img-src /i.gif":2,"img-src data":1}
+csp: nowhere to connect: Function 3, a style by script 5px, another nonce ran, attribute ran, base /elsewhere/, eval 2, fetch TypeError, frame shown, hashed ran
+csp: nowhere to connect: here ran, image loaded, image data loaded, image from there loaded, inline ran, nonced ran, nonced file ran, put in by script ran, styles 7px,9px, there ran, xhr error
+csp: nowhere to connect: told {"connect-src /text":2}
+csp: no frames: Function 3, a style by script 5px, another nonce ran, attribute ran, base /elsewhere/, eval 2, fetch answered, frame not shown, hashed ran
+csp: no frames: here ran, image loaded, image data loaded, image from there loaded, inline ran, nonced ran, nonced file ran, put in by script ran, styles 7px,9px, there ran, xhr answered
+csp: no frames: told {"frame-src /framed":1}
+csp: frames by child-src: Function 3, a style by script 5px, another nonce ran, attribute ran, base /elsewhere/, eval 2, fetch answered, frame not shown, hashed ran
+csp: frames by child-src: here ran, image loaded, image data loaded, image from there loaded, inline ran, nonced ran, nonced file ran, put in by script ran, styles 7px,9px, there ran, xhr answered
+csp: frames by child-src: told {"frame-src /framed":1}
+csp: no base: Function 3, a style by script 5px, another nonce ran, attribute ran, base /case/20, eval 2, fetch answered, frame shown, hashed ran
+csp: no base: here ran, image loaded, image data loaded, image from there loaded, inline ran, nonced ran, nonced file ran, put in by script ran, styles 7px,9px, there ran, xhr answered
+csp: no base: told {"base-uri /elsewhere/":1}
+csp: attributes apart: Function EvalError, a style by script 5px, another nonce no, attribute ran, base /elsewhere/, eval EvalError, fetch answered, frame shown, hashed no
+csp: attributes apart: here no, image loaded, image data loaded, image from there loaded, inline no, nonced ran, nonced file ran, put in by script error, styles 7px,9px, there no, xhr answered
+csp: attributes apart: told {"script-src eval":2,"script-src-elem /js/dynamic.js":1,"script-src-elem /js/here.js":1,"script-src-elem /js/there.js":1,"script-src-elem inline":3}
+csp: elements apart: Function EvalError, a style by script 5px, another nonce no, attribute no, base /elsewhere/, eval EvalError, fetch answered, frame shown, hashed no
+csp: elements apart: here ran, image loaded, image data loaded, image from there loaded, inline no, nonced ran, nonced file ran, put in by script ran, styles 7px,9px, there no, xhr answered
+csp: elements apart: told {"script-src eval":2,"script-src-attr inline":1,"script-src-elem /js/there.js":1,"script-src-elem inline":3}
+csp: two policies: Function EvalError, a style by script 5px, another nonce no, attribute no, base /elsewhere/, eval EvalError, fetch answered, frame shown, hashed no
+csp: two policies: here no, image loaded, image data loaded, image from there loaded, inline no, nonced ran, nonced file ran, put in by script error, styles 7px,9px, there no, xhr answered
+csp: two policies: told {"script-src eval":4,"script-src-attr inline":2,"script-src-elem /js/dynamic.js":1,"script-src-elem /js/here.js":1,"script-src-elem /js/there.js":1,"script-src-elem inline":6}
+csp: a meta element: Function EvalError, a style by script 5px, another nonce no, attribute no, base /elsewhere/, eval EvalError, fetch answered, frame shown, hashed no
+csp: a meta element: here no, image error, image data error, image from there error, inline no, nonced ran, nonced file ran, put in by script error, styles 7px,9px, there no, xhr answered
+csp: a meta element: told {"img-src /i.gif":2,"img-src data":1,"script-src eval":2,"script-src-attr inline":1,"script-src-elem /js/dynamic.js":1,"script-src-elem /js/here.js":1,"script-src-elem /js/there.js":1,"script-src-elem inline":3}
+csp: style allowed: Function EvalError, a style by script 5px, another nonce no, attribute no, base /elsewhere/, eval EvalError, fetch answered, frame shown, hashed no
+csp: style allowed: here no, image loaded, image data loaded, image from there loaded, inline no, nonced ran, nonced file ran, put in by script error, styles 7px,9px, there no, xhr answered
+csp: style allowed: told {"script-src eval":2,"script-src-attr inline":1,"script-src-elem /js/dynamic.js":1,"script-src-elem /js/here.js":1,"script-src-elem /js/there.js":1,"script-src-elem inline":3}
+csp: done
+csp more: a nonce is hidden: "" abc
+csp more: worker: error error [worker-src /js/here.js document]
+csp more: blob worker: error [worker-src blob document]
+csp more: socket: error [connect-src /s document]
+csp more: beacon: true [connect-src /text document]
+csp more: event source: error 2 [connect-src /text document]
+csp more: video: error 4 [media-src /v.mp4 document]
+csp more: form: TypeError [form-action /sent?a= document]
+csp more: javascript:: false [script-src-elem inline document]
+csp more: srcdoc: undefined 1
+csp more: timer of text: number false [script-src eval document]
+csp more: handler set as text: false null [script-src-attr inline document]
+csp more: innerHTML: false [script-src-attr inline IMG, script-src-attr inline B]
+csp more: script with no nonce: false [script-src-elem inline SCRIPT]
+csp more: script with a nonce: true
+csp more: script of a blob: loaded true
+csp more: generator: EvalError [script-src eval document]
+csp more: wasm: CompileError [script-src wasm-eval document]
+csp more: meta later: error [img-src /i.gif?2 document]
+csp more: blank frame: EvalError
+csp more: done
+csp apart: blob worker: ran
+csp apart: blob fetch: TypeError
+csp apart: eval in a javascript: address: EvalError
+csp apart: pictures refused: 1
+csp apart: done: 

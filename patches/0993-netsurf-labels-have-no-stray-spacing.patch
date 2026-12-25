@@ -1,0 +1,27 @@
+diff --git a/frontends/framebuffer/fbtk/text.c b/frontends/framebuffer/fbtk/text.c
+index 69f0beb..bfd5a86 100644
+--- a/frontends/framebuffer/fbtk/text.c
++++ b/frontends/framebuffer/fbtk/text.c
+@@ -75,6 +75,11 @@ fb_text_font_style(fbtk_widget_t *widget, int *font_height, int *padding,
+ 		*font_height = 26;
+ 	}
+ 
++	/* everything a style has and is not said here is none (VitaSurf):
++	 * the spacing of letters was what the stack held, and the menus and
++	 * the status bar had the first letter of each text, the rest far off
++	 * to the right */
++	memset(font_style, 0, sizeof(*font_style));
+ 	font_style->family = PLOT_FONT_FAMILY_SANS_SERIF;
+ 	font_style->size = px_to_pt(*font_height * PLOT_STYLE_SCALE);
+ 	font_style->weight = 400;
+@@ -85,10 +90,6 @@ fb_text_font_style(fbtk_widget_t *widget, int *font_height, int *padding,
+ 	 * plotter now reads (VitaSurf) */
+ 	font_style->foreground = (widget->fg & 0xffffff) |
+ 			((~widget->fg) & 0xff000000);
+-	/* No CSS family list: the font engine consults it for web fonts
+-	 * (VitaSurf), and a stack garbage pointer there is a crash the
+-	 * first time a page registers one. */
+-	font_style->families = NULL;
+ }
+ 
+ /** Text redraw callback.

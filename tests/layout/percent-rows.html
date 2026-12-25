@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<!-- Rows of boxes of percentage widths that come to the row's (VitaSurf):
+     floats, inline-blocks, and the items of a flex container that wraps, by
+     width and by flex-basis with a max-width. Each width was rounded to the
+     nearest pixel on its own, so three thirds of 968 pixels were 969, and the
+     last box went on a row of its own.
+     Expected: every line PASS: one row each, ended where the row does, and
+     every box within a pixel of its place, as in Chrome; and the rows that
+     are too wide still wrapped. -->
+<html><head><meta charset="utf-8"><style>
+body { margin: 0; width: 1000px }
+section { overflow: hidden; margin-bottom: 1px }
+.x { height: 9px }
+.f > * { float: left }
+.i { font-size: 0 } .i > * { display: inline-block }
+.w, .v { display: flex; flex-wrap: wrap } .w > * { flex: 0 0 auto }
+.b { box-sizing: border-box; padding: 0 3%; border: 1px solid }
+.m { margin: 0 1.3% }
+</style></head><body><div id="r"></div>
+<script>
+var N = [2, 3, 6, 7, 9, 11, 12], W = [968, 967, 965, 962, 956, 941, 300, 101], bad = 0;
+function rows(name, cls, item) {
+  N.forEach(function (n) {
+    var h = '';
+    W.forEach(function (w) {
+      h += '<section class="' + cls + '" style="width:' + w + 'px">';
+      for (var i = 0; i < n; i++) h += item(100 / n);
+      h += '</section>';
+    });
+    document.getElementById('r').innerHTML = h;
+    var wrong = [];
+    [].forEach.call(document.querySelectorAll('section'), function (s, k) {
+      var kids = s.children, x = s.getBoundingClientRect().x;
+      if (s.offsetHeight > 12) wrong.push(W[k] + ' is ' + s.offsetHeight + ' tall');
+      [].forEach.call(kids, function (e, i) {
+        var b = e.getBoundingClientRect(), c = getComputedStyle(e);
+        var end = b.right - x + parseFloat(c.marginRight);
+        if (Math.abs(end - W[k] * (i + 1) / n) > 1.01) wrong.push(W[k] + ': box ' + i + ' ends at ' + end);
+      });
+    });
+    console.log((wrong.length ? 'FAIL ' : 'PASS ') + name + ', ' + n + ' in a row' + (wrong.length ? ': ' + wrong.slice(0, 3).join('; ') : ''));
+  });
+}
+onload = function () {
+  [['floats', 'f'], ['inline-blocks', 'i'], ['flex items', 'w']].forEach(function (t) {
+    rows(t[0], t[1], function (p) { return '<div class=x style="width:' + p.toFixed(6) + '%"></div>'; });
+  });
+  rows('flex-basis and max-width', 'v', function (p) { p = p.toFixed(6) + '%'; return '<div class=x style="flex:0 0 ' + p + ';max-width:' + p + '"></div>'; });
+  rows('floats with padding', 'f', function (p) { return '<div class="x b" style="width:' + p.toFixed(6) + '%;padding:0 1px"></div>'; });
+  rows('calc() widths', 'f', function (p) { return '<div class=x style="margin:0 1px;width:calc(' + p.toFixed(6) + '% - 2px)"></div>'; });
+  function height(cls, w, items) {
+    document.getElementById('r').innerHTML = '<section class=' + cls + ' style="width:' + w + 'px">' + items.map(function (i) {
+      return '<div class=x style="width:' + i + '"></div>'; }).join('') + '</section>';
+    return document.querySelector('section').offsetHeight;
+  }
+  ['f', 'i', 'w'].forEach(function (c) {
+    var a = [height(c, 100, ['50%', '51px']), height(c, 300, ['34%', '33.4%', '33%']), height(c, 968, ['16.666667%', '66.666667%', '16.666667%'])];
+    console.log((a[0] === 18 && a[1] === 18 && a[2] === 9 ? 'PASS ' : 'FAIL ') + c + ': too wide wraps, unequal shares fit: ' + a);
+  });
+};
+</script></body></html>

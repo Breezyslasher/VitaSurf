@@ -1,0 +1,18 @@
+<!doctype html>
+<!-- A source put in while a load waits to choose one is taken once. -->
+<video id=v></video><script>var out=[];function note(s){out.push(s);}</script>
+<script>
+var L=[],n=0;function k(x){L.push(x)}['loadstart','emptied','abort','error'].forEach(function(t){v.addEventListener(t,function(e){k(t)})});
+function add(tag){var m=new MediaSource,s=document.createElement('source');m.addEventListener('sourceopen',function(){k('open '+tag+' '+m.readyState)});m.addEventListener('sourceclose',function(){k('close '+tag)});s.addEventListener('error',function(){k('source error '+tag)});s.src=URL.createObjectURL(m);v.appendChild(s);return m}
+addEventListener('load',function(){var a=add('a'),b,c;setTimeout(function(){k('|');v.innerHTML='';v.load();b=add('b');setTimeout(function(){k('| '+a.readyState+' '+b.readyState);v.load();v.innerHTML='';c=add('c');add('d');setTimeout(function(){k('| '+b.readyState+' '+c.readyState+' '+v.networkState);
+v.innerHTML='';v.load();setTimeout(function(){k('| '+v.networkState);L.join(', ').split('|').forEach(function(x){note(''+x)});note(''+v.networkState)},400)},400)},400)},400)})</script>
+<script>onload=function(){var tries=0,want=[
+ "loadstart, open a open, ",
+ ", abort, close a, emptied, loadstart, open b open, ",
+ " closed open, abort, close b, emptied, loadstart, open c open, ",
+ " closed open 2, abort, close c, emptied, ",
+ " 0",
+ "0"
+ ];
+ (function look(){if(out.length<want.length&&++tries<60){setTimeout(look,100);return;}
+ for(var i=0;i<Math.max(out.length,want.length);i++)console.log((out[i]===want[i]?'PASS ':'FAIL ')+out[i]+(out[i]===want[i]?'':', Chrome: '+want[i]));})();};</script>

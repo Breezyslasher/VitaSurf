@@ -1,0 +1,338 @@
+diff --git a/content/handlers/html/css.c b/content/handlers/html/css.c
+index 61d342a..35e76a5 100644
+--- a/content/handlers/html/css.c
++++ b/content/handlers/html/css.c
+@@ -232,6 +232,114 @@ static bool css_adopted_by_document(dom_node *node)
+ 	return adopted;
+ }
+ 
++/** A sheet to put in order: what its element is in. */
++struct sheet_place {
++	uint32_t index;
++	dom_node *node;
++	dom_node *root;		/**< compared, not held */
++	unsigned int rank;
++};
++
++/** Whether a sheet comes after another in the cascade. */
++static bool css_place_after(const struct sheet_place *a,
++		const struct sheet_place *b)
++{
++	uint16_t where = 0;
++
++	if (a->rank != b->rank || a->root != b->root)
++		return a->rank > b->rank;
++	return a->node != b->node && dom_node_compare_document_position(
++			a->node, b->node, &where) == DOM_NO_ERR &&
++			(where & DOM_DOCUMENT_POSITION_PRECEDING) != 0;
++}
++
++/**
++ * The order the document's sheets have in the cascade, which is their
++ * elements' in the document (VitaSurf): it had been the order they were
++ * made in, so that the sheets a library puts first, for the page's own to
++ * go over them, went over the page's.
++ *
++ * \return the indices from STYLESHEET_START on, for the caller to free, or
++ *         NULL when there are none or no memory
++ */
++static uint32_t *css_sheet_order(html_content *c, uint32_t *n_order)
++{
++	uint32_t n = c->stylesheet_count - STYLESHEET_START, i, k;
++	struct sheet_place *place;
++	uint32_t *order;
++	unsigned int ranks = 1;
++
++	*n_order = 0;
++	if (c->stylesheet_count <= STYLESHEET_START)
++		return NULL;
++	order = malloc(n * sizeof(*order));
++	place = malloc(n * sizeof(*place));
++	if (order == NULL || place == NULL) {
++		free(order);
++		free(place);
++		return NULL;
++	}
++	for (i = 0; i < n; i++) {
++		struct sheet_place p = { i + STYLESHEET_START,
++				c->stylesheets[i + STYLESHEET_START].node,
++				NULL, 0 };
++
++		if (p.node != NULL) {
++			dom_node *at = dom_node_ref(p.node), *up;
++
++			for (;;) {
++				up = NULL;
++				if (dom_node_get_parent_node(at, &up) !=
++						DOM_NO_ERR || up == NULL)
++					break;
++				dom_node_unref(at);
++				at = up;
++			}
++			p.root = at;
++			dom_node_unref(at);
++		}
++		/* the document's first and then those it has adopted; a
++		 * shadow tree's are its own, wherever they stand */
++		if (p.root != (dom_node *) c->document) {
++			if (p.node != NULL && css_adopted_by_document(p.node)) {
++				p.rank = 1;
++			} else {
++				for (k = 0; k < i; k++) {
++					if (place[k].root == p.root)
++						break;
++				}
++				p.rank = k < i ? place[k].rank : ++ranks;
++			}
++		}
++		/* most come in order */
++		for (k = i; k > 0 && css_place_after(&place[k - 1], &p); k--)
++			place[k] = place[k - 1];
++		place[k] = p;
++	}
++	for (i = 0; i < n; i++)
++		order[i] = place[i].index;
++	free(place);
++	*n_order = n;
++	return order;
++}
++
++static void html_css_cascade_changed(html_content *c);
++
++/** An element that has a sheet was put in the document again: style the page
++ * again if its sheet has another place now. */
++static void css_place_check(html_content *c)
++{
++	uint32_t n = 0, *order;
++
++	if (c->select_ctx == NULL)
++		return;
++	order = css_sheet_order(c, &n);
++	if (n != c->sheet_order_n || (n > 0 && memcmp(order, c->sheet_order,
++			n * sizeof(*order)) != 0))
++		html_css_cascade_changed(c);
++	free(order);
++}
++
+ static bool css_sheet_unused(html_content *c, const struct html_stylesheet *s,
+ 			     dom_node *node, dom_string *name,
+ 			     dom_string *value)
+@@ -461,6 +569,88 @@ static bool sheet_keys(const css_stylesheet *s, int depth,
+ 	return true;
+ }
+ 
++/**
++ * Add the subject keys of the sheets both contexts hold that have another
++ * place among the others to *keys (VitaSurf): as few of them as leave the
++ * rest in the order they had. False when one leaves every element to be
++ * selected again, or there is no memory.
++ */
++static bool ctx_keys_of_moved(css_select_ctx *old, uint32_t n_old,
++		css_select_ctx *fresh, uint32_t n_new,
++		const css_dynamic_key ***keys, unsigned *n_keys,
++		unsigned *alloc, unsigned *n_sheets, bool *fonts,
++		const char **why)
++{
++	const css_stylesheet *s, *was;
++	const void *t, *in;
++	uint32_t *at, *len, *from, n = 0, i, k, last = 0, best = 0;
++	bool ordered = true, ok = true;
++
++	if (n_new == 0 || n_old == 0)
++		return true;
++	/* where each of the new was among the old, plus one; then the longest
++	 * run that is still in order, which has not moved */
++	at = calloc(n_new, 3 * sizeof(*at) + sizeof(bool));
++	if (at == NULL)
++		return false;
++	len = at + n_new;
++	from = len + n_new;
++	for (i = 0; i < n_new; i++) {
++		if (css_select_ctx_get_sheet_scope(fresh, i, &s, &t) != CSS_OK)
++			continue;
++		for (k = 0; k < n_old; k++) {
++			/* it is mostly the next */
++			uint32_t o = (last + k) % n_old, j;
++
++			if (css_select_ctx_get_sheet_scope(old, o, &was,
++					&in) != CSS_OK || was != s || in != t)
++				continue;
++			/* the same text twice is one sheet twice */
++			for (j = 0; j < i && at[j] != o + 1; j++)
++				;
++			if (j < i)
++				continue;
++			at[i] = o + 1;
++			if (o < last && n > 0)
++				ordered = false;
++			last = o + 1;
++			n++;
++			break;
++		}
++	}
++	for (i = 0; !ordered && i < n_new; i++) {
++		if (at[i] == 0)
++			continue;
++		len[i] = 1;
++		from[i] = i;
++		for (k = 0; k < i; k++) {
++			if (at[k] != 0 && at[k] < at[i] &&
++					len[k] + 1 > len[i]) {
++				len[i] = len[k] + 1;
++				from[i] = k;
++			}
++		}
++		if (len[best] < len[i])
++			best = i;
++	}
++	if (!ordered) {
++		for (i = best; ; i = from[i]) {
++			at[i] = 0;
++			if (from[i] == i)
++				break;
++		}
++	}
++	for (i = 0; !ordered && ok && i < n_new; i++) {
++		if (at[i] == 0)
++			continue;
++		(*n_sheets)++;
++		css_select_ctx_get_sheet_scope(fresh, i, &s, &t);
++		ok = sheet_keys(s, 0, keys, n_keys, alloc, fonts, why);
++	}
++	free(at);
++	return ok;
++}
++
+ /** Add the subject keys of the sheets of a that b does not hold to
+  * *keys; false when one leaves every element to be selected again. */
+ static bool ctx_keys_of_change(css_select_ctx *a, uint32_t na,
+@@ -517,6 +707,8 @@ static bool html_css_restyle_changed(html_content *c, css_select_ctx *old,
+ 	if (!ctx_keys_of_change(fresh, n_new, old, n_old, &keys, &n_keys,
+ 				&alloc, &n_sheets, &fonts, &why) ||
+ 			!ctx_keys_of_change(old, n_old, fresh, n_new, &keys,
++				&n_keys, &alloc, &n_sheets, &fonts, &why) ||
++			!ctx_keys_of_moved(old, n_old, fresh, n_new, &keys,
+ 				&n_keys, &alloc, &n_sheets, &fonts, &why)) {
+ 		vita_log("css: %u sheets joined or left the cascade after the "
+ 			 "page was built, one with %.80s, which can style any "
+@@ -580,6 +772,8 @@ static bool html_css_change_is_keyed(css_select_ctx *old,
+ 	ok = ctx_keys_of_change(fresh, n_new, old, n_old, &keys, &n_keys,
+ 				&alloc, &n_sheets, &fonts, &why) &&
+ 			ctx_keys_of_change(old, n_old, fresh, n_new, &keys,
++				&n_keys, &alloc, &n_sheets, &fonts, &why) &&
++			ctx_keys_of_moved(old, n_old, fresh, n_new, &keys,
+ 				&n_keys, &alloc, &n_sheets, &fonts, &why);
+ 	free(keys);
+ 	return ok;
+@@ -616,8 +810,6 @@ static struct html_stylesheet *css_sheet_of(html_content *c, dom_node *node)
+ /** Which sheet of a LINK's one is, among them all. */
+ static unsigned int css_serial;
+ 
+-static void html_css_cascade_changed(html_content *c);
+-
+ /** Stop the fetch of a sheet. */
+ static void css_sheet_abort(html_content *c, hlcache_handle *sheet)
+ {
+@@ -1669,6 +1861,7 @@ bool html_css_process_style(html_content *c, dom_node *node)
+ 		guit->misc->schedule(0, html_css_process_modified_styles, c);
+ 	}
+ 	s->unused = css_sheet_unused(c, s, node, NULL, NULL);
++	css_place_check(c);
+ 
+ 	return true;
+ }
+@@ -1871,7 +2064,20 @@ static bool html_css_link_fetch(html_content *htmlc, dom_node *node,
+ 
+ 	/* another address for a LINK that has a sheet, which stays until the
+ 	 * new one is there (VitaSurf) */
+-	had = name != NULL ? css_sheet_of(htmlc, node) : NULL;
++	had = css_sheet_of(htmlc, node);
++	if (name == NULL && had != NULL && !had->gone && had->href != NULL &&
++			nsurl_compare(had->pending != NULL ?
++				had->pending_href : had->href, joined,
++				NSURL_COMPLETE)) {
++		/* put in the page again: its sheet is the one it had, and is
++		 * said to have loaded, as others load it again */
++		nsurl_unref(joined);
++		if (had->pending == NULL && !html_css_in_flight(had))
++			html_element_event_soon(htmlc, node,
++					had->sheet != NULL);
++		css_place_check(htmlc);
++		return true;
++	}
+ 	if (had != NULL) {
+ 		css_pending_drop(htmlc, had);
+ 		if (html_css_in_flight(had))
+@@ -2027,6 +2233,8 @@ nserror html_css_free_stylesheets(html_content *html)
+ 			nsurl_unref(html->stylesheets[i].pending_href);
+ 	}
+ 	free(html->stylesheets);
++	free(html->sheet_order);
++	html->sheet_order = NULL;
+ 	html_css_release_retired(html);
+ 
+ 	return NSERROR_OK;
+@@ -2602,7 +2810,7 @@ html_css_build_selection_context(html_content *c,
+ 		css_stylesheet ***owned, unsigned int *n_owned,
+ 		void *const *scopes, unsigned int n_scopes)
+ {
+-	uint32_t i;
++	uint32_t i, k, n_order = 0, *order;
+ 	css_error css_ret;
+ 	css_select_ctx *select_ctx;
+ 
+@@ -2626,12 +2834,18 @@ html_css_build_selection_context(html_content *c,
+ 		return css_error_to_nserror(css_ret);
+ 	}
+ 
++	order = css_sheet_order(c, &n_order);
++
+ 	/* Add sheets to it */
+-	for (i = STYLESHEET_BASE; i != c->stylesheet_count; i++) {
+-		const struct html_stylesheet *hsheet = &c->stylesheets[i];
++	for (k = STYLESHEET_BASE; k != c->stylesheet_count; k++) {
++		const struct html_stylesheet *hsheet;
+ 		css_stylesheet *sheet = NULL;
+ 		css_origin origin = CSS_ORIGIN_AUTHOR;
+ 
++		i = k < STYLESHEET_START || order == NULL ? k :
++				order[k - STYLESHEET_START];
++		hsheet = &c->stylesheets[i];
++
+ 		/* Filter out stylesheets for non-screen media. */
+ 		/* TODO: We should probably pass the sheet in anyway, and let
+ 		 *       libcss handle the filtering.
+@@ -2714,10 +2928,18 @@ html_css_build_selection_context(html_content *c,
+ 				css_select_ctx_destroy(select_ctx);
+ 				if (early)
+ 					html_css_free_owned(*owned, *n_owned);
++				free(order);
+ 				return css_error_to_nserror(css_ret);
+ 			}
+ 		}
+ 	}
++	if (early) {
++		free(order);
++	} else {
++		free(c->sheet_order);
++		c->sheet_order = order;
++		c->sheet_order_n = n_order;
++	}
+ 
+ 	/* the kept sheets this context did not take: their STYLEs are
+ 	   converted now, or gone */
+diff --git a/content/handlers/html/private.h b/content/handlers/html/private.h
+index f9a4092..8d460b0 100644
+--- a/content/handlers/html/private.h
++++ b/content/handlers/html/private.h
+@@ -339,6 +339,10 @@ typedef struct html_content {
+ 	 */
+ 	struct hlcache_handle **retired_sheets;
+ 	unsigned int retired_count;
++	/** the order of the document's sheets, as indices, when the
++	 * selection context was last built (VitaSurf) */
++	uint32_t *sheet_order;
++	uint32_t sheet_order_n;
+ 	/**< Style selection context */
+ 	css_select_ctx *select_ctx;
+ 	/** A selection context from the sheets loaded so far, for a script

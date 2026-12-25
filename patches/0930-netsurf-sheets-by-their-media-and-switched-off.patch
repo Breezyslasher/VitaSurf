@@ -1,0 +1,798 @@
+diff --git a/content/handlers/css/css.c b/content/handlers/css/css.c
+index 11937f6..52422e1 100644
+--- a/content/handlers/css/css.c
++++ b/content/handlers/css/css.c
+@@ -77,7 +77,6 @@ struct content_css_data
+ 	uint32_t next_to_register;	/**< Index of next import to register */
+ 	nscss_done_callback done;	/**< Completion callback */
+ 	void *pw;			/**< Client data */
+-	uint32_t root_hints;		/**< Root hints the parse used, or 0 */
+ 	bool adopted;			/**< sheet was parsed already (VitaSurf) */
+ 	struct nscss_shared *shared;	/**< the parse it shares, or NULL */
+ 	unsigned int prog_ms;		/**< parsing as it came (VitaSurf) */
+@@ -132,7 +131,6 @@ struct nscss_shared {
+ 	char *base;
+ 	char *charset;
+ 	bool quirks;
+-	uint32_t root_hints;
+ };
+ 
+ static struct nscss_shared *nscss_share_table[NSCSS_SHARE_BUCKETS];
+@@ -170,9 +168,6 @@ static struct nscss_shared *nscss_share_find(const uint8_t *data,
+ 				!nscss_share_same_str(e->base, base) ||
+ 				!nscss_share_same_str(e->charset, charset))
+ 			continue;
+-		if (e->root_hints != 0 &&
+-				e->root_hints != css_root_hints_signature())
+-			continue;
+ 		if (memcmp(e->text, data, len) != 0)
+ 			continue;
+ 		return e;
+@@ -183,7 +178,7 @@ static struct nscss_shared *nscss_share_find(const uint8_t *data,
+ /** Keep a content's parse for others; false if it cannot be kept. */
+ static struct nscss_shared *nscss_share_add(css_stylesheet *sheet,
+ 		const uint8_t *data, size_t len, const char *base,
+-		const char *charset, bool quirks, uint32_t root_hints)
++		const char *charset, bool quirks)
+ {
+ 	struct nscss_shared *e = calloc(1, sizeof(*e));
+ 	uint32_t h;
+@@ -208,7 +203,6 @@ static struct nscss_shared *nscss_share_add(css_stylesheet *sheet,
+ 	e->sheet = sheet;
+ 	e->refs = 1;
+ 	e->quirks = quirks;
+-	e->root_hints = root_hints;
+ 	e->next = nscss_share_table[h % NSCSS_SHARE_BUCKETS];
+ 	nscss_share_table[h % NSCSS_SHARE_BUCKETS] = e;
+ 	return e;
+@@ -438,7 +432,6 @@ static nserror nscss_create_css_data(struct content_css_data *c,
+ 	c->next_to_register = (uint32_t) -1;
+ 	c->import_count = 0;
+ 	c->imports = NULL;
+-	c->root_hints = 0;
+ 	c->adopted = false;
+ 	c->shared = NULL;
+ 	c->prog_ms = 0;
+@@ -637,7 +630,7 @@ parse:
+ 					css->data.charset, c->quirks) == NULL)
+ 			css->data.shared = nscss_share_add(css->data.sheet,
+ 					data, size, base, css->data.charset,
+-					c->quirks, css->data.root_hints);
++					c->quirks);
+ 	}
+ 
+ 	return true;
+@@ -661,16 +654,6 @@ static css_error nscss_convert_css_data(struct content_css_data *c)
+ 	nsu_getmonotonic_ms(&tp1);
+ 	vitasurf_css_parts[2] = (unsigned int) (tp1 - tp0);
+ 
+-	/*
+-	 * A sheet that resolved its custom properties against the root
+-	 * element's attributes -- a site's colour tokens, in practice --
+-	 * is only correct for a document with those attributes, so record
+-	 * what it was parsed against. nscss_matches_quirks() refuses to
+-	 * share it with anything else. Sheets that never asked report
+-	 * zero and stay shareable, which is nearly all of them.
+-	 */
+-	css_stylesheet_used_root_hints(c->sheet, &c->root_hints);
+-
+ 	/* Process pending imports */
+ 	if (error == CSS_IMPORTS_PENDING) {
+ 		/* We must not have registered any imports yet */
+@@ -799,17 +782,7 @@ nserror nscss_clone(const struct content *old, struct content **newc)
+ 
+ bool nscss_matches_quirks(const struct content *c, bool quirks)
+ {
+-	const nscss_content *css = (const nscss_content *) c;
+-
+-	if (c->quirks != quirks)
+-		return false;
+-
+-	/* See nscss_convert_css_data(). */
+-	if (css->data.root_hints != 0 &&
+-	    css->data.root_hints != css_root_hints_signature())
+-		return false;
+-
+-	return true;
++	return c->quirks == quirks;
+ }
+ 
+ /* exported interface documented in netsurf/css.h */
+diff --git a/content/handlers/html/css.c b/content/handlers/html/css.c
+index 79f944e..f80a71e 100644
+--- a/content/handlers/html/css.c
++++ b/content/handlers/html/css.c
+@@ -37,6 +37,7 @@
+ #include "utils/corestrings.h"
+ #include "utils/log.h"
+ #include "utils/utils.h"
++#include "utils/ascii.h"
+ #include "netsurf/inttypes.h"
+ #include "netsurf/misc.h"
+ #include "netsurf/content.h"
+@@ -101,29 +102,35 @@ static nserror css_error_to_nserror(css_error error)
+ 
+ 
+ /**
+- * Whether a sheet's media attribute keeps it out of the screen cascade
++ * Whether a media list, a sheet's media attribute, matches the page now
+  * (VitaSurf).
+  *
+- * An empty attribute means every medium, as it does in a browser; only
+- * a list that names neither screen nor all excludes the sheet.
++ * It was asked whether the words screen or all were in it, so a sheet for
++ * "screen and (max-width: 500px)" styled a page 960 wide, one for
++ * "(min-width: 500px)" styled none, and firefox.com's sheet for old Internet
++ * Explorer, "all and (-ms-high-contrast: none)", was laid over its own.
++ * No attribute, and an empty one, mean every medium.
+  */
+-static bool media_excludes_screen(dom_string *media)
++static bool css_media_applies(html_content *c, const char *text, size_t len)
+ {
+-	const char *text;
+-
+-	if (media == NULL) {
+-		return false;
+-	}
++	bool match = false;
+ 
+-	text = dom_string_data(media);
+-	while (*text == ' ' || *text == '\t' || *text == '\n' ||
+-	       *text == '\r' || *text == '\f') {
++	while (len > 0 && ascii_is_space(*text)) {
+ 		text++;
++		len--;
+ 	}
++	while (len > 0 && ascii_is_space(text[len - 1]))
++		len--;
++	/* what most say, with no reading of it */
++	if (len == 0 || (len == 3 && strncasecmp(text, "all", 3) == 0) ||
++			(len == 6 && strncasecmp(text, "screen", 6) == 0))
++		return true;
++	if (len == 5 && strncasecmp(text, "print", 5) == 0)
++		return false;
+ 
+-	return *text != '\0' &&
+-		strcasestr(dom_string_data(media), "screen") == NULL &&
+-		strcasestr(dom_string_data(media), "all") == NULL;
++	html_media_ready(c);
++	return css_media_query_matches(text, len, &c->unit_len_ctx, &c->media,
++			&match) == CSS_OK && match;
+ }
+ 
+ 
+@@ -154,10 +161,12 @@ static dom_string *sheet_attribute(dom_node *node, dom_string *attr,
+  * Whether the sheet of this element stays out of the screen cascade
+  * (VitaSurf).
+  *
+- * Two things keep it out: a media list that names neither screen nor
+- * all, and a rel that does not say stylesheet yet, which is what a
++ * What keeps it out: being switched off, a media list that does not match
++ * the page now, and a rel that does not say stylesheet yet, which is what a
+  * preload of a stylesheet looks like until a script promotes it.
+  *
++ * \param c      the document
++ * \param s      the sheet, or NULL for one not in the document's list yet
+  * \param node   the LINK or STYLE element
+  * \param name   the attribute being changed, or NULL
+  * \param value  that attribute's new value, or NULL
+@@ -221,7 +230,8 @@ static bool css_adopted_by_document(dom_node *node)
+ 	return adopted;
+ }
+ 
+-static bool css_sheet_unused(dom_node *node, dom_string *name,
++static bool css_sheet_unused(html_content *c, const struct html_stylesheet *s,
++			     dom_node *node, dom_string *name,
+ 			     dom_string *value)
+ {
+ 	dom_string *rel, *media;
+@@ -238,10 +248,23 @@ static bool css_sheet_unused(dom_node *node, dom_string *name,
+ 		return true;
+ 	}
+ 
+-	media = sheet_attribute(node, corestring_dom_media, name, value);
+-	unused = media_excludes_screen(media);
+-	if (media != NULL) {
+-		dom_string_unref(media);
++	/* switched off by script, or by a LINK's disabled attribute */
++	if (s != NULL && (s->off || s->off_attr)) {
++		return true;
++	}
++
++	if (s != NULL && s->media != NULL) {
++		/* what script gave the sheet's own media list */
++		unused = !css_media_applies(c, s->media, strlen(s->media));
++	} else {
++		media = sheet_attribute(node, corestring_dom_media, name,
++				value);
++		unused = media != NULL && !css_media_applies(c,
++				dom_string_data(media),
++				dom_string_byte_length(media));
++		if (media != NULL) {
++			dom_string_unref(media);
++		}
+ 	}
+ 
+ 	/* a <style> has no rel, and is a stylesheet by being one */
+@@ -300,9 +323,10 @@ static bool html_css_in_flight(const struct html_stylesheet *s)
+ /**
+  * Whether a stylesheet is for another medium than the screen.
+  */
+-static bool html_css_sheet_unused(const struct html_stylesheet *s)
++static bool html_css_sheet_unused(html_content *c,
++		const struct html_stylesheet *s)
+ {
+-	return s->node != NULL ? css_sheet_unused(s->node, NULL, NULL) :
++	return s->node != NULL ? css_sheet_unused(c, s, s->node, NULL, NULL) :
+ 			s->unused;
+ }
+ 
+@@ -531,7 +555,8 @@ static void html_css_late_rebuild(void *pw)
+ 	 * schedules this again, so one rebuild serves them all. A sheet
+ 	 * that left with the tree has nothing to arrive, and what is
+ 	 * active may be an image, so look again later (VitaSurf). */
+-	if (c->base.active != 0 && c->late_css_retries++ < 100) {
++	if (c->base.active != 0 && !c->cascade_changed &&
++			c->late_css_retries++ < 100) {
+ 		guit->misc->schedule(200, html_css_late_rebuild, c);
+ 		return;
+ 	}
+@@ -546,6 +571,7 @@ static void html_css_late_rebuild(void *pw)
+ 		}
+ 		return;
+ 	}
++	c->cascade_changed = false;
+ 	gen = c->css_generation;
+ 	if (html_css_new_selection_context(c, &fresh) != NSERROR_OK) {
+ 		return;
+@@ -671,7 +697,7 @@ html_convert_css_callback(hlcache_handle *css,
+ 		 */
+ 		if ((event->type == CONTENT_MSG_DONE ||
+ 		     event->type == CONTENT_MSG_ERROR) &&
+-		    !(s->is_link && html_css_sheet_unused(s))) {
++		    !(s->is_link && html_css_sheet_unused(parent, s))) {
+ 			parent->late_css_retries = 0;
+ 			guit->misc->schedule(0, html_css_late_rebuild, parent);
+ 		}
+@@ -700,7 +726,7 @@ unsigned int html_css_unused_in_flight(html_content *c)
+ 		const struct html_stylesheet *s = &c->stylesheets[i];
+ 
+ 		if (s->is_link && html_css_in_flight(s) &&
+-		    html_css_sheet_unused(s))
++		    html_css_sheet_unused(c, s))
+ 			n++;
+ 	}
+ 	return n;
+@@ -727,13 +753,25 @@ bool html_css_blocks_scripts(html_content *c)
+ 
+ 		/* one for another medium does not hold scripts up */
+ 		if (s->blocks_scripts && html_css_in_flight(s) &&
+-		    !html_css_sheet_unused(s))
++		    !html_css_sheet_unused(c, s))
+ 			return true;
+ 	}
+ 	return false;
+ }
+ 
+ 
++/** What is in the cascade has changed: style the page again. */
++static void html_css_cascade_changed(html_content *c)
++{
++	c->css_generation++;
++	if (c->select_ctx != NULL) {
++		c->late_css_retries = 0;
++		c->cascade_changed = true;
++		guit->misc->schedule(0, html_css_late_rebuild, c);
++	}
++}
++
++
+ /* exported function documented in html/css.h */
+ void html_css_link_changed(html_content *c, dom_node *node, dom_string *name,
+ 		dom_string *value)
+@@ -748,7 +786,11 @@ void html_css_link_changed(html_content *c, dom_node *node, dom_string *name,
+ 		}
+ 		/* the new value comes from the change itself: the DOM
+ 		 * still holds the old one while it is being reported */
+-		unused = css_sheet_unused(node, name, value);
++		if (dom_string_caseless_isequal(name, corestring_dom_media)) {
++			free(s->media);
++			s->media = NULL;
++		}
++		unused = css_sheet_unused(c, s, node, name, value);
+ 		if (unused == s->unused) {
+ 			return;
+ 		}
+@@ -759,11 +801,7 @@ void html_css_link_changed(html_content *c, dom_node *node, dom_string *name,
+ 		 * widens its media from print to all.
+ 		 */
+ 		s->unused = unused;
+-		c->css_generation++;
+-		if (c->select_ctx != NULL) {
+-			c->late_css_retries = 0;
+-			guit->misc->schedule(0, html_css_late_rebuild, c);
+-		}
++		html_css_cascade_changed(c);
+ 		return;
+ 	}
+ }
+@@ -866,101 +904,6 @@ html_stylesheet_from_domnode(html_content *c,
+ }
+ 
+ 
+-/*
+- * Tell libcss about the document's root element (VitaSurf).
+- *
+- * Custom properties are substituted as a sheet is parsed, so the parser
+- * has to decide there and then whether a --name declaration belongs to
+- * the root. A site does not write its palette on a bare :root: it hangs
+- * it off an attribute on <html> and switches theme by changing that.
+- * github.com ships sixteen mutually exclusive blocks of 959 colours
+- * each, every one of them scoped to data-color-mode and a theme name,
+- * and no unconditional fallback -- so with nothing to match against,
+- * every colour on the page resolves to nothing and the page renders
+- * white. This hands libcss the attributes it needs to pick the block
+- * that applies.
+- *
+- * Called before any sheet of this document is created or reparsed.
+- */
+-#define HTML_ROOT_HINT_MAX 32
+-
+-static void html_css_set_root_hints(html_content *c)
+-{
+-	css_root_hint_attr attrs[HTML_ROOT_HINT_MAX];
+-	char *owned[HTML_ROOT_HINT_MAX * 2];
+-	char *element = NULL;
+-	unsigned int n_attrs = 0;
+-	unsigned int n_owned = 0;
+-	unsigned int i;
+-	dom_element *root = NULL;
+-	dom_namednodemap *map = NULL;
+-	dom_string *name = NULL;
+-	uint32_t len = 0;
+-
+-	if (c->document == NULL)
+-		return;
+-	if (dom_document_get_document_element(c->document, &root) !=
+-			DOM_NO_ERR || root == NULL)
+-		return;
+-
+-	if (dom_node_get_node_name(root, &name) == DOM_NO_ERR &&
+-			name != NULL) {
+-		element = strndup(dom_string_data(name),
+-				dom_string_byte_length(name));
+-		dom_string_unref(name);
+-	}
+-	if (element == NULL)
+-		goto out;
+-
+-	if (dom_node_get_attributes(root, &map) == DOM_NO_ERR && map != NULL &&
+-	    dom_namednodemap_get_length(map, &len) == DOM_NO_ERR) {
+-		for (i = 0; i < len && n_attrs < HTML_ROOT_HINT_MAX; i++) {
+-			dom_node *attr = NULL;
+-			dom_string *aname = NULL, *avalue = NULL;
+-			char *cn = NULL, *cv = NULL;
+-
+-			if (dom_namednodemap_item(map, i, &attr) !=
+-					DOM_NO_ERR || attr == NULL)
+-				continue;
+-			if (dom_node_get_node_name(attr, &aname) == DOM_NO_ERR &&
+-					aname != NULL) {
+-				cn = strndup(dom_string_data(aname),
+-						dom_string_byte_length(aname));
+-				dom_string_unref(aname);
+-			}
+-			if (dom_node_get_node_value(attr, &avalue) ==
+-					DOM_NO_ERR && avalue != NULL) {
+-				cv = strndup(dom_string_data(avalue),
+-						dom_string_byte_length(avalue));
+-				dom_string_unref(avalue);
+-			}
+-			dom_node_unref(attr);
+-
+-			if (cn == NULL || cv == NULL) {
+-				free(cn);
+-				free(cv);
+-				continue;
+-			}
+-			owned[n_owned++] = cn;
+-			owned[n_owned++] = cv;
+-			attrs[n_attrs].name = cn;
+-			attrs[n_attrs].value = cv;
+-			n_attrs++;
+-		}
+-	}
+-
+-	css_set_root_hints(element, attrs, n_attrs);
+-
+-out:
+-	for (i = 0; i < n_owned; i++)
+-		free(owned[i]);
+-	free(element);
+-	if (map != NULL)
+-		dom_namednodemap_unref(map);
+-	dom_node_unref(root);
+-}
+-
+-
+ /**
+  * Process an inline stylesheet in the document.
+  *
+@@ -975,8 +918,6 @@ html_create_style_element(html_content *c, dom_node *style)
+ 	dom_exception exc;
+ 	struct html_stylesheet *stylesheets;
+ 
+-	html_css_set_root_hints(c);
+-
+ 	/* type='text/css', or not present (invalid but common) */
+ 	exc = dom_element_get_attribute(style, corestring_dom_type, &val);
+ 	if (exc == DOM_NO_ERR && val != NULL) {
+@@ -988,18 +929,6 @@ html_create_style_element(html_content *c, dom_node *style)
+ 		dom_string_unref(val);
+ 	}
+ 
+-	/* media contains 'screen' or 'all' or not present */
+-	exc = dom_element_get_attribute(style, corestring_dom_media, &val);
+-	if (exc == DOM_NO_ERR && val != NULL) {
+-		if (strcasestr(dom_string_data(val), "screen") == NULL &&
+-				strcasestr(dom_string_data(val),
+-						"all") == NULL) {
+-			dom_string_unref(val);
+-			return NULL;
+-		}
+-		dom_string_unref(val);
+-	}
+-
+ 	/* Extend array */
+ 	stylesheets = realloc(c->stylesheets,
+ 			      sizeof(struct html_stylesheet) *
+@@ -1016,10 +945,16 @@ html_create_style_element(html_content *c, dom_node *style)
+ 	c->stylesheets[c->stylesheet_count].sheet = NULL;
+ 	c->stylesheets[c->stylesheet_count].modified = false;
+ 	c->stylesheets[c->stylesheet_count].unused = false;
++	c->stylesheets[c->stylesheet_count].off = false;
++	c->stylesheets[c->stylesheet_count].off_attr = false;
++	c->stylesheets[c->stylesheet_count].media = NULL;
+ 	c->stylesheets[c->stylesheet_count].is_link = false;
+ 	c->stylesheets[c->stylesheet_count].blocks_scripts = false;
+ 	c->stylesheets[c->stylesheet_count].disconnected = false;
+ 	c->stylesheets[c->stylesheet_count].override = NULL;
++	c->stylesheets[c->stylesheet_count].unused = css_sheet_unused(c,
++			&c->stylesheets[c->stylesheet_count], style, NULL,
++			NULL);
+ 	c->stylesheet_count++;
+ 
+ 	return c->stylesheets + (c->stylesheet_count - 1);
+@@ -1032,8 +967,6 @@ html_css_process_modified_style(html_content *c, struct html_stylesheet *s)
+ 	hlcache_handle *sheet = NULL;
+ 	nserror error;
+ 
+-	html_css_set_root_hints(c);
+-
+ 	error = html_stylesheet_from_domnode(c, s->node, s->override, &sheet);
+ 	if (error != NSERROR_OK) {
+ 		NSLOG(netsurf, INFO, "Failed to update sheet");
+@@ -1345,14 +1278,117 @@ bool html_css_process_style(html_content *c, dom_node *node)
+ 		return html_css_update_style(c, node);
+ 	}
+ 
+-	s->unused = css_sheet_unused(node, NULL, NULL);
++	s->unused = css_sheet_unused(c, s, node, NULL, NULL);
+ 
+ 	return true;
+ }
+ 
+ 
++/** Fetch the sheet of a LINK that is not disabled, or is not to be. */
++static bool html_css_link_fetch(html_content *htmlc, dom_node *node);
++
+ /* exported function documented in html/css.h */
+ bool html_css_process_link(html_content *htmlc, dom_node *node)
++{
++	dom_string *disabled = NULL;
++
++	/* one that is disabled has no sheet, and is not fetched until a
++	 * script takes the attribute away */
++	if (dom_element_get_attribute(node, corestring_dom_disabled,
++			&disabled) == DOM_NO_ERR && disabled != NULL) {
++		dom_string_unref(disabled);
++		return true;
++	}
++	return html_css_link_fetch(htmlc, node);
++}
++
++/* exported function documented in html/css.h */
++void html_css_cascade_flush(html_content *c)
++{
++	unsigned int i;
++
++	for (i = STYLESHEET_START; i < c->stylesheet_count; i++) {
++		struct html_stylesheet *s = &c->stylesheets[i];
++
++		if ((s->modified || html_css_in_flight(s)) &&
++				!html_css_sheet_unused(c, s))
++			return;
++	}
++	guit->misc->schedule(-1, html_css_late_rebuild, c);
++	html_css_late_rebuild(c);
++}
++
++/* exported function documented in html/css.h */
++void html_css_link_disabled(html_content *c, dom_node *node, bool disabled)
++{
++	unsigned int i;
++
++	for (i = 0; i != c->stylesheet_count; i++) {
++		struct html_stylesheet *s = &c->stylesheets[i];
++
++		if (s->node != node)
++			continue;
++		if (s->off_attr != disabled) {
++			s->off_attr = disabled;
++			/* another sheet than the one switched off */
++			s->off = false;
++			s->unused = css_sheet_unused(c, s, node, NULL, NULL);
++			html_css_cascade_changed(c);
++		}
++		return;
++	}
++	if (!disabled && css_node_connected(node))
++		html_css_link_fetch(c, node);
++}
++
++/* exported function documented in html/css.h */
++void html_css_sheet_state(html_content *c, dom_node *node, bool off,
++		const char *media)
++{
++	unsigned int i;
++
++	for (i = 0; i != c->stylesheet_count; i++) {
++		struct html_stylesheet *s = &c->stylesheets[i];
++		bool unused;
++
++		if (s->node != node)
++			continue;
++		s->off = off;
++		free(s->media);
++		s->media = media != NULL ? strdup(media) : NULL;
++		unused = css_sheet_unused(c, s, node, NULL, NULL);
++		if (unused != s->unused) {
++			s->unused = unused;
++			html_css_cascade_changed(c);
++		}
++		return;
++	}
++}
++
++/* exported function documented in html/css.h */
++bool html_css_media_changed(html_content *c)
++{
++	unsigned int i;
++	bool changed = false;
++
++	for (i = STYLESHEET_START; i < c->stylesheet_count; i++) {
++		struct html_stylesheet *s = &c->stylesheets[i];
++		bool unused;
++
++		if (s->node == NULL)
++			continue;
++		unused = css_sheet_unused(c, s, s->node, NULL, NULL);
++		if (unused != s->unused) {
++			s->unused = unused;
++			changed = true;
++		}
++	}
++	if (changed)
++		html_css_cascade_changed(c);
++	return changed;
++}
++
++static bool html_css_link_fetch(html_content *htmlc, dom_node *node)
+ {
+ 	dom_string *rel, *type_attr, *href;
+ 	struct html_stylesheet *stylesheets;
+@@ -1363,8 +1399,6 @@ bool html_css_process_link(html_content *htmlc, dom_node *node)
+ 
+ 	htmlc->css_generation++;	/* VitaSurf */
+ 
+-	html_css_set_root_hints(htmlc);
+-
+ 	/* rel=<space separated list, including 'stylesheet'> */
+ 	exc = dom_element_get_attribute(node, corestring_dom_rel, &rel);
+ 	if (exc != DOM_NO_ERR || rel == NULL)
+@@ -1450,8 +1484,11 @@ bool html_css_process_link(html_content *htmlc, dom_node *node)
+ 	htmlc->stylesheets[htmlc->stylesheet_count].override = NULL;
+ 	htmlc->stylesheets[htmlc->stylesheet_count].disconnected = false;
+ 	htmlc->stylesheets[htmlc->stylesheet_count].modified = false;
++	htmlc->stylesheets[htmlc->stylesheet_count].off = false;
++	htmlc->stylesheets[htmlc->stylesheet_count].off_attr = false;
++	htmlc->stylesheets[htmlc->stylesheet_count].media = NULL;
+ 	htmlc->stylesheets[htmlc->stylesheet_count].unused =
+-			css_sheet_unused(node, NULL, NULL);
++			css_sheet_unused(htmlc, NULL, node, NULL, NULL);
+ 
+ 	/* start fetch */
+ 	child.charset = htmlc->encoding;
+@@ -1538,6 +1575,7 @@ nserror html_css_free_stylesheets(html_content *html)
+ 			dom_node_unref(html->stylesheets[i].node);
+ 		}
+ 		free(html->stylesheets[i].override);
++		free(html->stylesheets[i].media);
+ 	}
+ 	free(html->stylesheets);
+ 	html_css_release_retired(html);
+@@ -1961,7 +1999,6 @@ static css_stylesheet *early_sheet_take(void *owner, void *key,
+ 		struct html_early_sheet *e = &c->early_cache[k];
+ 		css_stylesheet *sheet = e->sheet;
+ 		lwc_string *import = NULL;
+-		uint32_t hints = 0;
+ 
+ 		if (e->node != (dom_node *) key)
+ 			continue;
+@@ -1982,13 +2019,6 @@ static css_stylesheet *early_sheet_take(void *owner, void *key,
+ 			early_refused(len, "it has an @import", 0);
+ 			return NULL;
+ 		}
+-		if (css_stylesheet_used_root_hints(sheet, &hints) != CSS_OK ||
+-				(hints != 0 &&
+-				 hints != css_root_hints_signature())) {
+-			early_refused(len, "the root's attributes a selector "
+-					"tests changed", 0);
+-			return NULL;
+-		}
+ 		/* the content's now; an early context holding it holds
+ 		   the content's sheet, as it would once the content is
+ 		   done */
+@@ -2130,7 +2160,6 @@ html_css_build_selection_context(html_content *c,
+ 
+ 		*owned = NULL;
+ 		*n_owned = 0;
+-		html_css_set_root_hints(c);
+ 		for (k = 0; k < c->early_cache_n; k++)
+ 			c->early_cache[k].used = false;
+ 	}
+@@ -2156,9 +2185,7 @@ html_css_build_selection_context(html_content *c,
+ 		/* TODO: We should probably pass the sheet in anyway, and let
+ 		 *       libcss handle the filtering.
+ 		 */
+-		if (hsheet->node != NULL ?
+-		    css_sheet_unused(hsheet->node, NULL, NULL) :
+-		    hsheet->unused) {
++		if (html_css_sheet_unused(c, hsheet)) {
+ 			continue;
+ 		}
+ 
+diff --git a/content/handlers/html/css.h b/content/handlers/html/css.h
+index 49e730c..4fa2ded 100644
+--- a/content/handlers/html/css.h
++++ b/content/handlers/html/css.h
+@@ -85,6 +85,39 @@ bool html_css_blocks_scripts(struct html_content *c);
+  */
+ unsigned int html_css_unused_in_flight(struct html_content *c);
+ 
++/**
++ * A LINK's disabled attribute has come or gone (VitaSurf): its sheet leaves
++ * the cascade, or is fetched if it has not been.
++ */
++void html_css_link_disabled(struct html_content *c, struct dom_node *node,
++		bool disabled);
++
++/**
++ * What script made of an element's sheet (VitaSurf).
++ *
++ * \param c      the document
++ * \param node   the sheet's element
++ * \param off    whether sheet.disabled is set
++ * \param media  sheet.media's text, or NULL while it is the attribute's
++ */
++void html_css_sheet_state(struct html_content *c, struct dom_node *node,
++		bool off, const char *media);
++
++/**
++ * Style the page again now if a sheet it has was switched on or off, for a
++ * script about to read a size (VitaSurf); not while another is still to come.
++ */
++void html_css_cascade_flush(struct html_content *c);
++
++/**
++ * The document's media, its viewport among them, may have changed
++ * (VitaSurf): sheets whose media attribute answers another way join the
++ * cascade or leave it.
++ *
++ * \return true if one did, and the page is to be styled again
++ */
++bool html_css_media_changed(struct html_content *c);
++
+ /** Destroy the sheets html_css_early_selection_context parsed (VitaSurf). */
+ void html_css_free_owned(css_stylesheet **owned, unsigned int n_owned);
+ 
+diff --git a/content/handlers/html/dom_event.c b/content/handlers/html/dom_event.c
+index a85cdbd..a77b842 100644
+--- a/content/handlers/html/dom_event.c
++++ b/content/handlers/html/dom_event.c
+@@ -1422,6 +1422,20 @@ dom_default_action_DOMAttrModified_cb(struct dom_event *evt, void *pw)
+ 					if (value != NULL) {
+ 						dom_string_unref(value);
+ 					}
++				} else if (tag_type ==
++						DOM_HTML_ELEMENT_TYPE_LINK &&
++					   dom_string_caseless_isequal(name,
++						corestring_dom_disabled)) {
++					dom_string *value = NULL;
++
++					dom_mutation_event_get_new_value(
++						(dom_mutation_event *)evt,
++						&value);
++					html_css_link_disabled(htmlc,
++						(dom_node *)node,
++						value != NULL);
++					if (value != NULL)
++						dom_string_unref(value);
+ 				}
+ 				dom_string_unref(name);
+ 			}
+diff --git a/content/handlers/html/html.c b/content/handlers/html/html.c
+index b7016df..3165d91 100644
+--- a/content/handlers/html/html.c
++++ b/content/handlers/html/html.c
+@@ -2980,6 +2980,7 @@ static void html_viewport_media(html_content *c, int width, int height)
+ 		guit->misc->schedule(0, html_dynamic_relayout, c);
+ 	}
+ 	c->media = media;
++	html_css_media_changed(c);
+ }
+ 
+ /**
+@@ -6174,8 +6175,8 @@ static void html_dynamic_relayout(void *p)
+ /* exported interface documented in html/private.h */
+ bool html_dynamic_waiting(const html_content *c)
+ {
+-	return c->dynamic_relayout_pending && !c->dynamic_relayout_resting &&
+-			!c->reflowing;
++	return (c->cascade_changed || (c->dynamic_relayout_pending &&
++			!c->dynamic_relayout_resting)) && !c->reflowing;
+ }
+ 
+ /* exported interface documented in html/private.h */
+@@ -6183,6 +6184,10 @@ void html_dynamic_flush(html_content *c)
+ {
+ 	if (!html_dynamic_waiting(c))
+ 		return;
++	if (c->cascade_changed)
++		html_css_cascade_flush(c);
++	if (!c->dynamic_relayout_pending || c->dynamic_relayout_resting)
++		return;
+ 	guit->misc->schedule(-1, html_dynamic_relayout, c);
+ 	html_dynamic_relayout(c);
+ }
+diff --git a/content/handlers/html/html.h b/content/handlers/html/html.h
+index 556a48c..f260f62 100644
+--- a/content/handlers/html/html.h
++++ b/content/handlers/html/html.h
+@@ -70,6 +70,11 @@ struct html_stylesheet {
+ 	/** its element was out of the document when last looked, which
+ 	 * takes the sheet out of the cascade (VitaSurf) */
+ 	bool disconnected;
++	/** script switched it off; its LINK has a disabled attribute; and the
++	 * media list script gave it in place of its attribute's, malloc'd
++	 * (VitaSurf) */
++	bool off, off_attr;
++	char *media;
+ };
+ 
+ 
+diff --git a/content/handlers/html/private.h b/content/handlers/html/private.h
+index 6c1592c..a8902c0 100644
+--- a/content/handlers/html/private.h
++++ b/content/handlers/html/private.h
+@@ -357,6 +357,10 @@ typedef struct html_content {
+ 	size_t early_base_size[4];
+ 	/** retries of the rebuild a late stylesheet asks for (VitaSurf) */
+ 	unsigned late_css_retries;
++	/** a sheet the page has was switched on or off, or its media came to
++	 * match or not: a size read next is of the page styled again
++	 * (VitaSurf) */
++	bool cascade_changed;
+ 	/**< Style selection media specification */
+ 	css_media media;
+ 	/** CSS length conversion context for document. */

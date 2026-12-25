@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<!-- Script reads and sets where the text of a control is scrolled to. The expected lines are Chrome's. -->
+<meta charset=utf-8><script>var out=[];function note(s){if(!/NOTHINGDROPPED/.test(s))out.push(s);}</script>
+<style>body{margin:0}input{display:block;width:100px;padding:3px 7px;font:16px monospace;height:19px;border:1px solid;margin:0}</style>
+<input id=a value="a long long long long value here"><input id=b value=x><input id=c type=password value="abcdefghijklmnopqrstuvwxyz">
+<textarea id=t style="width:100px;height:60px;font:16px/20px monospace;padding:4px;border:0;margin:0;resize:none">1
+2
+3
+4
+5
+6</textarea>
+<script>onload=function(){var l=[].slice.call(document.querySelectorAll('input,textarea'));l.forEach(function(e){note(''+e.id+' '+[e.clientHeight,e.scrollHeight,e.scrollWidth>e.clientWidth,e.scrollLeft,e.scrollTop]);e.scrollLeft=30;e.scrollTop=33;note(''+e.id+' '+[e.scrollLeft,e.scrollTop]);e.scrollLeft=1e9;e.scrollTop=1e9;note(''+e.id+' '+[e.scrollLeft>30,e.scrollTop]);e.scrollTop=-5;note(''+e.scrollTop);e.scrollBy(0,20);note(''+'by '+e.scrollTop)});
+var t=l[3];t.addEventListener('scroll',function(){note(''+'scroll event '+t.scrollTop)});setTimeout(function(){t.scrollTop=44},100)}</script>
+<script>setTimeout(function(){var want=[
+ "a 25,25,true,0,0",
+ "a 30,0",
+ "a true,0",
+ "0",
+ "by 0",
+ "b 25,25,false,0,0",
+ "b 0,0",
+ "b false,0",
+ "0",
+ "by 0",
+ "c 25,25,true,0,0",
+ "c 30,0",
+ "c true,0",
+ "0",
+ "by 0",
+ "t 68,128,false,0,0",
+ "t 0,33",
+ "t false,60",
+ "0",
+ "by 20",
+ "scroll event 20",
+ "scroll event 44"
+ ];
+ for(var i=0;i<Math.max(out.length,want.length);i++)console.log((out[i]===want[i]?'PASS ':'FAIL ')+out[i]+(out[i]===want[i]?'':', Chrome: '+want[i]));},1500);</script>

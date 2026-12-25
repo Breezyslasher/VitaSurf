@@ -1,0 +1,155 @@
+diff --git a/include/libcss/select.h b/include/libcss/select.h
+index 3e69ff7..0f8d06b 100644
+--- a/include/libcss/select.h
++++ b/include/libcss/select.h
+@@ -335,6 +335,13 @@ typedef struct css_select_handler {
+ 			lwc_string *const *names, uint32_t n_names,
+ 			void *prev, void **host);
+ 
++	/**
++	 * For X::slotted(Y) (VitaSurf): set \a slot to the slot \a node is
++	 * in, in the shadow tree of its parent, or to NULL. NULL here
++	 * matches no such rule.
++	 */
++	css_error (*node_slot)(void *pw, void *node, void **slot);
++
+ 	/**
+ 	 * The tree \a node is in (VitaSurf): NULL for the document's own,
+ 	 * or what the client gave css_select_ctx_append_sheet_scoped for
+diff --git a/src/parse/language.c b/src/parse/language.c
+index 59873ad..45582b7 100644
+--- a/src/parse/language.c
++++ b/src/parse/language.c
+@@ -3602,7 +3602,7 @@ static const char *const known_classes[] = {
+ 	"future", "has-slotted", "xr-overlay",
+ 	/* a shadow host, as the shadow tree's own rules name it once
+ 	   rewritten (VitaSurf) */
+-	"-vita-host", "-vita-light", NULL
++	"-vita-host", "-vita-light", "-vita-slot", NULL
+ };
+ 
+ static const char *const known_class_functions[] = {
+@@ -5092,6 +5092,8 @@ static void markHostCompounds(css_selector *subject)
+ 			}
+ 			if (detailIs(d, "-vita-light"))
+ 				s->data.light = 1;
++			if (detailIs(d, "-vita-slot"))
++				s->data.slot = 1;
+ 			/* X::part(a), rewritten as X :-vita-part(a): the
+ 			 * step to X is to the host the part belongs to */
+ 			if (detailIs(d, "-vita-part") &&
+diff --git a/src/select/hash.c b/src/select/hash.c
+index 7d77f47..aa6dfba 100644
+--- a/src/select/hash.c
++++ b/src/select/hash.c
+@@ -1444,6 +1444,11 @@ static void _chain_bloom_generate(const css_selector *s,
+ 
+ 	/* Work back through selector chain... */
+ 	do {
++		/* a slot is no ancestor of what is in it, nor is anything
++		   left of it (VitaSurf) */
++		if (s->combinator != NULL && s->combinator->data.slot)
++			break;
++
+ 		/* ...looking for Ancestor/Parent combinators */
+ 		/* a part's host is one of the element's ancestors across
+ 		   its shadow roots, as the bloom holds them (VitaSurf) */
+diff --git a/src/select/select.c b/src/select/select.c
+index 236b137..c79d85a 100644
+--- a/src/select/select.c
++++ b/src/select/select.c
+@@ -4984,6 +4984,45 @@ static css_error match_host_combinator(css_select_ctx *ctx,
+ 	return error;
+ }
+ 
++/** Match the slot left of what is in it, as X::slotted(Y) has it (VitaSurf):
++ * the slot \a node is in, or one that slot is itself put in. */
++static css_error match_slot_combinator(css_select_ctx *ctx,
++		const css_selector *s, css_select_state *state, void *node,
++		void **next_node)
++{
++	const css_selector *slot = s->combinator;
++	void *n = node;
++	int depth;
++
++	*next_node = NULL;
++	if (state->handler->node_slot == NULL)
++		return CSS_OK;
++	for (depth = 0; depth < 16; depth++) {
++		bool match = true;
++		css_error error = state->handler->node_slot(state->pw, n, &n);
++
++		if (error != CSS_OK || n == NULL)
++			return error;
++		if (slot->data.qname.name != ctx->str.universal) {
++			error = state->handler->node_has_name(state->pw, n,
++					&slot->data.qname, &match);
++			if (error != CSS_OK)
++				return error;
++		}
++		if (match) {
++			error = match_details(ctx, n, &slot->data, state,
++					&match, NULL);
++			if (error != CSS_OK)
++				return error;
++		}
++		if (match) {
++			*next_node = n;
++			break;
++		}
++	}
++	return CSS_OK;
++}
++
+ /** Find the element one combinator takes a chain to, further from \a node:
+  * from the element one of the same combinator found before, the next it
+  * would have found (VitaSurf). */
+@@ -4992,6 +5031,10 @@ static css_error match_one_combinator(css_select_ctx *ctx,
+ 		bool may_optimise, bool *rejected, void **next_node)
+ {
+ 	*rejected = false;
++	if (s->combinator->data.slot) {
++		*rejected = true;
++		return match_slot_combinator(ctx, s, state, node, next_node);
++	}
+ 	if (s->combinator->data.cross &&
+ 			(s->data.comb == CSS_COMBINATOR_ANCESTOR ||
+ 			 s->data.comb == CSS_COMBINATOR_PARENT) &&
+diff --git a/src/stylesheet.c b/src/stylesheet.c
+index 5823d27..ba0a9bf 100644
+--- a/src/stylesheet.c
++++ b/src/stylesheet.c
+@@ -1790,6 +1790,7 @@ css_error css__stylesheet_selector_detail_init(css_stylesheet *sheet,
+ 	detail->negate = negate;
+ 	detail->cross = 0;
+ 	detail->light = 0;
++	detail->slot = 0;
+ 	detail->host_rule = 0;
+ 
+ 	return CSS_OK;
+@@ -4219,7 +4220,7 @@ static bool oo_chain_fits(const css_selector *sel, const css_order_element *e)
+ 	for (;;) {
+ 		const css_selector *left = sel->combinator;
+ 
+-		if (left == NULL || sel->data.cross)
++		if (left == NULL || sel->data.cross || left->data.slot)
+ 			return true;
+ 		switch (sel->data.comb) {
+ 		case CSS_COMBINATOR_PARENT:
+diff --git a/src/stylesheet.h b/src/stylesheet.h
+index 860e322..1a3ba41 100644
+--- a/src/stylesheet.h
++++ b/src/stylesheet.h
+@@ -105,7 +105,11 @@ typedef struct css_selector_detail {
+ 		      * element left of it is a child of the host in the
+ 		      * page's tree, as ::slotted() has it, by
+ 		      * :-vita-light (VitaSurf) */
+-		     light      : 1;
++		     light      : 1,
++		     /** on a compound's first detail: the element left
++		      * of it is in the slot it names, by :-vita-slot
++		      * (VitaSurf) */
++		     slot       : 1;
+ } css_selector_detail;
+ 
+ struct css_selector {

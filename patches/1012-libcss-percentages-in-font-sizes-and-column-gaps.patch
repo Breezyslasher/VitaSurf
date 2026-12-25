@@ -1,0 +1,64 @@
+diff --git a/src/parse/properties/properties.h b/src/parse/properties/properties.h
+index f585cbf..8cf80ec 100644
+--- a/src/parse/properties/properties.h
++++ b/src/parse/properties/properties.h
+@@ -1284,7 +1284,7 @@ extern const uint32_t property_unit_mask[CSS_N_PROPERTIES];
+ #define UNIT_MASK_BREAK_INSIDE          (0)
+ #define UNIT_MASK_COLUMN_COUNT          (0)
+ #define UNIT_MASK_COLUMN_FILL           (0)
+-#define UNIT_MASK_COLUMN_GAP            (UNIT_LENGTH)
++#define UNIT_MASK_COLUMN_GAP            (UNIT_LENGTH | UNIT_PCT)
+ #define UNIT_MASK_ROW_GAP               (UNIT_LENGTH | UNIT_PCT)
+ #define UNIT_MASK_BORDER_RADIUS         (UNIT_LENGTH | UNIT_PCT)
+ #define UNIT_MASK_TRANSFORM             (UNIT_LENGTH | UNIT_PCT)
+diff --git a/src/select/calc.c b/src/select/calc.c
+index 1a85ccc..63f072c 100644
+--- a/src/select/calc.c
++++ b/src/select/calc.c
+@@ -206,6 +206,12 @@ static css_error css__normalise_unit(const css_unit_ctx *unit_ctx,
+ 		}
+ 		*u = UNIT_DPI;
+ 		return CSS_OK;
++	} else if (*u == UNIT_PCT && available == CSS_CALC_OF_FONT) {
++		*v = css_divide_fixed(css_multiply_fixed(*v,
++				css_unit_len2css_px(style, unit_ctx, F_1,
++						CSS_UNIT_EM)), F_100);
++		*u = UNIT_PX;
++		return CSS_OK;
+ 	} else if (*u == UNIT_PCT) {
+ 		/* The expression is evaluated in CSS pixels but `available`
+ 		 * arrives in device pixels, so convert it with the same
+diff --git a/src/select/calc.h b/src/select/calc.h
+index 4f5fd4d..9ece883 100644
+--- a/src/select/calc.h
++++ b/src/select/calc.h
+@@ -66,6 +66,10 @@ css_calculator *css_calculator_ref(css_calculator *calc);
+  */
+ void css_calculator_unref(css_calculator *calc);
+ 
++/** For what a percentage is of, in a font size: the parent's, which the style
++ * has while its own is worked out (VitaSurf) */
++#define CSS_CALC_OF_FONT INT32_MIN
++
+ /**
+  * Perform a calculation
+  *
+diff --git a/src/select/computed.c b/src/select/computed.c
+index 5084656..87f4e01 100644
+--- a/src/select/computed.c
++++ b/src/select/computed.c
+@@ -3805,10 +3805,11 @@ css_error css__compute_absolute_values(const css_computed_style *parent,
+ 				return error;
+ 			}
+ 
+-			if (css_calculator_calculate(style->calc, unit_ctx, 0,
+-					expr, style, &unit, &len) == CSS_OK) {
++			if (css_calculator_calculate(style->calc, unit_ctx,
++					CSS_CALC_OF_FONT, expr, style, &unit,
++					&len) == CSS_OK) {
+ 				size.status = CSS_FONT_SIZE_DIMENSION;
+-				size.data.length.value = len;
++				size.data.length.value = len < 0 ? 0 : len;
+ 				size.data.length.unit = unit;
+ 			} else {
+ 				size.status = CSS_FONT_SIZE_MEDIUM;

@@ -190,3 +190,215 @@ A style that cannot be taken in place names the property in the log (`css_comput
 A text that becomes blank or stops being blank, and so makes boxes or none, is new content in the block around it as any text change is (`mark_text_dirty` in `qjs.c`), where it had the page built again: cnn.com set such a text every ten seconds in the harness, three rebuilds of 5600 elements in 30 s; and an empty text makes no box (`box_construct_text`, patch 0570), where it made an empty line, a line-tall item in a flex row (`tests/layout/blank-text-change.html`). White space after an inline-block, an inline flex container or a replaced element is a space on the line, as CSS Text has it: a text box of no characters in the style of the element the white space is in, carrying the space (`box_space_after_atomic` in `box_construct.c`, patch 0571), which layout measures in that font, breaks the line at and drops at a line's end as any space.
 
 NetSurf had put the space on the atomic box, which layout gives none, so inline-blocks and images written on lines of their own touched; a parent of `font-size: 0`, which pages use to close that gap, has none, though the browser's least font size would otherwise measure it (`tests/layout/inline-block-spaces.html`).
+
+A fixed box with a negative z-index is painted with its stacking context's other negative boxes, under the content (`html_z_scan_one`, patch 0799), where every fixed box was put off to the end: a page's background made of one covered the page, and a dialog's backdrop, fixed inside the fixed dialog, covered the dialog. A frame whose page sets no background is drawn over the page it is in, not over white (`browser_window_redraw` passes `NS_TRANSPARENT` to a frame's HTML). A frame taken out of its page while it loads ends the window's loading (`browser_window_settle_throbber`), which nothing had. The first two were found by taron-sys (pull request 19). `tests/paint/run.py` replays the rectangles the harness is asked to fill and checks the colour on top at the points a page names.
+
+**A focused text field** no longer holds the rebuild of the boxes off (`html_relayout`, patch 0975): the field's element and its caret's place are noted, and the caret is put back in the new box (`html_focus_control`, `html_caret_kept`), with no event and no keyboard. `html_relayout` had answered "busy" for as long as a field had the focus, so naver.com, which focuses its search field as it loads, stayed at its first few boxes for good, and nothing put in beside such a field showed. A rebuild never runs from inside the field's own key handling: it is made from the scheduler or by a geometry read in an entry that is safe. `tests/forms/focus-rebuild-test.sh`.
+
+**The top layer.** A shown popover, a dialog from `showModal()` and the element shown full screen are kept in the order they were put there (`nscss_top_layer_set` in `css/select.c`, patch 0802), which `:modal` and `:fullscreen` read, and are painted after everything else from the bottom up (`html_redraw_set_aside`), outside their ancestors' clips and transforms, over the default backdrop: 10% black for a modal dialog, black behind full screen. A hit test follows, as it is a redraw. `::backdrop`'s own rules are not read yet, and a modal dialog leaves the rest of the page usable. `tests/paint/top-layer.html`.
+
+**Full screen.** `requestFullscreen()` from a tap puts the element in the top layer, whose default style fills the view, and has the frontend unmap its toolbar and status bar (`vitasurf_set_fullscreen` in `gui.c`); `exitFullscreen()`, Circle (`js_leave_fullscreen`) and leaving the page give them back. A page in a frame is refused for now. The player's bar has a button for it, and full screen the bar goes three seconds after the last tap while the video plays. `tests/navigation/fullscreen-test.sh`, every answer Chrome's.
+
+A fixed box stays where the viewport has it when what it is in is moved by `position: relative` (`layout_fixed_axes`, patch 0802), on each axis it has an offset for; it had been moved along. `tests/layout/fixed-in-moved.html`.
+
+`framebuffer_plot_polygon` hands its colour over with the surface library's alpha, as every other plotter does (`fb_colour`, patch 0804). It had handed over NetSurf's, where 0 is opaque, and since translucent fills came (patch 0132) every solid polygon was plotted with no opacity: mitred border corners and the player's play mark were missing on the Vita, which the harness, printing its plots, could not show.
+
+## Who holds a style
+
+Styles are counted, and libcss keeps one copy of identical ones, so two boxes may hold the same pointer for different reasons. A box's `styles` and its `first_line_style` are its own; `style` is its own only with `STYLE_OWNED`, which the boxes `box_normalise.c` makes have (a table around cells, an anonymous flex item), and otherwise belongs to the element's `styles`. `box_talloc_destructor` releases them, and nothing else may: `box_free_box` had released `styles` and the scrollbars a second time.
+
+A restyle points an element's boxes from its old styles to its new ones by comparing pointers (`restyle_remap_one`). A `STYLE_OWNED` box is given a new blank style of its own instead (`restyle_owned`): pointed at the element's, it released on its end a reference it never took, and the style was freed under the boxes and the cache that still held it. Text on a first line has its `::first-line` style made again from both (`restyle_first_line`). Tests: `tests/css/anonymous-box-restyle.html`, `tests/css/first-line-restyle.html`; `tests/run.sh` counts the C library's "double free" and "corrupted" as crashes.
+
+To find such a style, log every place its count changes with a backtrace, take the one whose count passes 0 while something still releases it, and match each release to who took it.
+
+### What a change no longer builds the page for (patches 0809, 0810)
+
+- An attribute HTML gives no meaning (`html_attr_known` lists those it does) is a script's own mark, whatever element it is on: reddit.com's `actioned`. A new name that box construction, a form or a hint comes to read must be on that list.
+- A FORM's action, method, enctype, target and character sets are taken into its record (`html_form_refresh`), an iframe's scrolling, frameborder and margins into its record and its window (`box_iframe_frame`, `browser_window_iframe_look`).
+- `position` between static and relative (`css_computed_style_same_boxes`), and any change of it of a block-level element with no line beside it (`restyle_moved_same_boxes`, patch 0814): its boxes are the same in the flow and out of it, and `restyle_position` keeps the viewport's list (`pinned`) and what the last layout left. A header made fixed as the page scrolls, a body fixed under a dialog. Test: `tests/layout/position-in-place.html`.
+- The root's or the body's overflow, set under every dialog and menu (`restyle_viewport_overflow`).
+
+- An element of inline display positioned out of the flow (a font probe, an advert's hidden frame) put in a block: box construction puts it in a line, so `box_show_element` builds it as it does an inline, at the block's end or in a line of its own between two blocks. A table is built in place as a block is. What still builds the page: an inline put before other inlines or beside a line (patch 0812). Test: `tests/layout/body-additions-in-place.html`.
+
+- What a control takes and refuses (`min`, `max`, `step`, `pattern`, `required`, `minlength`, `accept`, `list` and a button's `form*`): its validity reads the element. A slider is drawn again.
+
+Boxes built in place that cannot be put there are let go with `show_let_go`: they stay in the tree's memory until it is built again, which waits for a page still loading, and pictures asked for with them arrive meanwhile, so their parent must be a box that is there. It had been the stand-in on the stack of the function that gave up, and nytimes.com crashed the Vita (`html_object_done` walking up from one). Test: `tests/layout/discarded-boxes-images-test.sh`.
+
+A `:has()` rule whose subject has no key but sits in the compound with the `:has()` (`.zone__items:has(...) > :nth-last-child(n)::after`) is keyed by that compound, and a `:has(+ ...)` or `:has(~ ...)` is asked again of the siblings before each ancestor and of the changed element's children (`html_has_asked_siblings`, up to 512) instead of being taken to have changed. Patch 0806 had let combinators into the arguments, and cnn.com's page was built again seven times, a second each on the Vita.
+
+**Transforms.** libcss folds a transform list into a flat 2 by 2 matrix and a translation, and what it has out of the page (the rest of the 3 by 3 matrix, where depth moves it, a `perspective()` the list begins with, the angles about x and y for animations) into a string beside them, `struct css__transform_deep` in `select/computed.h`, which a flat transform does not have (patch 0850). Layout moves the box by the translation; `box_transform` (`box_inspect.c`, patch 0851) gives the rest as a mapping of the box's plane to its parent's, eight numbers about the transform-origin, and painting (`html_transform_*` in `redraw.c`), the descendant boxes layout keeps, the hit test (`box_point_shift`) and `getBoundingClientRect`, `getClientRects`, ranges and observers (`box_painted_rect`, slots 17 to 20 of `__vitaBox`) all go through it. Before, a scaled or turned element measured and took taps as if it had no transform.
+
+- `box_deep` works a box with depth out as a 4 by 4 matrix: its own, its parent's `perspective`, and, while the parents say `preserve-3d` (`box_preserves_3d`: clipping, opacity, filters and the like make one flat), theirs. Since a box is painted inside its parent's mapping, it is given the way back through that and then its own; a parent seen exactly edge on, as a cube's sides are at every quarter turn, has no way back and is opened by a hair (`plane_open`), alike for it and its children.
+- A level of the painting pushed straight in front of another is joined to it (`html_transform_join`), so points are rounded to pixels once.
+- Children of a `preserve-3d` box that are transformed or positioned are painted from the furthest, by where their middles are (`html_z_in_space`); boxes that pass through each other are not cut.
+- Under a turn a rounded box is one path; in bands and corners it had seams. Perspective takes a path point by point, its curves by their control points. A picture is resampled, up to 512 by 512.
+- `box_faces_away` is Chrome's rule: a mirrored box, `scaleX(-1)`, does not. A hidden back hides what is in it too, where a browser would still show children with a turn of their own.
+- Not followed: a depth in `transform-origin`, `perspective()` after the first function of a list, a percentage translation of a box already turned out of the page moving it in depth, and depth in the `translate` and `scale` properties. `rotate: x` and `rotate: y` keep no sign of their angle, so in perspective they lean as a positive one does.
+- An animation goes between angles about x and y, in the order that fits both ends, moves a panel round with its turn, and takes any other rotation the short way (`mix_deep` in libcss's `blend.c`).
+- A box moved by its transform alone is found by its painted area in a partial layout (`partial_compare`).
+
+- A replaced box in a line, a picture, an `<svg>`, a canvas or a control, is transformed as a block is (`box_transformable`, patch 0912); any other inline is not. `tests/paint/transform-inline-image.html`.
+
+Tests: `tests/css/transform-geometry.html`, `tests/css/transform-3d-between.html`, `tests/paint/transform-3d.html` (280 points of Chrome's picture; `run.py` replays polygons).
+
+### Counters kept with their boxes (patches 0917, 0918)
+
+A late sheet, or a script, that changed one element's boxes near anything numbered had the whole page built again, as a subtree built alone would have counted from nothing. Each element's box now keeps the counters as they were where it began and where it ended (`counts_at`, `counts_after`; `struct box_counts` in `box_construct.c`, shared between boxes while nothing counts). An element built again begins from the values it had. If it ends with the ones it ended with, or nothing after it shows one that differs (`counts_matter`, `number_shown`), nothing else is touched; otherwise the block that makes the counter is built.
+
+- An element whose display changes is taken out and built where it was (`restyle_shown_again`), or the block around it is (`restyle_rebuild_around`).
+- A new background, mask or border picture is fetched for the box that is there (`restyle_fetch_images`, `css_computed_style_same_images`).
+- A table is a block that can be built alone (`rebuild_root_ok`). The limits are 8000 elements and 16000 boxes.
+- A selector's pseudo-element no style here is made for (`*::selection`) styles nothing, so its sheet changes nothing.
+- An anonymous table cell goes with the one block it was made for (`box_take_out`, patch 0920): a `<td>` of `display: block` taken out had left its column.
+
+On the Vita, Wikipedia's late sheets had built its page 3 times in 2 loads, 5.7 to 7.2 s of boxes and styles, and now build it never, 3.5 s. Still built whole: a late sheet with a bare `*` rule, and a change inside a `<slot>`. Three of 1200 random edits to nested numbered lists left a wrong number. 640 random pages, each changed 12 times by classes, sheets, and elements put in and taken out, came out as the same page made afresh does.
+
+`tests/layout/list-item-changes.html`, `table-content-changes.html`, `inline-display-late.html`, `anonymous-cell-gone.html`, `tests/css/late-images.html`, `late-selection-sheet.html`, `tests/bench/late-inline-display.html`.
+
+## Borders, outlines and text decorations
+
+The surface's lines are a pixel wide, solid and opaque whatever `plot->line` is asked for (libnsfb reads neither the pen's width nor its pattern), so every dashed or dotted border and every thick, dashed, dotted, double or wavy underline had been a thin solid line. Nothing of a page's is drawn with `plot->line` any more. A border's side (`bd_side`, `redraw_border.c`, patch 0868) is one strip or two along it, or dashes, and each end is cut to the corner's mitre where the side there looks different; rounded ones go round the same strips. The stripe widths of `double`, the shades of `inset`, `outset`, `groove` and `ridge` (`bd_shades`: a colour with a luminance no more than #202020's has two lighter ones), and how long dashes are and how far apart (`bd_spread`: 2 widths and 1, or 3 and 2 under 3 px, dots round past 3 px, the gap moved so that whole ones end the side) are Chrome's, measured from its pictures. `html_plot_ring` draws an outline and `html_plot_rule` a column rule or an underline with the same code.
+
+Decorations are placed from the baseline (`html_redraw_text_decoration`): a tenth of the font's size thick, an underline half that below the baseline, an overline above the letters' top, a line-through a third of the ascent above the baseline, `text-underline-offset` from the baseline. They had been a fraction of the line's height down, 10 px too low in a 40 px line, and half the text's colour. A gap is not left round descenders (`text-decoration-skip-ink`). Letters and lines that reach past a tight line height are ink of their box (`layout_get_box_bbox`), so a heading of `line-height: 1` keeps its descenders.
+
+A border of `inset`, `outset`, `groove` or `ridge` in no colour of its own takes the shades of #eee, not the text's (`current_border_type` in libcss keeps `CSS_BORDER_COLOR_CURRENT_COLOR` as the type for those four, beside the resolved colour), but a table's takes the text's, as Chrome has both. An inline's outline, shadow and corners are drawn a line at a time (`html_cut_corners` says which ends are its own): the ring round a focused link, a `kbd`, a pill or a chip of code had none, or was square.
+
+A fieldset's legend, where it is the fieldset's first child (`box_has_legend`), begins where the fieldset does; the border and the background start at the legend's middle and the border is drawn in three parts round it.
+
+`tests/paint/borders.html` and `decorations.html` are checked against points of Chrome's own picture. The harness's painter draws lines as the surface does, polygons, and with `VITASURF_MONKEY_FONT` text.
+
+## Masks
+
+A mask has a background's layers, and is painted by its painter (`html_redraw_mask_layer` in `redraw.c`, patches 0866 and 0867): repeated, sized, placed, with an origin and a clip. It had been one picture, fitted and centred whatever was asked, or a gradient over the whole box. libcss reads the shorthand and lists with the background's parsers (`mask.c`); `mask-image` is a line a layer, `mask-size` and `mask-position` are the first layer's, for transitions, with every layer's kept as text beside them (`CSS_KEPT_MASK_SIZE`), and the rest are kept as written. `css_computed_mask_layer` puts a layer together.
+
+A box of nothing but a background colour, as an icon is, has that colour painted through the mask (`html_redraw_mask`, `html_mask_tint`), with no drawing aside. The "gradient border", a solid layer in the content box excluded from one over the box, on an empty box, is a hole in its background (`html_mask_ring`). Anything else is painted aside, the mask's layers are drawn into a bitmap, together or one at a time where `mask-composite` or `mask-mode: luminance` asks, and the two alphas multiplied (`html_redraw_mask_all`): the box's area twice or more in memory while it is drawn. Not done: layers of two different fetched pictures (only the first is fetched), an SVG `<mask>` by address, masks on inlines. `tests/paint/masks.html`, `tests/css/mask-layers.html`. Not measured on a Vita.
+
+## Backgrounds
+
+**Layers.** Every layer of a background is painted, the last lowest, up to 8 (`html_redraw_bg_layer` in `redraw.c`, patches 0857 and 0858); only the first had been, so a photograph under a gradient's shade was missing, and a list in `background-size`, `-position`, `-repeat`, `-origin` or `-clip` dropped the declaration. libcss keeps the images as one string, a line each, and the other properties' values past the first as a string beside the first's (`background_layers.c`, `VALUE_MORE` in the bytecode, `css_computed_background_layer`, which gives short lists round again). A box holds the first layer's picture in `background` and the rest in `background_more`, and a fetched object's `background` is one more than its layer. Each layer has its own origin and clip, the corners moved in for the padding and content boxes, which makes the border drawn from a gradient; the colour takes the last layer's clip. An inline box's layers are placed in each of its pieces.
+
+**Gradients.** `html/gradient.c` works a gradient out a row of pixels at a time: any angle, to a corner, circles and ellipses of every size and centre, conic, repeating, stops outside 0 to 100%, colours mixed with their alphas. They had been 48 bands along the nearer axis, discs in the middle, or one average colour. One whose rows are each one colour is drawn as rectangles; any other is made into a bitmap of what shows of it, tiled and cut to the corners there, and drawn. Between pixels 8 apart and more than 32 from the centre, a round one's places are taken as evenly spaced. libcss writes one as a string (`parse/properties/gradient.c` says how), with stops put between where it names a colour space (`in oklab`), and a hint as a stop.
+
+An `!important` background-size had its lengths' bits changed, as `important.c` did not know the property has data: a property with data needs a case there.
+
+**SVGs as backgrounds** (patch 0867). One with a viewBox and no size is as large as fits (`content_get_ratio_only`), where it was tiled at the viewBox's numbers; one with neither fills the box and is drawn unscaled (`content_get_no_size`), where it was not drawn. An SVG is read when it is drawn (`svg_read_for` in `svg.c`), once for its own size or at each size it is drawn at if it has none, after a flush, as what is queued points into the shapes. Each box has a copy of a shared graphic, and `svg_reformat` had taken one that came before its box was laid out, at 0 by 0, as already read: a `data:` icon on eight boxes was on the last alone. Still different: one with a viewBox and a size of another shape, drawn at a size of yet another. `tests/paint/shared-icon.html`, `svg-backgrounds.html`.
+
+**Pictures in round corners** (patch 0954). A picture behind a box is cut to its corners, tiled, spaced, blended or not, as a gradient was (`html_bg_layer_cut`): only its corners are painted aside, and one tile over all of the box is kept as it was cut, as an `<img>` is (`html_composite_object_kept`). Every one had been painted over the whole box. What is blended has its colour painted first where it is painted aside, and always under it, opaque or not. `tests/paint/background-picture-corners.html`.
+
+**Faded gradients.** A gradient an SVG paints with goes through the opacity and the colour matrix of the filter it is drawn in by a copy (`html_filter_gradient`), kept until the queue is drawn, 512 a redraw; past that its mean colour is used. A tiled SVG is painted once into a bitmap where it is small enough and the bitmap tiled (`svg_redraw_tiled_internal`). `tests/paint/faded-svg-gradient.html`.
+
+A shape cut through a transform (`html_composite_turned`) works out how much of each pixel it covers only near its edges: each row's stretch that is well inside is skipped (`html_shape_insides`). weather.com's picture of `scale(1.01)` took 235 ms a redraw.
+
+`tests/paint/backgrounds.html` holds 46 boxes to Chrome's colours at 173 places, drawn with the framebuffer's painter ("painted:" in `run.py`), `tests/css/background-layers.html` the computed values. A sheet of gradients is 0.14 of 255 from Chrome's on average. Not done: `background-attachment: fixed` (as `scroll`, as on phones), a gradient with stops in vw or other units of the page. The time a gradient takes on a Vita is not measured: natively a full screen is 0.3 ms (straight), 0.9 ms (round), 2.9 ms (conic).
+
+## clip-path shapes
+
+`clip_path.c` turns a computed `clip-path` into a shape in device pixels (`html_clip_shape_get`, patches 0872 and 0873): a rectangle, a rounded one, an ellipse, or a path for `polygon()` and `path()`. A rectangle is cut by the plotters' clip as before; anything else is painted aside and its alpha multiplied by the shape's (`html_redraw_clip_shape`), and a tap outside the shape misses the box (`box_clipped_away`). libcss keeps the shape's text beside the four lengths it had for `inset()` (the kept value ` clip-path`), and mixes two shapes of one kind point by point in a transition or an animation (`mix_clip_text`). `finish_kept` runs before `apply_animations`, so an animation has a kept value to start from. What is painted aside is plotted within the clip in force, set again first: it had been cut to whatever the box before it was clipped to. `tests/css/clip-path-shapes.html`, `tests/paint/clip-path.html`. Not handled: `url()` clips and `shape()`.
+
+## Effects on a whole box (patches 0874, 0875)
+
+Blending, opacity, a mask, a clip-path, a drop shadow and a blur are each done round the box's own painting, outermost first, by painting the box again with that one marked done (`html_effect_enter`, `html_effect_done`, the order in `html_redraw_box_work`). A box with two of them had only the first one found.
+
+- **opacity** (`html_redraw_faded`): what is behind the box is copied, the box painted opaque over it, and the copy laid back at what the opacity leaves. That is a box fading as one, for a copy and a blend of its area. Giving each plot the opacity, which is what a picture or a scrim alone still gets, let a card's background through its children and mixed its text with a guess at what was behind it. A text box shares its block's style, so `html_box_borrows_style` keeps it from fading twice. An inline element and all between its ends fade as a group (`html_redraw_inline_group`), which its filter goes by too. The text in a box made for layout alone, a flex item or a table cell round it, is the element's own (`html_box_borrows_style` looks past a box with a style it owns and no element, patch 0897): every faded button of `display: inline-flex` had its text faded twice (`tests/paint/faded-flex.html`).
+- Floats are held by the block they float in and painted from there, but one inside a faded, filtered, masked, cut or turned box is left to that box (`box_float_group`), and layout has that box's bounds cover it.
+- **blur** (`html_blur_area`): painted aside and blurred, averaged down first by up to 16 for a wide one. A plain coloured shape is drawn as its own shadow, which is kept from redraw to redraw, and a picture alone by its kept copy.
+- **drop-shadow** (`html_redraw_drop_shadow`): the shape is the alpha of the box painted aside. A box its own background fills takes a kept shadow. A list may have two; libcss gives each its colour as what is written after it in the list leaves it.
+- **backdrop-filter** mirrors what is inside the box past its edges, as Chrome has it, and is averaged down like a blur. It had taken what is outside as black.
+- Rounded shadows, outer and inset, are the shape drawn and blurred by three running means (`html_shadow_plane`); a square one is still the product of two Gaussians. Taking the blur from the distance to the edge was wrong where the edge curves about as fast as the blur is wide.
+- A box's overflow does not cut its own shadow or outline, and an inset shadow needs no background.
+- What is read back from the surface has to be found through the transforms in front of the plotters (`html_device_area`).
+
+The harness reads back too, with `VITASURF_PLOT_PAINT` (`vitasurf_backdrop` in `frontends/monkey/plot.c`); blending and backdrops had never been drawn in a test. `tests/paint/effects.html`, `faded.html`, `filters.html`, `shadow-clip.html`, every point Chrome's. Not handled: a positioned box in a faded inline element, blending inside a box painted aside, and a filter's `em` lengths, which are of 16px.
+
+## Stacking order
+
+What starts a stacking context for what it is, not for where it is, is `html_box_isolates` (patch 0879): an opacity, a transform, a filter, a blend mode, a clip-path, a mask, a perspective, layout or paint containment, `isolation` and a `will-change` of one of them. Such a box, and a flex or grid item with a z-index (`html_z_applies`), is set aside with the positioned ones and painted over the content after it. Only positioned boxes were, so a card that grew under the pointer lay under its neighbours. A hit test follows, as it is a redraw. `tests/paint/stacking.html`, `tests/layout/stacking-hit.html`.
+
+A fixed box is painted where its stacking contexts put it among the page's layers (patch 0947). It is still set aside when it is met (`fixed_box`), for the viewport's clip and because its containers may be culled; `html_z_flush` paints those that go under each box before that box (`html_redraw_fixed_under`, `html_z_before`), and `html_redraw_set_aside` the rest, then the top layer. They had all been painted last, in the order they were met, their z-index not looked at: pinterest.com's dialog left a button of a lower z-index over itself, and content of a higher one went under a fixed header. A fixed or sticky box starts a context with `z-index: auto` too, and a fixed box fades with the box it is in. `tests/css/fixed-stacking-order.html`, `tests/paint/fixed-order.html`.
+
+A fixed box inside a fixed box is ordered by that box's stacking context like anything else in it (`html_z_deferrable`, patch 0969), and what clips between the two does not cut it (`html_fixed_clip`). It had been painted where it was met, under every positioned box: many consent dialogs hold the page still by making `body` fixed, and spiegel.de's lay under its page. A fixed or sticky child its context sets aside is met in its place among its siblings, not after them. `z-index` is a whole number of 32 bits (`css__whole_from_lwc_string` in libcss, patch 0968), where fixed point held it to 2097151 and made 6000001 and 2147483647 one. `tests/paint/fixed-in-fixed.html`, `fixed-body-lock.html`, `tests/layout/fixed-in-fixed-hit.html`, `tests/css/z-index-whole.html`.
+
+## Text (patch 0879)
+
+- **background-clip: text** (`html_redraw_through_text`): the background painted aside, cut to the letters of the box and all in it painted aside too (`html_bg_only`, `html_text_only`). Where that cannot be done the text takes one of the background's colours, as all of it had.
+- **text-shadow** with a blur is the run painted aside and blurred (`html_redraw_soft_text`), up to half a million pixels a redraw, past which it is faded as it was. Layout has a text box's bounds cover its shadow.
+- **-webkit-text-stroke** is `stroke` in the plot style, which the font code draws as the letter's outline (`fb_stroke_glyph`), over the letter. A transparent `-webkit-text-fill-color` leaves the outline alone.
+- **Small caps** are capitals at seven tenths of the size (`fb_capital`), measured so as well. The harness's own letters (`frontends/monkey/layout.c`) do the same.
+- **Vertical writing**: a box's padding and borders are taken as its lines have them while it is laid out and painted (`box_vertical_edges`), its own transform comes after the one that turns it, and in vertical-lr, whose turn is a mirror, each run is turned over first (`html_transform_vertical`), as Chinese, Japanese and Korean characters are stood upright. `text-orientation: upright` is not followed. A button is vertical as any box is (`box_vertical`), what is in it in the middle of a width it is given; a vertical box is as long as what is in it (`layout_vertical_length`), where it had taken a width it was given for that; and one placed by its right stays there when its lines come out narrower than its text is long (patch 1008): usps.com's feedback button. `tests/layout/vertical-buttons.html`, `vertical-from-the-right.html`.
+- A picture, or a run of text, through a turn is mixed from the four pixels round each place (`html_transform_sample`); it had been the nearest, with ragged edges.
+
+`tests/paint/text-through.html`, `vertical-text.html`, `tests/font/lean-test.c`. Not done: ruby (its annotations are set in the line), `box-decoration-break: clone`, a string for `text-overflow`, an ellipsis at the start of a right-to-left line, and kerning.
+
+### Floats in positioned boxes (patch 0902)
+
+A float is held by the block formatting context round it and painted by that, before the positioned boxes, so a `position: relative` box with a background was painted over the floats in it: Bootstrap 3's navigation bar was empty but for its own positioned links. Every box that is painted later than what is round it (positioned, or `box_isolates`) now paints the floats in it itself (`box_groups_floats`), as faded and turned ones did. Layout marks the boxes floats are held through (`floats_through`), so others look for none. `tests/paint/floats-in-positioned.html`.
+
+### Dashes on some sides of a rounded border (patch 0910)
+
+A dashed or dotted border on some of a rounded box's sides was drawn straight, corners and all, and had the solid sides beside it straight too: php.net's rounded button had a dotted line across under it. `bd_curved_dashes` cuts each dash out of the side's part of the ring, between the outer edge and the inner one, so it thins into the corners as a solid side does. `tests/paint/rounded-dashes.html`.
+
+### The paint of an inline SVG's own element (patch 0920)
+
+The `fill` and `stroke` of the outer `<svg>` are written into the picture from its style, black and `none` too, where its attribute is only a hint a sheet has overruled (`svg_paint_attributes` in `box_special.c`): The Verge's wordmark has `fill="white"` and a sheet that makes it black. `tests/paint/svg-outer-paint.html`.
+
+### What a turned box clips (patch 0925)
+
+A clip through a turn is the upright box round it, so what overflowed a turned box of `overflow: hidden` was seen past its sides. Where something may (`html_overflows_turned`: past the padding box, or with a transform of its own), what is in the box is painted aside as it lands on the page, and each pixel kept by how much of it is in the turned shape, corners and all (`html_composite_turned`). Smashing Magazine frames its authors so, the picture turned back in a turned frame. `tests/paint/turned-clips.html`.
+
+### Backgrounds of inlines, and lists of text shadows (patches 0924, 0925)
+
+- An inline's picture is painted as a box's is (`html_redraw_bg_layer`), placed in all of the inline's pieces laid end to end, so an icon at the start of a link that wraps is on its first line only. It had been placed by the picture's own size, not the size it was drawn at, and cut off.
+- An inline with nothing in it is made without an end box, and its background and borders were not painted; `html_inline_last` gives it itself. With edges it makes a line of a line's height (CSS 2.1 9.4.2).
+- `text-shadow` keeps its list beside the property's own first shadow, as `box-shadow` does (`css_computed_text_shadows`), inherited with it and its lengths made pixels with it. Text outlined with four shadows had one. A shadow is drawn in its own alpha; it had been mixed with the last background's colour, black where that was `rgba(0, 0, 0, .1)`.
+
+`tests/paint/inline-pictures.html`. Not done: an empty inline of a larger font or line height does not make its line taller.
+
+### Boxes through a scale (patch 0927)
+
+Through a scale as through a turn, a rounded fill, a ring and a shadow are drawn whole (`html_plot_turned`; `html_plot_tilted` is a turn alone): drawn in pieces, each piece was rounded outwards to pixels, so a card at `scale(.7)` was two pixels too large with notched corners. A plain rectangle goes to the nearest pixel at each side, and a clip lets a side that lands on a pixel's edge be there. A ring is what is between its two edges, where a stroke along its middle was half a pixel off for an odd width, and the shadow goes a pixel in under the box, as its bitmap and the box are not rounded alike. `tests/paint/scaled-boxes.html`.
+
+## Kept shadows let go in mid drawing (patch 0928)
+
+`html_shadow_cache` holds 24 pictures of round shadows, 4 MB in all. The
+knockout plotter queues the pointer of a bitmap, not its pixels, so a shadow
+plotted and then dropped to make room was drawn from freed memory: speckles
+round the cards of dev.to, and a crash on a page of 96 shadows
+(`tests/paint/many-shadows.html`). One that makes room now goes on
+`html_shadow_old` and is destroyed after the queue has been drawn: at the end
+of the redraw, or before when 64 or 4 MB of them wait. From a drawing aside
+the outer queue cannot be reached, so there a full list means the new shadow
+is plotted and not kept. **Any cache of bitmaps drawn during a redraw needs
+one of the two: a flush right after the plot (as the cut pictures have), or a
+list like this one.**
+
+## Boxes behind in a context painted aside, and underlines (patch 0932)
+
+A stacking context's boxes with a negative `z-index` are painted by it before its children (`html_z_paint_negatives`). A context whose children are painted into a bitmap, to be cut to its rounded corners, is given a list of its own for that drawing with none in it, and they were left out: the glow behind the picture at the top of firefox.com. `html_composite_boxes_draw` paints the context's own first. `tests/paint/clipped-behind.html`.
+
+An underline goes on under the space after a word but not at a line's end, which is now looked for past the ends of inline elements (`html_text_ends_line`): a link with a line break before its `</a>` had a tail. `tests/paint/underline-ends.html`.
+
+An element that comes to `display: contents` has no box to be built where its old one was. `restyle_element` builds the block around it at once, as for one that had it already (patch 0946): `restyle_rebuild_one` had let the old box go, found nothing in its place and said no, and `restyle_shown_again` then read the freed box. valgrind showed it on bbc.com, whose sheets come after its first layout. (The stops with no crash dump on the Vita that same day were the system's error box again, `platform.md`.) A caller that goes on after `restyle_rebuild_one` says no must see that the box is still the node's. `tests/css/late-contents.html`; `tests/run.sh` sets `MALLOC_PERTURB_`, without which that page passed on the faulty build.
+
+Each child put into an element is a change of its own up to 16 of them, past which they are one of the element's, which for the body is the whole page built again. Elements that are never drawn (`never_drawn` in `qjs.c`: scripts, links, styles) do not count: theguardian.com's adverts put 17 scripts into its body, 3.2 s of rebuilding on the Vita. The log's line for it is "new content: no block around the change in <BODY>" with no child named. `tests/layout/built-in-place-test.sh`.
+
+An absolutely positioned block whose parent is an inline ending its line is built after that line, changed there and taken out from there (`show_after_line`, patch 0953): the `<p>` in the `<next-route-announcer>` every Next.js site appends to its body had the page built again three times. A text put in together with blocks takes a block that has no box yet for the end of its line (`element_pending`): markup with line breaks between its blocks, put into the body, had it built again. Still built again for: text after such a block that is not blank; more than 2048 changes at once (ebay.com); an inline shown with inline content after it.
+
+### More children of the body, and frames before the first layout (patch 0954)
+
+- Up to 128 children put into or taken out of the body in one batch are noted one by one (`KIDS_OF_BODY` in `qjs.c`), as nothing round the body can be built in place of the page; elsewhere 16, past which their parent is built.
+- A frame of an animation that has the page laid out when it cannot be yet waits for a layout (`html_animation_frame`), where the page was built again.
+
+### Sheets a script has just added, in what it measures (patch 0957)
+
+A layout read styles the page with the sheets as they are first (`layout_flush_sheets` in `qjs.c`, `html_css_flush_sheets`). A STYLE is converted from the scheduler, so an element put in with its STYLE and measured in the same go was 0 or as wide as the page: OneTrust's cookie banner chose its shape by it, and was cut off at the bottom of docker.com.
+
+- The selection context made for it is the page's own from then on (`select_ctx_early`), from the texts; what only it holds goes after it (`parked_sheets`). The one made once the sheets are converted holds the same parses, so nothing is selected twice.
+- What `insertRule` put in is written to its sheet first (`__vitaSheetsPending`).
+- It counts against the read's own budget, and 3 s a page in all. A sheet that can style any element has the page built again, as before, once it may be.
+- `DOMContentLoaded` and `readystatechange` handlers may lay the page out, as a deferred script does. A page laid out for a read before its window has it is `ready_deferred`: its changes are put in in place (`html_is_laid_out`), and it is not built again until the window has it.
+- After the parse, while a sheet is still to come, a read lays the page out as it is, as during the parse (`html_layout_waits_for_sheets`).
+- A late sheet that styles only elements with its keys is applied while pictures still load, once for each change (`late_css_tried`), where it waited up to 20 s.
+- Not done: a STYLE taken out and put back keeps the rules script gave it.
+- `tests/layout/sheet-added-and-measured.html`.
+
+What a new element is put round, `wrapper.appendChild(block)`, has its old boxes taken out before the new one is built (`box_moved_unplace`), and a canvas's `width` and `height` lay the page out where its style leaves a side to them (`html_canvas_sizes`); both had it built again. `tests/layout/built-in-place-test.sh`, `wrapped-in-place.html`, `canvas-size-set.html`.

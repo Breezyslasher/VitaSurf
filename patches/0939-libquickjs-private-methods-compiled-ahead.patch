@@ -1,0 +1,59 @@
+diff --git a/quickjs.c b/quickjs.c
+index 0b4af68..831ab17 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -43532,6 +43532,11 @@ static int js_lazy_compile(JSContext *ctx, JSFunctionBytecode *b)
+         rb->closure_var[i].closure_type = b->closure_var[i].closure_type;
+         rb->closure_var[i].var_idx = b->closure_var[i].var_idx;
+     }
++    /* and with its home object, which the check of a private method's
++       object is made by and its body says nothing of: one compiled ahead
++       of the first function object made of it, on a compile thread, had
++       none, and could not be called */
++    rb->need_home_object = b->need_home_object;
+     lz->real = rb;
+     return 0;
+ }
+@@ -44162,17 +44167,11 @@ typedef enum BCTagEnum {
+    browser check took for an out of date browser. */
+ #define BC_VERSION_STOCK 25
+ #define BC_VERSION_SHARED (BC_VERSION_STOCK | 0x80)
+-/* and one more for functions left uncompiled (JSLazyFunc), so that an
+-   older build takes a stream that has them for one it cannot read */
+-#define BC_VERSION_LAZY (BC_VERSION_SHARED + 1)
+-/* and one more for the opcodes after typeof_is_function, which only
+-   resolve_labels makes; an older build would not know them */
+-#define BC_VERSION_OPS (BC_VERSION_SHARED + 2)
+-/* and one more for the skip memo written with each shared text, which
+-   an older build would take for the next function */
+-#define BC_VERSION_MEMO (BC_VERSION_SHARED + 3)
+-/* and one more for lit_array_call, the last opcode number */
+-#define BC_VERSION (BC_VERSION_SHARED + 4)
++/* and one more for each change of it since: functions left uncompiled
++   (JSLazyFunc), the opcodes after typeof_is_function, the skip memo with each
++   shared text, lit_array_call, and private methods, which had been written
++   with no home object */
++#define BC_VERSION (BC_VERSION_SHARED + 5)
+ 
+ typedef struct BCWriterState {
+     JSContext *ctx;
+@@ -46488,15 +46487,15 @@ static int JS_ReadObjectAtoms(BCReaderState *s)
+ 
+     if (bc_get_u8(s, &v8))
+         return -1;
+-    if (v8 != BC_VERSION && v8 != BC_VERSION_MEMO && v8 != BC_VERSION_OPS &&
+-        v8 != BC_VERSION_LAZY && v8 != BC_VERSION_SHARED &&
+-        v8 != BC_VERSION_STOCK) {
++    /* what an older build wrote is compiled again: a private method in it
++       may have no home object */
++    if (v8 != BC_VERSION && v8 != BC_VERSION_STOCK) {
+         JS_ThrowSyntaxError(s->ctx, "invalid version (%d expected=%d)",
+                             v8, BC_VERSION);
+         return -1;
+     }
+     s->stock_layout = (v8 == BC_VERSION_STOCK);
+-    s->has_memo = (v8 == BC_VERSION || v8 == BC_VERSION_MEMO);
++    s->has_memo = (v8 == BC_VERSION);
+     if (bc_get_u32(s, &h))
+         return -1;
+     // allow UINT32_MAX as an escape hatch, otherwise updating

@@ -1,0 +1,20 @@
+<!DOCTYPE html><meta charset=utf-8><title>A cell made for a block goes with it</title>
+<!-- A block in a table's row has an anonymous cell made round it, which goes
+     when the block is taken out or hidden, and is made again when it is back
+     (VitaSurf): its column had stayed. The answers are Chrome's. -->
+<style>body{margin:0;font-size:0}table{border-spacing:0}td{padding:0}.b{display:block}i{display:inline-block;width:50px;height:10px}i.s{width:20px}</style>
+<table id=t><tr><td class=b id=a><i class=s></i></td><td id=c><i></i></td></tr><tr><td><i></i></td><td><i></i></td></tr></table>
+<div id=f style="display:table"><p id=p style="margin:0;width:30px;height:9px"></p><div id=q style="display:table-row"><i></i></div></div>
+<script>
+var $=function(i){return document.getElementById(i);},t=$('t'),a=$('a'),c=$('c'),f=$('f'),p=$('p'),q=$('q'),r=t.rows[0];
+function is(w,x,y,want){var g=[x.getBoundingClientRect().width,y.getBoundingClientRect().left,y.getBoundingClientRect().width].join();console.log(g===want?'PASS '+w+' '+g:'FAIL '+w+' '+g+', want '+want);}
+onload=function(){
+is('at first',t,c,'100,50,50');
+a.remove();is('taken out',t,c,'100,0,50');
+r.insertBefore(a,c);is('put back',t,c,'100,50,50');
+a.style.display='none';is('hidden',t,c,'100,0,50');
+a.style.display='';is('shown',t,c,'100,50,50');
+r.appendChild(a);is('moved last',t,c,'100,0,50');
+a.className='';is('a cell',t,a,'100,50,50');
+p.remove();is('beside a row',f,q,'50,0,50');};
+</script>

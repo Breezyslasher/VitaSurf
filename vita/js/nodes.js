@@ -217,7 +217,7 @@ var PLACE=`{
 "rel":[12,13,30,43],"relList":[12,13,30,43],"rev":[12,43],
 "search":[12,13],"shape":[12,13],"target":[12,13,16,30,43,81],
 "text":[12,17,53,61,76],"toString":[12,13],
-"type":[12,18,27,28,39,40,43,50,51,54,56,61,62,64,66,74,78],
+"type":[12,18,27,28,39,40,43,50,51,54,56,61,62,64,66,74,78,137],
 "username":[12,13],"alt":[13,38,39],"noHref":[13],"aLink":[17],
 "background":[17],"link":[17],"onafterprint":[17,32],
 "onbeforeprint":[17,32],"onbeforeunload":[17,32],"onhashchange":[17,32],
@@ -226,7 +226,7 @@ var PLACE=`{
 "onpageshow":[17,32],"onpopstate":[17,32],"onrejectionhandled":[17,32],
 "onstorage":[17,32],"onunhandledrejection":[17,32],"onunload":[17,32],
 "vLink":[17],"checkValidity":[18,28,30,39,51,54,62,74],"command":[18],
-"commandForElement":[18],"disabled":[18,28,39,43,52,53,62,66,74],
+"commandForElement":[18],"disabled":[18,28,39,43,52,53,62,66,74,137],
 "form":[18,28,39,41,42,51,53,54,62,74],"formAction":[18,39],
 "formEnctype":[18,39],"formMethod":[18,39],"formNoValidate":[18,39],
 "formTarget":[18,39],"labels":[18,39,48,54,59,62,74],
@@ -270,8 +270,8 @@ var PLACE=`{
 "stepDown":[39],"stepUp":[39],"valueAsDate":[39],"valueAsNumber":[39],
 "webkitEntries":[39],"webkitdirectory":[39],"control":[41],
 "htmlFor":[41,54,61],"as":[43],"blocking":[43,61,66],"imageSizes":[43],
-"imageSrcset":[43],"integrity":[43,61],"media":[43,47,64,66],
-"sheet":[43,66,81],"areas":[44],"behavior":[45],"direction":[45],
+"imageSrcset":[43],"integrity":[43,61],"media":[43,47,64,66,137],
+"sheet":[43,66,81,137],"areas":[44],"behavior":[45],"direction":[45],
 "scrollAmount":[45],"scrollDelay":[45],"start":[45,50],"stop":[45],
 "trueSpeed":[45],"content":[47,73],"httpEquiv":[47],"scheme":[47],
 "high":[48],"low":[48],"optimum":[48],"cite":[49,60],"dateTime":[49,75],
@@ -303,8 +303,8 @@ var PLACE=`{
 "clonable":[153],"delegatesFocus":[153],"mode":[153],"serializable":[153],
 "slotAssignment":[153]
 }`;
-var T=W.EventTarget&&W.EventTarget.prototype,N=W.Node&&W.Node.prototype,
- E=W.Element&&W.Element.prototype,P=W.HTMLElement&&W.HTMLElement.prototype,
+var T=REAL.EventTarget&&REAL.EventTarget.prototype,N=REAL.Node&&REAL.Node.prototype,
+ E=REAL.Element&&REAL.Element.prototype,P=REAL.HTMLElement&&REAL.HTMLElement.prototype,
  setProtos=NV.__vitaNodeProtos,byTag=NV.__vitaByTag||{},
  HTML_TAGS=NV.__vitaHtmlTags||'',placeMembers=NV.__vitaPlaceMembers;
 delete NV.__vitaNodeProtos;delete NV.__vitaByTag;delete NV.__vitaHtmlTags;
@@ -351,6 +351,12 @@ placeMembers(P,DOCP,PLACE,ROWS.map(function(r){return PROTO[r[0]];}),
  AT.HTMLElement,AT.Document,[[E,AT.Element],[N,AT.Node],[T,AT.EventTarget]],
  NV.__vitaShadowSet);
 delete NV.__vitaShadowSet;
+/* what no element has in a browser: an inline handler looks a name up in
+   its element before the window, so location there was undefined, and a
+   page's own profile or alpha was hidden (VitaSurf) */
+['location','alpha','colorSpace','profile','seamless','typeMustMatch','formaction',
+ 'valign','itemScope','audioTracks','videoTracks','fastSeek','getStartDate'].forEach(function(k){
+ if(own.call(P,k))delete P[k];});
 /* open, write, writeln and close on a document other than the window's
    (VitaSurf), as the window's own has them (prelude.js), but that no
    script in it runs, as it has no window: one made by createHTMLDocument
@@ -360,15 +366,20 @@ delete NV.__vitaShadowSet;
    write would parse all of it again, only once closed. */
 (function(){
  var TEXT=new WeakMap(),SHOW=32768,slice=Array.prototype.slice;
- function clear(el){while(el&&el.firstChild)el.removeChild(el.firstChild);}
+ function clear(el){while(el&&el.firstChild)OWN_REMOVE.call(el,el.firstChild);}
  function attrs(from,to){
   if(!from||!to)return;
-  slice.call(to.attributes).forEach(function(a){to.removeAttribute(a.name);});
+  slice.call(to.attributes).forEach(function(a){OWN_DROP.call(to,a.name);});
   slice.call(from.attributes).forEach(function(a){
-   to.setAttribute(a.name,a.value);});}
+   OWN_SET.call(to,a.name,a.value);});}
  function show(d){
   var parse=NV.__vitaParseDocument,p=parse?parse(TEXT.get(d)):null;
   if(!p||!p.documentElement)return;
+  if(!d.documentElement||!d.head||!d.body){
+   clear(d);
+   if(p.doctype)OWN_APPEND.call(d,d.implementation.createDocumentType(p.doctype.name,p.doctype.publicId,p.doctype.systemId));
+   OWN_APPEND.call(d,d.adoptNode(p.documentElement));
+   return;}
   attrs(p.documentElement,d.documentElement);
   if(d.head)d.head.innerHTML=p.head?p.head.innerHTML:'';
   if(d.body){attrs(p.body,d.body);d.body.innerHTML=p.body?p.body.innerHTML:'';}}
@@ -379,20 +390,31 @@ delete NV.__vitaShadowSet;
   for(i=0;i<list.length;i++)t+=String(list[i]);
   t+=end;TEXT.set(d,t);
   if(t.length<=SHOW)show(d);}
+ function html(d,k){
+  if(NV.__vitaDocKind&&(NV.__vitaDocKind(d)&7)>1)throw new REAL.DOMException(
+   "Failed to execute '"+k+"' on 'Document': Only HTML documents support "+k+"().",'InvalidStateError');}
  var M={
-  open:function(){TEXT.set(this,'');clear(this.head);clear(this.body);
-   return this;},
-  write:function(){write(this,arguments,'');},
-  writeln:function(){write(this,arguments,'\n');},
+  open:function(){html(this,'open');TEXT.set(this,'');clear(this);return this;},
+  write:function(){html(this,'write');write(this,arguments,'');},
+  writeln:function(){html(this,'writeln');write(this,arguments,'\n');},
   close:function(){
    if(!TEXT.has(this))return;
    if(TEXT.get(this).length>SHOW)show(this);
    TEXT['delete'](this);}};
+ NV.__vitaOtherDoc=M;
  Object.keys(M).forEach(function(k){
   Object.defineProperty(M[k],'length',{value:0,configurable:true});
   define(DOCP,k,{value:M[k],writable:true,enumerable:true,configurable:true});});
  define(DOCP,'readyState',{get:function(){return 'complete';},
   enumerable:true,configurable:true});
+ /* and what one with no window says of itself */
+ define(DOCP,'hasFocus',{value:function hasFocus(){return false;},writable:true,enumerable:true,configurable:true});
+ [['hidden',function(){return true;}],['visibilityState',function(){return 'hidden';}],
+  ['fullscreenEnabled',function(){return false;}],['activeElement',function(){return this.body;}],
+  ['scrollingElement',function(){return this.compatMode==='BackCompat'?this.body:this.documentElement;}],
+  ['forms',function(){return this.getElementsByTagName('form');}],
+  ['scripts',function(){return this.getElementsByTagName('script');}]].forEach(function(e){
+   define(DOCP,e[0],{get:e[1],enumerable:true,configurable:true});});
 })();
 /* an attribute is an accessor on its interface's prototype, as WebIDL has
    it: what the prelude gave the document, an element or HTMLElement as a
@@ -417,6 +439,7 @@ delete NV.__vitaShadowSet;
  var DP=DPS[DPS.length-1];
  DPS.concat([DOCP,E,P]).forEach(function(o){
   if(!o)return;
+  var hidden=NV.__vitaPageHidden||function(){return false;};
   var ro=[],rw=[],vals={},store=new WM();
   Object.getOwnPropertyNames(o).forEach(function(k){
    var d=Object.getOwnPropertyDescriptor(o,k);
@@ -432,6 +455,11 @@ delete NV.__vitaShadowSet;
    (RO[k]?ro:rw).push(k);});
   function get(k){
    var m=wmGet.call(store,this);
+   /* a page being left is hidden (__vitaPageLeaving) */
+   if((k==='hidden'||k==='visibilityState')&&this===W.document&&hidden())
+    return k==='hidden'?true:'hidden';
+   /* a removed iframe's document has no window */
+   if(k==='defaultView'&&this===W.document&&NV.__vitaIsGone())return null;
    return m&&k in m?m[k]:vals[k];}
   function set(k,v){
    if(this===null||typeof this!=='object'&&typeof this!=='function')
@@ -442,7 +470,7 @@ delete NV.__vitaShadowSet;
   if(ro.length)acc(o,ro,null,get,null,5);
   if(rw.length)acc(o,rw,null,get,set,5);});
  var host=function(){
-  try{var l=W.location;return l&&l.hostname?String(l.hostname):'';}
+  try{var o=W.origin;return o==='null'?'':new URL(o).hostname;}
   catch(e){return '';}};
  [DP,DOCP].forEach(function(o){
   if(!o||Object.prototype.hasOwnProperty.call(o,'domain'))return;
@@ -452,7 +480,7 @@ delete NV.__vitaShadowSet;
       nothing, origins being kept apart as Chrome keeps them */
    if(h===''||!(s===h||s.length<h.length&&
      h.slice(h.length-s.length-1)==='.'+s&&s.indexOf('.')>0))
-    throw new DOMException("Failed to set the 'domain' property on "+
+    throw new REAL.DOMException("Failed to set the 'domain' property on "+
      "'Document': '"+s+"' is not a suffix of '"+h+"'.",'SecurityError');},
    5);});
 })();
@@ -462,9 +490,9 @@ delete NV.__vitaShadowSet;
    were the node ones alone, so a page's own emitter never heard a thing */
 (function(){
  var J=NV.__vitaEventTargetJS,isNode=NV.__vitaIsNode,
-  WP=W.Window&&W.Window.prototype,WT=NV.__vitaWindowTarget={},
-  DP=W.Document&&W.Document.prototype,DT=NV.__vitaDocumentTarget={},
-  of=NV.__vitaNativesOf;
+  WP=REAL.Window&&REAL.Window.prototype,WT=NV.__vitaWindowTarget={},
+  DP=REAL.Document&&REAL.Document.prototype,DT=NV.__vitaDocumentTarget={},
+  of=NV.__vitaNativesOf,sendable=NV.__vitaSendable,listenOpts=NV.__vitaListenOpts;
  delete NV.__vitaEventTargetJS;
  if(!J||typeof isNode!=='function')return;
  [['addEventListener',2],['removeEventListener',2],['dispatchEvent',1]]
@@ -476,10 +504,28 @@ delete NV.__vitaShadowSet;
      EventTarget.prototype's, as zone.js does, missed its window */
   if(WP&&own.call(WP,k)){WT[k]=WP[k];delete WP[k];}
   if(DP&&own.call(DP,k)){DT[k]=DP[k];delete DP[k];}
-  f={[k]:function(){
+  f=k==='dispatchEvent'?function(e){
+   sendable(arguments.length,e);
+   return call.call(this,e);}:
+  k==='addEventListener'?function(type,fn,opts){
+   if(arguments.length<2)throw new TypeError("Failed to execute 'addEventListener' on 'EventTarget': 2 arguments required, but only "+
+    arguments.length+' present.');
+   if(fn!==null&&fn!==undefined&&typeof fn!=='function'&&typeof fn!=='object')
+    throw new TypeError("Failed to execute 'addEventListener' on 'EventTarget': parameter 2 is not of type 'Object'.");
+   if(opts!==null&&typeof opts==='object'&&
+      !listenOpts(this,T.removeEventListener,type,fn,opts))return;
+   return isNode(this)?n.call(this,type,fn,opts):call.call(this,type,fn,opts);}:
+  function(type,fn,opts){
+   if(arguments.length<2)throw new TypeError("Failed to execute 'removeEventListener' on 'EventTarget': 2 arguments required, but only "+
+    arguments.length+' present.');
+   /* the option is read whether or not there is a listener */
+   if(fn===null&&opts!==null&&typeof opts==='object')opts={capture:opts.capture};
+   return call.call(this,type,fn,opts);};
+  function call(){
    if(isNode(this))return n.apply(this,arguments);
    var w=WT[k],o;
-   if(this===W.document&&DT[k])return DT[k].apply(this,arguments);
+   /* called bare in a worker, which has no document either */
+   if(this&&this===W.document&&DT[k])return DT[k].apply(this,arguments);
    if(w!==undefined){
     if(this===W||this===undefined||this===null)return w.apply(W,arguments);
     o=of(this);
@@ -488,7 +534,8 @@ delete NV.__vitaShadowSet;
     if(this.nodeType===9&&this.defaultView&&(o=of(this.defaultView))&&
        o.__vitaDocumentTarget&&o.__vitaDocumentTarget[k])
      return o.__vitaDocumentTarget[k].apply(this,arguments);}
-   return j.apply(this,arguments);}}[k];
+   return j.apply(this,arguments);}
+  define(f,'name',{value:k,configurable:true});
   define(f,'length',{value:m[1],configurable:true});
   define(T,k,{value:f,writable:true,enumerable:true,configurable:true});});
  /* the window's chain: Window.prototype, its named properties object
@@ -512,7 +559,7 @@ if(tag&&tag.get)['SVGElement','SVGGraphicsElement'].forEach(function(n){
    the methods named after old pages' own functions */
 [[E,'after append before prepend remove replaceChildren replaceWith slot'],
  [PROTO.CharacterData,'after before remove replaceWith'],
- [W.Document&&W.Document.prototype,'append fullscreen prepend replaceChildren'],
+ [REAL.Document&&REAL.Document.prototype,'append fullscreen prepend replaceChildren'],
  [PROTO.DocumentFragment,'append prepend replaceChildren'],
  [PROTO.DocumentType,'after before remove replaceWith']].forEach(function(r){
  var u=Object.create(null);
@@ -584,7 +631,7 @@ ROWS.forEach(function(r){
    are plain HTMLElements */
 var byName=Object.create(null),k;
 HTML_TAGS.split(' ').forEach(function(t){if(t)byName[t]=P;});
-for(k in byTag){
+for(k in byTag)if(HAS.call(byTag,k)){
  if(k.indexOf('HTML')!==0||k==='HTMLMediaElement'||!PROTO[k])continue;
  byTag[k].split(' ').forEach(function(t){if(t)byName[t]=PROTO[k];});}
 /* each SVG element's interface, by its name as SVG writes it; one SVG
@@ -609,9 +656,23 @@ for(k in byTag){
  'title:Title tspan:TSpan use:Use view:View').split(' ').forEach(function(p){
  var t=p.split(':'),o=PROTO['SVG'+t[1]+'Element'];
  if(o)byName['svg:'+t[0]]=o;});
-setProtos({element:E,html:P,unknown:PROTO.HTMLUnknownElement,
+/* MathML's elements have one interface, a unit's (mathml.js) */
+NV.__vitaMathFrom={element:E,svg:PROTO.SVGElement};
+define(byName,'math:',{get:function(){
+ if(!NV.__vitaMathProto&&NV.__vitaRunUnit)
+  try{NV.__vitaRunUnit('mathml','an element of MathML');}catch(e){}
+ return NV.__vitaMathProto;}});
+/* a document of XML is an XMLDocument, with all that any has */
+var XDOC=Object.create(DOCP),XF=REAL.XMLDocument;
+define(XDOC,Symbol.toStringTag,{configurable:true,value:'XMLDocument'});
+if(typeof XF==='function'){
+ define(XDOC,'constructor',{value:XF,writable:true,configurable:true});
+ define(XF,'name',{value:'XMLDocument',configurable:true});
+ define(XF,'prototype',{value:XDOC,writable:false});}
+setProtos({element:E,xmldoc:XDOC,html:P,unknown:PROTO.HTMLUnknownElement,
  svg:PROTO.SVGElement,text:PROTO.Text,cdata:PROTO.CDATASection,
  comment:PROTO.Comment,pi:PROTO.ProcessingInstruction,
  fragment:PROTO.DocumentFragment,shadow:PROTO.ShadowRoot,
- doctype:PROTO.DocumentType,document:DOCP,byName:byName});
+ doctype:PROTO.DocumentType,document:DOCP,byName:byName,
+ list:W.NodeList.prototype});
 })();

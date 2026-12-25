@@ -1,0 +1,2707 @@
+diff --git a/content/handlers/html/layout.c b/content/handlers/html/layout.c
+index 43dc9d1..4880778 100644
+--- a/content/handlers/html/layout.c
++++ b/content/handlers/html/layout.c
+@@ -9924,6 +9924,55 @@ layout_get_box_bbox(
+ 					box->border[BOTTOM].width;
+ 	}
+ 
++	/* nor is its text (VitaSurf): a heading of line-height 1 at the foot
++	 * of its box had its descenders cut off, and an underline further
++	 * down was not drawn at all */
++	if (box->type == BOX_TEXT && box->style != NULL && box->length > 0) {
++		uint8_t lines = css_computed_text_decoration(box->style);
++		css_fixed size = 0, len = 0;
++		css_unit unit = CSS_UNIT_PX;
++		int px, top, letters, more = 0;
++
++		css_computed_font_size(box->style, &size, &unit);
++		px = FIXTOINT(css_unit_len2device_px(box->style, unit_len_ctx,
++				size, unit));
++		if (lines != CSS_TEXT_DECORATION_NONE) {
++			/* a line lies further out by its offset, and is a
++			 * tenth of the letters thick, twice if double; a
++			 * wave is some four times that */
++			if (css_computed_text_decoration_thickness(box->style,
++					&len, &unit) ==
++					CSS_TEXT_DECORATION_THICKNESS_SET &&
++					unit < CSS_UNIT_PCT)
++				more = FIXTOINT(css_unit_len2device_px(
++						box->style, unit_len_ctx,
++						len, unit));
++			more = (more > px / 10 ? more : px / 10) + 1;
++			more *= css_computed_text_decoration_style(
++					box->style) >
++					CSS_TEXT_DECORATION_STYLE_SOLID ? 4 : 2;
++			if (css_computed_text_underline_offset(box->style,
++					&len, &unit) ==
++					CSS_TEXT_UNDERLINE_OFFSET_SET &&
++					unit < CSS_UNIT_PCT)
++				more += FIXTOINT(css_unit_len2device_px(
++						box->style, unit_len_ctx,
++						len, unit));
++			if (more < 0)
++				more = 0;
++		}
++		if (box->height * 5 < px * 6 || more > 0) {
++			box_text_letters(unit_len_ctx, box, &top, &letters);
++			if (*desc_y0 > top - more)
++				*desc_y0 = top - more;
++			/* an underline is just below the baseline, a fifth
++			 * of the letters from their foot */
++			letters += more > letters / 5 ? more - letters / 5 : 0;
++			if (*desc_y1 < top + letters)
++				*desc_y1 = top + letters;
++		}
++	}
++
+ 	/* A shadow lies outside the border box, and a redraw of the region
+ 	 * a box covers has to include it or a scroll leaves it behind
+ 	 * (VitaSurf). */
+diff --git a/content/handlers/html/private.h b/content/handlers/html/private.h
+index 3803e02..0181703 100644
+--- a/content/handlers/html/private.h
++++ b/content/handlers/html/private.h
+@@ -772,6 +772,26 @@ nserror html_plot_rounded_stroke(const struct redraw_context *ctx,
+ 		const plot_style_t *pstyle, const struct rect *rect,
+ 		const struct html_corner_radii *radii);
+ 
++/**
++ * Paint a border the same all round, or an outline (VitaSurf).
++ *
++ * \param o its outer edge
++ * \param radii that edge's corners, or NULL if they are square
++ * \param w its width
++ */
++nserror html_plot_ring(const struct redraw_context *ctx,
++		const struct rect *clip, const struct rect *o,
++		const struct html_corner_radii *radii, int w,
++		enum css_border_style_e style, css_color c);
++
++/**
++ * Paint a line in a border's style (VitaSurf): r is all it takes up, and
++ * level says it runs across rather than down.
++ */
++nserror html_plot_rule(const struct redraw_context *ctx,
++		const struct rect *clip, const struct rect *r, bool level,
++		enum css_border_style_e style, css_color c);
++
+ bool html_redraw_borders(struct box *box, int x_parent, int y_parent,
+ 		int p_width, int p_height, const struct rect *clip, float scale,
+ 		const css_unit_ctx *unit_len_ctx,
+diff --git a/content/handlers/html/redraw.c b/content/handlers/html/redraw.c
+index 4bfdaa0..a9a0a55 100644
+--- a/content/handlers/html/redraw.c
++++ b/content/handlers/html/redraw.c
+@@ -2543,236 +2543,284 @@ static bool html_redraw_inline_background(int x, int y, struct box *box,
+ }
+ 
+ 
+-/**
+- * Plot text decoration for an inline box.
+- *
+- * \param  box     box to plot decorations for, of type BOX_INLINE
+- * \param  x       x coordinate of parent of box
+- * \param  y       y coordinate of parent of box
+- * \param  scale   scale for redraw
+- * \param  colour  colour for decorations
+- * \param  ratio   position of line as a ratio of line height
+- * \param  ctx	   current redraw context
+- * \return true if successful, false otherwise
++/*
++ * Text decorations (VitaSurf). Upstream drew each as a line through a
++ * fraction of the line's height, a pixel wide and half the text's colour, so
++ * the taller the lines the further an underline was from its text. They are
++ * placed from the baseline here, as thick as the font's size or the page
++ * says, in any style, as Chrome has them.
+  */
++struct html_decoration {
++	const html_content *html;
++	const struct rect *clip;
++	float scale;
++	uint8_t lines;		/**< bits of css_text_decoration_e */
++	enum css_text_decoration_style_e style;
++	css_color colour;
++	float thick;		/**< in layout pixels */
++	float offset;		/**< the underline's from the baseline */
++	bool under;		/**< the offset is from below the letters */
++	int ascent, descent;	/**< of the decorating box's font */
++};
+ 
+-static bool
+-html_redraw_text_decoration_inline(struct box *box,
+-				   int x, int y,
+-				   float scale,
+-				   const plot_style_t *plot_style_box,
+-				   float ratio,
+-				   int dy,
+-				   const struct redraw_context *ctx)
++/** A wavy line along the middle of y, from x0 to x1. */
++static bool html_redraw_wave(const struct html_decoration *d, float x0,
++		float x1, float y, float w, const struct redraw_context *ctx)
+ {
+-	struct box *c;
+-	nserror res;
+-	struct rect rect;
++	static const float same[6] = { 1, 0, 0, 1, 0, 0 };
++	float p[3 * 128];
++	float half = floorf(2 * w + 0.5f) + 1.5f;	/* a period's */
++	float high = floorf(3 * w + 0.5f) + 0.5f;
++	plot_style_t st = {
++		.stroke_type = PLOT_OP_TYPE_SOLID,
++		.stroke_colour = nscss_color_to_ns(d->colour),
++		.stroke_width = (plot_style_fixed) (w * PLOT_STYLE_SCALE),
++		.fill_type = PLOT_OP_TYPE_NONE,
++		.stroke_cap = PLOT_CAP_BUTT,
++	};
++	unsigned int n = 0;
++	int i = 0;
++	bool end = false;
++
++	/* from the period the clip starts in */
++	if (d->clip->x0 > x0)
++		i = (int) ((d->clip->x0 - x0) / (2 * half)) * 8;
++	if (d->clip->x1 + 2 * half < x1)
++		x1 = d->clip->x1 + 2 * half;
++	for (; !end; i++) {
++		float t = (i % 8) / 8.0f, u = 1 - t;
++		float x = x0 + (i / 8) * 2 * half +
++				(3 * t * u + 2 * t * t * t) * half;
++
++		end = x >= x1;
++		p[n] = n == 0 ? PLOTTER_PATH_MOVE : PLOTTER_PATH_LINE;
++		n++;
++		p[n++] = end ? x1 : x;
++		p[n++] = y + high * 3 * t * u * (u - t);
++		if (end || n == sizeof(p) / sizeof(p[0])) {
++			if (ctx->plot->path(ctx, &st, p, n, same) !=
++					NSERROR_OK)
++				return false;
++			/* go on from the last point */
++			p[1] = p[n - 2];
++			p[2] = p[n - 1];
++			p[0] = PLOTTER_PATH_MOVE;
++			n = 3;
++		}
++	}
++	return true;
++}
++
++/** One decoration along a run of text, its line's top at y. */
++static bool html_redraw_decoration_line(const struct html_decoration *d,
++		int x0, int x1, float y, const struct redraw_context *ctx)
++{
++	struct rect r;
++	int h = (int) (d->thick * d->scale);
++	enum css_border_style_e style = CSS_BORDER_STYLE_SOLID;
++
++	r.x0 = x0;
++	r.x1 = x1;
++	r.y0 = (int) floorf(y + 0.5f);
++	r.y1 = r.y0 + (h > 0 ? h : 1);
++	if (d->style == CSS_TEXT_DECORATION_STYLE_DOTTED)
++		style = CSS_BORDER_STYLE_DOTTED;
++	else if (d->style == CSS_TEXT_DECORATION_STYLE_DASHED)
++		style = CSS_BORDER_STYLE_DASHED;
++	return html_plot_rule(ctx, d->clip, &r, true, style, d->colour) ==
++			NSERROR_OK;
++}
++
++/** The decorations of one box of text. */
++static bool html_redraw_decoration_text(const struct html_decoration *d,
++		struct box *c, int x, int y, const struct redraw_context *ctx)
++{
++	static const enum css_text_decoration_e line[] = {
++		CSS_TEXT_DECORATION_UNDERLINE, CSS_TEXT_DECORATION_OVERLINE,
++		CSS_TEXT_DECORATION_LINE_THROUGH };
++	plot_font_style_t fs;
++	float s = d->scale, base, t = d->thick;
++	int x0, x1, width = c->width;
++	unsigned int i;
++
++	/* the space after it is decorated too, but not at a line's end */
++	if (c->space > 0 && c->next != NULL && !(c->next->flags & NEW_LINE))
++		width += c->space;
++	x0 = (x + c->x) * s;
++	x1 = (x + c->x + width) * s;
++	/* well clear of what is redrawn */
++	if (x1 <= x0 || x0 >= d->clip->x1 || x1 <= d->clip->x0 ||
++			(y + c->y - c->height - d->ascent) * s >= d->clip->y1 ||
++			(y + c->y + 2 * c->height + d->ascent) * s +
++			d->offset * s + 16 * t * s <= d->clip->y0)
++		return true;
+ 
+-	for (c = box->next;
+-	     c && c != box->inline_end;
+-	     c = c->next) {
+-		if (c->type != BOX_TEXT) {
++	html_text_box_style(&d->html->unit_len_ctx, c, &fs);
++	base = y + c->y + html_text_baseline(&fs, c->height);
++
++	for (i = 0; i != NOF_ELEMENTS(line); i++) {
++		float at, second;
++
++		if (!(d->lines & line[i]))
++			continue;
++		if (line[i] == CSS_TEXT_DECORATION_UNDERLINE) {
++			at = base + (d->under ? d->descent : 0) + d->offset;
++			second = at + t + 1;
++		} else if (line[i] == CSS_TEXT_DECORATION_OVERLINE) {
++			at = base - d->ascent - floorf(t);
++			second = at - t - 1;
++		} else {
++			at = base - d->ascent / 3.0f - t / 2;
++			second = at + floorf(t + 1);
++		}
++		if (d->style == CSS_TEXT_DECORATION_STYLE_WAVY) {
++			/* a wave goes no nearer its text than a line would */
++			float mid = at + t / 2, reach = 0.2887f *
++				(floorf(3 * t + 0.5f) + 0.5f) + 0.5f;
++
++			if (line[i] == CSS_TEXT_DECORATION_UNDERLINE)
++				mid += reach;
++			else if (line[i] == CSS_TEXT_DECORATION_OVERLINE)
++				mid -= reach;
++			if (!html_redraw_wave(d, x0, x1, mid * s, t * s, ctx))
++				return false;
+ 			continue;
+ 		}
+-		rect.x0 = (x + c->x) * scale;
+-		rect.y0 = (y + c->y + c->height * ratio) * scale + dy;
+-		rect.x1 = (x + c->x + c->width) * scale;
+-		rect.y1 = rect.y0;
+-		res = ctx->plot->line(ctx, plot_style_box, &rect);
+-		if (res != NSERROR_OK) {
++		if (!html_redraw_decoration_line(d, x0, x1, at * s, ctx))
++			return false;
++		if (d->style == CSS_TEXT_DECORATION_STYLE_DOUBLE &&
++				!html_redraw_decoration_line(d, x0, x1,
++						second * s, ctx))
+ 			return false;
+-		}
+ 	}
+ 	return true;
+ }
+ 
+-
+-/**
+- * Plot text decoration for an non-inline box.
+- *
+- * \param  box     box to plot decorations for, of type other than BOX_INLINE
+- * \param  x       x coordinate of box
+- * \param  y       y coordinate of box
+- * \param  scale   scale for redraw
+- * \param  colour  colour for decorations
+- * \param  ratio   position of line as a ratio of line height
+- * \param  ctx	   current redraw context
+- * \return true if successful, false otherwise
+- */
+-
+-static bool
+-html_redraw_text_decoration_block(struct box *box,
+-				  int x, int y,
+-				  float scale,
+-				  const plot_style_t *plot_style_box,
+-				  float ratio,
+-				  int dy,
+-				  const struct redraw_context *ctx)
++/** The decorations of the text in a box that is not inline. */
++static bool html_redraw_decoration_block(const struct html_decoration *d,
++		struct box *box, int x, int y,
++		const struct redraw_context *ctx)
+ {
+ 	struct box *c;
+-	nserror res;
+-	struct rect rect;
+ 
+-	/* draw through text descendants */
+-	for (c = box->children; c; c = c->next) {
++	for (c = box->children; c != NULL; c = c->next) {
+ 		if (c->type == BOX_TEXT) {
+-			rect.x0 = (x + c->x) * scale;
+-			rect.y0 = (y + c->y + c->height * ratio) * scale + dy;
+-			rect.x1 = (x + c->x + c->width) * scale;
+-			rect.y1 = rect.y0;
+-			res = ctx->plot->line(ctx, plot_style_box, &rect);
+-			if (res != NSERROR_OK) {
+-				return false;
+-			}
+-		} else if ((c->type == BOX_INLINE_CONTAINER) || (c->type == BOX_BLOCK)) {
+-			if (!html_redraw_text_decoration_block(c,
+-					x + c->x, y + c->y,
+-					scale, plot_style_box, ratio, dy,
+-					ctx))
++			if (!html_redraw_decoration_text(d, c, x, y, ctx))
+ 				return false;
++			continue;
+ 		}
++		/* not into what is placed as one thing, or out of the flow */
++		if (c->children == NULL || c->type == BOX_FLOAT_LEFT ||
++				c->type == BOX_FLOAT_RIGHT ||
++				c->type == BOX_INLINE_BLOCK ||
++				c->type == BOX_INLINE_FLEX ||
++				(c->style != NULL &&
++				 (css_computed_position(c->style) ==
++						CSS_POSITION_ABSOLUTE ||
++				  css_computed_position(c->style) ==
++						CSS_POSITION_FIXED)))
++			continue;
++		if (!html_redraw_decoration_block(d, c,
++				x + c->x - scrollbar_get_offset(c->scroll_x),
++				y + c->y - scrollbar_get_offset(c->scroll_y),
++				ctx))
++			return false;
+ 	}
+ 	return true;
+ }
+ 
+-
+ /**
+  * Plot text decoration for a box.
+  *
+  * \param  box       box to plot decorations for
+  * \param  x_parent  x coordinate of parent of box
+  * \param  y_parent  y coordinate of parent of box
++ * \param  clip      what is being redrawn
+  * \param  scale     scale for redraw
+- * \param  background_colour  current background colour
+  * \param  ctx	     current redraw context
+  * \return true if successful, false otherwise
+  */
+-
+ static bool html_redraw_text_decoration(const html_content *html,
+-		struct box *box,
+-		int x_parent, int y_parent, float scale,
+-		colour background_colour, const struct redraw_context *ctx)
++		struct box *box, int x_parent, int y_parent,
++		const struct rect *clip, float scale,
++		const struct redraw_context *ctx)
+ {
+-	static const enum css_text_decoration_e decoration[] = {
+-		CSS_TEXT_DECORATION_UNDERLINE, CSS_TEXT_DECORATION_OVERLINE,
+-		CSS_TEXT_DECORATION_LINE_THROUGH };
+-	static const float line_ratio[] = { 0.9, 0.1, 0.5 };
+-	plot_style_t plot_style_box = {
+-		.stroke_type = PLOT_OP_TYPE_SOLID,
++	struct html_decoration d = {
++		.html = html, .clip = clip, .scale = scale,
++		.lines = css_computed_text_decoration(box->style) &
++			(CSS_TEXT_DECORATION_UNDERLINE |
++			 CSS_TEXT_DECORATION_OVERLINE |
++			 CSS_TEXT_DECORATION_LINE_THROUGH),
++		.style = css_computed_text_decoration_style(box->style),
+ 	};
+-	colour fgcol;
+-	unsigned int i, pass, passes = 1;
+-	css_color col;
++	plot_font_style_t fs;
+ 	css_fixed len = 0;
+ 	css_unit unit = CSS_UNIT_PX;
+-	int offset = 0, thickness = 0;
++	lwc_string *where;
++	struct box *c;
++	float em;
+ 
+-	/*
+-	 * The line takes the text colour unless text-decoration-color
+-	 * says otherwise; text-decoration-thickness, text-underline-offset
+-	 * and text-decoration-style are read too (VitaSurf). A dotted or
+-	 * dashed line is one the plotters draw; a wavy one is drawn
+-	 * dashed, and a double one as two lines.
+-	 */
+-	if (css_computed_text_decoration_color(box->style, &col) !=
+-			CSS_TEXT_DECORATION_COLOR_COLOR) {
+-		css_computed_color(box->style, &col);
+-	}
+-	/* a transparent line, the text's own colour included, is not
+-	 * drawn (VitaSurf) */
+-	if (nscss_color_is_transparent(col)) {
++	if (d.lines == 0)
++		return true;
++	/* the text's colour unless text-decoration-color says otherwise */
++	if (css_computed_text_decoration_color(box->style, &d.colour) !=
++			CSS_TEXT_DECORATION_COLOR_COLOR)
++		css_computed_color(box->style, &d.colour);
++	if (nscss_color_is_transparent(d.colour))
+ 		return true;
+-	}
+-	fgcol = nscss_color_to_ns(col);
+-
+-	/* antialias colour for under/overline */
+-	if (html_redraw_printing == false)
+-		fgcol = blend_colour(background_colour, fgcol);
+-	plot_style_box.stroke_colour = fgcol;
+ 
++	font_plot_style_from_css(&html->unit_len_ctx, box->style, &fs);
++	html_font_content_area(&fs, &d.ascent, &d.descent, NULL);
++	em = (float) fs.size / PLOT_STYLE_SCALE *
++			FIXTOFLT(nscss_screen_dpi) / 72.0f;
++	d.thick = em / 10;
+ 	if (css_computed_text_decoration_thickness(box->style, &len, &unit) ==
+ 			CSS_TEXT_DECORATION_THICKNESS_SET) {
+-		if (unit == CSS_UNIT_PCT || unit == CSS_UNIT_EXPR) {
+-			/* a percentage is of the font size */
+-			css_fixed fsize = 0;
+-			css_unit funit = CSS_UNIT_PX;
+-			int fpx;
+-
+-			css_computed_font_size(box->style, &fsize, &funit);
+-			fpx = FIXTOINT(css_unit_len2device_px(box->style,
+-					&html->unit_len_ctx, fsize,
+-					funit));
+-			thickness = unit == CSS_UNIT_PCT ?
+-					FPCT_OF_INT_TOINT(len, fpx) :
+-					ns_expr_device_px(box->style,
+-						&html->unit_len_ctx, len,
+-						fpx, 1.0f);
+-		} else {
+-			thickness = FIXTOINT(css_unit_len2device_px(box->style,
++		/* a percentage is of the font size */
++		if (unit == CSS_UNIT_PCT)
++			d.thick = em * FIXTOFLT(len) / 100;
++		else if (unit == CSS_UNIT_EXPR)
++			d.thick = ns_expr_device_px(box->style,
++					&html->unit_len_ctx, len, (int) em,
++					1.0f);
++		else
++			d.thick = FIXTOFLT(css_unit_len2device_px(box->style,
+ 					&html->unit_len_ctx, len, unit));
+-		}
+-		thickness *= scale;
+-		if (thickness < 1)
+-			thickness = 1;
+-		plot_style_box.stroke_width = plot_style_int_to_fixed(thickness);
+ 	}
++	if (d.thick < 1)
++		d.thick = 1;
+ 
++	where = css_computed_kept(box->style, "text-underline-position", 23);
++	d.under = where != NULL &&
++			strstr(lwc_string_data(where), "under") != NULL;
+ 	if (css_computed_text_underline_offset(box->style, &len, &unit) ==
+-			CSS_TEXT_UNDERLINE_OFFSET_SET && unit != CSS_UNIT_PCT) {
+-		offset = FIXTOINT(css_unit_len2device_px(box->style,
+-				&html->unit_len_ctx, len, unit)) * scale;
+-	}
+-
+-	switch (css_computed_text_decoration_style(box->style)) {
+-	case CSS_TEXT_DECORATION_STYLE_DOTTED:
+-		plot_style_box.stroke_type = PLOT_OP_TYPE_DOT;
+-		break;
+-	case CSS_TEXT_DECORATION_STYLE_DASHED:
+-	case CSS_TEXT_DECORATION_STYLE_WAVY:
+-		plot_style_box.stroke_type = PLOT_OP_TYPE_DASH;
+-		break;
+-	case CSS_TEXT_DECORATION_STYLE_DOUBLE:
+-		passes = 2;
+-		break;
+-	default:
+-		break;
+-	}
+-
+-	for (pass = 0; pass < passes; pass++) {
+-		/* the second line of a double sits two pixels further out */
+-		int dy = pass == 0 ? 0 : (thickness > 0 ? thickness + 1 : 2);
+-
+-		for (i = 0; i != NOF_ELEMENTS(decoration); i++) {
+-			int line_dy = dy;
+-
+-			if (!(css_computed_text_decoration(box->style) &
+-					decoration[i]))
+-				continue;
+-			if (i == 0)
+-				line_dy += offset;
+-			else if (i == 1)
+-				line_dy = -line_dy;
+-
+-			if (box->type == BOX_INLINE) {
+-				if (!box->inline_end)
+-					return true;
+-				if (!html_redraw_text_decoration_inline(box,
+-						x_parent, y_parent, scale,
+-						&plot_style_box, line_ratio[i],
+-						line_dy, ctx))
+-					return false;
+-			} else {
+-				if (!html_redraw_text_decoration_block(box,
+-						x_parent + box->x,
+-						y_parent + box->y,
+-						scale, &plot_style_box,
+-						line_ratio[i], line_dy, ctx))
+-					return false;
+-			}
+-		}
++			CSS_TEXT_UNDERLINE_OFFSET_SET) {
++		if (unit == CSS_UNIT_PCT)
++			d.offset = em * FIXTOFLT(len) / 100;
++		else if (unit == CSS_UNIT_EXPR)
++			d.offset = ns_expr_device_px(box->style,
++					&html->unit_len_ctx, len, (int) em,
++					1.0f);
++		else
++			d.offset = FIXTOFLT(css_unit_len2device_px(box->style,
++					&html->unit_len_ctx, len, unit));
++	} else if (!d.under) {
++		/* a length in fixed point may be a hair over what was asked */
++		d.offset = ceilf(d.thick / 2 - 0.01f);
+ 	}
+ 
++	if (box->type != BOX_INLINE)
++		return html_redraw_decoration_block(&d, box,
++				x_parent + box->x -
++				scrollbar_get_offset(box->scroll_x),
++				y_parent + box->y -
++				scrollbar_get_offset(box->scroll_y), ctx);
++	if (box->inline_end == NULL)
++		return true;
++	for (c = box->next; c != NULL && c != box->inline_end; c = c->next)
++		if (c->type == BOX_TEXT && !html_redraw_decoration_text(&d, c,
++				x_parent, y_parent, ctx))
++			return false;
+ 	return true;
+ }
+ 
+@@ -10204,8 +10252,7 @@ static bool html_redraw_box_inner(const html_content *html, struct box *box,
+ 	/*
+ 	 * The outline (VitaSurf): a ring outside the border box, or as far
+ 	 * outside it as outline-offset says (inside it, for a negative
+-	 * one), drawn solid whatever its style says, since it is nearly
+-	 * always a focus ring or a one pixel edge.
++	 * one), in any of a border's styles.
+ 	 */
+ 	if (box->style != NULL && box->type != BOX_TEXT &&
+ 			box->type != BOX_INLINE && box->type != BOX_INLINE_END &&
+@@ -10227,11 +10274,8 @@ static bool html_redraw_box_inner(const html_content *html, struct box *box,
+ 			css_computed_color(box->style, &ocol);
+ 		}
+ 		if (ow > 0 && !nscss_color_is_transparent(ocol)) {
+-			plot_style_t ostyle = {
+-				.fill_type = PLOT_OP_TYPE_SOLID,
+-				.fill_colour = nscss_color_to_ns(ocol),
+-				.stroke_type = PLOT_OP_TYPE_NONE,
+-			};
++			enum css_border_style_e ost = (enum css_border_style_e)
++				css_computed_outline_style(box->style);
+ 			css_fixed olen2 = 0;
+ 			css_unit ounit2 = CSS_UNIT_PX;
+ 			int off = 0, ox0, oy0, ox1, oy1;
+@@ -10275,35 +10319,25 @@ static bool html_redraw_box_inner(const html_content *html, struct box *box,
+ #undef GROW
+ 					if (outer.x1 > outer.x0 &&
+ 							outer.y1 > outer.y0 &&
+-							html_plot_rounded_ring(
+-							ctx, ostyle.fill_colour,
+-							&outer, &rr, ow) !=
+-							NSERROR_OK)
++							html_plot_ring(ctx, &r,
++							&outer, &rr, ow, ost,
++							ocol) != NSERROR_OK)
+ 						return false;
+ 					goto outline_done;
+ 				}
+ 			}
+-			struct rect ring[4] = {
+-				{ ox0, oy0, ox1, oy0 + ow },
+-				{ ox0, oy1 - ow, ox1, oy1 },
+-				{ ox0, oy0 + ow, ox0 + ow, oy1 - ow },
+-				{ ox1 - ow, oy0 + ow, ox1, oy1 - ow },
+-			};
+-			int k;
++			struct rect outer = { ox0, oy0, ox1, oy1 };
+ 
+-			for (k = 0; k < 4; k++) {
+-				if (ctx->plot->rectangle(ctx, &ostyle,
+-						&ring[k]) != NSERROR_OK)
+-					return false;
+-			}
++			if (html_plot_ring(ctx, &r, &outer, NULL, ow, ost,
++					ocol) != NSERROR_OK)
++				return false;
+ 		}
+ 	}
+ outline_done:
+ 
+ 	/*
+ 	 * Column rules (VitaSurf): a line in the middle of each gap of a
+-	 * multi-column box, the height of its content, drawn solid
+-	 * whatever its style says, as the outline is, and broken where a
++	 * multi-column box, the height of its content, and broken where a
+ 	 * child spans the columns.
+ 	 */
+ 	if (box->style != NULL && box->type == BOX_BLOCK &&
+@@ -10328,11 +10362,8 @@ outline_done:
+ 			}
+ 		}
+ 		if (n > 1 && rw > 0 && !nscss_color_is_transparent(rcol)) {
+-			plot_style_t rstyle = {
+-				.fill_type = PLOT_OP_TYPE_SOLID,
+-				.fill_colour = nscss_color_to_ns(rcol),
+-				.stroke_type = PLOT_OP_TYPE_NONE,
+-			};
++			enum css_border_style_e rst = (enum css_border_style_e)
++				css_computed_column_rule_style(box->style);
+ 			const struct box *c = box->children;
+ 			int top = box->padding[TOP], k;
+ 
+@@ -10367,8 +10398,8 @@ outline_done:
+ 					line.x1 = line.x0 + rw;
+ 					line.y0 = y + top * scale;
+ 					line.y1 = y + end * scale;
+-					if (ctx->plot->rectangle(ctx,
+-							&rstyle, &line) !=
++					if (html_plot_rule(ctx, &r, &line,
++							false, rst, rcol) !=
+ 							NSERROR_OK)
+ 						return false;
+ 				}
+@@ -10591,7 +10622,7 @@ outline_done:
+ 	    box->style &&
+ 	    css_computed_text_decoration(box->style) !=	CSS_TEXT_DECORATION_NONE) {
+ 		if (!html_redraw_text_decoration(html, box, x_parent, y_parent,
+-				scale, current_background_color, ctx))
++				&r, scale, ctx))
+ 			return false;
+ 	}
+ 
+diff --git a/content/handlers/html/redraw_border.c b/content/handlers/html/redraw_border.c
+index 8440e0a..ff46baa 100644
+--- a/content/handlers/html/redraw_border.c
++++ b/content/handlers/html/redraw_border.c
+@@ -25,6 +25,7 @@
+ #include <math.h>
+ #include <stdbool.h>
+ #include <stdlib.h>
++#include <string.h>
+ 
+ #include "utils/utils.h"
+ #include "utils/log.h"
+@@ -39,30 +40,6 @@
+ #include "css/utils.h"
+ 
+ 
+-static bool rounded_ring_smooth(const struct redraw_context *ctx, colour c,
+-		const struct rect *r, const struct html_corner_radii *radii,
+-		int bw, nserror *res);
+-
+-static plot_style_t plot_style_bdr = {
+-	.stroke_type = PLOT_OP_TYPE_DASH,
+-};
+-static plot_style_t plot_style_fillbdr = {
+-	.fill_type = PLOT_OP_TYPE_SOLID,
+-};
+-static plot_style_t plot_style_fillbdr_dark = {
+-	.fill_type = PLOT_OP_TYPE_SOLID,
+-};
+-static plot_style_t plot_style_fillbdr_light = {
+-	.fill_type = PLOT_OP_TYPE_SOLID,
+-};
+-static plot_style_t plot_style_fillbdr_ddark = {
+-	.fill_type = PLOT_OP_TYPE_SOLID,
+-};
+-static plot_style_t plot_style_fillbdr_dlight = {
+-	.fill_type = PLOT_OP_TYPE_SOLID,
+-};
+-
+-
+ static inline nserror
+ plot_clipped_rectangle(const struct redraw_context *ctx,
+ 		       const plot_style_t *style,
+@@ -85,357 +62,483 @@ plot_clipped_rectangle(const struct redraw_context *ctx,
+ }
+ 
+ 
+-/**
+- * Draw one border.
+- *
+- * \param side index of border side (TOP, RIGHT, BOTTOM, LEFT)
+- * \param p array of precomputed border vertices
+- * \param c colour for border
+- * \param style border line style
+- * \param thickness border thickness
+- * \param rectangular whether border is rectangular
+- * \param clip cliping area for redrawing border.
+- * \param ctx current redraw context
+- * \return NSERROR_OK if successful otherwise appropriate error code
++/*
++ * Borders (VitaSurf). Upstream drew dashes and dots with the line
++ * plotter's patterns, and the surface's lines are a pixel wide, solid and
++ * opaque whatever they are asked for, so that is what every dashed and
++ * dotted border was. A side is drawn here as one or two strips along it,
++ * or as dashes, each cut at its ends where it meets a side that looks
++ * different; widths, shades and dashes are what Chrome's come to.
+  */
+-static nserror
+-html_redraw_border_plot(const int side,
+-			const int *p,
+-			colour c,
+-			enum css_border_style_e style,
+-			int thickness,
+-			bool rectangular,
+-			const struct rect *clip,
+-			const struct redraw_context *ctx)
++
++/** One side of a border, as it is drawn. */
++struct bd_side {
++	int w;			/**< its width; it takes room if not drawn */
++	bool shown;
++	bool dashed;		/**< dashes or dots, in the first strip's colour */
++	bool dots;
++	int n;			/**< how many strips, 1 or 2 */
++	struct {
++		int a, b;	/**< from and to, inward from the outer edge */
++		colour c;
++	} strip[2];
++};
++
++#define RS_MAX 1600
++
++static const float rs_identity[6] = { 1, 0, 0, 1, 0, 0 };
++
++struct rs_path {
++	float p[RS_MAX];
++	unsigned int n;
++	bool any;
++};
++
++/** Pieces of one colour, gathered into one path. */
++struct bd_pen {
++	const struct redraw_context *ctx;
++	const struct rect *clip;
++	plot_style_t style;
++	bool clipped;
++	nserror res;
++	int cuts;
++	struct {
++		float x, y, dx, dy, side;
++	} cut[2];
++};
++
++static struct rs_path bd_path;
++
++static colour bd_scaled(colour c, float m)
+ {
+-	int z[8]; /* Vertices of border part */
+-	unsigned int light = side;
+-	plot_style_t *plot_style_bdr_in;
+-	plot_style_t *plot_style_bdr_out;
+-	nserror res = NSERROR_OK;
+-	struct rect rect;
++	int r = (c & 0xff) * m + 0.5f;
++	int g = ((c >> 8) & 0xff) * m + 0.5f;
++	int b = ((c >> 16) & 0xff) * m + 0.5f;
+ 
+-	if (c == NS_TRANSPARENT) {
+-		return res;
++	return (c & 0xff000000) | min(r, 255) | min(g, 255) << 8 |
++		min(b, 255) << 16;
++}
++
++static float bd_value(colour c)
++{
++	int v = max(c & 0xff, max((c >> 8) & 0xff, (c >> 16) & 0xff));
++
++	return v / 255.0f;
++}
++
++static colour bd_light(colour c)
++{
++	float v = bd_value(c);
++
++	if (v <= 0)
++		return (c & 0xff000000) | 0x545454;
++	return bd_scaled(c, min(1.0f, v + 0.33f) / v);
++}
++
++static float bd_linear(unsigned int v)
++{
++	float f = v / 255.0f;
++
++	return f <= 0.04045f ? f / 12.92f :
++			powf((f + 0.055f) / 1.055f, 2.4f);
++}
++
++/**
++ * The two shades of an inset, outset, groove or ridge border. A colour no
++ * lighter than #202020 has no room for a darker one, so both are lighter;
++ * one past #ebebeb is its own light shade.
++ */
++static void bd_shades(colour c, colour *dark, colour *light)
++{
++	float v = bd_value(c);
++	float lum = bd_linear(c & 0xff) * 0.2126f +
++			bd_linear((c >> 8) & 0xff) * 0.7152f +
++			bd_linear((c >> 16) & 0xff) * 0.0722f;
++
++	if (lum <= 0.01445f) {
++		*dark = bd_light(c);
++		*light = bd_light(*dark);
++	} else {
++		*dark = bd_scaled(c, max(0.0f, v - 0.33f) / v);
++		*light = lum < 0.8308f ? bd_light(c) : c;
+ 	}
++}
+ 
+-	plot_style_bdr.stroke_type = PLOT_OP_TYPE_DASH;
+-	plot_style_bdr.stroke_colour = c;
+-	plot_style_bdr.stroke_width = (thickness << PLOT_STYLE_RADIX);
+-	plot_style_fillbdr.fill_colour = c;
+-	plot_style_fillbdr_dark.fill_colour = darken_colour(c);
+-	plot_style_fillbdr_light.fill_colour = lighten_colour(c);
+-	plot_style_fillbdr_ddark.fill_colour = double_darken_colour(c);
+-	plot_style_fillbdr_dlight.fill_colour = double_lighten_colour(c);
++static void bd_side_set(struct bd_side *s, unsigned int side, int w,
++		enum css_border_style_e style, css_color css)
++{
++	colour c, dark, light;
++	bool first = side == TOP || side == LEFT, sunk;
++	int half;
++
++	memset(s, 0, sizeof(*s));
++	if (w <= 0)
++		return;
++	s->w = w;
++	if (style == CSS_BORDER_STYLE_NONE ||
++			style == CSS_BORDER_STYLE_HIDDEN ||
++			nscss_color_is_transparent(css))
++		return;
++	s->shown = true;
++	c = nscss_color_to_ns(css);
++	s->n = 1;
++	s->strip[0].a = 0;
++	s->strip[0].b = w;
++	s->strip[0].c = c;
+ 
+ 	switch (style) {
+ 	case CSS_BORDER_STYLE_DOTTED:
+-		plot_style_bdr.stroke_type = PLOT_OP_TYPE_DOT;
+-		fallthrough;
+-	case CSS_BORDER_STYLE_DASHED:
+-		rect.x0 = (p[0] + p[2]) / 2;
+-		rect.y0 = (p[1] + p[3]) / 2;
+-		rect.x1 = (p[4] + p[6]) / 2;
+-		rect.y1 = (p[5] + p[7]) / 2;
+-		res = ctx->plot->line(ctx, &plot_style_bdr, &rect);
++		s->dots = true;
++		s->dashed = true;
+ 		break;
+-
+-	case CSS_BORDER_STYLE_SOLID:
+-		/* solid is the default */
+-	default:
+-		if (rectangular || thickness == 1) {
+-
+-			if (side == TOP || side == RIGHT) {
+-				rect.x0 = p[2];
+-				rect.y0 = p[3];
+-				if ((side == TOP) &&
+-				    (p[4] - p[6] != 0)) {
+-					rect.x1 = p[4];
+-				} else {
+-					rect.x1 = p[6];
+-				}
+-				rect.y1 = p[7];
+-			} else {
+-				rect.x0 = p[6];
+-				rect.y0 = p[7];
+-				rect.x1 = p[2];
+-				if ((side == LEFT) &&
+-				    (p[1] - p[3] != 0)) {
+-					rect.y1 = p[1];
+-				} else {
+-					rect.y1 = p[3];
+-				}
+-			}
+-			res = plot_clipped_rectangle(ctx,
+-						     &plot_style_fillbdr,
+-						     clip,
+-						     &rect);
+-		} else {
+-			res = ctx->plot->polygon(ctx, &plot_style_fillbdr, p, 4);
+-		}
++	case CSS_BORDER_STYLE_DASHED:
++		s->dashed = true;
+ 		break;
+-
+ 	case CSS_BORDER_STYLE_DOUBLE:
+-		z[0] = p[0];
+-		z[1] = p[1];
+-		z[2] = (p[0] * 2 + p[2]) / 3;
+-		z[3] = (p[1] * 2 + p[3]) / 3;
+-		z[4] = (p[6] * 2 + p[4]) / 3;
+-		z[5] = (p[7] * 2 + p[5]) / 3;
+-		z[6] = p[6];
+-		z[7] = p[7];
+-		res = ctx->plot->polygon(ctx, &plot_style_fillbdr, z, 4);
+-		if (res == NSERROR_OK) {
+-			z[0] = p[2];
+-			z[1] = p[3];
+-			z[2] = (p[2] * 2 + p[0]) / 3;
+-			z[3] = (p[3] * 2 + p[1]) / 3;
+-			z[4] = (p[4] * 2 + p[6]) / 3;
+-			z[5] = (p[5] * 2 + p[7]) / 3;
+-			z[6] = p[4];
+-			z[7] = p[5];
+-			res = ctx->plot->polygon(ctx, &plot_style_fillbdr, z, 4);
+-		}
++		if (w < 3)
++			break;
++		s->n = 2;
++		s->strip[0].b = (w + 1) / 3;
++		s->strip[1].a = w - (w + 1) / 3;
++		s->strip[1].b = w;
++		s->strip[1].c = c;
+ 		break;
+-
+ 	case CSS_BORDER_STYLE_GROOVE:
+-		light = 3 - light;
+-		fallthrough;
+ 	case CSS_BORDER_STYLE_RIDGE:
+-		/* choose correct colours for each part of the border line */
+-		if (light <= 1) {
+-			plot_style_bdr_in = &plot_style_fillbdr_dark;
+-			plot_style_bdr_out = &plot_style_fillbdr_light;
+-		} else {
+-			plot_style_bdr_in = &plot_style_fillbdr_light;
+-			plot_style_bdr_out = &plot_style_fillbdr_dark;
+-		}
++		if (w < 2)
++			break;
++		bd_shades(c, &dark, &light);
++		sunk = (style == CSS_BORDER_STYLE_GROOVE) == first;
++		half = first ? (w + 1) / 2 : w / 2;
++		s->n = 2;
++		s->strip[0].b = half;
++		s->strip[0].c = sunk ? dark : light;
++		s->strip[1].a = half;
++		s->strip[1].b = w;
++		s->strip[1].c = sunk ? light : dark;
++		break;
++	case CSS_BORDER_STYLE_INSET:
++	case CSS_BORDER_STYLE_OUTSET:
++		bd_shades(c, &dark, &light);
++		sunk = (style == CSS_BORDER_STYLE_INSET) == first;
++		s->strip[0].c = sunk ? dark : light;
++		break;
++	default:
++		break;
++	}
++}
+ 
+-		/* Render border */
+-		if ((rectangular || thickness == 2) && thickness != 1) {
+-			/* Border made up from two parts and can be
+-			 * plotted with rectangles
+-			 */
+-
+-			/* First part */
+-			if (side == TOP || side == RIGHT) {
+-				rect.x0 = (p[0] + p[2]) / 2;
+-				rect.y0 = (p[1] + p[3]) / 2;
+-				rect.x1 = p[6];
+-				rect.y1 = p[7];
+-			} else {
+-				rect.x0 = p[6];
+-				rect.y0 = p[7];
+-				rect.x1 = (p[0] + p[2]) / 2;
+-				rect.y1 = (p[1] + p[3]) / 2;
+-			}
+-			res = plot_clipped_rectangle(ctx,
+-						     plot_style_bdr_in,
+-						     clip,
+-						     &rect);
+-			if (res != NSERROR_OK) {
+-				return res;
+-			}
++/** Whether two sides look the same, and can meet without a mitre. */
++static bool bd_same(const struct bd_side *a, const struct bd_side *b)
++{
++	int i;
+ 
+-			/* Second part */
+-			if (side == TOP || side == RIGHT) {
+-				rect.x0 = p[2];
+-				rect.y0 = p[3];
+-				rect.x1 = (p[6] + p[4]) / 2;
+-				rect.y1 = (p[7] + p[5]) / 2;
+-			} else {
+-				rect.x0 = (p[6] + p[4]) / 2;
+-				rect.y0 = (p[7] + p[5]) / 2;
+-				rect.x1 = p[2];
+-				rect.y1 = p[3];
+-			}
+-			res = plot_clipped_rectangle(ctx,
+-						     plot_style_bdr_out,
+-						     clip,
+-						     &rect);
+-		} else if (thickness == 1) {
+-			/* Border made up from one part which can be
+-			 * plotted as a rectangle
+-			 */
+-
+-			if (side == TOP || side == RIGHT) {
+-				rect.x0 = p[2];
+-				rect.y0 = p[3];
+-				rect.x1 = p[6];
+-				rect.y1 = p[7];
+-				rect.x1 = ((side == TOP) && (p[4] - p[6] != 0)) ?
+-					rect.x1 + p[4] - p[6] : rect.x1;
+-
+-				res = plot_clipped_rectangle(ctx,
+-							     plot_style_bdr_in,
+-							     clip,
+-							     &rect);
+-			} else {
+-				rect.x0 = p[6];
+-				rect.y0 = p[7];
+-				rect.x1 = p[2];
+-				rect.y1 = p[3];
+-				rect.y1 = ((side == LEFT) && (p[1] - p[3] != 0)) ?
+-					rect.y1 + p[1] - p[3] : rect.y1;
+-				res = plot_clipped_rectangle(ctx,
+-							     plot_style_bdr_out,
+-							     clip,
+-							     &rect);
++	if (!a->shown || !b->shown || a->dashed != b->dashed ||
++			a->dots != b->dots || a->n != b->n ||
++			(a->dashed && a->w != b->w))
++		return false;
++	for (i = 0; i < a->n; i++)
++		if (a->strip[i].c != b->strip[i].c)
++			return false;
++	return true;
++}
++
++/** Whether a side covers all of its half of a corner. */
++static bool bd_covers(const struct bd_side *s)
++{
++	return s->shown && !s->dashed && (s->strip[0].c >> 24) == 0 &&
++			(s->n == 1 || s->strip[0].b == s->strip[1].a);
++}
++
++static void bd_pen_down(struct bd_pen *pen, const struct redraw_context *ctx,
++		const struct rect *clip, colour c)
++{
++	memset(pen, 0, sizeof(*pen));
++	pen->ctx = ctx;
++	pen->clip = clip;
++	pen->style.fill_type = PLOT_OP_TYPE_SOLID;
++	pen->style.fill_colour = c;
++	pen->res = NSERROR_OK;
++	bd_path.n = 0;
++}
++
++static void bd_pen_up(struct bd_pen *pen)
++{
++	if (bd_path.n == 0 || pen->res != NSERROR_OK)
++		return;
++	if (!pen->clipped) {
++		pen->res = pen->ctx->plot->clip(pen->ctx, pen->clip);
++		pen->clipped = true;
++	}
++	if (pen->res == NSERROR_OK)
++		pen->res = pen->ctx->plot->path(pen->ctx, &pen->style,
++				bd_path.p, bd_path.n, rs_identity);
++	bd_path.n = 0;
++}
++
++/** Add a convex shape of up to 24 points, cut by the pen's lines. */
++static void bd_shape(struct bd_pen *pen, const float *pts, int n)
++{
++	float a[2 * 28], b[2 * 28];
++	int i, k, m;
++
++	memcpy(a, pts, n * 2 * sizeof(float));
++	for (k = 0; k < pen->cuts && n > 0; k++) {
++#define SIDE(p) (((p)[1] - pen->cut[k].y) * pen->cut[k].dx - \
++		((p)[0] - pen->cut[k].x) * pen->cut[k].dy) * pen->cut[k].side
++		for (i = m = 0; i < n; i++) {
++			const float *p = &a[2 * i], *q = &a[2 * ((i + 1) % n)];
++			float dp = SIDE(p), dq = SIDE(q);
++
++			if (dp >= 0) {
++				b[2 * m] = p[0];
++				b[2 * m++ + 1] = p[1];
+ 			}
+-		} else {
+-			/* Border made up from two parts and can't be
+-			 * plotted with rectangles
+-			 */
+-			z[0] = p[0];
+-			z[1] = p[1];
+-			z[2] = (p[0] + p[2]) / 2;
+-			z[3] = (p[1] + p[3]) / 2;
+-			z[4] = (p[6] + p[4]) / 2;
+-			z[5] = (p[7] + p[5]) / 2;
+-			z[6] = p[6];
+-			z[7] = p[7];
+-			res = ctx->plot->polygon(ctx, plot_style_bdr_in, z, 4);
+-			if (res == NSERROR_OK) {
+-				z[0] = p[2];
+-				z[1] = p[3];
+-				z[6] = p[4];
+-				z[7] = p[5];
+-				res = ctx->plot->polygon(ctx,
+-							 plot_style_bdr_out,
+-							 z,
+-							 4);
++			if ((dp > 0 && dq < 0) || (dp < 0 && dq > 0)) {
++				float t = dp / (dp - dq);
++
++				b[2 * m] = p[0] + (q[0] - p[0]) * t;
++				b[2 * m++ + 1] = p[1] + (q[1] - p[1]) * t;
+ 			}
+ 		}
+-		break;
++#undef SIDE
++		n = m;
++		memcpy(a, b, n * 2 * sizeof(float));
++	}
++	if (n < 3)
++		return;
++	if (bd_path.n + 3 * n + 1 > RS_MAX)
++		bd_pen_up(pen);
++	for (i = 0; i < n; i++) {
++		bd_path.p[bd_path.n++] = i == 0 ? PLOTTER_PATH_MOVE :
++				PLOTTER_PATH_LINE;
++		bd_path.p[bd_path.n++] = a[2 * i];
++		bd_path.p[bd_path.n++] = a[2 * i + 1];
++	}
++	bd_path.p[bd_path.n++] = PLOTTER_PATH_CLOSE;
++}
+ 
+-	case CSS_BORDER_STYLE_INSET:
+-		light = (light + 2) % 4;
+-		fallthrough;
+-	case CSS_BORDER_STYLE_OUTSET:
+-		/* choose correct colours for each part of the border line */
+-		switch (light) {
+-		case 0:
+-			plot_style_bdr_in = &plot_style_fillbdr_light;
+-			plot_style_bdr_out = &plot_style_fillbdr_dlight;
+-			break;
+-		case 1:
+-			plot_style_bdr_in = &plot_style_fillbdr_ddark;
+-			plot_style_bdr_out = &plot_style_fillbdr_dark;
+-			break;
+-		case 2:
+-			plot_style_bdr_in = &plot_style_fillbdr_dark;
+-			plot_style_bdr_out = &plot_style_fillbdr_ddark;
+-			break;
+-		case 3:
+-			plot_style_bdr_in = &plot_style_fillbdr_dlight;
+-			plot_style_bdr_out = &plot_style_fillbdr_light;
+-			break;
+-		default:
+-			plot_style_bdr_in = &plot_style_fillbdr;
+-			plot_style_bdr_out = &plot_style_fillbdr;
+-			break;
++static void bd_dot(struct bd_pen *pen, float x, float y, float r)
++{
++	float pts[2 * 24];
++	int n = r < 4 ? 12 : 24, i;
++
++	for (i = 0; i < n; i++) {
++		pts[2 * i] = x + r * cosf(i * 2 * (float) M_PI / n);
++		pts[2 * i + 1] = y + r * sinf(i * 2 * (float) M_PI / n);
++	}
++	bd_shape(pen, pts, n);
++}
++
++/**
++ * How dashes or dots are spread along a line: the gap is the one nearest
++ * to a style's own that has whole ones end the line, or go round it.
++ *
++ * \param len the line's length
++ * \param w its width
++ * \param dots whether they are dots, which are round past a width of 3
++ * \param closed whether it ends where it began
++ * \param dash updated to how long one is
++ * \param step updated to how far one starts from the next
++ * \return how many there are
++ */
++static int bd_spread(float len, float w, bool dots, bool closed,
++		float *dash, float *step)
++{
++	float d = w, g = w, room, gap, more;
++	int n;
++
++	if (!dots) {
++		d = w * (w >= 3 ? 2 : 3);
++		g = w * (w >= 3 ? 1 : 2);
++	}
++	if (dots && w > 3) {
++		if (len < 2 * d) {
++			*dash = d;
++			*step = 2 * d;
++			return 1;
+ 		}
++	} else if (len <= 2 * d) {
++		*dash = *step = len;
++		return 1;
++	} else if (len <= 2 * d + g) {
++		float m = len / (2 * d + g);
++
++		*dash = d * m;
++		*step = (d + g) * m;
++		return 2;
++	}
++	room = closed ? len : len + g;
++	n = room / (d + g);
++	if (n < 1)
++		n = 1;
++	gap = (len - n * d) / (closed || n < 2 ? n : n - 1);
++	more = (len - (n + 1) * d) / (closed ? n + 1 : n);
++	if (more > 0 && fabsf(more - g) <= fabsf(gap - g)) {
++		gap = more;
++		n++;
++	}
++	*dash = d;
++	*step = d + gap;
++	return n;
++}
++
++/** Dashes or dots along a level or an upright band. */
++static void bd_dashes(struct bd_pen *pen, const struct rect *r, bool level,
++		bool dots)
++{
++	float len = level ? r->x1 - r->x0 : r->y1 - r->y0;
++	float w = level ? r->y1 - r->y0 : r->x1 - r->x0;
++	float from = level ? pen->clip->x0 - r->x0 : pen->clip->y0 - r->y0;
++	float to = level ? pen->clip->x1 - r->x0 : pen->clip->y1 - r->y0;
++	float dash, step;
++	int n, i;
++
++	if (len <= 0 || w <= 0 || r->x0 >= pen->clip->x1 ||
++			r->x1 <= pen->clip->x0 || r->y0 >= pen->clip->y1 ||
++			r->y1 <= pen->clip->y0)
++		return;
++	n = bd_spread(len, w, dots, false, &dash, &step);
++	i = (from - dash) / step - 1;
++	for (i = max(i, 0); i < n && i * step < to; i++) {
++		float s = i * step, e;
++
++		if (dots && w > 3) {
++			s += w / 2;
++			bd_dot(pen, r->x0 + (level ? s : w / 2),
++					r->y0 + (level ? w / 2 : s), w / 2);
++			continue;
++		}
++		/* small dots are on whole pixels */
++		if (dots)
++			s = floorf(s);
++		e = s + dash;
++		{
++			float x0 = r->x0 + (level ? s : 0);
++			float y0 = r->y0 + (level ? 0 : s);
++			float x1 = r->x0 + (level ? e : w);
++			float y1 = r->y0 + (level ? w : e);
++			float pts[8] = { x0, y0, x1, y0, x1, y1, x0, y1 };
++
++			bd_shape(pen, pts, 4);
++		}
++	}
++}
++
++/**
++ * Draw the sides of a border whose corners are square.
++ *
++ * \param o its outer edge
++ * \param s its sides
++ */
++static nserror bd_square(const struct redraw_context *ctx,
++		const struct rect *clip, const struct rect *o,
++		const struct bd_side s[4])
++{
++	static const unsigned int order[4] = { TOP, BOTTOM, LEFT, RIGHT };
++	unsigned int i;
++
++	for (i = 0; i < 4; i++) {
++		unsigned int side = order[i];
++		bool level = side == TOP || side == BOTTOM;
++		const struct bd_side *me = &s[side];
++		const struct bd_side *end[2] = {
++			&s[level ? LEFT : TOP], &s[level ? RIGHT : BOTTOM] };
++		bool same[2], cut[2];
++		struct bd_pen pen;
++		int k, e;
++
++		if (!me->shown)
++			continue;
++		/* out of what is being redrawn */
++		if ((side == TOP && o->y0 + me->w <= clip->y0) ||
++				(side == BOTTOM &&
++				 o->y1 - me->w >= clip->y1) ||
++				(side == LEFT && o->x0 + me->w <= clip->x0) ||
++				(side == RIGHT && o->x1 - me->w >= clip->x1))
++			continue;
+ 
+-		/* Render border */
+-		if ((rectangular || thickness == 2) && thickness != 1) {
+-			/* Border made up from two parts and can be
+-			 * plotted with rectangles
+-			 */
+-
+-			/* First part */
+-			if (side == TOP || side == RIGHT) {
+-				rect.x0 = (p[0] + p[2]) / 2;
+-				rect.y0 = (p[1] + p[3]) / 2;
+-				rect.x1 = p[6];
+-				rect.y1 = p[7];
++		for (e = 0; e < 2; e++) {
++			same[e] = bd_same(me, end[e]);
++			cut[e] = end[e]->w > 0 && !same[e] &&
++				/* the upright side is laid over the level one,
++				 * with no seam between them */
++				!(level && bd_covers(end[e]));
++		}
++		for (k = 0; k < me->n; k++) {
++			int a = me->strip[k].a, b = me->strip[k].b;
++			int t0 = 0, t1 = 0;
++			struct rect r = *o;
++
++			/* a side like this one is joined strip to strip */
++			if (same[0] && !me->dashed)
++				t0 = level ? end[0]->strip[k].a :
++						end[0]->strip[k].b;
++			if (same[1] && !me->dashed)
++				t1 = level ? end[1]->strip[k].a :
++						end[1]->strip[k].b;
++			if (level) {
++				r.x0 += t0;
++				r.x1 -= t1;
++				r.y0 = side == TOP ? o->y0 + a : o->y1 - b;
++				r.y1 = side == TOP ? o->y0 + b : o->y1 - a;
+ 			} else {
+-				rect.x0 = p[6];
+-				rect.y0 = p[7];
+-				rect.x1 = (p[0] + p[2]) / 2;
+-				rect.y1 = (p[1] + p[3]) / 2;
+-			}
+-			res = plot_clipped_rectangle(ctx,
+-						     plot_style_bdr_in,
+-						     clip,
+-						     &rect);
+-			if (res != NSERROR_OK) {
+-				return res;
++				r.y0 += t0;
++				r.y1 -= t1;
++				r.x0 = side == LEFT ? o->x0 + a : o->x1 - b;
++				r.x1 = side == LEFT ? o->x0 + b : o->x1 - a;
+ 			}
+ 
+-			/* Second part */
+-			if (side == TOP || side == RIGHT) {
+-				rect.x0 = p[2];
+-				rect.y0 = p[3];
+-				rect.x1 = (p[6] + p[4]) / 2;
+-				rect.y1 = (p[7] + p[5]) / 2;
+-			} else {
+-				rect.x0 = (p[6] + p[4]) / 2;
+-				rect.y0 = (p[7] + p[5]) / 2;
+-				rect.x1 = p[2];
+-				rect.y1 = p[3];
++			bd_pen_down(&pen, ctx, clip, me->strip[k].c);
++			if (!cut[0] && !cut[1] && !me->dashed) {
++				pen.res = plot_clipped_rectangle(ctx,
++						&pen.style, clip, &r);
++				if (pen.res != NSERROR_OK)
++					return pen.res;
++				continue;
+ 			}
+-			res = plot_clipped_rectangle(ctx,
+-						     plot_style_bdr_out,
+-						     clip,
+-						     &rect);
+-		} else if (thickness == 1) {
+-			/* Border made up from one part which can be
+-			 * plotted as a rectangle
+-			 */
+-
+-			if (side == TOP || side == RIGHT) {
+-				rect.x0 = p[2];
+-				rect.y0 = p[3];
+-				rect.x1 = p[6];
+-				rect.y1 = p[7];
+-				rect.x1 = ((side == TOP) && (p[4] - p[6] != 0)) ?
+-					rect.x1 + p[4] - p[6] : rect.x1;
+-				res = plot_clipped_rectangle(ctx,
+-							     plot_style_bdr_in,
+-							     clip,
+-							     &rect);
+-			} else {
+-				rect.x0 = p[6];
+-				rect.y0 = p[7];
+-				rect.x1 = p[2];
+-				rect.y1 = p[3];
+-				rect.y1 = ((side == LEFT) && (p[1] - p[3] != 0)) ?
+-					rect.y1 + p[1] - p[3] : rect.y1;
+-				res = plot_clipped_rectangle(ctx,
+-							     plot_style_bdr_out,
+-							     clip,
+-							     &rect);
++			for (e = 0; e < 2; e++) {
++				/* from the outer corner to the inner one,
++				 * and the middle of the side is kept */
++				bool right = level ? e == 1 : side == RIGHT;
++				bool low = level ? side == BOTTOM : e == 1;
++				float dx = level ? end[e]->w : me->w;
++				float dy = level ? me->w : end[e]->w;
++				float x = right ? o->x1 : o->x0;
++				float y = low ? o->y1 : o->y0;
++				float mx = level ? (o->x0 + o->x1) / 2.0f : x;
++				float my = level ? y : (o->y0 + o->y1) / 2.0f;
++
++				if (!cut[e])
++					continue;
++				if (right)
++					dx = -dx;
++				if (low)
++					dy = -dy;
++				pen.cut[pen.cuts].x = x;
++				pen.cut[pen.cuts].y = y;
++				pen.cut[pen.cuts].dx = dx;
++				pen.cut[pen.cuts].dy = dy;
++				pen.cut[pen.cuts].side = (my - y) * dx -
++						(mx - x) * dy < 0 ? -1 : 1;
++				pen.cuts++;
+ 			}
+-		} else {
+-			/* Border made up from two parts and can't be
+-			 * plotted with rectangles
+-			 */
+-
+-			z[0] = p[0];
+-			z[1] = p[1];
+-			z[2] = (p[0] + p[2]) / 2;
+-			z[3] = (p[1] + p[3]) / 2;
+-			z[4] = (p[6] + p[4]) / 2;
+-			z[5] = (p[7] + p[5]) / 2;
+-			z[6] = p[6];
+-			z[7] = p[7];
+-			res = ctx->plot->polygon(ctx, plot_style_bdr_in, z, 4);
+-			if (res != NSERROR_OK) {
+-				return res;
++			if (me->dashed) {
++				bd_dashes(&pen, &r, level, me->dots);
++			} else {
++				float pts[8] = { r.x0, r.y0, r.x1, r.y0,
++						r.x1, r.y1, r.x0, r.y1 };
++
++				bd_shape(&pen, pts, 4);
+ 			}
+-			z[0] = p[2];
+-			z[1] = p[3];
+-			z[6] = p[4];
+-			z[7] = p[5];
+-			res = ctx->plot->polygon(ctx, plot_style_bdr_out, z, 4);
++			bd_pen_up(&pen);
++			if (pen.res != NSERROR_OK)
++				return pen.res;
+ 		}
+-		break;
+ 	}
+-
+-	return res;
++	return NSERROR_OK;
+ }
+ 
+-
+ /*
+  * A rounded border whose sides differ (VitaSurf): in colour, one or more
+  * transparent, in width or in style. Each side is filled as the part of
+@@ -446,8 +549,7 @@ html_redraw_border_plot(const int side,
+  * that meet are filled as one shape, so no seam shows between them. They
+  * had been drawn with square corners: YouTube's loading spinner, a ring
+  * with two sides transparent clipped into halves, showed as a white
+- * bracket over the video in build 1027's screenshot. A dashed, dotted or
+- * double side so rounded is drawn solid.
++ * bracket over the video in build 1027's screenshot.
+  */
+ struct rs_corner {
+ 	float ox, oy;		/* outer corner of the border box */
+@@ -458,16 +560,6 @@ struct rs_corner {
+ 	float so, si;		/* split angle on the outer and inner curves */
+ };
+ 
+-#define RS_MAX 1600
+-
+-static const float rs_identity[6] = { 1, 0, 0, 1, 0, 0 };
+-
+-struct rs_path {
+-	float p[RS_MAX];
+-	unsigned int n;
+-	bool any;
+-};
+-
+ static void rs_point(struct rs_path *pa, float x, float y)
+ {
+ 	if (pa->n + 3 > RS_MAX)
+@@ -499,6 +591,10 @@ static float rs_split(const struct rs_corner *c, float cx, float cy,
+ 		return (lo + hi) / 2;
+ 	rs_at(cx, cy, rh, rv, lo, &x, &y);
+ 	flo = dx * (y - c->oy) - dy * (x - c->ox);
++	/* beside a side of no width the line runs along the edge, and leaves
++	 * it where the curve begins */
++	if (fabsf(flo) < 0.001f * (fabsf(dx) + fabsf(dy)))
++		return lo;
+ 	for (i = 0; i < 24; i++) {
+ 		float mid = (lo + hi) / 2, f;
+ 
+@@ -562,47 +658,32 @@ static void rs_inner_side(struct rs_path *pa, const struct rs_corner *c,
+ 	rs_arc(pa, b->icx, b->icy, b->ih, b->iv, rs_mid_start[k], b->si);
+ }
+ 
+-static bool
+-rounded_sides(struct box *box, int x, int y, int p_width, int p_height,
+-		const struct rect *clip, float scale,
+-		const css_unit_ctx *unit_len_ctx,
+-		const struct redraw_context *ctx, bool *ok)
++/**
++ * Fill the visible sides of a ring between two rounded edges.
++ *
++ * \param bb the outer edge
++ * \param radii its corners
++ * \param w the sides' widths, from the top clockwise
++ * \param vis which of them are drawn
++ * \param col their colours
++ */
++static nserror
++rounded_sides(const struct rect *bb, const struct html_corner_radii *radii,
++		const int w[4], const bool vis[4], const colour col[4],
++		const struct redraw_context *ctx)
+ {
+ 	static const float k0[4] = { 0, 270, 180, 90 };
+-	struct html_corner_radii radii;
+-	struct rect bb;
+ 	struct rs_corner c[4];
+-	float w[4];
+-	bool vis[4];
+ 	static struct rs_path pa;
+ 	unsigned int k, start, run;
+-	int nvis = 0;
+-	float sx = x * scale, sy = y * scale;
+-
+-	for (k = 0; k < 4; k++) {
+-		const struct box_border *b = &box->border[rs_side[k]];
+-
+-		w[k] = b->width * scale;
+-		vis[k] = b->width > 0 && !nscss_color_is_transparent(b->c) &&
+-			b->style != CSS_BORDER_STYLE_NONE &&
+-			b->style != CSS_BORDER_STYLE_HIDDEN;
+-		if (vis[k])
+-			nvis++;
+-	}
+-	bb.x0 = sx - w[3];
+-	bb.y0 = sy - w[0];
+-	bb.x1 = sx + p_width + w[1];
+-	bb.y1 = sy + p_height + w[2];
+-	if (!html_box_corner_radii(box, &bb, unit_len_ctx, scale, &radii))
+-		return false;
+-	*ok = true;
+-	if (nvis == 0)
+-		return true;
++	nserror res;
+ 
+ 	/* corner k: 0 top right, 1 bottom right, 2 bottom left, 3 top left */
+ 	{
+-		float rh[4] = { radii.tr_h, radii.br_h, radii.bl_h, radii.tl_h };
+-		float rv[4] = { radii.tr_v, radii.br_v, radii.bl_v, radii.tl_v };
++		float rh[4] = { radii->tr_h, radii->br_h, radii->bl_h,
++				radii->tl_h };
++		float rv[4] = { radii->tr_v, radii->br_v, radii->bl_v,
++				radii->tl_v };
+ 
+ 		for (k = 0; k < 4; k++) {
+ 			bool right = (k == 0 || k == 1), bottom = (k == 1 ||
+@@ -612,8 +693,8 @@ rounded_sides(struct box *box, int x, int y, int p_width, int p_height,
+ 			float sgx = right ? -1 : 1, sgy = bottom ? -1 : 1;
+ 			struct rs_corner *q = &c[k];
+ 
+-			q->ox = right ? bb.x1 : bb.x0;
+-			q->oy = bottom ? bb.y1 : bb.y0;
++			q->ox = right ? bb->x1 : bb->x0;
++			q->oy = bottom ? bb->y1 : bb->y0;
+ 			q->ix = q->ox + sgx * wh;
+ 			q->iy = q->oy + sgy * wv;
+ 			q->rh = rh[k];
+@@ -631,27 +712,19 @@ rounded_sides(struct box *box, int x, int y, int p_width, int p_height,
+ 		}
+ 	}
+ 
+-	if (ctx->plot->clip(ctx, clip) != NSERROR_OK) {
+-		*ok = false;
+-		return true;
+-	}
+-
+ 	/* runs of visible sides of one colour, clockwise, each one shape;
+ 	 * start after a side that is hidden or another colour */
+ 	start = 4;
+ 	for (k = 0; k < 4; k++) {
+ 		unsigned int prev = (k + 3) % 4;
+ 
+-		if (vis[k] && (!vis[prev] ||
+-				box->border[rs_side[prev]].c !=
+-				box->border[rs_side[k]].c)) {
++		if (vis[k] && (!vis[prev] || col[prev] != col[k])) {
+ 			start = k;
+ 			break;
+ 		}
+ 	}
+ 	for (run = 0; run < 4; ) {
+-		unsigned int first, last, n = 0, i;
+-		css_color col;
++		unsigned int first, n = 0, i;
+ 		plot_style_t style = {
+ 			.stroke_type = PLOT_OP_TYPE_NONE,
+ 			.fill_type = PLOT_OP_TYPE_SOLID,
+@@ -659,7 +732,8 @@ rounded_sides(struct box *box, int x, int y, int p_width, int p_height,
+ 
+ 		if (start == 4) {
+ 			/* every side visible and one colour: the ring */
+-			col = box->border[TOP].c;
++			if (!vis[0])
++				return NSERROR_OK;
+ 			pa.n = 0;
+ 			pa.any = false;
+ 			for (k = 0; k < 4; k++)
+@@ -671,26 +745,21 @@ rounded_sides(struct box *box, int x, int y, int p_width, int p_height,
+ 				rs_inner_side(&pa, c, k);
+ 			if (pa.n + 1 <= RS_MAX)
+ 				pa.p[pa.n++] = PLOTTER_PATH_CLOSE;
+-			style.fill_colour = nscss_color_to_ns(col);
+-			if (ctx->plot->path(ctx, &style, pa.p, pa.n,
+-					rs_identity) != NSERROR_OK)
+-				*ok = false;
+-			return true;
++			style.fill_colour = col[0];
++			return ctx->plot->path(ctx, &style, pa.p, pa.n,
++					rs_identity);
+ 		}
+ 		first = (start + run) % 4;
+ 		if (!vis[first]) {
+ 			run++;
+ 			continue;
+ 		}
+-		col = box->border[rs_side[first]].c;
+-		last = first;
+ 		n = 1;
+ 		while (run + n < 4) {
+ 			unsigned int nx = (first + n) % 4;
+ 
+-			if (!vis[nx] || box->border[rs_side[nx]].c != col)
++			if (!vis[nx] || col[nx] != col[first])
+ 				break;
+-			last = nx;
+ 			n++;
+ 		}
+ 		pa.n = 0;
+@@ -701,14 +770,228 @@ rounded_sides(struct box *box, int x, int y, int p_width, int p_height,
+ 			rs_inner_side(&pa, c, (first + i) % 4);
+ 		if (pa.n + 1 <= RS_MAX)
+ 			pa.p[pa.n++] = PLOTTER_PATH_CLOSE;
+-		style.fill_colour = nscss_color_to_ns(col);
+-		if (ctx->plot->path(ctx, &style, pa.p, pa.n,
+-				rs_identity) != NSERROR_OK)
+-			*ok = false;
+-		(void) last;
++		style.fill_colour = col[first];
++		res = ctx->plot->path(ctx, &style, pa.p, pa.n, rs_identity);
++		if (res != NSERROR_OK)
++			return res;
+ 		run += n;
+ 	}
+-	return true;
++	return NSERROR_OK;
++}
++
++/** The corners of an edge so far inside another. */
++static struct html_corner_radii bd_inner(const struct html_corner_radii *r,
++		float top, float right, float bottom, float left)
++{
++	struct html_corner_radii in = *r;
++
++	in.tl_h = max(in.tl_h - left, 0);
++	in.tl_v = max(in.tl_v - top, 0);
++	in.tr_h = max(in.tr_h - right, 0);
++	in.tr_v = max(in.tr_v - top, 0);
++	in.br_h = max(in.br_h - right, 0);
++	in.br_v = max(in.br_v - bottom, 0);
++	in.bl_h = max(in.bl_h - left, 0);
++	in.bl_v = max(in.bl_v - bottom, 0);
++	return in;
++}
++
++/**
++ * Dashes or dots round a rounded edge, on the line through the middle of
++ * the border, clockwise from the end of the top left corner.
++ */
++static nserror bd_rounded_dashes(const struct redraw_context *ctx,
++		const struct rect *clip, const struct rect *o,
++		const struct html_corner_radii *radii, int w, bool dots,
++		colour c)
++{
++	static struct rs_path line;
++	float h = w / 2.0f, len = 0, dash, step, at = 0;
++	float x0 = o->x0 + h, y0 = o->y0 + h, x1 = o->x1 - h, y1 = o->y1 - h;
++	struct bd_pen pen;
++	int n, i;
++	unsigned int k = 0, np;
++
++	/* the line's points, as moves and lines of three numbers each */
++	line.n = 0;
++	line.any = false;
++#define ARC(cx, cy, r_h, r_v, from) do { \
++		float ah = max((r_h) - h, 0.0f), av = max((r_v) - h, 0.0f); \
++		if (ah <= 0 || av <= 0) ah = av = 0; \
++		rs_arc(&line, cx - (cx > (x0 + x1) / 2 ? ah : -ah), \
++			cy - (cy > (y0 + y1) / 2 ? av : -av), ah, av, \
++			from, from - 90); } while (0)
++	{
++		float ah = max(radii->tl_h - h, 0.0f);
++
++		if (radii->tl_v - h <= 0)
++			ah = 0;
++		rs_point(&line, x0 + ah, y0);
++	}
++	ARC(x1, y0, radii->tr_h, radii->tr_v, 90);
++	ARC(x1, y1, radii->br_h, radii->br_v, 360);
++	ARC(x0, y1, radii->bl_h, radii->bl_v, 270);
++	ARC(x0, y0, radii->tl_h, radii->tl_v, 180);
++#undef ARC
++	np = line.n / 3;
++#define X(j) line.p[3 * (j) + 1]
++#define Y(j) line.p[3 * (j) + 2]
++	for (k = 1; k < np; k++)
++		len += hypotf(X(k) - X(k - 1), Y(k) - Y(k - 1));
++	if (np < 2 || len <= 0)
++		return NSERROR_OK;
++
++	bd_pen_down(&pen, ctx, clip, c);
++	n = bd_spread(len, w, dots, true, &dash, &step);
++	if (dots && w <= 3)
++		dots = false;
++	if (!dots) {
++		pen.style.fill_type = PLOT_OP_TYPE_NONE;
++		pen.style.stroke_type = PLOT_OP_TYPE_SOLID;
++		pen.style.stroke_colour = c;
++		pen.style.stroke_width = plot_style_int_to_fixed(w);
++		pen.style.stroke_cap = PLOT_CAP_BUTT;
++	}
++	k = 1;
++	for (i = 0; i < n; i++) {
++		float s = i * step, e = s + dash;
++		float seg = hypotf(X(k) - X(k - 1), Y(k) - Y(k - 1)), t;
++		float x, y;
++		bool in;
++
++		while (k + 1 < np && at + seg < s) {
++			at += seg;
++			k++;
++			seg = hypotf(X(k) - X(k - 1), Y(k) - Y(k - 1));
++		}
++		t = seg > 0 ? (s - at) / seg : 0;
++		x = X(k - 1) + (X(k) - X(k - 1)) * t;
++		y = Y(k - 1) + (Y(k) - Y(k - 1)) * t;
++		in = x > clip->x0 - dash - w && x < clip->x1 + dash + w &&
++				y > clip->y0 - dash - w &&
++				y < clip->y1 + dash + w;
++		if (dots) {
++			if (in)
++				bd_dot(&pen, x, y, h);
++			continue;
++		}
++		if (bd_path.n + 3 * np + 9 > RS_MAX)
++			bd_pen_up(&pen);
++		bd_path.any = false;
++		if (in)
++			rs_point(&bd_path, x, y);
++		while (k + 1 < np && at + seg < e) {
++			if (in)
++				rs_point(&bd_path, X(k), Y(k));
++			at += seg;
++			k++;
++			seg = hypotf(X(k) - X(k - 1), Y(k) - Y(k - 1));
++		}
++		t = seg > 0 ? min((e - at) / seg, 1.0f) : 0;
++		if (in)
++			rs_point(&bd_path, X(k - 1) + (X(k) - X(k - 1)) * t,
++					Y(k - 1) + (Y(k) - Y(k - 1)) * t);
++	}
++#undef X
++#undef Y
++	bd_pen_up(&pen);
++	return pen.res;
++}
++
++/**
++ * Draw a border.
++ *
++ * \param o its outer edge
++ * \param radii its corners, or NULL if they are square
++ * \param s its sides
++ */
++static nserror bd_draw(const struct redraw_context *ctx,
++		const struct rect *clip, const struct rect *o,
++		const struct html_corner_radii *radii,
++		const struct bd_side s[4])
++{
++	static const struct html_corner_radii square;
++	bool dashed = false, same = true;
++	int k, layer;
++	nserror res;
++
++	for (k = 0; k < 4; k++) {
++		dashed |= s[k].shown && s[k].dashed;
++		if (k > 0)
++			same &= s[k].w == s[0].w && bd_same(&s[k], &s[0]);
++	}
++	if (radii != NULL && dashed && same && s[0].shown) {
++		return bd_rounded_dashes(ctx, clip, o, radii, s[0].w,
++				s[0].dots, s[0].strip[0].c);
++	}
++	/* dashes on some sides, or that differ, turn no corners */
++	if (dashed || (radii == NULL && !html_plot_turned(ctx)))
++		return bd_square(ctx, clip, o, s);
++	if (radii == NULL)
++		radii = &square;
++
++	res = ctx->plot->clip(ctx, clip);
++	for (layer = 0; layer < 2 && res == NSERROR_OK; layer++) {
++		int w[4], a[4];
++		colour c[4];
++		bool vis[4], any = false, one = true;
++		struct html_corner_radii in;
++		struct rect r;
++
++		for (k = 0; k < 4; k++) {
++			const struct bd_side *q = &s[rs_side[k]];
++
++			vis[k] = q->shown && layer < q->n;
++			a[k] = vis[k] ? q->strip[layer].a :
++					layer > 0 ? q->w : 0;
++			w[k] = vis[k] ? q->strip[layer].b - a[k] :
++					layer > 0 ? 0 : q->w;
++			c[k] = vis[k] ? q->strip[layer].c : 0;
++			any |= vis[k];
++			if (!vis[k] || w[k] != w[0] || c[k] != c[0])
++				one = false;
++		}
++		if (!any)
++			break;
++		r.x0 = o->x0 + a[3];
++		r.y0 = o->y0 + a[0];
++		r.x1 = o->x1 - a[1];
++		r.y1 = o->y1 - a[2];
++		in = bd_inner(radii, a[0], a[1], a[2], a[3]);
++		if (one && radii != &square)
++			res = html_plot_rounded_ring(ctx, c[0], &r, &in, w[0]);
++		else
++			res = rounded_sides(&r, &in, w, vis, c, ctx);
++	}
++	return res;
++}
++
++/* exported function documented in html/private.h */
++nserror html_plot_ring(const struct redraw_context *ctx,
++		const struct rect *clip, const struct rect *o,
++		const struct html_corner_radii *radii, int w,
++		enum css_border_style_e style, css_color c)
++{
++	struct bd_side s[4];
++	unsigned int k;
++
++	for (k = 0; k < 4; k++)
++		bd_side_set(&s[k], k, w, style, c);
++	return bd_draw(ctx, clip, o, radii, s);
++}
++
++/* exported function documented in html/private.h */
++nserror html_plot_rule(const struct redraw_context *ctx,
++		const struct rect *clip, const struct rect *r, bool level,
++		enum css_border_style_e style, css_color c)
++{
++	struct bd_side s[4];
++	unsigned int side = level ? TOP : LEFT;
++
++	memset(s, 0, sizeof(s));
++	bd_side_set(&s[side], side, level ? r->y1 - r->y0 : r->x1 - r->x0,
++			style, c);
++	return bd_square(ctx, clip, r, s);
+ }
+ 
+ /**
+@@ -735,342 +1018,38 @@ html_redraw_borders(struct box *box,
+ 		    const css_unit_ctx *unit_len_ctx,
+ 		    const struct redraw_context *ctx)
+ {
+-	unsigned int sides[] = { LEFT, RIGHT, TOP, BOTTOM };
+-	int top = box->border[TOP].width;
+-	int right = box->border[RIGHT].width;
+-	int bottom = box->border[BOTTOM].width;
+-	int left = box->border[LEFT].width;
+-	int x, y;
+-	unsigned int i, side;
+-	int p[8]; /* Box border vertices */
+-	int z[8]; /* Border vertices */
+-	bool square_end_1 = false;
+-	bool square_end_2 = false;
+-	nserror res;
+-
+-	x = x_parent + box->x;
+-	y = y_parent + box->y;
+-
+-	/*
+-	 * A rounded border is drawn as one stroked outline rather than
+-	 * four polygons (VitaSurf). That only holds while every side is
+-	 * the same, which is what a rounded box normally is; anything
+-	 * else keeps the square mitred corners, which is wrong but is
+-	 * what was drawn before, rather than nothing at all.
+-	 */
+-	if (unit_len_ctx != NULL &&
+-	    top == right && right == bottom && bottom == left && top > 0 &&
+-	    box->border[TOP].style == box->border[RIGHT].style &&
+-	    box->border[TOP].style == box->border[BOTTOM].style &&
+-	    box->border[TOP].style == box->border[LEFT].style &&
+-	    box->border[TOP].style != CSS_BORDER_STYLE_DOUBLE &&
+-	    box->border[TOP].c == box->border[RIGHT].c &&
+-	    box->border[TOP].c == box->border[BOTTOM].c &&
+-	    box->border[TOP].c == box->border[LEFT].c &&
+-	    nscss_color_is_transparent(box->border[TOP].c) == false) {
+-		struct html_corner_radii radii;
+-		struct rect border_box;
+-		int sx = x, sy = y;
+-		int stop = top, sright = right, sbottom = bottom, sleft = left;
+-
+-		if (scale != 1.0) {
+-			stop *= scale;
+-			sright *= scale;
+-			sbottom *= scale;
+-			sleft *= scale;
+-			sx *= scale;
+-			sy *= scale;
+-		}
+-
+-		border_box.x0 = sx - sleft;
+-		border_box.y0 = sy - stop;
+-		border_box.x1 = sx + p_width + sright;
+-		border_box.y1 = sy + p_height + sbottom;
+-
+-		if (html_box_corner_radii(box, &border_box, unit_len_ctx,
+-				scale, &radii)) {
+-			plot_style_t pstyle = {
+-				.stroke_type = PLOT_OP_TYPE_SOLID,
+-				.stroke_colour =
+-					nscss_color_to_ns(box->border[TOP].c),
+-				.stroke_width = plot_style_int_to_fixed(stop),
+-				.fill_type = PLOT_OP_TYPE_NONE
+-			};
+-			struct rect centre;
+-			struct html_corner_radii outer = radii;
+-
+-			/*
+-			 * A stroke straddles the line it follows, so the
+-			 * outline is taken through the middle of the
+-			 * border rather than along its outer edge.
+-			 */
+-			centre.x0 = border_box.x0 + stop / 2;
+-			centre.y0 = border_box.y0 + stop / 2;
+-			centre.x1 = border_box.x1 - stop / 2;
+-			centre.y1 = border_box.y1 - stop / 2;
+-
+-			radii.tl_h -= stop / 2;	radii.tl_v -= stop / 2;
+-			radii.tr_h -= stop / 2;	radii.tr_v -= stop / 2;
+-			radii.br_h -= stop / 2;	radii.br_v -= stop / 2;
+-			radii.bl_h -= stop / 2;	radii.bl_v -= stop / 2;
+-			if (radii.tl_h < 0) radii.tl_h = 0;
+-			if (radii.tl_v < 0) radii.tl_v = 0;
+-			if (radii.tr_h < 0) radii.tr_h = 0;
+-			if (radii.tr_v < 0) radii.tr_v = 0;
+-			if (radii.br_h < 0) radii.br_h = 0;
+-			if (radii.br_v < 0) radii.br_v = 0;
+-			if (radii.bl_h < 0) radii.bl_h = 0;
+-			if (radii.bl_v < 0) radii.bl_v = 0;
+-
+-			if (ctx->plot->clip(ctx, clip) != NSERROR_OK) {
+-				return false;
+-			}
+-			{
+-				nserror res = NSERROR_OK;
+-
+-				if (rounded_ring_smooth(ctx,
+-						pstyle.stroke_colour,
+-						&border_box, &outer, stop,
+-						&res)) {
+-					return res == NSERROR_OK;
+-				}
+-			}
+-			return html_plot_rounded_stroke(ctx, &pstyle,
+-					&centre, &radii) == NSERROR_OK;
+-		}
+-	}
+-
+-	/* a rounded border whose sides differ (VitaSurf) */
+-	if (unit_len_ctx != NULL && box->style != NULL) {
+-		bool ok = true;
++	struct bd_side s[4];
++	struct html_corner_radii radii;
++	struct rect o;
++	int x = x_parent + box->x, y = y_parent + box->y;
++	bool any = false, rounded;
++	unsigned int k;
+ 
+-		if (rounded_sides(box, x, y, p_width, p_height, clip, scale,
+-				unit_len_ctx, ctx, &ok))
+-			return ok;
+-	}
++	assert(box->style);
+ 
+ 	if (scale != 1.0) {
+-		top *= scale;
+-		right *= scale;
+-		bottom *= scale;
+-		left *= scale;
+ 		x *= scale;
+ 		y *= scale;
+ 	}
++	for (k = 0; k < 4; k++) {
++		const struct box_border *b = &box->border[k];
+ 
+-	assert(box->style);
+-
+-	/* Calculate border vertices
+-	 *
+-	 *    A----------------------+
+-	 *    | \                  / |
+-	 *    |   B--------------+   |
+-	 *    |   |              |   |
+-	 *    |   +--------------C   |
+-	 *    | /                  \ |
+-	 *    +----------------------D
+-	 */
+-	p[0] = x - left;		p[1] = y - top;			/* A */
+-	p[2] = x;			p[3] = y;			/* B */
+-	p[4] = x + p_width;		p[5] = y + p_height;		/* C */
+-	p[6] = x + p_width + right;	p[7] = y + p_height + bottom;	/* D */
+-
+-	for (i = 0; i != 4; i++) {
+-		colour col = 0;
+-		side = sides[i]; /* plot order */
+-
+-		if (box->border[side].width == 0 ||
+-		    nscss_color_is_transparent(box->border[side].c)) {
+-			continue;
+-		}
+-
+-		switch (side) {
+-		case LEFT:
+-			square_end_1 = (top == 0);
+-			square_end_2 = (bottom == 0);
+-
+-			z[0] = p[0];	z[1] = p[7];
+-			z[2] = p[2];	z[3] = p[5];
+-			z[4] = p[2];	z[5] = p[3];
+-			z[6] = p[0];	z[7] = p[1];
+-
+-			if (nscss_color_is_transparent(box->border[TOP].c) == false &&
+-			    box->border[TOP].style != CSS_BORDER_STYLE_DOUBLE) {
+-				/* make border overhang top corner fully,
+-				 * if top border is opaque
+-				 */
+-				z[5] -= top;
+-				square_end_1 = true;
+-			}
+-			if (nscss_color_is_transparent(box->border[BOTTOM].c) == false &&
+-			    box->border[BOTTOM].style != CSS_BORDER_STYLE_DOUBLE) {
+-				/* make border overhang bottom corner fully,
+-				 * if bottom border is opaque
+-				 */
+-				z[3] += bottom;
+-				square_end_2 = true;
+-			}
+-
+-			col = nscss_color_to_ns(box->border[side].c);
+-
+-			res = html_redraw_border_plot(side,
+-						      z,
+-						      col,
+-						      box->border[side].style,
+-						      box->border[side].width * scale,
+-						      square_end_1 && square_end_2,
+-						      clip,
+-						      ctx);
+-			if (res != NSERROR_OK) {
+-				return false;
+-			}
+-			break;
+-
+-		case RIGHT:
+-			square_end_1 = (top == 0);
+-			square_end_2 = (bottom == 0);
+-
+-			z[0] = p[6];	z[1] = p[1];
+-			z[2] = p[4];	z[3] = p[3];
+-			z[4] = p[4];	z[5] = p[5];
+-			z[6] = p[6];	z[7] = p[7];
+-
+-			if (nscss_color_is_transparent(box->border[TOP].c) == false &&
+-			    box->border[TOP].style != CSS_BORDER_STYLE_DOUBLE) {
+-				/* make border overhang top corner fully,
+-				 * if top border is opaque
+-				 */
+-				z[3] -= top;
+-				square_end_1 = true;
+-			}
+-			if (nscss_color_is_transparent(box->border[BOTTOM].c) == false &&
+-			    box->border[BOTTOM].style != CSS_BORDER_STYLE_DOUBLE) {
+-				/* make border overhang bottom corner fully,
+-				 * if bottom border is opaque
+-				 */
+-				z[5] += bottom;
+-				square_end_2 = true;
+-			}
+-
+-			col = nscss_color_to_ns(box->border[side].c);
+-
+-			res = html_redraw_border_plot(side,
+-						      z,
+-						      col,
+-						      box->border[side].style,
+-						      box->border[side].width * scale,
+-						      square_end_1 && square_end_2,
+-						      clip,
+-						      ctx);
+-			if (res != NSERROR_OK) {
+-				return false;
+-			}
+-			break;
+-
+-		case TOP:
+-			if (clip->y0 > p[3]) {
+-				/* clip rectangle is below border; nothing to
+-				 * plot
+-				 */
+-				continue;
+-			}
+-
+-			square_end_1 = (left == 0);
+-			square_end_2 = (right == 0);
+-
+-			z[0] = p[2];	z[1] = p[3];
+-			z[2] = p[0];	z[3] = p[1];
+-			z[4] = p[6];	z[5] = p[1];
+-			z[6] = p[4];	z[7] = p[3];
+-
+-			if (box->border[TOP].style == CSS_BORDER_STYLE_SOLID &&
+-			    box->border[TOP].c == box->border[LEFT].c) {
+-				/* don't bother overlapping left corner if
+-				 * it's the same colour anyway
+-				 */
+-				z[2] += left;
+-				square_end_1 = true;
+-			}
+-			if (box->border[TOP].style == CSS_BORDER_STYLE_SOLID &&
+-			    box->border[TOP].c == box->border[RIGHT].c) {
+-				/* don't bother overlapping right corner if
+-				 * it's the same colour anyway
+-				 */
+-				z[4] -= right;
+-				square_end_2 = true;
+-			}
+-
+-			col = nscss_color_to_ns(box->border[side].c);
+-
+-			res = html_redraw_border_plot(side,
+-						      z,
+-						      col,
+-						      box->border[side].style,
+-						      box->border[side].width * scale,
+-						      square_end_1 && square_end_2,
+-						      clip,
+-						      ctx);
+-			if (res != NSERROR_OK) {
+-				return false;
+-			}
+-			break;
+-
+-		case BOTTOM:
+-			if (clip->y1 < p[5]) {
+-				/* clip rectangle is above border; nothing to
+-				 * plot
+-				 */
+-				continue;
+-			}
+-
+-			square_end_1 = (left == 0);
+-			square_end_2 = (right == 0);
+-
+-			z[0] = p[4];	z[1] = p[5];
+-			z[2] = p[6];	z[3] = p[7];
+-			z[4] = p[0];	z[5] = p[7];
+-			z[6] = p[2];	z[7] = p[5];
+-
+-			if (box->border[BOTTOM].style == CSS_BORDER_STYLE_SOLID &&
+-			    box->border[BOTTOM].c == box->border[LEFT].c) {
+-				/* don't bother overlapping left corner if
+-				 * it's the same colour anyway
+-				 */
+-				z[4] += left;
+-				square_end_1 = true;
+-			}
+-			if (box->border[BOTTOM].style == CSS_BORDER_STYLE_SOLID &&
+-			    box->border[BOTTOM].c == box->border[RIGHT].c) {
+-				/* don't bother overlapping right corner if
+-				 * it's the same colour anyway
+-				 */
+-				z[2] -= right;
+-				square_end_2 = true;
+-			}
+-
+-			col = nscss_color_to_ns(box->border[side].c);
+-
+-			res = html_redraw_border_plot(side,
+-						      z,
+-						      col,
+-						      box->border[side].style,
+-						      box->border[side].width * scale,
+-						      square_end_1 && square_end_2,
+-						      clip,
+-						      ctx);
+-			if (res != NSERROR_OK) {
+-				return false;
+-			}
+-			break;
+-
+-		default:
+-			assert(side == TOP || side == BOTTOM ||
+-			       side == LEFT || side == RIGHT);
+-			break;
+-		}
++		bd_side_set(&s[k], k, scale != 1.0 ? (int) (b->width * scale) :
++				b->width, b->style, b->c);
++		any |= s[k].shown;
+ 	}
++	if (!any)
++		return true;
+ 
+-	return true;
++	o.x0 = x - s[LEFT].w;
++	o.y0 = y - s[TOP].w;
++	o.x1 = x + p_width + s[RIGHT].w;
++	o.y1 = y + p_height + s[BOTTOM].w;
++	rounded = unit_len_ctx != NULL && html_box_corner_radii(box, &o,
++			unit_len_ctx, scale, &radii);
++
++	return bd_draw(ctx, clip, &o, rounded ? &radii : NULL, s) ==
++			NSERROR_OK;
+ }
+ 
+ 
+@@ -1095,220 +1074,21 @@ html_redraw_inline_borders(struct box *box,
+ 			   bool last,
+ 			   const struct redraw_context *ctx)
+ {
+-	int top = box->border[TOP].width;
+-	int right = box->border[RIGHT].width;
+-	int bottom = box->border[BOTTOM].width;
+-	int left = box->border[LEFT].width;
+-	colour col;
+-	int p[8]; /* Box border vertices */
+-	int z[8]; /* Border vertices */
+-	bool square_end_1;
+-	bool square_end_2;
+-	nserror res;
+-
+-	if (scale != 1.0) {
+-		top *= scale;
+-		right *= scale;
+-		bottom *= scale;
+-		left *= scale;
+-	}
+-
+-	/* Calculate border vertices
+-	 *
+-	 *    A----------------------+
+-	 *    | \                  / |
+-	 *    |   B--------------+   |
+-	 *    |   |              |   |
+-	 *    |   +--------------C   |
+-	 *    | /                  \ |
+-	 *    +----------------------D
+-	 */
+-	p[0] = b.x0;				p[1] = b.y0;		/* A */
+-	p[2] = first ? b.x0 + left : b.x0;	p[3] = b.y0 + top;	/* B */
+-	p[4] = last ? b.x1 - right : b.x1;	p[5] = b.y1 - bottom;	/* C */
+-	p[6] = b.x1;				p[7] = b.y1;		/* D */
++	struct bd_side s[4];
++	unsigned int k;
+ 
+ 	assert(box->style);
+ 
+-	/* Left */
+-	square_end_1 = (top == 0);
+-	square_end_2 = (bottom == 0);
+-	if (left != 0 &&
+-	    first &&
+-	    nscss_color_is_transparent(box->border[LEFT].c) == false) {
+-		col = nscss_color_to_ns(box->border[LEFT].c);
+-
+-		z[0] = p[0];	z[1] = p[7];
+-		z[2] = p[2];	z[3] = p[5];
+-		z[4] = p[2];	z[5] = p[3];
+-		z[6] = p[0];	z[7] = p[1];
+-
+-		if (nscss_color_is_transparent(box->border[TOP].c) == false &&
+-		    box->border[TOP].style != CSS_BORDER_STYLE_DOUBLE) {
+-			/* make border overhang top corner fully,
+-			 * if top border is opaque
+-			 */
+-			z[5] -= top;
+-			square_end_1 = true;
+-		}
+-
+-		if (nscss_color_is_transparent(box->border[BOTTOM].c) == false &&
+-		    box->border[BOTTOM].style != CSS_BORDER_STYLE_DOUBLE) {
+-			/* make border overhang bottom corner fully,
+-			 * if bottom border is opaque
+-			 */
+-			z[3] += bottom;
+-			square_end_2 = true;
+-		}
+-
+-		res = html_redraw_border_plot(LEFT,
+-					      z,
+-					      col,
+-					      box->border[LEFT].style,
+-					      left,
+-					      square_end_1 && square_end_2,
+-					      clip,
+-					      ctx);
+-		if (res != NSERROR_OK) {
+-			return false;
+-		}
+-	}
+-
+-	/* Right */
+-	square_end_1 = (top == 0);
+-	square_end_2 = (bottom == 0);
+-	if (right != 0 &&
+-	    last &&
+-	    nscss_color_is_transparent(box->border[RIGHT].c) == false) {
+-		col = nscss_color_to_ns(box->border[RIGHT].c);
+-
+-		z[0] = p[6];	z[1] = p[1];
+-		z[2] = p[4];	z[3] = p[3];
+-		z[4] = p[4];	z[5] = p[5];
+-		z[6] = p[6];	z[7] = p[7];
+-
+-		if (nscss_color_is_transparent(box->border[TOP].c) == false &&
+-		    box->border[TOP].style != CSS_BORDER_STYLE_DOUBLE) {
+-			/* make border overhang top corner fully,
+-			 * if top border is opaque
+-			 */
+-			z[3] -= top;
+-			square_end_1 = true;
+-		}
+-
+-		if (nscss_color_is_transparent(box->border[BOTTOM].c) == false &&
+-		    box->border[BOTTOM].style != CSS_BORDER_STYLE_DOUBLE) {
+-			/* make border overhang bottom corner fully,
+-			 * if bottom border is opaque
+-			 */
+-			z[5] += bottom;
+-			square_end_2 = true;
+-		}
+-
+-		res = html_redraw_border_plot(RIGHT,
+-					      z,
+-					      col,
+-					      box->border[RIGHT].style,
+-					      right,
+-					      square_end_1 && square_end_2,
+-					      clip,
+-					      ctx);
+-		if (res != NSERROR_OK) {
+-			return false;
+-		}
+-	}
+-
+-	/* Top */
+-	square_end_1 = (left == 0);
+-	square_end_2 = (right == 0);
+-	if (top != 0 &&
+-	    nscss_color_is_transparent(box->border[TOP].c) == false) {
+-		col = nscss_color_to_ns(box->border[TOP].c);
+-
+-		z[0] = p[2];	z[1] = p[3];
+-		z[2] = p[0];	z[3] = p[1];
+-		z[4] = p[6];	z[5] = p[1];
+-		z[6] = p[4];	z[7] = p[3];
+-
+-		if (first &&
+-		    box->border[TOP].style == CSS_BORDER_STYLE_SOLID &&
+-		    box->border[TOP].c == box->border[LEFT].c) {
+-			/* don't bother overlapping left corner if
+-			 * it's the same colour anyway
+-			 */
+-			z[2] += left;
+-			square_end_1 = true;
+-		}
+-
+-		if (last &&
+-		    box->border[TOP].style == CSS_BORDER_STYLE_SOLID &&
+-		    box->border[TOP].c == box->border[RIGHT].c) {
+-			/* don't bother overlapping right corner if
+-			 * it's the same colour anyway
+-			 */
+-			z[4] -= right;
+-			square_end_2 = true;
+-		}
+-
+-		res = html_redraw_border_plot(TOP,
+-					      z,
+-					      col,
+-					      box->border[TOP].style,
+-					      top,
+-					      square_end_1 && square_end_2,
+-					      clip,
+-					      ctx);
+-		if (res != NSERROR_OK) {
+-			return false;
+-		}
+-	}
+-
+-	/* Bottom */
+-	square_end_1 = (left == 0);
+-	square_end_2 = (right == 0);
+-	if (bottom != 0 &&
+-	    nscss_color_is_transparent(box->border[BOTTOM].c) == false) {
+-		col = nscss_color_to_ns(box->border[BOTTOM].c);
+-
+-		z[0] = p[4];	z[1] = p[5];
+-		z[2] = p[6];	z[3] = p[7];
+-		z[4] = p[0];	z[5] = p[7];
+-		z[6] = p[2];	z[7] = p[5];
+-
+-		if (first &&
+-		    box->border[BOTTOM].style == CSS_BORDER_STYLE_SOLID &&
+-		    box->border[BOTTOM].c == box->border[LEFT].c) {
+-			/* don't bother overlapping left corner if
+-			 * it's the same colour anyway
+-			 */
+-			z[4] += left;
+-			square_end_1 = true;
+-		}
+-
+-		if (last &&
+-		    box->border[BOTTOM].style == CSS_BORDER_STYLE_SOLID &&
+-		    box->border[BOTTOM].c == box->border[RIGHT].c) {
+-			/* don't bother overlapping right corner if
+-			 * it's the same colour anyway
+-			 */
+-			z[2] -= right;
+-			square_end_2 = true;
+-		}
++	for (k = 0; k < 4; k++) {
++		const struct box_border *q = &box->border[k];
+ 
+-		res = html_redraw_border_plot(BOTTOM,
+-					      z,
+-					      col,
+-					      box->border[BOTTOM].style,
+-					      bottom,
+-					      square_end_1 && square_end_2,
+-					      clip,
+-					      ctx);
+-		if (res != NSERROR_OK) {
+-			return false;
+-		}
++		/* a side the line broke at has none */
++		bd_side_set(&s[k], k, (k == LEFT && !first) ||
++				(k == RIGHT && !last) ? 0 :
++				scale != 1.0 ? (int) (q->width * scale) :
++				q->width, q->style, q->c);
+ 	}
+-
+-	return true;
++	return bd_draw(ctx, clip, &b, NULL, s) == NSERROR_OK;
+ }
+ 
+ 
+diff --git a/frontends/monkey/layout.c b/frontends/monkey/layout.c
+index 1a46d4a..4742d05 100644
+--- a/frontends/monkey/layout.c
++++ b/frontends/monkey/layout.c
+@@ -142,7 +142,60 @@ static int ft_measure(const plot_font_style_t *fstyle, const char *string,
+ 	}
+ 	return x;
+ }
++
++/* exported interface documented in monkey/layout.h */
++void monkey_layout_paint(const plot_font_style_t *fstyle, int x, int y,
++		const char *string, size_t length,
++		void (*pixel)(int x, int y, colour c, unsigned int a))
++{
++	unsigned int alpha = 0xff - (fstyle->foreground >> 24);
++	struct text_space space;
++	size_t o = 0;
++
++	if (!ft_ready() || alpha == 0 || ft_px(fstyle) <= 0)
++		return;
++	text_space_begin(&space, fstyle);
++	while (o < length) {
++		uint32_t u = utf8_to_ucs4(string + o, length - o);
++		size_t at = o;
++		FT_Face face = ft_face[fstyle->weight >= 600];
++		int step = ft_advance(fstyle, u);
++		unsigned int i, j;
++
++		o = utf8_next(string, length, o);
++		if (u == 0xad && o < length)
++			continue;
++		FT_Set_Pixel_Sizes(face, 0, ft_px(fstyle));
++		if (FT_Load_Char(face, u, FT_LOAD_RENDER) == 0) {
++			const FT_GlyphSlot g = face->glyph;
++
++			for (j = 0; j < g->bitmap.rows; j++)
++				for (i = 0; i < g->bitmap.width; i++) {
++					unsigned int a = g->bitmap.buffer[
++						j * g->bitmap.pitch + i];
++
++					if (a > 0)
++						pixel(x + g->bitmap_left + i,
++							y - g->bitmap_top + j,
++							fstyle->foreground,
++							a * alpha / 0xff);
++				}
++		}
++		x += step + text_space_after(&space, string, length, at);
++	}
++}
+ #else
++void monkey_layout_paint(const plot_font_style_t *fstyle, int x, int y,
++		const char *string, size_t length,
++		void (*pixel)(int x, int y, colour c, unsigned int a))
++{
++	(void) fstyle;
++	(void) x;
++	(void) y;
++	(void) string;
++	(void) length;
++	(void) pixel;
++}
+ static bool ft_ready(void) { return false; }
+ static int ft_advance(const plot_font_style_t *fstyle, uint32_t ucs4)
+ {
+diff --git a/frontends/monkey/layout.h b/frontends/monkey/layout.h
+index 1e713c2..8a278f5 100644
+--- a/frontends/monkey/layout.h
++++ b/frontends/monkey/layout.h
+@@ -19,6 +19,19 @@
+ #ifndef NS_MONKEY_LAYOUT_H
+ #define NS_MONKEY_LAYOUT_H
+ 
++#include <stddef.h>
++#include "netsurf/types.h"
++
++struct plot_font_style;
++
+ extern struct gui_layout_table *monkey_layout_table;
+ 
++/**
++ * Paint text with the font it is measured with (VitaSurf), if it is
++ * (VITASURF_MONKEY_FONT), a pixel at a time: y is the baseline.
++ */
++void monkey_layout_paint(const struct plot_font_style *fstyle, int x, int y,
++		const char *string, size_t length,
++		void (*pixel)(int x, int y, colour c, unsigned int a));
++
+ #endif /* NS_MONKEY_LAYOUT_H */
+diff --git a/frontends/monkey/plot.c b/frontends/monkey/plot.c
+index 7bb210c..6b3d242 100644
+--- a/frontends/monkey/plot.c
++++ b/frontends/monkey/plot.c
+@@ -25,6 +25,7 @@
+ 
+ #include "monkey/output.h"
+ #include "monkey/bitmap.h"
++#include "monkey/layout.h"
+ #include "netsurf/bitmap.h"
+ #include "desktop/bitmap.h"
+ #include <stdint.h>
+@@ -88,6 +89,14 @@ static void paint_over(int x, int y, uint32_t c, unsigned int a)
+ 	*d = o;
+ }
+ 
++/** a pixel of a letter */
++static void paint_text(int x, int y, colour c, unsigned int a)
++{
++	if (x >= paint_clip.x0 && x < paint_clip.x1 &&
++			y >= paint_clip.y0 && y < paint_clip.y1)
++		paint_over(x, y, c, a);
++}
++
+ static bool paint_cov(void *pw, const float *cov, int w, int h, int ox, int oy,
+ 		colour c, const struct fb_aa_paint *paint)
+ {
+@@ -263,6 +272,23 @@ monkey_plot_line(const struct redraw_context *ctx,
+ 	plot_style_line(style);
+ 	moutf(MOUT_PLOT, "LINE X0 %d Y0 %d X1 %d Y1 %d",
+ 		line->x0, line->y0, line->x1, line->y1);
++	if (paint_on() && paint_px != NULL &&
++			style->stroke_type != PLOT_OP_TYPE_NONE) {
++		/* what the surface's line is: a pixel wide, solid and
++		 * opaque, whatever the style asks for */
++		int dx = line->x1 - line->x0, dy = line->y1 - line->y0;
++		int n = abs(dx) > abs(dy) ? abs(dx) : abs(dy), i;
++
++		for (i = 0; i < n; i++) {
++			int x = line->x0 + dx * i / n;
++			int y = line->y0 + dy * i / n;
++
++			if (x >= paint_clip.x0 && x < paint_clip.x1 &&
++					y >= paint_clip.y0 &&
++					y < paint_clip.y1)
++				paint_over(x, y, style->stroke_colour, 0xff);
++		}
++	}
+ 	return NSERROR_OK;
+ }
+ 
+@@ -337,6 +363,28 @@ monkey_plot_polygon(const struct redraw_context *ctx,
+ 		moutf(MOUT_PLOT, "POINTS%s", buf);
+ 	}
+ 	moutf(MOUT_PLOT, "POLYGON VERTICIES %d", n);
++	if (paint_on() && paint_px != NULL && n > 2) {
++		static const float same[6] = { 1, 0, 0, 1, 0, 0 };
++		plot_style_t fill = {
++			.fill_type = PLOT_OP_TYPE_SOLID,
++			.fill_colour = style->fill_colour,
++		};
++		float *v = malloc((n * 3 + 1) * sizeof(*v));
++
++		if (v != NULL) {
++			for (unsigned int k = 0; k < n; k++) {
++				v[k * 3] = k == 0 ? PLOTTER_PATH_MOVE :
++						PLOTTER_PATH_LINE;
++				v[k * 3 + 1] = p[k * 2];
++				v[k * 3 + 2] = p[k * 2 + 1];
++			}
++			v[n * 3] = PLOTTER_PATH_CLOSE;
++			fb_aa_path(&fill, v, n * 3 + 1, same, paint_clip.x0,
++					paint_clip.y0, paint_clip.x1,
++					paint_clip.y1, paint_cov, NULL);
++			free(v);
++		}
++	}
+ 	return NSERROR_OK;
+ }
+ 
+@@ -518,6 +566,8 @@ monkey_plot_text(const struct redraw_context *ctx,
+ 		      fstyle->weight, (int)fstyle->family, (int)fstyle->flags);
+ 	}
+ 	moutf(MOUT_PLOT, "TEXT X %d Y %d STR %.*s", x, y, (int)length, text);
++	if (paint_on() && paint_px != NULL && fstyle != NULL)
++		monkey_layout_paint(fstyle, x, y, text, length, paint_text);
+ 	return NSERROR_OK;
+ }
+ 

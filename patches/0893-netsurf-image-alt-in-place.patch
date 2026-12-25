@@ -1,0 +1,86 @@
+diff --git a/content/handlers/html/box_construct.h b/content/handlers/html/box_construct.h
+index 52d6ead..f10d989 100644
+--- a/content/handlers/html/box_construct.h
++++ b/content/handlers/html/box_construct.h
+@@ -394,6 +394,14 @@ void box_image_wait(struct box *box);
+ /** Its picture is not coming: its alt text is shown (VitaSurf). */
+ void box_image_gone(struct html_content *content, struct box *box);
+ 
++/**
++ * An image's alt was changed (VitaSurf): its text is shown where there is no
++ * picture, nor one on its way, whose failing reads it then.
++ *
++ * \return true if what is shown changed, and has to be laid out
++ */
++bool box_image_alt_changed(struct html_content *content, struct box *box);
++
+ /**
+  * Read how an iframe's element says its frame looks: its scrolling, its
+  * border and its margins (VitaSurf).
+diff --git a/content/handlers/html/box_special.c b/content/handlers/html/box_special.c
+index 7eafdef..c8137f9 100644
+--- a/content/handlers/html/box_special.c
++++ b/content/handlers/html/box_special.c
+@@ -1366,6 +1366,31 @@ void box_image_gone(html_content *content, struct box *box)
+ 	}
+ }
+ 
++/* exported interface documented in html/box_construct.h */
++bool box_image_alt_changed(html_content *content, struct box *box)
++{
++	size_t was = box->length;
++	struct box *b;
++
++	if (box->object != NULL || (box->flags & IMG_WAITING) ||
++			box->node == NULL || box->style == NULL)
++		return false;
++	box->text = NULL;
++	box->length = 0;
++	(void) box_image_alt(box->node, content, box);
++	if (box->length > 0)
++		box_image_dim(box);
++	else
++		box_image_no_source(box);
++	if (was == 0 && box->length == 0)
++		return false;
++	box->width = UNKNOWN_WIDTH;
++	box->flags &= ~MEASURED;
++	for (b = box; b != NULL; b = b->parent)
++		b->max_width = UNKNOWN_MAX_WIDTH;
++	return true;
++}
++
+ /**
+  * Embedded image [13.2].
+  */
+diff --git a/content/handlers/html/html.c b/content/handlers/html/html.c
+index 877bcf8..c5d6b6c 100644
+--- a/content/handlers/html/html.c
++++ b/content/handlers/html/html.c
+@@ -10248,7 +10248,8 @@ content_done:
+ 				!html_svg_attr_quiet(name)) ||
+ 				strcasecmp(name, "slot") == 0 ||
+ 				(special && !html_attr_any(name) &&
+-				 !(is_img && strcasecmp(name, "src") == 0))) {
++				 !(is_img && (strcasecmp(name, "src") == 0 ||
++				   strcasecmp(name, "alt") == 0)))) {
+ 			ATTR_WHY("%s on <%s>%s%s", name, tag != NULL ?
+ 					dom_string_data(tag) : "?",
+ 					relink_why != NULL ? ": the block "
+@@ -10455,6 +10456,16 @@ content_done:
+ 			} else if (got > 0 && res < BOX_RESTYLE_PAINT) {
+ 				res = BOX_RESTYLE_PAINT;
+ 			}
++		} else if (box != NULL && is_img &&
++				strcasecmp(name, "alt") == 0) {
++			/* shown only where there is no picture: cnn.com sets
++			 * it on images as it loads, and each time had the
++			 * page built again, 2 s on the Vita (VitaSurf) */
++			if (box_image_alt_changed(c, box)) {
++				abs_only = false;
++				if (res < BOX_RESTYLE_REFLOW)
++					res = BOX_RESTYLE_REFLOW;
++			}
+ 		} else if (is_source &&
+ 				(strcasecmp(name, "srcset") == 0 ||
+ 				 strcasecmp(name, "sizes") == 0)) {

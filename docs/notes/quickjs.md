@@ -88,3 +88,52 @@ Atomics.waitAsync shares Atomics.wait's waiter list, so a notify wakes waiters i
 A closure made in a generator's, an async generator's or an async function's frame while it is suspended reads that frame's variables, and the variable is a GC object from the start that holds and marks the generator or async function (`owner` in `JSVarRef` and `JSStackFrame`, `async_frame_set_owner`, `var_ref_is_gc` in `quickjs.c`, patch 0692): quickjs-ng counted only a detached variable as an edge for its cycle collector, so a suspended generator that only a cycle of garbage held was freed with its frame's values while a closure it had made still read them, and upstream's own qjs crashes on five lines of it. weather.com crashed so in build 975's site test, a timer New Relic wraps reading an AbortController a generator's frame held (`get_field2` on a freed object).
 
 The generator now lives as long as such a closure does, as in other engines. Under AddressSanitizer weather.com had a use-after-free in some four loads of five and has none in eight, test262 gives the same 80 errors and 16 fixed, its generator and async tests pass under ASan with assertions, and `tests/js/generator-closure-gc.html` has 10 cases, every answer Node's, which the build before fails with a use-after-free.
+
+### Loose equality of a rope and a flat string
+
+`js_eq_slow` compared the two tags, so `==` between a concatenation still in pieces (a rope, from some 500 characters) and the same text in one piece was false, while `===`, `switch` and the collections were right: any page that compared a long string it had put together with one it had read. Upstream's bug, fixed by patch 0811; `tests/js/long-string-equality.html`.
+
+## The JIT (patches 0890, 0891)
+
+An experiment, off by default: Settings' "Machine code for scripts" (the `jit` flag file), read as the browser starts. `quickjs-jit.h`, included by `quickjs.c` on 32-bit ARM, compiles a function whole once it has run 400 times or gone round its loops as often: numbers, comparisons, jumps, locals, closure variables, elements of arrays and typed arrays, and properties by the shape they were last found on, in machine code; a call or anything slow through `jit_slow`, which does what the interpreter does; and for a value of another kind than it was made for, an exit to the interpreter at that opcode with everything in the frame. Sixteen such exits at one place have it made again for what is there now. Each runtime has 768 KB, and functions not run lately lose their code when that is full.
+
+A call from machine code goes through one piece of code made with the heap (`jit_make_call`, patch 0976): it looks at the function, builds its frame (`JitFrame`) on the C stack and goes to its machine code, and at a return lets go of the frame's values and the arguments. What is not a function with machine code, too little stack and an interrupt due go to `jit_call`, and code that comes out anywhere but at a return to `jit_call_ended`. Arguments a function is given too few of are moved to its frame, not copied. `JS_Call` of such a function goes to `js_jit_call`. The interpreter's own calls go through `js_jit_or_call` when there is a JIT, or a small function that calls itself never got to its machine code. A tail call is a call and a return; where the caller's code was let go of meanwhile there is no opcode after it, so it comes out at `jit_ret_op` (`tests/jit/let-go.js`).
+
+Property reads go through one of three shared pieces (`jit_make_get`, patch 0981), which take the object in ip and the `JitIC` in r10 and give the value in r7 and r8. `jit_begin_op` empties those registers before such an opcode, so one that comes to `jget_prop` has to be in `jit_is_get`: `length` was not at first, and a sum half done was lost (`tests/jit/room.js`).
+
+The room and the threshold were tried on a Vita: 768 KB or 3 MB, 400 or 1200 runs, BBC's main thread was busy 56.3 to 57.4 s, against 58.8 with the JIT off, and GitHub's 12.8 to 13.0 against 12.6. One load each. With the shared property reads and the usual settings BBC was at 55.1 and 54.6 s, against 59.1.
+
+`try`, `finally` and `throw` are compiled. An exception leaves the machine code as before, and `jit_catch` unwinds to the innermost `try` of the function, as the interpreter's `exception:` does, for `jit_out` to go on in the handler's code. A `for of` to be closed on the way is the interpreter's. A change to one is a change to the other.
+
+The other session timed it on the Vita, on `c21488b`, off, before and with patch 0976, best of five: styled-components 334, 332 and 265 ms, calls 127, 80 and 59, `fib` 24, 24 and 12, `try` 75, 55 and 34, `typeof` 108, 59 and 24. On pages, on against off: BBC's main thread busy 55.6 s against 58.7 s, CNN's script the same, GitHub's 5.2 s against 4.9 s. Of BBC's 1,500 compiled functions 700 were thrown away for want of room, so 768 KB may be too little there.
+
+What the interpreter gains by a shortcut the machine code has to have as well: `js_hash_loop` (patch 0952) made styled-components' flatten cost less with the JIT off than on, until `jit_hash_call`.
+
+A property way remembers shapes and, for a prototype's value, its address, so an object must never come back to a shape it had with its values elsewhere. A shape is remembered only in the table, where others may not change it in place; one put back there by `jic_hashed` is marked `is_rehashed`, and an object of it, or of a copy of it, takes no shape it finds by adding a property. Without that, a prototype that had lost eight properties and had one of them again was read from freed memory (`tests/jit/shapes.js`).
+
+`tests/jit/run.sh` builds the engine for ARM and has every script print the same under qemu-arm with the JIT off, on for everything, on for hot functions, and with room for so little that code goes and comes back all the time; `random.js` makes its functions at random, and a change to the JIT is worth running with other seeds. On the Vita the other session measured about 5% off BBC's load, and nothing either way on CNN, whose time is not in script loops.
+
+`push` on an array whose length is past its elements, as `new Array(9)` is, had counted the gap as elements, so they read as whatever the memory held (patch 0890, in the engine whether the JIT is on or not; `tests/js/push-past-holes.html`).
+
+### A stop with no memory left (patch 0926)
+
+An interrupt (the budget, Circle, the site test) is thrown as an error no `catch` may take, marked on the error object. With no memory for the object, or for its backtrace, `null` or "out of memory" was thrown in its place, a page's `catch` took it, and the browser was held for good. The runtime says it now (`rt->interrupted`), until the exception is taken by C. `tests/js/run.sh`, which has QuickJS alone.
+
+A method's bytecode compiled ahead of the first function made of it, on a compile thread, keeps that it needs its home object (`js_lazy_compile`, patch 0939): a private method of more than 128 characters, in any script long enough for a compile thread, had none, and each call of it was a TypeError, "not an object". figma.com showed its error page. The bytecode format's number went up with it, and what an older build wrote is compiled again. `tests/js/private-methods-ahead.html`.
+
+## Out of memory at every point
+
+`tests/js/oom-test.c` runs eleven scripts with the memory limit raised 16 bytes at a time until 64 runs in a row have enough, under AddressSanitizer: some 11,000 runs in half a minute. It found (patch 0943) two frees too many where a page's own `Error.prepareStackTrace` is told of an error, which ended the browser on booking.com; a read through an empty buffer in the parser's fold of literal arrays; and four leaks. Add a script there for a feature that allocates in C.
+
+## Memory of pages made of script (patch 0948)
+
+- A clone of a function template (the prelude's in each realm, a script two frames run) copies a function's header when the function it is in first makes it (`js_cpool_own`), where the whole tree was copied at once: of the prelude's some 5,000 functions a frame that runs a line of script makes about half. A frame holds 290 KB less of its 3.1 MB natively. Code that reads a function out of `cpool` must go through `js_cpool_own`: one with no `realm` is still the template's.
+- The memory limit goes up 16 MB at a time while 64 MB of the heap would be left, to three quarters of the heap (`JS_SetMemoryLimitHook`, `heap_limit_cb` in `qjs.c`). wired.com, 25 MB of scripts and eighteen frames, needs some 200 MB and emptied itself at the fixed 167. After a refusal it is not asked again for a second, as asking walks the heap. `tests/js/memory-limit-grows.html`.
+
+## The hash of styled-components (patch 0952)
+
+`for (i = s.length; i;) h = 33 * h ^ s.charCodeAt(--i)`, which styled-components runs over every style and class name it makes, was 10 to 22% of the script time of bbc.com, spotify.com and others on the Vita. When a `charCodeAt` read in the interpreter is followed by `xor`, a store and a jump back, `js_hash_loop` checks that the code from the jump's target to that call is this loop, opcode by opcode, and runs it to its end: 26 times faster on a long string natively, 3 times on a name of ten letters. Nothing in the loop can run other code, so what the first pass found holds for the rest; the seed, `s` and `i` may each be a variable or an argument, and any factor of a byte does. `tests/js/hash-loop.html`. Seen and not done: FNV over `Math.imul`, and murmur.
+
+## Function.prototype.caller and arguments
+
+`func.caller` and `func.arguments` of a sloppy function that is running are as V8 has them (`js_function_proto_caller`, patch 0973): the caller is null when it is strict, native, another realm's or a script's own code, and a function with no source, which is the prelude's, counts as native, so that nothing of the browser's own is reached through a callback. They are accessors of their own, as in Chrome, where the standard has them one with %ThrowTypeError%: three test262 cases fail for it (`Function/prototype/caller/prop-desc.js`, `arguments/prop-desc.js`, `caller-arguments/accessor-properties.js`). Both had been undefined, and widgets that try themselves again through `arguments.callee.caller` threw. `tests/js/function-caller.html`.

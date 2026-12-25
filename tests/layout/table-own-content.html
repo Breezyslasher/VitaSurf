@@ -1,0 +1,22 @@
+<!DOCTYPE html>
+<title>A table's width with content straight in it</title>
+<!-- A cell goes round what is in a table or a row and no cell, and is as wide
+     as it: such a table was 0 wide. The widths are Chrome's. -->
+<style>
+body { margin: 0 } .t { display: table } .r { display: table-row }
+.c { display: table-cell } .b { width: 40px; height: 9px }
+</style>
+<div class=t><div class=b></div></div>
+<div class=t><div class=c><div class=b></div></div></div>
+<div class=t><div class=r><div class=b></div></div></div>
+<div class=t><div class=b></div><div class=c><div class=b></div></div></div>
+<div class=t><canvas width=30 height=20></canvas></div>
+<div class=t style="margin: 0 auto"><div class=b></div></div>
+<script>
+onload = function () {
+  var w = [].map.call(document.querySelectorAll('.t'), function (t) {
+    return Math.round(t.getBoundingClientRect().width);
+  }).join();
+  console.log(w == '40,40,40,80,30,40' ? 'PASS widths' : 'FAIL widths: ' + w);
+};
+</script>

@@ -21,7 +21,7 @@ var W = window, needs = NV.__vitaCacheNeeds;
 if (!needs) return;
 var CACHE_MAX = 1024 * 1024;
 
-function domError(m, n){ return new DOMException(m, n); }
+function domError(m, n){ return new REAL.DOMException(m, n); }
 /* what is done happens in a promise job, as each method here answers with
    a promise and does its work after it */
 function soon(fn){ return Promise.resolve().then(fn); }
@@ -50,8 +50,8 @@ function size(){
 /* a RequestInfo as what is matched: its URL without a fragment, its method
    and its headers */
 function asked(input){
- var r = input instanceof W.Request ? input : null;
- var u = new URL(r ? r.url : String(input), W.document ?
+ var r = input instanceof REAL.Request ? input : null;
+ var u = new REAL.URL(r ? r.url : String(input), W.document ?
 	W.document.baseURI : W.location.href);
  var h = [];
  if (r) r.headers.forEach(function(v, k){ h.push([k, v]); });
@@ -67,7 +67,7 @@ function varies(list){
  return v === null ? [] : v.split(',').map(function(s){
   return s.trim().toLowerCase(); }).filter(Boolean);
 }
-function noSearch(u){ u = new URL(u); u.search = ''; return u.href; }
+function noSearch(u){ u = new REAL.URL(u); u.search = ''; return u.href; }
 function options(o){
  o = o === undefined || o === null ? {} : o;
  return { search: !!o.ignoreSearch, method: !!o.ignoreMethod,
@@ -88,10 +88,11 @@ function found(cache, input, o){
 
 function response(e){
  var none = e.s === 204 || e.s === 205 || e.s === 304;
- return new W.Response(none ? null : Uint8Array.fromBase64(e.b).buffer,
-	{ status: e.s, statusText: e.t, headers: e.H, url: e.U });
+ return NV.__vitaResponse({ status: e.s, statusText: e.t, url: e.U,
+	type: e.Y || 'basic', headers: e.H.map(function(p){ return p.slice(); }),
+	body: none ? null : Uint8Array.fromBase64(e.b).buffer });
 }
-function request(e){ return new W.Request(e.u, { headers: e.h }); }
+function request(e){ return new REAL.Request(e.u, { headers: e.h }); }
 
 /* what put() and addAll() will not keep; a promise of the entry otherwise */
 function entry(q, r){
@@ -109,7 +110,7 @@ function entry(q, r){
   throw new TypeError('Response body is already used');
  return r.arrayBuffer().then(function(b){
   return { u: q.url, h: q.h, s: r.status, t: r.statusText, H: H,
-	U: r.url, b: new Uint8Array(b).toBase64() };
+	U: r.url, Y: r.type, b: new Uint8Array(b).toBase64() };
  });
 }
 /* each entry in place of those its request matches, or none of them */
@@ -165,14 +166,14 @@ var cacheMethods = {
  addAll: function(list){ var t = this, n = arguments.length;
   return soon(function(){
    arg(n, 1, "'addAll' on 'Cache'");
-   return addAll(cacheOf(t), Array.from(list));
+   return addAll(cacheOf(t), arrayFrom(list));
   });
  },
  put: function(input, r){ var t = this, n = arguments.length;
   return soon(function(){
    arg(n, 2, "'put' on 'Cache'");
    var c = cacheOf(t);
-   if (!(r instanceof W.Response))
+   if (!(r instanceof REAL.Response))
     throw new TypeError("Failed to execute 'put' on 'Cache': parameter 2 is not of type 'Response'.");
    return entry(asked(input), r).then(function(e){ keep(c, [e]); });
   });
@@ -202,7 +203,7 @@ function addAll(cache, list){
   return q;
  });
  return Promise.all(list.map(function(i, n){
-  return W.fetch(i instanceof W.Request ? i : qs[n].url).then(function(r){
+  return W.fetch(i instanceof REAL.Request ? i : qs[n].url).then(function(r){
    if (!r.ok) throw new TypeError('Request failed');
    return entry(qs[n], r);
   });

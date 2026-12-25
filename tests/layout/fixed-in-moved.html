@@ -1,0 +1,17 @@
+<!doctype html><title>A fixed box in a box that is moved</title>
+<style>body{margin:0;height:2000px}.r{position:relative;left:30px;top:40px;height:50px}.f{position:fixed;left:10px;top:20px;width:20px;height:20px}</style>
+<div class=r><div class=f id=a></div><p style="margin:0"><b class=f id=b></b></p></div>
+<div class=r><div class=r><div class=f id=c></div></div></div>
+<div class=r><div class=f id=d style="left:auto;top:auto"></div></div>
+<div class=r style="left:-5px"><div style="float:left"><div class=f id=e></div></div></div>
+<div><i style="position:relative;left:9px;top:9px">x<b class=f id=g></b>y</i></div>
+<script>
+/* position: relative moves nothing placed from the viewport, in it or in a
+   box in it; every answer is Chrome's */
+onload=function(){
+var WANT={a:'10,20',b:'10,20',c:'10,20',d:'30,140',e:'10,20',g:'10,20',scrolled:'10,20'},o={},k;
+function at(i){var r=document.getElementById(i).getBoundingClientRect();return r.left+','+r.top;}
+for(k in WANT)if(k!=='scrolled')o[k]=at(k);
+scrollTo(0,100);o.scrolled=at('c');
+for(k in WANT)console.log((o[k]===WANT[k]?'PASS ':'FAIL ')+k+' '+o[k]+(o[k]===WANT[k]?'':', want '+WANT[k]));}
+</script>

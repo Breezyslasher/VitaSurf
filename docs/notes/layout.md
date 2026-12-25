@@ -11,6 +11,16 @@ The width is then given between the minimum widths, the shares, the set widths a
 
 Against Chromium over random tables (400 a seed, with spans, columns, heights and shares) 119 of 120 differed by more than a pixel and some 5% do now, mostly collapsed borders of different widths, whose halves Chromium gives to each side where NetSurf gives a border whole to one (the table comes out the same size where they are alike) (`tests/layout/table-chrome-cases.html`, 24 cases, every answer Chrome's, of which the build before fails 22). Not done: baseline alignment of cells, and percentage heights in them.
 
+A caption is a row group of its own (`TABLE_CAPTION`, made by `box_normalise_caption`) that no column or row counts. `layout_table_captions` lays it out as wide as the border box and adds its height to the table's padding, above or below, so every sum that reads the padding is right; `html_redraw_box` takes it out again while it paints the background and border.
+
+### Inline tables, and the size of a table (patch 0895)
+
+`display: inline-table` is a `BOX_TABLE` in a holder in the line, a `BOX_INLINE_BLOCK` with `TABLE_CAPTION` and a blank style of its own (`box_inline_table`; `layout_inline_table` gives the table of a holder). It had been a block, so what was before it and after it were lines apart. The holder is the table's margin box, given by `layout_float`; its baseline is the first row's (`layout_table_baseline`, of the cells aligned by it, or the row's bottom), and `vertical-align` is read from the table's style, not the holder's. The holder has no node and takes no child in place (`show_block_container`), so a change beside or in one builds as a table's does. An absolutely positioned `display: table` between two texts still parts them.
+
+A table's `width` and `height` count its border and padding in only with `box-sizing: border-box`, which the browser's sheet gives the `table` element (`layout_table_sized`): a box of `display: table` is measured as a block is. Its `min-height` and `max-height` are applied in `layout_table`, before the rows share what is over, and not after it (`layout_apply_minmax_height` does nothing to one), and its content makes it taller than any of them, absolutely positioned or not. As a flex or grid item it takes the size its container worked out (`layout_table_given`, read once by its next layout): it had been as wide as its text in a column, where a page's `<table>` fills it, and never grew or stretched. `tests/layout/inline-table.html` (64 cases, Chrome's boxes; the build before fails 46).
+
+A collapsed row's or group's border is read through the `_px` accessors, so a `calc()` width draws, and one between two groups is drawn once (`tests/paint/table-borders.html`). Column and colgroup borders are not drawn.
+
 ## Containment and overflow
 
 Containment and overflowing items: libcss has `contain` (patch 0472: none, strict, content, or size or inline-size, layout, style, paint; `getComputedStyle` writes it as Chrome does), and `box_containment` in `box_inspect.h` (patch 0473) gives a box its kinds, with those `content-visibility: auto` and `hidden` imply. Paint containment clips what overflows as `overflow: clip` does (`box_overflow_x` answers clip for visible), so it neither widens the page nor takes a tap; layout or paint containment makes a block its own formatting context (`lh__box_is_flow_root`) and a box the containing block of what is absolutely positioned inside it.
@@ -43,7 +53,7 @@ Still different: Chromium resolves a column's percentage basis against its heigh
 
 With it: an item's percentage height is of its grid area, auto while the rows are sized; a stretched item is the area's height even where its content is taller, and one that is a flex or grid container is laid out again at it (`grid_relayout_at`); a grid takes a height given from outside its style as a flex container does, and is laid out a second time at its own height once known for its percentage rows; its height is held to its max-height and min-height before its rows are sized; a set width is held to min-width and max-width; an unstretched item is fit-content in its area, overflowing it by its min-content width; justify-self and align-self, and justify-content and align-content, place what overflows by unsafe alignment, the content distribution shared by running totals (`grid_position_tracks`); items are placed in order-modified document order; a line before the explicit grid makes implicit tracks before it (`col_shift`, `row_shift`, lines resolved above `GRID_OFF` until every item is read); an item locked to a row goes past the columns there are when none has room; a grid with no items has only its explicit tracks; and under `width: min-content` an auto minimum track takes its items' minimum contributions, as Chromium has it (`tests/layout/grid-chrome-cases.html`, 24 cases, every answer Chromium's, of which the build before passes 1).
 
-A flex or grid item whose percentage height is of its grid area is laid out at an automatic height until the area is known, where its own layout had taken it of the grid's, and a stretched flex or grid item with a child of a percentage height is laid out again at its height though the stretch did not change it, as that height is definite (patch 0707). What those measures cost is held to once a level and once a change (patch 0708): a column item's measure at an automatic height is taken before its one layout at its own height, not between two, is not taken inside another such measure (the children's reach stands in), and is kept with the box at its width while nothing under it changes (`measure_pass`, `measure_width`, `measure_h` on `struct box`, `layout_measure_kept`, `layout_measure_note` in `layout.c`, the memo's own test of what is kept); a grid item's content height is kept the same way, and a flex or grid item stretched in the pass before, nothing under it changed, skips its content's layout and is laid out once at its area, where that later layout's memo serves (`natural_kept` in `struct grid_item`; one that is not stretched after all is laid out then); and a grid item laid out only for its content's height, its area not known, does not lay out again what is inside it at the heights its own grids give, which cannot change that height (`grid_measuring`).
+A flex or grid item whose percentage height is of its grid area is laid out at an automatic height until the area is known, where its own layout had taken it of the grid's, and a stretched flex or grid item with a child of a percentage height is laid out again at its height though the stretch did not change it, as that height is definite (patch 0707). So is a plain block with one, or with a picture or inline-block of one on its lines (`grid_relayout_at`, patch 0972; `tests/layout/grid-item-child-height.html`), which kept its content's height. What those measures cost is held to once a level and once a change (patch 0708): a column item's measure at an automatic height is taken before its one layout at its own height, not between two, is not taken inside another such measure (the children's reach stands in), and is kept with the box at its width while nothing under it changes (`measure_pass`, `measure_width`, `measure_h` on `struct box`, `layout_measure_kept`, `layout_measure_note` in `layout.c`, the memo's own test of what is kept); a grid item's content height is kept the same way, and a flex or grid item stretched in the pass before, nothing under it changed, skips its content's layout and is laid out once at its area, where that later layout's memo serves (`natural_kept` in `struct grid_item`; one that is not stretched after all is laid out then); and a grid item laid out only for its content's height, its area not known, does not lay out again what is inside it at the heights its own grids give, which cannot change that height (`grid_measuring`).
 
 Each level had measured the one inside it and laid it out twice besides, so nested columns of set heights took time doubling at every level: youtube.com's watch page, once its playlist panel was open, laid out in 1.4 s where it had in 130 ms on the Vita in build 993's log, at every tick of the player's clock, and the page fed its video too slowly to keep it playing. `tests/bench/nested-column-heights.html`, ten layouts: 128 ms natively before the measures, 5291 ms with them, 149 ms now; nested grids of height 100%, 15, 117 and 14 ms.
 
@@ -63,7 +73,63 @@ A block-layout fuzz on the same runner (margins negative and percentage, padding
 
 A box's bottom margin that the walk took on its way to a box still ahead is not added again as placement moves past it, where an empty div of `margin-bottom: 14px` before a block of 36 had made their parent 64 tall where it is 50; a block with a height and a larger min-height adds to its parent what min-height adds, not both; and a line holding an inline-block, empty or not, is content margins do not collapse through. `tests/layout/abs-relayout.html`'s values are the new whole-page layout's, which partial layout gives.
 
-Still different: an empty block holding only a float is left where it was; a box with clearance whose margins collapse through it; and `fit-content` with a negative margin. A line's boxes are placed by their baselines, as CSS 2.1 10.8 has it (`layout_line_align` in `layout.c`, patch 0718), where every inline-block, inline flex container and image had been put at the line's top and text three quarters down whatever its font: each box's ascent and descent about the baseline are taken, a text's from its font's metrics (`html_text_baseline`), an inline-block's from its last line (`layout_line_baseline_in`, an inline flex container's first) or else its bottom margin edge, a replaced box or a scroll container's from its bottom margin edge (`layout_atomic_baseline`), with the block's strut where the line has text or, outside quirks mode, an atomic inline, so an image in a line of text has the gap below it a browser gives it; `vertical-align` lengths and percentages, sub, super, middle, top and bottom move them, and text straight in a block takes no vertical-align, as the block's is the block's own (a table cell's middle).
+Still different: `fit-content` with a negative margin. A line's boxes are placed by their baselines, as CSS 2.1 10.8 has it (`layout_line_align` in `layout.c`, patch 0718), where every inline-block, inline flex container and image had been put at the line's top and text three quarters down whatever its font: each box's ascent and descent about the baseline are taken, a text's from its font's metrics (`html_text_baseline`), an inline-block's from its last line (`layout_line_baseline_in`, an inline flex container's first) or else its bottom margin edge, a replaced box or a scroll container's from its bottom margin edge (`layout_atomic_baseline`), with the block's strut where the line has text or, outside quirks mode, an atomic inline, so an image in a line of text has the gap below it a browser gives it; `vertical-align` lengths and percentages, sub, super, middle, top and bottom move them, and text straight in a block takes no vertical-align, as the block's is the block's own (a table cell's middle).
+
+Margins about floats and clearance (patch 0859, `tests/layout/margins-floats-clear.html`, 43 cases, every answer Chromium's). A block with no height, empty or holding only floats, is placed past the margins collapsed so far, and `through` is how far, taken off again on leaving its parent or where the margin is put above a box; a page of floats alone had lost its body's margin. A run of lines has a height (`HAS_HEIGHT`) only when it holds more than floats.
+
+A box with clearance ends the margin walk (`layout_next_margin_block` returns it in `cleared`): only what is above it collapses with the top of the blocks it is in, and its own margins, and those of what is first in it, are inside the clearance (CSS 2.1 9.5.2), where a footer of `clear: both` was its margin below the floats. Whether it has any depends on all of its margins and on where the floats are, `enum layout_clears`: placed already, to be placed before the box is come to, or in a block whose top the same margins place, which always end below it. It is settled before a block the box is in is placed. When margins collapse through a box with clearance they stop at the bottom of its parent (`clear_in`). A box's top border is below what it clears too.
+
+A table, a replaced box, a form control, a fieldset, a flex or grid container and any box with a formatting context of its own is placed by `layout_beside_floats`: as narrow as the floats beside it leave, over all of its height, and below the next float to end where it does not fit, its margins not counted. Only a table had moved down, a pixel too far, and flex and grid containers and pictures went behind the floats. A box of automatic height is laid out once to see how tall it is only where a float further down leaves it less room, at most 8 times and 3 deep.
+
+A box out of the flow has no part in the size of the line it is in (`layout_minmax_line`, `tests/layout/positioned-in-line-widths.html`): an absolutely positioned inline-block, as a badge at a corner is, had made a float, inline-block, table cell, flex item or button round it wider by its own width, and a line of it alone kept the margins above and below apart. A line whose widths are known says whether it has height from its flag.
+
+A block positioned out of the flow does not part the line it is in the middle of (patch 0860, `tests/layout/positioned-chrome.html`, 40 cases, every answer Chromium's): a menu opened between two links had put the second on a new line. Box construction makes it a block after the line, as before, so that one at the end is shown and hidden in place; when something inline follows, `box_line_rejoin` puts it into the line as an inline-block or inline flex container, and `layout_line` places it as the block it is (`layout_static_block`), at the line's start, below it if there is something before it. In-place building refuses where that would have to happen (`box_line_behind`, `box_lines_meet`). A positioned `display: inline-flex` keeps its flex layout, where it had become an inline-block and what is in a badge was not centred.
+
+Also in 0860: a percentage `top` or `bottom` of a relative box is auto unless its container's height is given (`layout_height_given`), and a relative float's percentages are of the block it is in; a positioned box is placed by the height its min-height and max-height leave it; a shrink-to-fit width (`lh__shrink_to_fit`: floats, inline-blocks, positioned boxes, `fit-content`) adds percentage padding to what its content asks for, where the content had been cut by it; and `fit-content` on a positioned box goes by the room its insets leave.
+
+On a line (`tests/layout/line-cases.html`, 24 cases): `vertical-align: text-top` and `text-bottom`; a box at `bottom` taller than the rest moves the baseline down; an inline flex or grid container's baseline is its first item's or that item's bottom, whatever its overflow; an inline-block's is its line's own, which a run of lines keeps for its first and last line (its `rows` and `columns`), not that of what is last on it; a float is not moved by `text-indent`; the ends of inlines after a `<br>` stay on its line; and a line of empty inlines after a break has no height.
+
+### Margins beside lines (patch 0895)
+
+A line with something in it stops margins, the first of its block as any other (`layout_next_margin_block`): in `<div>text<p>` the p's margin had gone above the text. NetSurf's own way of stopping them, `MAKE_HEIGHT` on a block that began with a line, is gone, as it kept the last child's bottom margin inside as well. Where a `min-height` or `max-height` changes a block's height, the margins below its content end in it: a page's main part of `min-height: 100vh` was its last paragraph's margin short of its footer. A block whose empty child's margins collapsed with its top, and which has padding below, had them inside too. An absolutely positioned child gives its parent no height (`HAS_HEIGHT`).
+
+An absolutely positioned box's static position is past the margins before it, collapsed as they would be with a box in the flow there: a menu after a paragraph had opened over the paragraph's bottom margin.
+
+`tests/layout/margins-by-lines.html` (59 cases, Chrome's boxes; the build before fails 37). A fuzz of random blocks, lines, floats, tables and flex rows against Chromium went from 463 of 2400 cases different to 13 (heights and places down the page, to a pixel). What is left is mostly margins about floats with `clear`, and floats whose content is narrower in our font.
+
+### Lines and paddings of fractions of a pixel (patch 0899)
+
+`line_height` is to the nearest pixel, and `layout_inline_container` moves the next line by the pixel the ones so far were rounded by together, where they are all of the block's own line height: cut to the pixel under, ten lines of `line-height: 1.6` at 13 pixels were 200 tall for 208, a page of text 4% short. A bottom padding takes the pixel its top one was cut by (`layout_padding_carry`), and a length in ems that fixed point leaves a hair under a pixel is that pixel (`css__length_to_px`). `tests/layout/line-height-fractions.html`.
+
+### Items aligned by their baselines (patch 0899)
+
+`align-items: baseline` in a flex row had centred its items and in a grid put them at the start. A flex line holds the most above a baseline and the most below (`above` on the line and the item); a grid moves an item down by its `shim` and sizes the rows with it (`grid_align_baselines`). `layout_item_above_baseline` gives an item's: its first line's, a button's or a field's text's, a table's first row's, or its bottom edge. A wrapping row of `wrap-reverse` aligns as `wrap` does, and `last baseline` is not read. `tests/layout/baseline-items.html`.
+
+### Rows of percentage widths (patch 0897)
+
+Boxes are whole pixels, and a percentage or a `calc()` is rounded to the nearest (patch 0716's match with Chrome box by box). Rounded each on its own, a row's widths came to more than the row: three thirds of 968 are 323 each, two halves of 967 are 484 each, and the last box went on a row of its own, about half the time over ordinary widths, in floats, inline-blocks and wrapping flex containers alike. `layout_width_share` makes up in each box what the ones before it in its row were rounded by, which `width_error` on the box carries (with its margins', and its padding's under `content-box`), so a box ends within half a pixel of where its shares do and the row where it should. A flex item's `flex-basis` does the same, and its `max-width` of the same percentage gives way by that pixel. The error of the last length resolved is libcss's `css_computed_px_error`, to be read before another `_px` call. Grid items, columns of flex and blocks in the flow are rounded on their own still. `tests/layout/percent-rows.html` (45 cases; the build before fails 42).
+
+### Form controls of a percentage width (patch 0897)
+
+A text field, a password, a textarea or a select whose width is a percentage gives what is around it its natural width at most and nothing at least (CSS Sizing 3's compressible elements), and what is written in a field never widens it: Bulma's search field beside its button was a letter wide. `tests/forms/field-percent-width.html`.
+
+### Where a line ends (patch 0861)
+
+`cjk_break_before` (`utils/cjk_break.h`) says where text breaks with no space, for every language now: between two ASCII characters by what Chrome does with each pair (after a hyphen, with a minus kept to its number, after `?`, before an opening bracket, not after a slash), about dashes, ellipses, soft hyphens and spaces that are not U+0020, and by `word-break`. English broke at spaces alone, so "well-known" never did. The font code's `split` and the widths `layout_minmax_line` measures both ask it.
+
+`layout_break_forbidden` says whether a line may break before a box, and between two pieces of text it asks the same of the characters either side, so a tag is no place to break: the comma after a link had gone to the next line alone, and `aaa<b>bbb</b>` parted. An inline's end and a `<br>` stay with what is before them; a line's space does not count before them either (`layout_line_hang`). `layout_line_break` ends a line that is too long: at the last place that fits in any of its boxes, else below the floats, else in a word `overflow-wrap` lets be broken, else at the first place there is. `layout_minmax_line` carries the run since the last such place from box to box (`run`), and an indent narrows only the first word.
+
+A soft hyphen is of no width and not drawn unless its text box ends with it (`fb_next_glyph`), and `split` leaves room for it; every one had been drawn, all through German headlines.
+
+Joiners, marks of direction, variation selectors, fillers and tags take no room and draw nothing, whatever the font has for them (`text_space_unseen` in `utils/text_space.h`; patch 1006): reddit.com's search field had a box each side of the community's name. `tests/paint/invisible-characters.html`.
+
+`layout_line_align` follows how inlines nest: each open on the line (`struct line_inline`) has its baseline raised from that of the one it is in, and its line height is taken into the line's, and one at `top` or `bottom` is a part of the line of its own (`edge`). What is in a `<sup>`'s link had been on the line's own baseline, so Wikipedia's references were not raised. Half the space about text goes above it rounded down, as in Blink (`html_text_baseline`).
+
+`tests/font/measured/line-breaks.html` (69 answers, Chromium's) needs a real font: `VITASURF_MONKEY_FONT=resources/fonts` measures text with DejaVu Sans in the harness, and Chrome sets the same font, so text can be compared with it. Of 1,200 random paragraphs 91 differ by more than 2 pixels, for whole-pixel letter widths.
+
+An inline's background, border and rectangles, and a text range's, go round its own letters, as tall as its font's ascent and descent, whatever the line height or what is in it (`box_inline_letters`, `box_text_letters` in `box_inspect.c`, patch 0862; `tests/font/measured/inline-rects.html`, `tests/paint/inline-letters.html`). They had been as tall as the line, so a highlight over two lines had no gap and a code tag filled its line. Its bbox takes in letters a tight line height is less than. Without a font's metrics, as in the harness by default, letters are 0.93 and 0.24 of an em about the baseline.
+
+The random layouts these came from (blocks, margins from -20 to 30, floats, `clear: left`, `overflow: hidden`, compared to a pixel) differed in 868 of 1,200 and now in 130. What is left is negative margins through nested boxes that clear, and a float's own container under a box with a formatting context that clears.
 
 Turned lines (vertical writing) keep the old placement. A text of 16px DejaVu with an image, an inline-block button, mixed sizes, sub and super, and inline-blocks aligned every way gives Chrome's tops within a pixel in the harness with `VITASURF_MONKEY_FONT`, where the old placement was 4 to 14 pixels off (`tests/layout/inline-baseline-chrome.html`, 10 text-free cases, every answer Chromium's, of which the build before fails 8). Still different: a column-wrap container's max-content width is the sum of its lines' in Chromium and its widest item's here, as the lines are known only once its items are laid out; and Chromium fits an unstretched item in a column-wrap line wider than its container to the line.
 
@@ -85,9 +151,91 @@ A grid's intrinsic widths (`layout_grid_minmax`, asked by a flex container for a
 
 And any layout of a box's own contents (`layout_block_context`, `layout_flex`, `layout_grid`, `layout_table`) drops the box's memo until its item path notes the new one, so a measuring layout between them cannot leave one standing for a subtree it changed. `tests/layout/grid-minmax-memo.html` lays such grids out again six times, every answer Chrome's; it does not reproduce the crash, which needs vimeo.com's page, and the memo check gives "same" for all of vimeo.com's checked passes.
 
+### Room in text: letter-spacing, word-spacing, justify (patch 0864)
+
+None of the three had any effect. A font style has `letter_space`, `word_space` and `justify_space`, in 1024ths of a pixel, and whatever steps through a run (`fb_font_width`, `position`, `split`, the text plotter, the harness's `layout.c`) adds them with `utils/text_space.h`, so all agree on where a character is: the room is summed exactly and rounded once per character, not per amount. `font_plot_style_from_css` sets the first two; a frontend or a scaled painter that changes a style's size scales them too (`html_text_space_scale`).
+
+A justified line is stretched by `layout_line_justify`, after its last box is known, at each space and no-break space and after each ideograph or kana (not Hangul), as measured in Chrome; not the last line, nor one a `br` or a block ends, and nothing between two atomic inlines that touch. A text box keeps `justify`, what each place gets, for `html_text_box_style`: use that, not `font_plot_style_from_css`, for anything that finds a place in a laid out text box. `justify_width` and `justify_gap` are what that put in its `width` and `space`, and `layout_text_join` takes them off before the text is laid out again. Where a kana or an ideograph ends one box of a line, its room is in that box. Not done: `text-align-last`, `text-justify`. Tests: `tests/font/measured/spaced-justified.html`, `fonttest.c` 2d.
+
+### Spaces about the ends of inlines (patch 0864)
+
+The space after an inline is in its `INLINE_END`, and that after an atomic inline in an empty text box. One that another space on the line already precedes is `space_held` and has no width ("<i>one </i> two" had two); `layout_break_forbidden` still takes it for a place to break, by the white-space of what holds it, not of the inline that ends there. Taking an inline out of a line in place settles the ones after it again (`box_line_spaces`).
+
+
+### More of a page kept between layouts (patch 0808)
+
+What a layout may take from the one before, beside flex and grid items (`layout_memo_stands` is the one test of it: the memo is of this pass, or of an earlier one with no minmax since and the widths known):
+
+- floats, absolutely positioned boxes and tables, and a block's run of lines (`layout_inline_kept`) when it is the block's only child, its lines are beside no float and its width is as it was. `layout_float` clears a float's own list of floats only after its memo missed; cleared before, a kept float lost the floats inside it.
+- two sizes to an item (`memo` and `memo2`): a flex item is laid out at its base size and again at the size it resolved to, and one memo was always of the other. The base-size layout is answered from `memo2` and put off (`layout_item_memo_later`, `memo_pending`); whoever reads what is inside the item settles it first (`layout_flex__settle`).
+
+What a memo gives back is `memo_out`: width, height, margins and the right and bottom padding. A flex container in the flow is given its kept margins; a block keeps the ones it has now, which collapsing may have changed.
+
+On pages of 300 product cards a small change's layout went from 11.5 to 5.5 ms (flex), 10 to 5.5 (inline-block), 12 to 7 (floats), natively.
+
+`VITASURF_LAYOUT_MEMO_CHECK=1` lays every page out with and without the memos and prints each box that differs, up to 12. "unstable" means two layouts without them differ, which is a bug of its own: an absolutely positioned child of a grid moved by its margin at every layout.
+
+### Text cut into lines
+
+A layout cuts text into pieces (`CLONE` boxes), one for a line. `layout_text_join` puts them together before a run is laid out and before the second pass of `::first-line`, and `whole_width` keeps the width of the whole. `layout_minmax_line` measures the pieces as one and leaves them (patch 0864): it had joined them, and where only a positioned box in the run was laid out again after, a tooltip in a sentence restyled, the paragraph was left as one line running off its side. The pieces had stayed, and a paragraph made narrower or wider was a line taller than a new one in one case of twenty. Test: `tests/layout/width-changes-text.html`.
+
+### Where an absolutely positioned box goes
+
+`layout_abs_static` works the static position out in `layout_absolute`, when the box and its container have their sizes, as where the box would be as the container's only item: a flex container's `justify-content` and `align-items`, a grid's `justify-items` and `align-items`, in its content box, or in its padding box when the grid is the containing block. In a block, the box's own `justify-self` and `align-self` place it on the line it would have been on, and right-to-left text puts it at the right. Do not read `box->x` and `box->y` for it in flex and grid: they hold the last layout's answer. An automatic width shrinks to the room the static position leaves, not to the containing block's whole width.
+
+Between two insets the box's own alignment places it, and it is as large as its content where it has no size (`inset: 0; place-self: center`). One larger than the room stays within the containing block where it can (`layout_abs_overflow`).
+
+Not done: a grid child with a `grid-column` or `grid-row` of its own has those lines as its containing block; here it has the whole grid. Test, with Chrome's answers: `tests/layout/abs-static-alignment.html`.
+
+### The initial containing block (patch 0815)
+
+With nothing around it positioned, an absolutely positioned box goes by a box
+of the window's size at the page's start (`layout_initial_block`), not by the
+root's box: a cover of `height: 100%` on a page of 3000 pixels is one window
+tall. `html` and `body` are as tall as what is in them; only in quirks mode do
+they fill the window. The root's `scrollHeight` (the body's in quirks mode) is
+the page's, no less than the window's (`win_vita_box`). A frame's srcdoc is
+never in quirks mode (`html_quirks_now`).
+
+Margins stop at a multi-column box and a vertical one (`layout_next_margin_block`,
+patch 0816), as at any box with a formatting context of its own. Going into one
+resets the size of its first child, and when its layout is then kept nothing
+gives it back: fandom.com's footer stopped the browser at an assertion.
+
+### Replaced elements (patch 0815)
+
+A canvas, a video, an iframe and an image with no picture have no object, and
+a size of their own all the same: ask `layout_has_intrinsic`, not
+`box->object`. As flex and grid items they had no size, and one of
+`height: 100%` in a row kept a height of `AUTO`, which asserts in the harness
+and is -2^31 on the Vita.
+
+- `layout_replaced_content_width` is the width a picture takes with `width:
+  auto`: its own, or what its height, `min-height` and `max-height` give by
+  its ratio. Every shrink-to-fit question goes through it (block and inline
+  widths, flex bases, grid cells): a logo of `height: 20px` in a flex row was
+  as wide as its file.
+- Size and ratio are apart (`layout_intrinsic_ratio`). An iframe, and a video
+  before its picture, are 300 by 150 with no ratio. An `<img>` or `<video>`
+  with no picture has the ratio of its `width` and `height` attributes.
+- `min-*` and `max-*` hold sizes that were both given, too: `max-width: 100%`
+  on `<img width=1200 height=800>` had done nothing.
+- A picture of a percentage `width` or `max-width` gives its container a
+  narrowest width of 0, but is not itself shrunk by the flex container: its
+  automatic minimum is the width it is given. An inline SVG is
+  `overflow: hidden` in the default sheet, so its automatic minimum is 0.
+- Left: `max-height: 50%` of a grid area.
+
+A cell box normalisation makes counts as a column when it has something in it
+(`layout_table_columns`): a `display: table` of plain content was 0 wide.
+
 ## Measuring during the parse
 
 A script the parser runs that measures, changes the page and measures again is answered from the page as it is (`page_changes`, `parse_layout_changes` in `qjs.c`): what is parsed so far is laid out again for a change script made (not of a `data-` or `aria-` attribute), at most 600 ms and 16 times a page for such reads, which leaves the rest of the during-parse limits to elements with no box, and a computed style read then selects afresh (`style_stale`), where every read after the first had the first layout's boxes and styles (`tests/layout/measure-change-during-parse.html`, 8 steps, every answer Chrome's, of which the build before fails 6).
+
+Pictures such a layout asks for do not hold the page: `html_fetches_settled` counts the objects in flight (`html_object_in_flight`, with the reuse slots) and the deferred scripts, DOMContentLoaded and the conversion go on without them, while `load` waits. They had been counted as style sheets are, and apple.com's and nytimes.com's loads never ended on the Vita, the last picture arriving with nothing left to look again. Test: `tests/layout/parse-layout-images-test.sh`.
+
+An `img` makes no boxes for the children a script gives it (`box_image`, `box_child_quiet`); laying them out had stopped the browser at an assertion. Test: `tests/layout/img-with-children.html`.
 
 ## Units and lengths
 
@@ -108,3 +256,121 @@ Its log line gives the selecting and the layout after it apart (patch 0594): cnn
 A transform's translations take min(), max() and clamp() as well as calc(), and its angles and numbers (rotate, skew, scale, the `rotate` and `scale` properties) all four, where any of them dropped the whole declaration and Tailwind writes -rotate-45 as `calc(45deg * -1)` (patch 0444). A differential probe of literal against calc(), min(), max() and clamp() negatives found nothing else differing across margins, offsets, text-indent, spacing, vertical-align, floats, flex, grid, tables and logical properties.
 
 `tests/css/negative-margins.html`.
+
+`flex: 1` is a basis of 0%, not 0px (libcss's `flex.c`, patch 0805): in a column whose height is not known a percentage basis is the content's size, where 0px gave an item that clips, whose automatic minimum is 0, no height at all, and with it the scrolling part of many an app's page. `tests/layout/flex-one-basis.html`, every answer Chrome's.
+
+## Form controls as blocks
+
+A form control with `display: block` and no width is as wide as it is in a line, its auto margins centring it, as in browsers (`layout_block_find_dimensions`, patch 0822): its width is worked out as fit-content's is. Every checkbox, field, button and select had stretched across its container, and a block textarea was one line high. A flex column still stretches one (`tests/layout/block-controls.html`).
+
+A collapsible space at the start of an inline element goes after the text before it, not on the box that opens the element, where layout gives it no room (`box_space_after`, patch 0824, from pull request 19): "HTML<span> Tutorial</span>" read "HTMLTutorial". `tests/layout/inline-leading-space.html`.
+
+## MathML
+
+- After MathML Core. A `math` element is a flex container by its box type with the flag `MATH_BOX`, handed over by `layout_flex` as a grid is, and every box in it has its kind (`enum math_kind`) in `columns`; `layout_math.c` alone lays them out. `mathml.c` reads the elements, their attributes and the operator dictionary, and `redraw_math.c` draws what is not letters.
+- A token's box is as tall as its letters' ink, as Chrome's is, which the frontend's font says (`ink` in `struct gui_layout_table`); its text box keeps its line height and hangs out of it. A box's ascent is in `start_column`.
+- The constants are the MATH table's of the DejaVu fonts, which Chrome reads too: with the same font every box of twenty formulas is within a pixel or two of Chrome's. Two differ on purpose: a limit is kept a little from its operator, where that table has no gap, and large operators are scaled, integrals more.
+- A stretched bracket, brace, bar, arrow or accent is a path of the size wanted, not glyphs, as no font need have the pieces.
+- The size of a script and the slant of a one-letter `mi` are presentational hints (`css_hint_math`), worked out from the element's ancestors and its place, so a change among the children before it styles it again (`nscss_note_preceding`), and so does new text in an `mi`.
+- Math has one width whatever the room, so it is laid out when its width is first asked for and only moved after that, until something in it changes (`struct kept`): a page of 1200 formulas lays out again in 105 ms natively where it took 1200.
+- What is inside a token is plain text and HTML; MathML put in one is boxes of no kind. `mtable`, `mtr` and `mtd` are always math's, whatever `display` the page gives them.
+- `tests/layout/mathml.html` has the checks, Chrome's answers too. Not here: right-to-left math, italic correction, a web font's own MATH table, `rowspan`, letters of Unicode's mathematical alphabets that no bundled font has.
+- A block hidden between two runs of text has the block around it built again, so that they are one line; taken out alone it had left them on two.
+
+## List markers
+
+A marker that is a disc, a ring, a square or a triangle is a shape, not a character (`box->symbol`, `html_marker_symbol`, `html_redraw_symbol`, patch 0870): its size, how far out it is and how far on the text begins when it is inside are from the font's ascent, by Chrome's formulas. A marker is placed (`layout_marker`) once its item is laid out, a positioned one included: outside the item's border, on the right where the item is written from there, and on the baseline of the first line in it, however deep; one that hides its overflow shows none. `list-style-type: "- "` is a type of its own whose string is kept by the element it was declared for (`CSS_KEPT_LIST_STRING`), which an inheriting item looks up from itself.
+
+`text-align-last` and `text-wrap: balance` (patch 0879) are inherited values libcss keeps as text, found by `box_kept_inherited`. A balanced block of two to six lines is laid out again as narrow as it goes without another line (`layout_inline_balance`, by halves, with `layout_line_less`), and is aligned in its whole width. `white-space: pre-line` collapses spaces and drops them at the ends of lines, as it says. `tests/layout/text-lines.html`. `text-align-last: auto` on justified text starts the last line at the start (patch 0974), and `initial`, `unset` and `revert` are not values of their own (`tests/layout/text-align-last-auto.html`).
+
+### Generated boxes (patch 0881)
+
+A `::before` or `::after` is a box of its style's display, like an element's (`box_construct_generate` in `box_construct.c`): in the line or out of it, floated, a flex or grid container or an item of one, with its backgrounds and mask fetched (`box_fetch_style_images`). It had been a run of text whatever its display, or a block, so every icon, caret, badge and underline that is an empty string with a size and a background was missing, in Bootstrap, Font Awesome's own styles and most sites. Its text goes through the code a text node's does (`box_construct_text_data`), which collapses white space and breaks lines at `\A`. An inline of nothing with no edges of its own makes no box, as one had given an empty block a line's height. A button has both, though its box is flagged replaced (`box_generates`). The boxes have no element: `restyle_remap` finds them by their style.
+
+### Containing blocks (patch 0881)
+
+`box_holder` (`box_inspect.c`) says what of the positioned boxes in it a box is the containing block of: a positioned one, sticky among them, the absolute; one with a transform, filter, backdrop-filter, perspective, preserve-3d, layout or paint containment, or a `will-change` of any of them, the fixed too. Only `relative`, `absolute` and `fixed` had counted, so a menu in a sticky header was placed against the page. A fixed box so held is given `ANCHORED`, which is what every painter reads to leave a fixed box in the page; one in the top layer never is. A restyle that changes the answer lays the page out if something positioned is inside (`restyle_holds_any`). An inline positioned relative holds what is in it from its first line's start to its last line's end (`layout_position_in_inline`), through a stand-in box, since its content is beside it in the line and not in it. Test: `tests/layout/containing-blocks.html`.
+
+### What is at a point (patch 0881)
+
+`box_at_point` gives a float before the blocks round it, which hold the point as well: they were given after it, so a click on a floated button went to its parent. They are passed over now. A box with no element in a line, text or a generated box, belongs to the inline open there (`box_line_node`), which a tap and `elementFromPoint` both ask; `elementFromPoint` had given the block. A line, which has no style, is as visible as what it is in (`box_visible`, patch 0899): the text of a box of `visibility: hidden` had taken the hit.
+
+### Floats under lines, and margins above what clears (patch 0902)
+
+A float the line has no room for goes under the line, which is known to be as tall as it is only once its boxes are aligned: the floats under it are placed again then (`layout_floats_under_again`), where they were put under its tallest box without the text's descent. A line with no room beside the floats goes below the nearer of the two at its sides, not both, and at their edge, not a pixel past it. A float after a positioned block goes on the line before that block, as text there does.
+
+A box that clears, and is below the floats without it, adds its margins to those above it only as far as they are larger: `above_pos` was taken as spent once the margins above had been put above it, so a `clear: both` after a block had its margin twice (since patch 0895).
+
+`min_width` and `max_width` are no less than nothing where negative margins are wider than the box; what they are short of it by is kept (`min_width_under`), and the box's own shrink-to-fit width goes by that: Bootstrap 3's tick, absolutely positioned with `margin-left: -20px`, was 20 pixels wide.
+`tests/layout/floats-under-lines.html`.
+
+A legend's top margin does nothing and its bottom one is part of it (`layout_below_legend`, patch 0904): what comes after begins below both or below the border, and its own margin adds to that. They had collapsed with it, so Pure CSS's stacked forms were 8 pixels short. A fieldset that is itself `display: flex` still takes its legend as an item. `tests/layout/legend-margins.html`.
+
+### Boxes of a ratio, and lines of many names (patches 0919, 0920)
+
+A block of automatic height with an `aspect-ratio` has a height its margins do not collapse through, though nothing is in it: The Verge's pictures sat 45 pixels too high. `tests/layout/ratio-margins.html`.
+
+A grid line has up to eight names (`line_names` in libcss's `css_computed_grid_track`, `CSS_GRID_LINE_NAMES`), where it kept two: The Guardian names one line for each of the columns that begin there, and its headings were placed by the names dropped. `tests/layout/grid-line-names.html`.
+
+### Frames that change size (patch 0920)
+
+A frame's window kept through a new layout of its page hears of its new size (`resized` in `browser_window_rebuild_iframes`), before its scrollbars are chosen, which goes by its page's height. A page of a new size asks its sheets' media queries again (`html_viewport_media`, `css_select_ctx_media_differs`), and is built again if one answers otherwise. A consent dialog opens in a frame that starts with no size, and had stayed laid out for that.
+
+A frame's scrollbars lie over its page as a scroll box's do, thumbs of 4 pixels that take no room and no taps; NetSurf's had taken 16 pixels of a page that was not laid out again for them. `tests/layout/frame-resize.html`.
+
+### ch and ex (patches 0921, 0922)
+
+A `ch` is the advance of the font's own "0" and an `ex` the height of its "x" (`html_font_unit_px`, which libcss asks through `css_unit_ctx`'s `measure`), as `font-size-adjust` already read them (the frontend's `aspect`). libcss had been given no way to ask, and guessed 0.4 and 0.6 of an em where DejaVu has 0.64 and 0.55: an article held to `65ch`, as Tailwind's typography and many blogs have it, was a third too narrow, and The Guardian's consent dialog with it. Only what picks the face goes into the question, as spacing may itself be in `ch`. A `font-size` in either is half an em of the parent's, the standard's own fallback. `tests/css/font-units.html`.
+
+### A block inside a link (patch 0937)
+
+A block in an inline is its paragraph's child, with a line each side that holds the empty start and end of the link. Such a line has no height and margins go through it (`layout_minmax_line`), unless the inline has a margin, padding or border there: the margins of a `display: block` picture in a link had stayed in its paragraph. `tests/layout/block-in-inline-margins.html`. Not done: a line of an empty inline with a border should still be a line high.
+
+## Shares of a height that aspect-ratio gives
+
+What is inside a box takes its percentage heights, least and greatest heights and offsets from the height its `aspect-ratio` gives it (`RATIO_HEIGHT` beside `ABS_HEIGHT` in `layout_find_dimensions`, `layout_apply_minmax_height` and the table's), held to the box's own limits first. They had been automatic, so Airbnb's photographs, `height: 100%` in a card of ratio 20/19, were as tall as each picture. Patch 0941, `tests/layout/aspect-ratio-shares.html` (84 cases, 71 of which the build before fails).
+
+- A grid item with a ratio had none at all: it takes its column's width, its height from that, and is not stretched, as Chromium has it. An explicit `align-self: stretch`, which Chromium does stretch, making the width from the height, is not told apart from the initial value.
+- A flex or grid container with a ratio had been as tall as its items: `layout_flex` and `layout_grid` give it the ratio's height before placing them, and grow it where they do not fit.
+- An absolute box between a left and a right takes its height from the width they make.
+- With width and height both automatic, a least or greatest height goes through the ratio to the width (`layout_ratio_limits`).
+- Not done: what a ratio adds to the least width of a grid's column or a column flex item's cross size.
+
+An absolute or fixed picture, canvas, video or drawing has its own size whatever its insets leave it (CSS 2.1 10.3.8 and 10.6.5, `layout_absolute`, patch 0942): one held to a top and a bottom had been stretched between them, so Discord's figures, kept at their box's bottom by `margin-top: auto`, were as tall as the box. `tests/layout/absolute-pictures.html`.
+
+A height that was asked for makes an automatic width through the ratio in normal flow too (patch 0944, at the end of `layout_find_dimensions`, and in `layout_minmax_block` for what it gives its container): that had been kept to floats, inline blocks and absolute boxes, on a reading of CSS Sizing 4 that Chrome does not share, so a round button of `height: 44px; aspect-ratio: 1; display: flex` was as wide as the page. No less than its content needs (`layout_ratio_least`), and not where a column of a flex container stretches it (`layout_flex_stretched_across`). A row of a given height that stretches an item makes its width so as well, a column's grown item its width where it is not stretched, and an absolute box's top and bottom its width where it has no left and right. Two answers of `tests/layout/aspect-ratio-auto-width.html` were said to be Chrome's and were not. `tests/layout/aspect-ratio-widths.html`, 35 cases.
+
+## Shares of a cell's height, and align-content (patch 1007)
+
+What is in a table's cell with a height in percent has its share of the height the cell comes to, where the table or the cell has a height of its own (a percentage on the cell alone does not count, nor does the row's height, as in Chrome). `layout_table` lays such a cell out twice: for the row's height, with the percentages coming to nothing and what scrolls (`overflow: auto`, `scroll`) adding nothing (`layout_measured_cell`), and again at the height the rows gave it (`layout_cell_filled`), when `layout_cell_shares_height` finds a share among its children; every other cell is still laid out once. They had all been auto. `tests/layout/percent-in-cells.html`, `percent-in-cells-2.html`. Not done: a picture's `max-height` in percent there, which Chrome leaves out and we apply.
+
+`align-content` on a block, a cell, an inline-block, or an item of a flex row or grid places what is in it, all together, in the height it has (`lh__align_content_shift`), and makes the block a formatting context of its own. A cell's goes before its `vertical-align`; a button keeps its content in the middle. Content taller than the box starts at its top: `unsafe`, which Chrome lets leave by the top, is read as nothing. `tests/layout/align-content-of-blocks.html`.
+
+A table stretched by its grid shares the height out between its rows (`grid_relayout_at`), as a flex row's did.
+
+An inline graphic whose height in percent has nothing to be a share of is as tall as its height attribute (`svg_natural_side`), where it had been 150 pixels. `tests/layout/svg-attribute-size.html`. A side its style gives with `calc()` is given, and not automatic, which only the readers that take a unit context say (patch 1010): archive.org's logo was drawn at the 16 pixels its attributes have. `tests/paint/svg-calc-size.html`.
+
+## Cells on their row's baseline (patch 0950)
+
+A cell whose `vertical-align` is not top, middle or bottom stands on its row's baseline, NetSurf's old todo: `layout_table` keeps the lowest first line of such cells and the most any has under it, makes the row tall enough for both, and moves each down by what it lacks. A cell's own height is not counted under the line, a cell with no line in it stands on the end of what it holds, and one with nothing in it takes no part (all Chrome's). A page's reset sheet of `vertical-align: baseline` and every `display: table-cell` meet it. A nested block table gives its container its own baseline (`layout_line_baseline_in`). What moves a cell's contents moves the floats in its blocks as well (`layout_move_children`): canva.com's browser list stayed at the top of its card.
+`tests/layout/cell-baseline.html`, `cell-moves-floats.html`. Not done: `align-content` on a block.
+
+A positioned box with a top, a bottom and a `height` of its content's (`fit-content`, `min-content`, `max-content`) is as tall as its content, and its auto margins centre it (`of_content` in `layout_absolute`, patch 0951); it had been stretched. `tests/layout/positioned-height-content.html`. Not done: such a `max-height`.
+
+### Lines in a button (patch 0958)
+
+A line of a control is as high as its text though it holds none (`layout_gadget_has_line`), but not in a `<button>`, which is a block of what is in it: the lines before and after a flex box in its `<span>` had each taken one, and the buttons of component libraries were three lines high. An empty `<button>` is its padding and border alone. `tests/layout/button-block-in-span.html`.
+
+### Lists of floats
+
+A float is on the list (`float_children`) of the block whose formatting context it is in, which is made again only where that block is laid out as one. A box whose overflow becomes visible is laid out as part of the block around it from then on, so its own list is cleared there; it had stayed, and named boxes that a rebuild in place then freed. What is taken out of the tree also takes its floats off the lists round it (`hide_unlink_floats`). `tests/layout/float-list-left-behind.html`: ten lines that crashed the browser, as LG's carousel did.
+
+A box's own height is held to its `max-height` and `min-height` before what is in it is laid out, in every path that gives one: blocks, floats and inline-blocks, positioned boxes, flex containers and their items across the line, grids. Only a ratio's height had been, so a child of `height: 100%` took the height without the limit (mui.com's front page, 880 pixels for 700). A positioned flex container made by its top and bottom has a definite height for its items too (`ABS_HEIGHT`). A share of a `display: table`'s height is still of nothing. `tests/layout/percent-of-limited.html`.
+
+A gap that is a percentage is of the container's content box, and of nothing where its height is not known (`layout_flex__find_gaps`, patch 1013); it had been no gap in a flex container. A grid of no height lays its rows out again at the height they came to, its percentage row gap then of that, and stays that tall, as Chrome does. `column-gap: 10%` had not been parsed at all, though `gap: 10%` was. `tests/layout/percentage-gaps.html`.
+
+A `::first-line`'s line is laid out twice, and its floats come out of their container before the second (`layout_floats_take_out`, patch 1015): a float added twice was its own next in the list, and the layout never ended. tailwindcss.com's page on states, with a floated `::first-letter` in such a paragraph, froze the browser. `tests/layout/first-letter-floated-in-first-line.html`. A word with no room beside floats goes under the first of them that ends, by the list, not the last one on either side.
+
+The first letter of a block is found past floats, what is positioned and empty inlines (`box_first_letter_style`), where only a text that made the block's first box had one: an article with a picture floated before its text lost its drop cap. `tests/layout/first-letter-after-floats.html`, `first-letter-pieces.html`. Not done: the first letter of a block's first child block.
+
+Text of white space alone makes no item of a flex or grid container under any `white-space`, and none that `pre-line` leaves nothing of makes a line: shadcn's blocks of code, a grid of lines in a `pre`, had an empty row after each. `tests/layout/white-space-between-items.html`.

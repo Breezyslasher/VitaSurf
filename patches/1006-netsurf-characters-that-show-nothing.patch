@@ -1,0 +1,69 @@
+diff --git a/frontends/framebuffer/font_freetype.c b/frontends/framebuffer/font_freetype.c
+index 6d49e97..c6d21ed 100644
+--- a/frontends/framebuffer/font_freetype.c
++++ b/frontends/framebuffer/font_freetype.c
+@@ -1802,6 +1802,9 @@ static FT_UInt fb_next_glyph(const plot_font_style_t *fstyle,
+ 				return 1;
+ 			}
+ 		}
++		/* the font need not have a mark that shows nothing */
++		if (*ucs4 >= 0x80 && text_space_unseen(*ucs4))
++			*ucs4 = 0x200b;
+ 		g = fb_glyph_for(fb_face, face_id, *ucs4);
+ 		/* an emoji, of one character or many, is a picture
+ 		 * (VitaSurf) */
+diff --git a/frontends/monkey/layout.c b/frontends/monkey/layout.c
+index e84818a..9bbec9d 100644
+--- a/frontends/monkey/layout.c
++++ b/frontends/monkey/layout.c
+@@ -103,7 +103,8 @@ static int ft_advance(const plot_font_style_t *fstyle, uint32_t ucs4)
+ 		cap.size = cap.size * FB_CAPITAL_TENTHS / 10;
+ 		return ft_advance(&cap, capital);
+ 	}
+-	if (px <= 0)
++	/* the caller knows of soft hyphens */
++	if (px <= 0 || (ucs4 != 0xad && text_space_unseen(ucs4)))
+ 		return 0;
+ 	if (ucs4 < 128) {
+ 		for (int i = 0; i < FT_CACHE_SIZES; i++) {
+@@ -174,7 +175,7 @@ void monkey_layout_paint(const plot_font_style_t *fstyle, int x, int y,
+ 		unsigned int i, j;
+ 
+ 		o = utf8_next(string, length, o);
+-		if (u == 0xad && o < length)
++		if (u == 0xad ? o < length : text_space_unseen(u))
+ 			continue;
+ 		FT_Set_Pixel_Sizes(face, 0, ft_px(fstyle));
+ 		if (fb_capital(fstyle, u) != 0) {
+diff --git a/utils/text_space.h b/utils/text_space.h
+index 8945cea..d5ad17a 100644
+--- a/utils/text_space.h
++++ b/utils/text_space.h
+@@ -51,12 +51,23 @@ static inline bool text_space_stretches(uint32_t c)
+ 			(c >= 0x20000 && c <= 0x3ffff);
+ }
+ 
+-/** A character that takes no room of its own, nor any after it. */
++/**
++ * A character that takes no room of its own, nor any after it, and is
++ * drawn as nothing whatever the font has for it: joiners, marks of
++ * direction, variation selectors, fillers, tags.
++ */
+ static inline bool text_space_unseen(uint32_t c)
+ {
+-	return c == 0xad || (c >= 0x200b && c <= 0x200f) ||
+-			(c >= 0x202a && c <= 0x202e) || c == 0x2060 ||
+-			c == 0xfeff;
++	if (c < 0x200b)
++		return c == 0xad || c == 0x34f || c == 0x61c || c == 0x115f ||
++				c == 0x17b4 || c == 0x17b5 ||
++				(c >= 0x180b && c <= 0x180f);
++	return c <= 0x200f || (c >= 0x202a && c <= 0x202e) ||
++			(c >= 0x2060 && c <= 0x206f) || c == 0x3164 ||
++			(c >= 0xfe00 && c <= 0xfe0f) || c == 0xfeff ||
++			(c >= 0xfff9 && c <= 0xfffb) ||
++			(c >= 0x1d173 && c <= 0x1d17a) ||
++			(c >= 0xe0000 && c <= 0xe0fff);
+ }
+ 
+ /** Begin a run; false if its style adds no room at all. */

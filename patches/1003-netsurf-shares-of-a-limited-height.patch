@@ -1,0 +1,101 @@
+diff --git a/content/handlers/html/layout.c b/content/handlers/html/layout.c
+index 0962a49..24d9d4f 100644
+--- a/content/handlers/html/layout.c
++++ b/content/handlers/html/layout.c
+@@ -3622,8 +3622,10 @@ layout_block_find_dimensions(const css_unit_ctx *unit_len_ctx,
+ 	box->height = height;
+ 	layout_ratio_mark(box);
+ 	/* held to its limits now, as what is a share of it is of what it
+-	 * comes to */
+-	if (box->flags & RATIO_HEIGHT) {
++	 * comes to: only a ratio's height had been, and the front page of
++	 * mui.com, "height: calc(100vh - 120px); max-height: 700px", had what
++	 * is in it 880 pixels tall */
++	if (box->height != AUTO && box->type != BOX_TABLE) {
+ 		if (max_height >= 0 && box->height > max_height)
+ 			box->height = max_height;
+ 		if (min_height > 0 && box->height < min_height)
+@@ -5046,6 +5048,12 @@ layout_float_find_dimensions(
+ 				available_width, width);
+ 	box->height = height;
+ 	layout_ratio_mark(box);
++	if (box->height != AUTO && box->type != BOX_TABLE) {
++		if (max_height >= 0 && box->height > max_height)
++			box->height = max_height;
++		if (min_height > 0 && box->height < min_height)
++			box->height = min_height;
++	}
+ 
+ 	if (margin[TOP] == AUTO)
+ 		margin[TOP] = 0;
+@@ -10039,7 +10047,7 @@ layout_absolute(struct box *box,
+ 				box->style, containing_block->width, width);
+ 	box->height = height;
+ 	layout_ratio_mark(box);
+-	if (box->flags & RATIO_HEIGHT) {
++	if (height != AUTO) {
+ 		layout_apply_minmax_height(&content->unit_len_ctx, box,
+ 				containing_block);
+ 		height = box->height;
+@@ -10154,13 +10162,18 @@ layout_absolute(struct box *box,
+ 					border[TOP].width - padding[TOP] -
+ 					padding[BOTTOM] - border[BOTTOM].width;
+ 
++			/* it has the height, for its items to be a share of */
+ 			layout_flex_given_box = box;
+ 			layout_flex_given_height = h > 0 ? h : 0;
++			box->flags |= ABS_HEIGHT;
++		} else {
++			box->flags &= ~ABS_HEIGHT;
+ 		}
+ 		{
+ 			int in[7];
+ 
+ 			layout_item_memo_inputs(box, width, in);
++			in[5] = (box->flags & ABS_HEIGHT) != 0 ? 4 : 3;
+ 			flexed = layout_memo_hit(box, in);
+ 			if (!flexed) {
+ 				flexed = layout_flex(box, width, content);
+@@ -10169,6 +10182,7 @@ layout_absolute(struct box *box,
+ 			}
+ 		}
+ 		layout_flex_given_box = NULL;
++		box->flags &= ~ABS_HEIGHT;
+ 		if (!flexed)
+ 			return false;
+ 		box->float_container = NULL;
+diff --git a/content/handlers/html/layout_flex.c b/content/handlers/html/layout_flex.c
+index ff4858d..4d1be4a 100644
+--- a/content/handlers/html/layout_flex.c
++++ b/content/handlers/html/layout_flex.c
+@@ -853,6 +853,16 @@ static void layout_flex_ctx__populate_item_data(
+ 				horizontal ? &item->min_cross : &item->min_main,
+ 				b->margin, b->padding, b->border);
+ 		b->float_container = NULL;
++		/* its height across the line is held to its limits now, as
++		 * what is a share of it is of what it comes to (VitaSurf) */
++		if (horizontal && b->height != AUTO) {
++			if (item->max_cross >= 0 &&
++					b->height > item->max_cross)
++				b->height = item->max_cross;
++			if (item->min_cross > 0 &&
++					b->height < item->min_cross)
++				b->height = item->min_cross;
++		}
+ 
+ 		NSLOG(flex, DEEPDEBUG, "flex-item box: %p: width: %i",
+ 				b, b->width);
+@@ -2319,6 +2329,13 @@ bool layout_flex(struct box *flex, int available_width,
+ 		layout_flex_given_box = NULL;
+ 		layout_flex_given_main = false;
+ 	}
++	/* held to its limits before an item takes a share of it (VitaSurf) */
++	if (flex->height != AUTO) {
++		if (max_height >= 0 && flex->height > max_height)
++			flex->height = max_height;
++		if (min_height > 0 && flex->height < min_height)
++			flex->height = min_height;
++	}
+ 	/* the height aspect-ratio makes of its width, for its items to be
+ 	 * placed in (VitaSurf): a container with a ratio had been as tall
+ 	 * as what is in it */

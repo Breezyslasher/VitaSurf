@@ -1,0 +1,118 @@
+diff --git a/content/handlers/html/html.c b/content/handlers/html/html.c
+index dd862b7..489a4d2 100644
+--- a/content/handlers/html/html.c
++++ b/content/handlers/html/html.c
+@@ -4801,10 +4801,15 @@ bool html_get_id_offset(hlcache_handle *h, lwc_string *frag_id, int *x, int *y)
+ 		box_coords(pos, x, y);
+ 		/* the element the fragment names is the :target
+ 		 * (VitaSurf) */
+-		if (pos->node != NULL)
+-			html_set_dynamic((html_content *)
+-					hlcache_handle_get_content(h),
+-					NSCSS_TARGET, pos->node, false);
++		if (pos->node != NULL) {
++			html_content *c = (html_content *)
++					hlcache_handle_get_content(h);
++			dom_node *n = dom_node_ref(pos->node);
++
++			html_set_dynamic(c, NSCSS_TARGET, n, false);
++			(void) js_fragment_offset(c->jsthread, n, x, y);
++			dom_node_unref(n);
++		}
+ 		return true;
+ 	}
+ 	return false;
+diff --git a/content/handlers/javascript/js.h b/content/handlers/javascript/js.h
+index f27ba81..deddeef 100644
+--- a/content/handlers/javascript/js.h
++++ b/content/handlers/javascript/js.h
+@@ -159,6 +159,16 @@ bool js_fire_event(jsthread *thread, const char *type, struct dom_document *doc,
+  */
+ bool js_events_from_task(bool on);
+ 
++/**
++ * Where the page scrolls to for a link to an element (VitaSurf): less its
++ * scroll-margin and the page's scroll-padding, the boxes around it having
++ * been scrolled to show it.
++ *
++ * \return false, with x and y as they were, when there is no script to say
++ */
++bool js_fragment_offset(jsthread *thread, struct dom_node *node, int *x,
++		int *y);
++
+ /**
+  * An element's box scrolled (VitaSurf): its scroll event is queued for the
+  * next rendering update, once however often it moved.
+diff --git a/content/handlers/javascript/none/none.c b/content/handlers/javascript/none/none.c
+index 6ac7e84..e54ab42 100644
+--- a/content/handlers/javascript/none/none.c
++++ b/content/handlers/javascript/none/none.c
+@@ -81,6 +81,12 @@ bool js_events_from_task(bool on)
+ 	return on;
+ }
+ 
++bool js_fragment_offset(jsthread *thread, struct dom_node *node, int *x,
++		int *y)
++{
++	return false;
++}
++
+ void js_box_scrolled(jsthread *thread, struct dom_node *node)
+ {
+ }
+diff --git a/desktop/browser_private.h b/desktop/browser_private.h
+index c6c0fa6..d9ef678 100644
+--- a/desktop/browser_private.h
++++ b/desktop/browser_private.h
+@@ -189,6 +189,11 @@ struct browser_window {
+ 	 * relayout no longer pulls it back (VitaSurf). */
+ 	bool frag_done;
+ 	bool frag_left;
++	/** where the page was first put, its entry in the history waiting to
++	 * put it where it was left once it is done (VitaSurf) */
++	int ready_sx, ready_sy;
++	/** \a ready_sx and \a ready_sy are set */
++	bool ready_put;
+ 	int frag_sx, frag_sy;
+ 
+ 	/**
+diff --git a/desktop/browser_window.c b/desktop/browser_window.c
+index 9187ed7..abecdc4 100644
+--- a/desktop/browser_window.c
++++ b/desktop/browser_window.c
+@@ -1159,6 +1159,8 @@ static nserror browser_window_content_ready(struct browser_window *bw)
+ 
+ 	/* new content; set scroll_to_top */
+ 	browser_window_update(bw, true);
++	bw->ready_put = browser_window_scroll_offsets(bw, &bw->ready_sx,
++						      &bw->ready_sy);
+ 	content_open(bw->current_content, bw, 0, 0);
+ 	browser_window_set_status(bw, content_get_status_message(bw->current_content));
+ 
+@@ -1188,6 +1190,7 @@ browser_window_content_done(struct browser_window *bw)
+ 	struct rect rect;
+ 	int scrollx;
+ 	int scrolly;
++	bool moved;
+ 
+ 	if (bw->window == NULL) {
+ 		/* Updated browser window's scrollbars. */
+@@ -1212,7 +1215,17 @@ browser_window_content_done(struct browser_window *bw)
+ 		browser_window_update_favicon(bw->current_content, bw, NULL);
+ 	}
+ 
+-	if (bw->loading_content == NULL &&
++	/*
++	 * Not once the view has been moved (VitaSurf): by the reader, who
++	 * does not wait for the last picture of a slow page, or by a script,
++	 * as its load handler does before this. A new page's entry says the
++	 * top, and both were thrown back there as it finished.
++	 */
++	moved = bw->ready_put &&
++		browser_window_scroll_offsets(bw, &scrollx, &scrolly) &&
++		(scrollx != bw->ready_sx || scrolly != bw->ready_sy);
++	bw->ready_put = false;
++	if (bw->loading_content == NULL && !moved &&
+ 	    browser_window_history_get_scroll(bw, &sx, &sy) == NSERROR_OK) {
+ 		scrollx = (int)((float)content_get_width(bw->current_content) * sx);
+ 		scrolly = (int)((float)content_get_height(bw->current_content) * sy);

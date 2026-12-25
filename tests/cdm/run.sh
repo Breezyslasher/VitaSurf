@@ -7,6 +7,7 @@
 set -eo pipefail
 R=$(cd "$(dirname "$0")/../.." && pwd)
 OUT=${1:-$(mktemp -d)}
+[ $# -gt 0 ] || trap 'rm -rf "${OUT:?}"' EXIT
 CC=arm-linux-gnueabihf-gcc
 CXX=arm-linux-gnueabihf-g++
 # MODE=thumb builds both sides as Thumb-2, as the Vita build is

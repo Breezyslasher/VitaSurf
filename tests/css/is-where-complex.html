@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<!-- :is() and :where() whose arguments have combinators, with more to the left
+     of them (VitaSurf): Tailwind's typography has .prose :where(.prose >
+     :first-child), which matched nothing. Expected: every line PASS, the
+     values Chrome's. -->
+<html><head><meta charset="utf-8"><style>
+.p h2{color:red}
+.p :where(.p > :first-child):not(:where([class~="not-prose"],[class~="not-prose"] *)){margin-top:7px}
+.p :where(h2):not(:where([class~="not-prose"],[class~="not-prose"] *)){margin-bottom:9px}
+.q :is(.q > b){font-size:20px}.r :where(.q ~ div, .z){padding:3px}.s :is(.s b, i + u){letter-spacing:2px}.t:not(.p > .t){word-spacing:5px}.p>:where(:first-child){padding-left:4px}
+</style></head><body>
+<div class=p><h2 id=a>x</h2><div class=not-prose><h2 id=b>y</h2></div></div><div class=q><b id=c>c</b><i><b id=d>d</b></i></div><div class=r><p class=q></p><div id=e>e</div></div><div class=s><b id=f>f</b><i>i</i><u id=g>g</u></div><div class=t id=h>h</div>
+<script>
+[
+  ['a', 'marginTop', '7px'],
+  ['a', 'marginBottom', '9px'],
+  ['b', 'marginTop', '19.92px'],
+  ['b', 'marginBottom', '19.92px'],
+  ['c', 'fontSize', '20px'],
+  ['d', 'fontSize', '16px'],
+  ['e', 'paddingTop', '3px'],
+  ['f', 'letterSpacing', '2px'],
+  ['g', 'letterSpacing', '2px'],
+  ['h', 'wordSpacing', '5px'],
+  ['a', 'paddingLeft', '4px']
+].forEach(function (r) {
+  var got = getComputedStyle(document.getElementById(r[0]))[r[1]];
+  var ok = got === r[2] || Math.abs(parseFloat(got) - parseFloat(r[2])) < 0.01;
+  console.log((ok ? 'PASS ' : 'FAIL ') + r[0] + ' ' + r[1] + ' ' + got + (ok ? '' : ' not ' + r[2]));
+});
+</script></body></html>

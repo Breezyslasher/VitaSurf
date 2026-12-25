@@ -44,7 +44,15 @@ check "cd" 50 160 00000000 10.5 400
 check "b" 30 160 00000000 10.5 400
 check "c" 32.5 184 00000000 10.5 400
 check "scaled" 210 114 00000000 8.25 400
-check "unfilled" 200 140 000000ff 10.5 400
+# text with a line is drawn as its letters' outline, on the same place
+if echo "$out" | awk '/PLOT PATHDATA/{ok=0;for(i=4;i<=NF;i++){if($i+0==0&&$i!="0.0"){c=0;continue}
+		c++;if(c%2){if($i<199||$i>262){ok=-9;break}}
+		else if($i<127||$i>141){ok=-9;break}else ok++}
+		if(ok>40)found=1}END{exit !found}'; then
+	echo "PASS unfilled"
+else
+	echo "FAIL unfilled: no outline of it"; fails=1
+fi
 check "half" 200 180 7f000000 10.5 400
 for t in hidden gone; do
 	if echo "$out" | grep -q "PLOT TEXT.*STR $t"; then

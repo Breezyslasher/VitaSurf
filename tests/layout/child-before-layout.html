@@ -38,7 +38,7 @@ addEventListener('load', function () {
   setTimeout(function () {
     ok('the div put into <html>', $('r').offsetWidth + 'x' + $('r').offsetHeight, '50x5');
     ok('before the body, put in before it was parsed', $('r').offsetTop, 0);
-    ok('the body after it', document.body.offsetTop, 5);
+    ok('the body after it', document.body.getBoundingClientRect().top, 5);
     ok('the child put first', $('p0').offsetWidth, 25);
     ok('the old first child', $('p1').offsetWidth, 10);
     ok('one box each', $('list').offsetHeight, 8);

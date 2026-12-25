@@ -1,0 +1,327 @@
+diff --git a/src/svgtiny.c b/src/svgtiny.c
+index f9ed842..bb66b3d 100644
+--- a/src/svgtiny.c
++++ b/src/svgtiny.c
+@@ -964,6 +964,8 @@ static bool svgtiny_scales_evenly(const struct svgtiny_parse_state *state)
+  * Whether a stroke is drawn as the shape of its outline: one wider some
+  * ways than others, and a wide one that is not round, whose ends and
+  * corners a caller drawing it a segment at a time gets only nearly right.
++ * One in a mask always is: a mask takes no lines, and icons of thin or
++ * round ones, as Codecademy's are, were not drawn at all.
+  */
+ static bool svgtiny_wants_outline(const struct svgtiny_parse_state *state)
+ {
+@@ -971,7 +973,7 @@ static bool svgtiny_wants_outline(const struct svgtiny_parse_state *state)
+ 
+ 	if (state->fixed_stroke || !(state->stroke_width > 0))
+ 		return false;
+-	if (!svgtiny_scales_evenly(state))
++	if (state->in_mask || !svgtiny_scales_evenly(state))
+ 		return true;
+ 	return (state->stroke_cap != svgtiny_CAP_ROUND ||
+ 			state->stroke_join != svgtiny_JOIN_ROUND) &&
+@@ -2873,6 +2875,7 @@ initialise_parse_state(struct svgtiny_parse_state *state,
+ 	state->clip = NULL;
+ 	state->geometry = false;
+ 	state->extent = NULL;
++	state->in_mask = false;
+ 	state->owner = diagram;
+ 	state->depth = 0;
+ 	state->measured = NULL;
+diff --git a/src/svgtiny_gradient.c b/src/svgtiny_gradient.c
+index 0ecf6da..f1bc817 100644
+--- a/src/svgtiny_gradient.c
++++ b/src/svgtiny_gradient.c
+@@ -748,6 +748,7 @@ svgtiny_code svgtiny_apply_clip(struct svgtiny_parse_state *state,
+ 		turned = mask && sub.mask_alpha &&
+ 				mask_turned(ref, state, ends);
+ 		sub.extent = turned ? &all : NULL;
++		sub.in_mask = mask;
+ 		code = svgtiny_parse_children(ref, &sub);
+ 		if (code == svgtiny_OK)
+ 			code = clip_take(&scratch, mask, mask &&
+@@ -763,6 +764,208 @@ svgtiny_code svgtiny_apply_clip(struct svgtiny_parse_state *state,
+ /** The most tiles of a pattern drawn over a shape. */
+ #define PATTERN_TILES_MAX 1024
+ 
++/** How many tiles are few enough to be drawn one by one before there is
++ * another way, and how long the paths of all tiles in one may be. */
++#define PATTERN_TILES_FEW 64
++#define PATTERN_PATH_MAX (160 * 1024)
++/** The area of a tile, in pixels, below which many are but a tint. */
++#define PATTERN_TILE_FINE 64
++
++/** The area a path goes round, holes taken off. */
++static float path_area(const float *p, unsigned int n)
++{
++	float x = 0, y = 0, sx = 0, sy = 0, area = 0;
++	unsigned int i = 0, k;
++
++	while (i < n) {
++		float nx = sx, ny = sy;
++
++		switch ((int) p[i]) {
++		case svgtiny_PATH_MOVE:
++			area += x * sy - sx * y;
++			sx = x = p[i + 1];
++			sy = y = p[i + 2];
++			i += 3;
++			continue;
++		case svgtiny_PATH_LINE:
++			nx = p[i + 1];
++			ny = p[i + 2];
++			i += 3;
++			break;
++		case svgtiny_PATH_BEZIER:
++			for (k = 1; k <= 4; k++) {
++				float t = k / 4.0f, u = 1 - t;
++				float bx = u * u * u * x + 3 * u * u * t *
++						p[i + 1] + 3 * u * t * t *
++						p[i + 3] + t * t * t * p[i + 5];
++				float by = u * u * u * y + 3 * u * u * t *
++						p[i + 2] + 3 * u * t * t *
++						p[i + 4] + t * t * t * p[i + 6];
++
++				area += (k == 1 ? x : nx) * by -
++						bx * (k == 1 ? y : ny);
++				nx = bx;
++				ny = by;
++			}
++			x = nx;
++			y = ny;
++			i += 7;
++			continue;
++		default:
++			i++;
++			break;
++		}
++		area += x * ny - nx * y;
++		x = nx;
++		y = ny;
++	}
++	return fabsf(area + x * sy - sx * y) / 2;
++}
++
++/** Tiles of a pattern: the first's drawing, where its cell is, how far the
++ * next each way, and how many there are. */
++struct tiles {
++	struct svgtiny_diagram drawing;
++	struct svgtiny_extent cell;
++	int across, down;
++};
++
++/** Whether each shape of a tile is a plain one inside the tile, so that
++ * nothing of it is cut off, and how long all their paths are. */
++static bool tiles_plain(const struct tiles *t, unsigned int *length)
++{
++	unsigned int i;
++
++	*length = 0;
++	for (i = 0; i < t->drawing.shape_count; i++) {
++		const struct svgtiny_shape *s = &t->drawing.shape[i];
++		struct svgtiny_extent e;
++
++		if (s->path == NULL || s->text != NULL || s->clip != NULL ||
++				s->fill_gradient != NULL ||
++				s->stroke != svgtiny_TRANSPARENT ||
++				!svgtiny_path_extent(s->path, s->path_length,
++					&e) ||
++				e.x0 < t->cell.x0 - 0.02f ||
++				e.y0 < t->cell.y0 - 0.02f ||
++				e.x1 > t->cell.x1 + 0.02f ||
++				e.y1 > t->cell.y1 + 0.02f)
++			return false;
++		*length += s->path_length;
++	}
++	return true;
++}
++
++/** Add a shape of a tile, its path that of all tiles; or a tint. */
++static svgtiny_code tiles_add(float *path, unsigned int length,
++		const struct svgtiny_shape *like, svgtiny_colour fill,
++		float opacity, const struct svgtiny_clip *clip,
++		struct svgtiny_parse_state *state)
++{
++	struct svgtiny_shape *shape = path == NULL ? NULL :
++			svgtiny_add_shape(state);
++
++	if (shape == NULL) {
++		free(path);
++		return svgtiny_OUT_OF_MEMORY;
++	}
++	shape->path = path;
++	shape->path_length = length;
++	shape->fill = fill;
++	shape->fill_even_odd = like->fill_even_odd;
++	shape->fill_opacity = opacity;
++	shape->stroke = svgtiny_TRANSPARENT;
++	shape->clip = clip;
++	state->diagram->shape_count++;
++	return svgtiny_OK;
++}
++
++/**
++ * Fill a path with many tiles of a pattern as one shape for each of a
++ * tile's, or as the tint very fine ones are.
++ *
++ * \param clip  the path, as a clip
++ * \return false if they are to be drawn one by one
++ */
++static bool tiles_fill(const struct tiles *t, struct svgtiny_clip *clip,
++		struct svgtiny_parse_state *state, svgtiny_code *code)
++{
++	float w = t->cell.x1 - t->cell.x0, h = t->cell.y1 - t->cell.y0;
++	float r = 0, g = 0, b = 0, cover = 0;
++	unsigned int length, i, k;
++	int cx, cy;
++
++	if (!tiles_plain(t, &length))
++		return false;
++	*code = svgtiny_OK;
++	if ((float) length * t->across * t->down <= PATTERN_PATH_MAX) {
++		for (i = 0; i < t->drawing.shape_count &&
++				*code == svgtiny_OK; i++) {
++			const struct svgtiny_shape *s = &t->drawing.shape[i];
++			unsigned int n = 0;
++			float *all = malloc((size_t) s->path_length *
++					t->across * t->down * sizeof(*all));
++
++			for (cy = 0; all != NULL && cy < t->down; cy++) {
++				for (cx = 0; cx < t->across; cx++) {
++					const float *p = s->path;
++
++					for (k = 0; k < s->path_length; ) {
++						int left = (int) p[k] ==
++							svgtiny_PATH_CLOSE ?
++							0 : (int) p[k] ==
++							svgtiny_PATH_BEZIER ?
++							3 : 1;
++
++						all[n++] = p[k++];
++						for (; left > 0; left--) {
++							all[n++] = p[k++] +
++								cx * w;
++							all[n++] = p[k++] +
++								cy * h;
++						}
++					}
++				}
++			}
++			*code = tiles_add(all, n, s, s->fill, s->fill_opacity,
++					clip, state);
++		}
++		return true;
++	}
++	if (w * h > PATTERN_TILE_FINE)
++		return false;
++
++	for (i = 0; i < t->drawing.shape_count; i++) {
++		const struct svgtiny_shape *s = &t->drawing.shape[i];
++		float c = path_area(s->path, s->path_length) / (w * h) *
++				s->fill_opacity;
++
++		if (s->fill == svgtiny_TRANSPARENT)
++			continue;
++		cover += c;
++		r += c * svgtiny_RED(s->fill);
++		g += c * svgtiny_GREEN(s->fill);
++		b += c * svgtiny_BLUE(s->fill);
++	}
++	if (cover > 0) {
++		const struct svgtiny_clip_part *part = &clip->part[0];
++		struct svgtiny_shape like = {
++			.fill_even_odd = part->even_odd
++		};
++		float *whole = malloc(part->path_length * sizeof(*whole));
++
++		if (whole != NULL)
++			memcpy(whole, part->path,
++					part->path_length * sizeof(*whole));
++		*code = tiles_add(whole, part->path_length, &like,
++				svgtiny_RGB((int) (r / cover + 0.5f),
++					(int) (g / cover + 0.5f),
++					(int) (b / cover + 0.5f)),
++				cover < 1 ? cover : 1, clip->next, state);
++	}
++	return true;
++}
++
+ /** Fill a path with a pattern: its tiles, seen through the path. */
+ static svgtiny_code pattern_fill(dom_element *element, const float *p,
+ 		unsigned int n, const struct svgtiny_extent *box,
+@@ -779,6 +982,7 @@ static svgtiny_code pattern_fill(dom_element *element, const float *p,
+ 	svgtiny_code code = svgtiny_OK;
+ 	unsigned int i;
+ 	int cx, cy;
++	float tiles;
+ 
+ 	if (state->depth > SVGTINY_DEPTH_MAX)
+ 		return svgtiny_OK;
+@@ -875,14 +1079,53 @@ static svgtiny_code pattern_fill(dom_element *element, const float *p,
+ 		if (py < ty0) ty0 = py;
+ 		if (py > ty1) ty1 = py;
+ 	}
+-	if ((ceilf(tx1) - floorf(tx0)) * (ceilf(ty1) - floorf(ty0)) >
+-			PATTERN_TILES_MAX) {
++	tiles = (ceilf(tx1) - floorf(tx0)) * (ceilf(ty1) - floorf(ty0));
++	if (!(tiles < 1e7f)) {
+ 		chain_free(&chain);
+ 		return svgtiny_OK;
+ 	}
+ 	svgtiny_matrix_multiply(&sub.ctm, place.a, place.b, place.c, place.d,
+ 			place.e, place.f);
+ 	view_box = chain_attribute(&chain, state->interned_viewBox);
++	if (tiles > PATTERN_TILES_FEW && fabsf(sub.ctm.b) < 1e-6f &&
++			fabsf(sub.ctm.c) < 1e-6f && sub.ctm.a > 0 &&
++			sub.ctm.d > 0) {
++		struct svgtiny_parse_state tile = sub;
++		struct tiles t;
++		bool done;
++
++		memset(&t, 0, sizeof(t));
++		cx = (int) floorf(tx0 + 1e-4f);
++		cy = (int) floorf(ty0 + 1e-4f);
++		t.across = (int) ceilf(tx1 - 1e-4f) - cx;
++		t.down = (int) ceilf(ty1 - 1e-4f) - cy;
++		svgtiny_matrix_multiply(&tile.ctm, 1, 0, 0, 1,
++				x + cx * w, y + cy * h);
++		t.cell.x0 = tile.ctm.e;
++		t.cell.y0 = tile.ctm.f;
++		t.cell.x1 = tile.ctm.e + tile.ctm.a * w;
++		t.cell.y1 = tile.ctm.f + tile.ctm.d * h;
++		tile.diagram = &t.drawing;
++		tile.clip = NULL;
++		tile.in_mask = true;	/* lines as shapes */
++		if (view_box != NULL)
++			svgtiny_apply_viewbox(element, view_box, w, h, &tile);
++		else if (inside)
++			svgtiny_matrix_multiply(&tile.ctm, box->x1 - box->x0,
++					0, 0, box->y1 - box->y0, 0, 0);
++		else
++			svgtiny_matrix_multiply(&tile.ctm, 1, 0, 0, 1, -x, -y);
++		code = svgtiny_parse_children(content, &tile);
++		done = code != svgtiny_OK ||
++				tiles_fill(&t, clip, state, &code);
++		scratch_free(&t.drawing);
++		if (done || tiles > PATTERN_TILES_MAX) {
++			if (view_box != NULL)
++				dom_string_unref(view_box);
++			chain_free(&chain);
++			return code;
++		}
++	}
+ 	for (cy = (int) floorf(ty0 + 1e-4f); code == svgtiny_OK &&
+ 			cy < (int) ceilf(ty1 - 1e-4f); cy++) {
+ 		for (cx = (int) floorf(tx0 + 1e-4f); code == svgtiny_OK &&
+diff --git a/src/svgtiny_internal.h b/src/svgtiny_internal.h
+index 9702e98..1536da3 100644
+--- a/src/svgtiny_internal.h
++++ b/src/svgtiny_internal.h
+@@ -135,6 +135,7 @@ struct svgtiny_parse_state {
+ 	/* grown by the box of every shape that is read, seen or not, for a
+ 	 * filter to know what it is of; NULL when nothing asks */
+ 	struct svgtiny_extent *extent;
++	bool in_mask;	/* what is read is a mask's, which is of shapes */
+ 
+ 	enum svgtiny_cap stroke_cap;
+ 	enum svgtiny_join stroke_join;

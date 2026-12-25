@@ -1,0 +1,14 @@
+<!DOCTYPE html><meta charset="utf-8"><title>Script memory limit</title>
+<!-- The limit on what script holds goes up while the heap has plenty, and
+     stops at three quarters of it (heap_limit_cb): in the harness, whose heap
+     is taken for 300 MB, from 159 MB to under 225. -->
+<script>
+var held=[],mb=0,why='nothing';
+try{for(;mb<400;mb+=2){var a=new Uint8Array(2<<20);a[0]=1;held.push(a);}}
+catch(e){why=e.name;}
+held=null;
+console.log((mb>=196&&mb<=226?'PASS':'FAIL')+' held '+(mb>=196?mb<=226?'about 200':mb:mb)+' MB before it was refused');
+console.log((why!='nothing'?'PASS':'FAIL')+' then refused');
+var b=null;try{b=new Uint8Array(20<<20);}catch(e){}
+console.log((b?'PASS':'FAIL')+' and what was let go can be had again');
+</script>

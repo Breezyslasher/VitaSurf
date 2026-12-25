@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<!-- A variable made of others is worked out for the element that declares it, and what inherits it inherits what it came to. It was passed down as written, so a section's --base changed the root's --main: var(--base) for everything in it. The expected lines are Chrome's. -->
+<meta charset=utf-8>
+<script>var out=[];function note(s){out.push(s);}</script>
+<style>:root{--base:rgb(1,1,1);--main:var(--base);--pad:4px;--m2:calc(var(--pad)*2);--und:var(--nope);--fb:var(--nope,7px);--cyc:var(--cyc2);--cyc2:var(--cyc)}
+.t{--base:rgb(2,2,2);--pad:10px;--nope:3px}
+.r{--main:var(--base)}
+i{display:block;color:var(--main);width:var(--m2);height:var(--fb);margin-left:var(--und,9px)}
+.p::before{content:"x";color:var(--main);--base:rgb(4,4,4)}
+.cy{--base:var(--base)}
+</style><i id=a></i><div class=t><i id=b></i><div><i id=c></i></div><div class=r><i id=d></i></div></div><i id=e class=p></i><i id=f class=cy></i><i id=g class="t"></i><i id=h class="t r"></i>
+<div class=t style="--main:var(--base)"><i id=j></i><div style="--base:rgb(9,9,9)"><i id=k></i></div></div>
+<script>'abcdefghjk'.split('').forEach(function(x){var c=getComputedStyle(document.getElementById(x));note(''+x+' '+[c.color,c.width,c.height,c.marginLeft,c.getPropertyValue('--main'),c.getPropertyValue('--m2'),c.getPropertyValue('--und'),c.getPropertyValue('--fb'),c.getPropertyValue('--cyc'),c.getPropertyValue('--base')]);});note(''+getComputedStyle(e,'::before').color);
+document.documentElement.style.setProperty('--base','rgb(5,5,5)');note(''+'abcdefghjk'.split('').map(x=>getComputedStyle(document.getElementById(x)).color));</script>
+<script>onload=function(){var want=[
+ "a rgb(1, 1, 1),8px,7px,9px,rgb(1,1,1),calc(4px*2),,7px,,rgb(1,1,1)",
+ "b rgb(1, 1, 1),8px,7px,9px,rgb(1,1,1),calc(4px*2),,7px,,rgb(2,2,2)",
+ "c rgb(1, 1, 1),8px,7px,9px,rgb(1,1,1),calc(4px*2),,7px,,rgb(2,2,2)",
+ "d rgb(2, 2, 2),8px,7px,9px,rgb(2,2,2),calc(4px*2),,7px,,rgb(2,2,2)",
+ "e rgb(1, 1, 1),8px,7px,9px,rgb(1,1,1),calc(4px*2),,7px,,rgb(1,1,1)",
+ "f rgb(1, 1, 1),8px,7px,9px,rgb(1,1,1),calc(4px*2),,7px,,",
+ "g rgb(1, 1, 1),8px,7px,9px,rgb(1,1,1),calc(4px*2),,7px,,rgb(2,2,2)",
+ "h rgb(2, 2, 2),8px,7px,9px,rgb(2,2,2),calc(4px*2),,7px,,rgb(2,2,2)",
+ "j rgb(2, 2, 2),8px,7px,9px,rgb(2,2,2),calc(4px*2),,7px,,rgb(2,2,2)",
+ "k rgb(2, 2, 2),8px,7px,9px,rgb(2,2,2),calc(4px*2),,7px,,rgb(9,9,9)",
+ "rgb(1, 1, 1)",
+ "rgb(5, 5, 5),rgb(5, 5, 5),rgb(5, 5, 5),rgb(2, 2, 2),rgb(5, 5, 5),rgb(5, 5, 5),rgb(5, 5, 5),rgb(2, 2, 2),rgb(2, 2, 2),rgb(2, 2, 2)"
+ ];
+ for(var i=0;i<Math.max(out.length,want.length);i++)console.log((out[i]===want[i]?'PASS ':'FAIL ')+out[i]+(out[i]===want[i]?'':', Chrome: '+want[i]));};</script>

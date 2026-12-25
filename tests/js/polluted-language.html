@@ -1,0 +1,193 @@
+<!doctype html>
+<!-- A page whose old library adds to Object.prototype and puts its own functions in the place of the language's: the browser's own code goes on as it was. The expected lines are Chrome's. -->
+<meta charset=utf-8><title>r</title><body>
+<div id=d style="width:50px;height:20px;transition:opacity .05s">x</div><form id=f><input id=i name=a value=b><button id=b>go</button></form>
+<iframe id=fr srcdoc="<p>hi"></iframe>
+<script>var out=[];function note(s){if(!/NOTHINGDROPPED/.test(s))out.push(s);}</script>
+<script>
+var hits={},P=[],R={};
+var js='Object Function Array Number String Boolean Symbol Date RegExp Error EvalError RangeError ReferenceError SyntaxError TypeError URIError AggregateError Promise Proxy Reflect Map Set WeakMap WeakSet WeakRef FinalizationRegistry Math JSON Intl Atomics ArrayBuffer SharedArrayBuffer DataView Int8Array Uint8Array Uint8ClampedArray Int16Array Uint16Array Int32Array Uint32Array Float16Array Float32Array Float64Array BigInt BigInt64Array BigUint64Array Iterator NaN Infinity WebAssembly'.split(' ');
+var real={};
+var clear=window.setTimeout.bind(window);function log(s){note(''+s);}
+Object.getOwnPropertyNames(window).forEach(function(n){if(/^[A-Z]/.test(n))try{real[n]=window[n];}catch(e){}});
+/* what an old library does to the language's own */
+var AP=Array.prototype,OP=Object.prototype,use=function(n){hits[n]=(hits[n]||0)+1;};
+OP.extend=function(o){for(var k in o)this[k]=o[k];return this;};OP.foo='bar';
+AP.contains=function(x){return this.indexOf(x)>=0;};AP.each=AP.forEach;AP.remove=function(){return 1;};
+String.prototype.toArray=function(){return this.split('');};Function.prototype.method=function(){return this;};Number.prototype.times=function(){};
+AP.toJSON=function(){return 'ARRAY';};
+AP.reduce=function(){return this.length>1?this:this[0];};
+AP.entries=function(){return this.map(function(x){return x;});};
+AP.find=function(f){for(var i=0;i<this.length;i++)if(f(this[i],i))return this[i];};
+Array.from=function(x){if(!x)return [];var a=[],l=x.length||0;while(l--)a[l]=x[l];return a;};
+AP.flat=function(){return 'flat';};AP.values=undefined;AP.keys=undefined;AP.fill=undefined;AP.includes=undefined;AP.at=undefined;AP.findIndex=undefined;
+String.prototype.startsWith=undefined;String.prototype.endsWith=undefined;String.prototype.includes=undefined;String.prototype.padStart=undefined;String.prototype.repeat=undefined;String.prototype.matchAll=undefined;
+Object.entries=undefined;Object.values=undefined;Object.assign=undefined;Object.fromEntries=undefined;
+Function.prototype.bind=function(t){var f=this,a=[].slice.call(arguments,1);return function(){return f.apply(t,a.concat([].slice.call(arguments)));};};
+Date.now=function(){return 5;};Date=function(){return {getTime:function(){return 7;}};};
+Math.random=function(){return .5;};Number.isInteger=undefined;Number.isFinite=undefined;
+Map=Set=WeakMap=WeakSet=Symbol=Reflect=Proxy=undefined;
+
+function T(n,fn){P.push(new real.Promise(function(ok){
+ var done=false;function end(s){if(done)return;done=true;R[n]=s;ok();}
+ clear(function(){end('nothing');},2500);
+ try{fn(end);}catch(e){end('threw '+e.name+' '+e.message);}}));}
+function nm(e){return Object.prototype.toString.call(e);}
+var d=document.getElementById('d'),i=document.getElementById('i'),f=document.getElementById('f');
+T('rect',function(e){var r=d.getBoundingClientRect();e(nm(r)+r.width);});
+T('rects',function(e){e(nm(d.getClientRects())+d.getClientRects().length+nm(d.getClientRects()[0]));});
+T('domex',function(e){try{document.createElement('1');}catch(x){e(nm(x)+x.name);}});
+T('domex2',function(e){try{d.removeChild(document.body);}catch(x){e(nm(x)+x.name);}});
+T('qs',function(e){try{d.querySelector('[');}catch(x){e(nm(x)+x.name);}});
+T('click',function(e){d.onclick=function(v){e(nm(v));};d.click();});
+T('submit',function(e){f.onsubmit=function(v){v.preventDefault();e(nm(v)+nm(v.submitter));};f.requestSubmit();});
+T('formdata',function(e){f.addEventListener('formdata',function(v){e(nm(v)+nm(v.formData));});new real.FormData(f);});
+T('reset',function(e){f.onreset=function(v){e(nm(v));};f.reset();});
+T('focus',function(e){i.onfocus=function(v){e(nm(v));};i.focus();});
+T('invalid',function(e){var q=document.createElement('input');q.required=true;q.oninvalid=function(v){e(nm(v));};q.checkValidity();});
+T('postMessage',function(e){addEventListener('message',function(v){if(v.data==='m')e(nm(v));});postMessage('m','*');});
+T('channel',function(e){var c=new real.MessageChannel();c.port1.onmessage=function(v){e(nm(v)+v.data);};c.port2.postMessage(1);});
+T('broadcast',function(e){var a=new real.BroadcastChannel('z'),b=new real.BroadcastChannel('z');a.onmessage=function(v){e(nm(v)+v.data);};b.postMessage(3);});
+T('hash',function(e){addEventListener('hashchange',function(v){e(nm(v));});location.hash='#q';});
+T('xhr',function(e){var x=new real.XMLHttpRequest(),s='';x.responseType='blob';x.onprogress=function(v){s=nm(v);};x.onload=function(v){e(s+nm(v)+nm(x.response));};x.onerror=function(){e('error');};x.open('GET','data:text/html,<p>x');x.send();});
+T('xhrdoc',function(e){var x=new real.XMLHttpRequest();x.responseType='document';x.onload=function(v){e(nm(x.response));};x.open('GET','data:text/html,<p>x');x.send();});
+T('fetch',function(e){fetch('data:text/html,<p>x').then(function(r){return r.blob().then(function(b){return nm(r)+nm(r.headers)+nm(b);});}).then(e,function(x){e('no '+x);});});
+T('fetchjson',function(e){fetch('data:application/json,{"a":1}').then(function(r){return r.clone().json();}).then(function(j){e(JSON.stringify(j));},function(x){e('no '+x);});});
+T('fetchfd',function(e){fetch('data:application/x-www-form-urlencoded,a=1',{headers:{a:'b'}}).then(function(r){return r.text();}).then(function(j){e(j);},function(x){e('no '+x);});});
+T('fetchreq',function(e){var c=new real.AbortController();var q=new real.Request('data:text/html,<p>x',{signal:c.signal,method:'POST',body:new real.URLSearchParams('a=b')});q.text().then(function(t){e(t+nm(q.signal)+nm(q.headers));},function(x){e('no '+x);});});
+T('respform',function(e){new real.Response('a=1&b=2',{headers:{'content-type':'application/x-www-form-urlencoded'}}).formData().then(function(x){e(nm(x)+x.get('b'));},function(x){e('no '+x);});});
+T('stream',function(e){var r=new real.Response('abc').body;r.getReader().read().then(function(x){e(nm(r)+x.value.length);},function(x){e('no '+x);});});
+T('tee',function(e){var r=new real.Response('abc').body.tee();e(r.map(nm).join());});
+T('pipe',function(e){new real.Response(new real.Response('abc').body.pipeThrough(new real.TextDecoderStream()).pipeThrough(new real.TextEncoderStream())).text().then(e,function(x){e('no '+x);});});
+T('compress',function(e){new real.Response(new real.Response('abc').body.pipeThrough(new real.CompressionStream('gzip')).pipeThrough(new real.DecompressionStream('gzip'))).text().then(e,function(x){e('no '+x);});});
+T('abort',function(e){var c=new real.AbortController();c.signal.onabort=function(v){e(nm(v)+nm(c.signal.reason));};c.abort();});
+T('aborted fetch',function(e){var c=new real.AbortController();fetch('data:text/html,<p>x',{signal:c.signal}).then(function(){e('?');},function(x){e(nm(x)+x.name);});c.abort();});
+T('timeout',function(e){var s=real.AbortSignal.timeout(20);s.onabort=function(){e(nm(s.reason)+s.reason.name);};});
+T('error',function(e){addEventListener('error',function(v){if(/boom/.test(v.message)){e(nm(v));v.preventDefault();}});clear(function(){throw new Error('boom');},0);});
+T('rejection',function(e){addEventListener('unhandledrejection',function(v){if(v.reason===77){e(nm(v));}v.preventDefault();});real.Promise.reject(77);});
+T('resize',function(e){new real.ResizeObserver(function(l){e(nm(l[0])+nm(l[0].contentRect));}).observe(d);});
+T('intersection',function(e){new real.IntersectionObserver(function(l){e(nm(l[0])+nm(l[0].boundingClientRect));}).observe(d);});
+T('animate',function(e){var a=d.animate([{width:'1px'},{width:'2px'}],20);a.onfinish=function(v){e(nm(a)+nm(v)+nm(a.effect));};});
+T('animcancel',function(e){var a=d.animate([{height:'1px'},{height:'2px'}],2000);a.finished.catch(function(x){e(nm(x)+x.name);});a.cancel();});
+T('innerHTML',function(e){var q=document.createElement('div');q.innerHTML='<p>a<svg><path/></svg><template>x</template>';e(nm(q.firstChild)+nm(q.childNodes)+nm(q.children)+nm(q.querySelector('path'))+nm(q.querySelector('template').content));});
+T('clone',function(e){e(nm(f.cloneNode(true).elements)+nm(document.createDocumentFragment())+nm(document.createRange())+nm(document.createTreeWalker(d))+nm(getSelection()));});
+T('style',function(e){e(nm(d.style)+nm(getComputedStyle(d))+nm(d.classList)+nm(d.dataset)+nm(d.attributes)+nm(document.styleSheets));});
+T('geometry',function(e){var m=new real.DOMMatrix('translate(1px,2px)');e(nm(m.multiply(m))+nm(m.inverse())+nm(new real.DOMPoint(1,2).matrixTransform(m)));});
+T('quad',function(e){var q=new real.DOMQuad();e(nm(q.p1)+nm(q.getBounds()));});
+T('canvas',function(e){var c=document.createElement('canvas');c.width=c.height=4;var x=c.getContext('2d');e(nm(x)+nm(x.getImageData(0,0,2,2))+nm(x.createLinearGradient(0,0,1,1))+nm(x.getTransform())+nm(x.measureText('a')));});
+T('toBlob',function(e){var c=document.createElement('canvas');c.width=c.height=4;c.toBlob(function(b){e(nm(b)+b.type);});});
+T('bitmap',function(e){createImageBitmap(new real.ImageData(2,2)).then(function(b){e(nm(b)+b.width);},function(x){e('no '+x);});});
+T('blob',function(e){var b=new real.Blob(['abc']);e(nm(b.slice(1))+b.slice(1).size+nm(b.stream()));b.text();});
+T('reader',function(e){var r=new real.FileReader();r.onload=function(v){e(nm(v)+r.result);};r.readAsDataURL(new real.Blob(['abc']));});
+T('objurl',function(e){var u=real.URL.createObjectURL(new real.Blob(['abc']));fetch(u).then(function(r){return r.text();}).then(e,function(x){e('no '+x);});});
+T('url',function(e){var u=new real.URL('http://a/?b=c');e(nm(u.searchParams)+u.searchParams.get('b'));});
+T('idb',function(e){var r=indexedDB.open('zz',1);r.onupgradeneeded=function(v){r.result.createObjectStore('s');};r.onsuccess=function(v){var s=r.result.transaction('s','readwrite').objectStore('s');s.put(1,'k');var g=s.getAll(real.IDBKeyRange.lowerBound('a'));g.onsuccess=function(w){e(nm(v)+nm(g)+g.result);};};r.onerror=function(){e('error '+r.error);};});
+T('caches',function(e){caches.open('q').then(function(c){return c.put('https://example.org/zz',new real.Response('hey')).then(function(){return c.match('https://example.org/zz');}).then(function(r){return r.text();});}).then(e,function(x){e('no '+x);});});
+T('storage',function(e){var g=document.createElement('iframe');g.src='about:blank';g.onload=function(){addEventListener('storage',function(v){e(nm(v)+v.key);});g.contentWindow.localStorage.setItem('zz',String(Math.random()));};document.body.appendChild(g);});
+T('image',function(e){var g=document.createElement('img');g.onerror=function(v){e(nm(v));};g.src='data:image/png,bad';});
+T('decode',function(e){var g=document.createElement('img');g.src='data:image/png,bad2';g.decode().catch(function(x){e(nm(x)+x.name);});});
+T('script',function(e){var g=document.createElement('script');g.onload=function(v){e(nm(v));};g.src='data:text/javascript,1';document.head.appendChild(g);});
+T('custom',function(e){var C=function(){return real.Reflect.construct(real.HTMLElement,[],C);};C.prototype=Object.create(real.HTMLElement.prototype);C.prototype.connectedCallback=function(){e('connected');};customElements.define('x-y',C);document.body.appendChild(document.createElement('x-y'));});
+T('shadow',function(e){var q=document.createElement('div');var s=q.attachShadow({mode:'open'});s.innerHTML='<slot></slot>';e(nm(s)+nm(s.firstChild)+s.firstChild.assignedNodes().length);});
+T('parser',function(e){var q=new real.DOMParser().parseFromString('<p>x','text/html');e(nm(q)+nm(q.body.firstChild));});
+T('xml',function(e){var q=new real.DOMParser().parseFromString('<p>x</p>','text/xml');e(nm(q)+new real.XMLSerializer().serializeToString(q));});
+T('newdoc',function(e){e(nm(document.implementation.createHTMLDocument('')));});
+T('perf',function(e){performance.mark('a');e(nm(performance.getEntriesByName('a')[0])+nm(performance.measure('m','a')));});
+T('perfobs',function(e){var o=new real.PerformanceObserver(function(l){e(nm(l));});o.observe({entryTypes:['mark']});performance.mark('zq');});
+T('mql',function(e){e(nm(matchMedia('(min-width:1px)')));});
+T('structured',function(e){try{structuredClone(function(){});}catch(x){e(nm(x)+x.name);}});
+T('audio',function(e){var a=new real.OfflineAudioContext(1,100,8000);var o=a.createOscillator();o.connect(a.destination);o.start();a.startRendering().then(function(b){e(nm(b)+nm(o));},function(x){e('no '+x);});});
+T('worker',function(e){var w=new real.Worker(real.URL.createObjectURL(new real.Blob(['postMessage(new Event("a").type+onmessage)'])));w.onmessage=function(v){e(nm(v)+v.data);};w.onerror=function(v){e('err '+v.message);};});
+T('execCommand',function(e){var q=document.createElement('div');q.contentEditable=true;q.textContent='ab';document.body.appendChild(q);q.addEventListener('input',function(v){e(nm(v)+v.inputType);});clear(function(){q.focus();getSelection().selectAllChildren(q);document.execCommand('insertText',false,'z');},700);});
+T('datatransfer',function(e){var q=new real.DataTransfer();q.setData('text/plain','a');e(nm(q)+nm(q.files)+nm(q.items));});
+T('files',function(e){var q=document.createElement('input');q.type='file';e(nm(q.files)+q.files.length);});
+T('dialog',function(e){var q=document.createElement('dialog');document.body.appendChild(q);q.onclose=function(v){e(nm(v));};q.show();q.close();});
+T('details',function(e){var q=document.createElement('details');document.body.appendChild(q);q.ontoggle=function(v){e(nm(v));};q.open=true;});
+T('popover',function(e){var q=document.createElement('div');q.popover='auto';document.body.appendChild(q);q.addEventListener('beforetoggle',function(v){e(nm(v)+v.newState);});q.showPopover();});
+T('video',function(e){var q=document.createElement('video');e(nm(q.buffered)+nm(q.textTracks)+nm(q.addTextTrack('captions')));});
+T('svgnum',function(e){var s=document.createElementNS('http://www.w3.org/2000/svg','svg');e(nm(s.createSVGPoint())+nm(s.width)+nm(s.width.baseVal)+nm(s.viewBox.baseVal));});
+T('xpath',function(e){e(nm(document.evaluate('//p',document,null,0,null)));});
+T('locks',function(e){if(!navigator.locks)return e('none');navigator.locks.request('a',function(l){return nm(l);}).then(e,function(x){e('no '+x);});});
+T('ws',function(e){var w=new real.WebSocket('ws://127.0.0.1:1/');w.onclose=function(v){e(nm(v)+v.code);};});
+real.Promise.all(P).then(function(){Object.keys(R).sort().forEach(function(k){log(k+': '+R[k]);});log('hits '+JSON.stringify(hits));});
+</script>
+<script>onload=function(){var tries=0,want=[
+ "abort: [object Event][object DOMException]",
+ "aborted fetch: [object DOMException]AbortError",
+ "animate: [object Animation][object AnimationPlaybackEvent][object KeyframeEffect]",
+ "animcancel: [object DOMException]AbortError",
+ "audio: [object AudioBuffer][object OscillatorNode]",
+ "bitmap: [object ImageBitmap]2",
+ "blob: [object Blob]2[object ReadableStream]",
+ "broadcast: [object MessageEvent]3",
+ "caches: hey",
+ "canvas: [object CanvasRenderingContext2D][object ImageData][object CanvasGradient][object DOMMatrix][object TextMetrics]",
+ "channel: [object MessageEvent]1",
+ "click: [object PointerEvent]",
+ "clone: [object HTMLFormControlsCollection][object DocumentFragment][object Range][object TreeWalker][object Selection]",
+ "compress: abc",
+ "custom: connected",
+ "datatransfer: [object DataTransfer][object FileList][object DataTransferItemList]",
+ "decode: [object DOMException]EncodingError",
+ "details: [object ToggleEvent]",
+ "dialog: [object Event]",
+ "domex: [object DOMException]InvalidCharacterError",
+ "domex2: [object DOMException]NotFoundError",
+ "error: [object ErrorEvent]",
+ "execCommand: [object InputEvent]insertText",
+ "fetch: [object Response][object Headers][object Blob]",
+ "fetchfd: a=1",
+ "fetchjson: {\"a\":1}",
+ "fetchreq: a=b[object AbortSignal][object Headers]",
+ "files: [object FileList]0",
+ "focus: [object FocusEvent]",
+ "formdata: [object FormDataEvent][object FormData]",
+ "geometry: [object DOMMatrix][object DOMMatrix][object DOMPoint]",
+ "hash: [object HashChangeEvent]",
+ "idb: [object Event][object IDBRequest]1",
+ "image: [object Event]",
+ "innerHTML: [object HTMLParagraphElement][object NodeList][object HTMLCollection][object SVGPathElement][object DocumentFragment]",
+ "intersection: [object IntersectionObserverEntry][object DOMRectReadOnly]",
+ "invalid: [object Event]",
+ "locks: [object Lock]",
+ "mql: [object MediaQueryList]",
+ "newdoc: [object HTMLDocument]",
+ "objurl: abc",
+ "parser: [object HTMLDocument][object HTMLParagraphElement]",
+ "perf: [object PerformanceMark][object PerformanceMeasure]",
+ "perfobs: [object PerformanceObserverEntryList]",
+ "pipe: abc",
+ "popover: [object ToggleEvent]open",
+ "postMessage: [object MessageEvent]",
+ "qs: [object DOMException]SyntaxError",
+ "quad: [object DOMPoint][object DOMRect]",
+ "reader: [object ProgressEvent]data:application/octet-stream;base64,YWJj",
+ "rect: [object DOMRect]50",
+ "rects: [object DOMRectList]1[object DOMRect]",
+ "rejection: [object PromiseRejectionEvent]",
+ "reset: [object Event]",
+ "resize: [object ResizeObserverEntry][object DOMRectReadOnly]",
+ "respform: [object FormData]2",
+ "script: [object Event]",
+ "shadow: [object ShadowRoot][object HTMLSlotElement]0",
+ "storage: [object StorageEvent]zz",
+ "stream: [object ReadableStream]3",
+ "structured: [object DOMException]DataCloneError",
+ "style: [object CSSStyleDeclaration][object CSSStyleDeclaration][object DOMTokenList][object DOMStringMap][object NamedNodeMap][object StyleSheetList]",
+ "submit: [object SubmitEvent][object Null]",
+ "svgnum: [object SVGPoint][object SVGAnimatedLength][object SVGLength][object SVGRect]",
+ "tee: [object ReadableStream],[object ReadableStream]",
+ "timeout: [object DOMException]TimeoutError",
+ "toBlob: [object Blob]image/png",
+ "url: [object URLSearchParams]c",
+ "video: [object TimeRanges][object TextTrackList][object TextTrack]",
+ "worker: [object MessageEvent]anull",
+ "ws: [object CloseEvent]1006",
+ "xhr: [object ProgressEvent][object ProgressEvent][object Blob]",
+ "xhrdoc: [object HTMLDocument]",
+ "xml: [object XMLDocument]<p>x</p>",
+ "xpath: [object XPathResult]",
+ "hits {}"
+ ];
+ (function look(){if(out.length<want.length&&++tries<60){setTimeout(look,100);return;}
+ for(var i=0;i<Math.max(out.length,want.length);i++)console.log((out[i]===want[i]?'PASS ':'FAIL ')+out[i]+(out[i]===want[i]?'':', Chrome: '+want[i]));})();};</script>

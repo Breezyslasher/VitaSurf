@@ -24,11 +24,18 @@ typedef nsfb_bbox_t bbox_t;
 
 /* --- what fbtk asks of the rest of the frontend ------------------------ */
 
+/* texts drawn, and those with room between their letters or an outline */
+static int drawn, spaced;
+
 static nserror no_text(const struct redraw_context *c,
 		const struct plot_font_style *f, int x, int y, const char *s,
 		size_t n)
 {
-	(void)c; (void)f; (void)x; (void)y; (void)s; (void)n;
+	(void)c; (void)x; (void)y; (void)s; (void)n;
+	drawn++;
+	spaced += f->letter_space != 0 || f->word_space != 0 ||
+			f->justify_space != 0 || f->stroke != 0 ||
+			f->families != NULL;
 	return NSERROR_OK;
 }
 
@@ -95,6 +102,56 @@ static int on_strip(fbtk_widget_t *w, fbtk_callback_info *i)
 	(void)w; (void)i; stripped++; return 0;
 }
 
+/* A menu over a page that redraws itself, as an animated image does: the
+ * menu is drawn again over what the page drew. */
+static int page_drawn, menu_drawn, order;
+
+static int draw_page(fbtk_widget_t *w, fbtk_callback_info *i)
+{
+	(void)w; (void)i; page_drawn = ++order; return 0;
+}
+
+static int draw_menu(fbtk_widget_t *w, fbtk_callback_info *i)
+{
+	(void)w; (void)i; menu_drawn = ++order; return 0;
+}
+
+static void overlay(fbtk_widget_t *root)
+{
+	fbtk_widget_t *win = fbtk_create_window(root, 0, 0, 200, 200, 0xffffff);
+	fbtk_widget_t *page = fbtk_create_user(win, 0, 0, 200, 200, NULL);
+	fbtk_widget_t *menu = fbtk_create_window(root, 50, 50, 100, 100, 0);
+	fbtk_widget_t *item = fbtk_create_user(menu, 0, 0, 100, 40, NULL);
+	nsfb_bbox_t cover;
+
+	fbtk_set_handler(page, FBTK_CBT_REDRAW, draw_page, NULL);
+	fbtk_set_handler(item, FBTK_CBT_REDRAW, draw_menu, NULL);
+	fbtk_set_mapping(win, true);
+	fbtk_set_mapping(page, true);
+	fbtk_set_mapping(menu, true);
+	fbtk_set_mapping(item, true);
+	fbtk_redraw(root);
+
+	order = page_drawn = menu_drawn = 0;
+	fbtk_request_redraw(page);
+	fbtk_redraw(root);
+	t("a menu is drawn again over a page that redraws",
+	  page_drawn > 0 && menu_drawn > page_drawn);
+	t("and the page is known to be covered there",
+	  fbtk_get_cover(page, &cover) && cover.x0 == 50 && cover.y0 == 50 &&
+	  cover.x1 == 150 && cover.y1 == 150);
+
+	fbtk_set_mapping(menu, false);
+	fbtk_redraw(root);
+	order = page_drawn = menu_drawn = 0;
+	fbtk_request_redraw(page);
+	fbtk_redraw(root);
+	t("a hidden menu is not drawn and covers nothing",
+	  page_drawn > 0 && menu_drawn == 0 && !fbtk_get_cover(page, &cover));
+	fbtk_destroy_widget(menu);
+	fbtk_destroy_widget(win);
+}
+
 static fbtk_widget_t *screen(fbtk_widget_t *root, fbtk_widget_t **row)
 {
 	fbtk_widget_t *win = fbtk_create_window(root, 0, 0, 200, 200, 0xffffff);
@@ -110,6 +167,32 @@ static fbtk_widget_t *screen(fbtk_widget_t *root, fbtk_widget_t **row)
 	return win;
 }
 
+/* a label, a button and a text box are drawn with their letters where the
+ * font puts them: what the style had for them was what the stack held, and
+ * on the console menus showed the first letter of each text. The script has the
+ * compiler fill what is not set, so that it is never nothing by luck */
+static void labels(fbtk_widget_t *root)
+{
+	fbtk_widget_t *w[3];
+	int i;
+
+	w[0] = fbtk_create_text(root, 0, 0, 100, 20, 0xff000000, 0xffffffff,
+			false);
+	w[1] = fbtk_create_text_button(root, 0, 20, 100, 20, 0xff000000,
+			0xffffffff, on_enter, NULL);
+	w[2] = fbtk_create_writable_text(root, 0, 40, 100, 20, 0xff000000,
+			0xffffffff, false, NULL, NULL);
+	drawn = spaced = 0;
+	for (i = 0; i < 3; i++) {
+		fbtk_set_text(w[i], "Settings");
+		fbtk_post_callback(w[i], FBTK_CBT_REDRAW);
+	}
+	t("labels are drawn", drawn >= 3);
+	t("with no room between their letters", spaced == 0);
+	for (i = 0; i < 3; i++)
+		fbtk_destroy_widget(w[i]);
+}
+
 int main(void)
 {
 	nsfb_t *fb = nsfb_new(NSFB_SURFACE_RAM);
@@ -120,6 +203,7 @@ int main(void)
 
 	nsfb_set_geometry(fb, 320, 240, NSFB_FMT_XRGB8888);
 	nsfb_init(fb);
+	nsfb_cursor_init(fb);	/* a click is where the pointer is */
 	root = fbtk_init(fb);
 	ev.value.keycode = NSFB_KEY_MOUSE_1;
 
@@ -141,6 +225,8 @@ int main(void)
 	}
 	t("each row was entered and clicked", entered == 6 && clicked == 6);
 	t("none is told of anything once it has gone", left == 0 && stripped == 0);
+	overlay(root);
+	labels(root);
 	fbtk_destroy_widget(root);
 	nsfb_free(fb);
 	printf(bad ? "%d FAILED\n" : "all passed\n", bad);

@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<title>Restyling a paragraph that has a ::first-line</title>
+<!-- The first line's style is made of the paragraph's and the ::first-line's,
+     and again when either changes: compared with a paragraph made as it now is. -->
+<style>
+body { margin: 0; font: 14px sans-serif }
+p { width: 300px; margin: 0 }
+p::first-line { letter-spacing: 2px; color: red }
+.big { font-size: 26px }
+.up { text-transform: uppercase }
+.tall { line-height: 40px }
+.line::first-line { font-size: 30px }
+.plain::first-line { letter-spacing: 0 }
+</style>
+<div id=r></div>
+<script>
+var T = 'alpha be gamma delta epsilon zeta <b>eta theta iota</b> kappa lambda mu nu xi omicron pi rho sigma';
+function make(c) { var p = document.createElement('p'); p.className = c; p.innerHTML = T; r.appendChild(p); return p; }
+function size(p) {
+  var g = document.createRange();
+  g.selectNodeContents(p);
+  return p.offsetHeight + ':' + [].map.call(g.getClientRects(), function (q) {
+    return Math.round(q.width) + 'x' + Math.round(q.height); }).join();
+}
+var classes = ['', 'big', '', 'tall', 'line', '', 'up', 'big line', 'plain', 'line plain', ''], i = 0, p = make('');
+function go() {
+  if (i == classes.length) { console.log('first-line-restyle: done'); return; }
+  p.className = classes[i];
+  var got = size(p), f = make(classes[i]), want = size(f);
+  f.remove();
+  console.log((got == want ? 'PASS' : 'FAIL') + ' "' + classes[i] + '"' + (got == want ? '' : ': ' + got + ', made so ' + want));
+  i++;
+  setTimeout(go, 20);
+}
+onload = function () { setTimeout(go, 50); };
+</script>

@@ -67,6 +67,13 @@ bool demux_duration_exact(const struct demux *d);
 /** Does a track's packet need an ADTS header to stand alone? */
 bool demux_is_adts(const struct demux *d);
 
+/** Is each track read from a place of its own, or all of them from one? */
+bool demux_track_places(const struct demux *d);
+
+/** Whether the track is another than when this was last asked, and needs a
+ * decoder of its own: the next stream of a chain in Ogg. */
+bool demux_changed(struct demux *d);
+
 uint32_t demux_bytes(const struct demux *d);
 
 #endif

@@ -1,0 +1,247 @@
+<!DOCTYPE html>
+<title>XML documents</title>
+<!-- DOMParser's XML, SVG and XHTML documents, what their nodes and searches
+answer, their innerHTML, XMLSerializer, documents script makes, XMLHttpRequest's
+responseXML, and an attribute with a prefix asked for by its whole name. Written
+by comparing with Chrome, whose answers these are; an error in a document is
+only looked for, as each browser words its own. -->
+<body><svg><use xlink:href="#q" xml:lang="fr"/></svg><body><div id=a class="x&quot;<>&amp;y" DATA-Q='1'>t &amp; &lt; &gt; &nbsp;"q"<br><img src=x><p></p><!-- c --><svg viewBox="0 0 1 1"><path d="M0 0"/><g></g><use xlink:href="#q"/><foreignObject><b>h</b></foreignObject></svg><script type="text/plain">1<2&&3</script><template><i>z</i></template><math><mi>x</mi></math><input checked></div>
+<body><svg xmlns:xlink="x"></svg><script>
+var P0=/<parsererror.*?<\/parsererror>/g;
+function l(name,f){
+	var got;
+	try{got=f();}catch(e){got=e.name;}
+	got=JSON.stringify(got);
+	if(got!==undefined)got=got.replace(P0,'ERROR').replace(/\{error[^}]*\}/g,'ERROR');
+	console.log((got===WANT[name]?'PASS ':'FAIL ')+name+(got===WANT[name]?'':': '+got+', not '+WANT[name]));
+}
+var WANT={
+"xd root":"[\"rss\",\"rss\",9,\"text/xml\",2,null,null,\"\",\"CSS1Compat\",\"UTF-8\",null,true]",
+"xd ctor":"[true,true,false,\"[object XMLDocument]\",true,false,\"[object Element]\"]",
+"xd tags":"[2,0,1,1,0,1,1,11]",
+"xd qs":"[0,0,\"One\",0,0,\"item\",\"T ent\",null,\"http://x/\",\"2.0\"]",
+"xd cdata":"[\"<b>hi<\/b>\",1,4,\"#cdata-section\",\"<![CDATA[<b>hi<\/b>]]>\"]",
+"xd names":"[\"dc:creator\",\"creator\",\"dc\",\"http://dc/\",\"dc:creator\",null,\"title\"]",
+"xd nav":"[\"channel\",4,\"title\",null,\"rss\",true,10,\"rss\"]",
+"xd make":"[\"Foo\",null,\"1\",null,\"aB\",\"<Foo aB=\\\"1\\\">x<\/Foo>\",0,\"p:Q\"]",
+"xd attrs":"[\"1\",\"2\",4,\"en\",\"en\",\"\\nt\",true]",
+"xd err":"[\"a\",1,\"http://www.w3.org/1999/xhtml\",\"<a>ERROR<b/><\/a>\"]",
+"xd err2":"[\"html\",\"<html xmlns=\\\"http://www.w3.org/1999/xhtml\\\"><body>ERROR<\/body><\/html>\"]",
+"xd err3":"[\"a\",0]",
+"xd err4":"\"<html xmlns=\\\"http://www.w3.org/1999/xhtml\\\"><body>ERROR<\/body><\/html>\"",
+"xd err5":"\"<a>ERROR<\/a>\"",
+"xd err6":"\"<html xmlns=\\\"http://www.w3.org/1999/xhtml\\\"><body>ERROR<\/body><\/html>\"",
+"xd type":"\"TypeError\"",
+"xd svg":"[\"svg\",\"http://www.w3.org/2000/svg\",\"image/svg+xml\",true,\"0 0 2 2\",true,\"linearGradient\",0,\"<svg xmlns=\\\"http://www.w3.org/2000/svg\\\" viewBox=\\\"0 0 2 2\\\"><linearGradient id=\\\"g\\\"><\/linearGradient><path d=\\\"M0\\\"><\/path><\/svg>\",1]",
+"xd svgad":"[null,\"svg\",true]",
+"xd xhtml":"[\"html\",\"body\",\"q\",\"a b\",1,true,\"p\",\"http://www.w3.org/1999/xhtml\"]",
+"xd cd":"[\"application/xml\",true,\"q:root\",\"u:r\",\"<q:root xmlns:q=\\\"u:r\\\"><q:kid/><\/q:root>\",\"Ab\"]",
+"xd cd2":"\"<settings><userName>&lt;x&gt;<\/userName><\/settings>\"",
+"xd pi":"[3,7,\"a\",\"b\",8,\"<?a b?><r/><!--z-->\"]",
+"xd inner":"[\"<B/><c>2<\/c>\",\"<r><B/><c>2<\/c><\/r>\",2,\"B\"]",
+"xd innerbad":"\"SyntaxError\"",
+"xd html":"[\"text/html\",true,\"HTML\",true]",
+"xd ws":"[3,1]",
+"xd ent":"\"1A<\"",
+"xd evt":"1",
+"xd clone":"[\"<r><Aa/><\/r>\",\"text/xml\",\"<r><Aa/><\/r>\",true]",
+"xd xpath":"\"2\"",
+"xe p0":"\"<?xml version=\\\"1.0\\\" encoding=\\\"utf-8\\\"?><a/>\"",
+"xe p1":"\"<?xml version=\\\"1.0\\\" encoding=\\\"iso-8859-1\\\" standalone=\\\"yes\\\"?><a/>\"",
+"xe p2":"\"<?xml version=\\\"1.0\\\"?><a/>\"",
+"xe p3":"\"<!DOCTYPE a PUBLIC \\\"p\\\" \\\"s\\\"><a/>\"",
+"xe p4":"\"<!DOCTYPE a SYSTEM \\\"s\\\"><a/>\"",
+"xe p5":"\"<!DOCTYPE a><a/>\"",
+"xe p6":"\"<a/>\"",
+"xe p7":"\"<html xmlns=\\\"http://www.w3.org/1999/xhtml\\\"><body>ERROR<\/body><\/html>\"",
+"xe p8":"\"<html xmlns=\\\"http://www.w3.org/1999/xhtml\\\"><body>ERROR<\/body><\/html>\"",
+"xe p9":"\"<a>&amp;\\\"'<\/a>\"",
+"xe p10":"\"<a xmlns:x=\\\"u\\\" x:b=\\\"1\\\"><x:c/><\/a>\"",
+"xe p11":"\"<a xmlns=\\\"u\\\"><b xmlns=\\\"v\\\"/><c/><\/a>\"",
+"xe p12":"\"<html xmlns=\\\"http://www.w3.org/1999/xhtml\\\"><body>ERROR<\/body><\/html>\"",
+"xe p13":"\"<html xmlns=\\\"http://www.w3.org/1999/xhtml\\\"><body>ERROR<\/body><\/html>\"",
+"xe p14":"\"<a>ERROR<\/a>\"",
+"xe p15":"\"<a>\\nb<\/a>\"",
+"xe p16":"\"<a b=\\\"x y\\\"/>\"",
+"xe p17":"\"<a>ERROR<\/a>\"",
+"xe p18":"\"<!DOCTYPE html PUBLIC \\\"-//W3C//DTD XHTML 1.0 Strict//EN\\\" \\\"http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd\\\"><html xmlns=\\\"http://www.w3.org/1999/xhtml\\\"><p>\u00a0\u00a9<\/p><\/html>\"",
+"xe urls":"[\"about:blank\",\"about:blank\",true,true]",
+"xe cdt":"[\"image/svg+xml\",\"application/xhtml+xml\",\"application/xml\"]",
+"xe nsnull":"[\"Div\",null,false,\"Div\",null,\"1\"]",
+"xe mix":"[\"Element\",\"u\",null,null,null,null]",
+"xe xsvg":"[\"XMLDocument\",\"SVGSVGElement\",\"q\",1,1]",
+"xe ga":"[\"q\",\"c d\",2,1,0,true]",
+"xe imp":"[\"r\",true,\"b\",null]",
+"xe app":"\"<r><body xmlns=\\\"http://www.w3.org/1999/xhtml\\\"><\/body><\/r>\"",
+"xe two":"\"HierarchyRequestError\"",
+"xe tc":"[\"ace\",null,\"e\",\"e\"]",
+"xe mkc":"\"<r><![CDATA[a<b]]><?t d?><!--m--><\/r>\"",
+"xe mkh":"\"NotSupportedError\"",
+"xe pih":"[7,\"t\",\"d\",\"t\"]",
+"xg p":"[\"#q\",true,\"fr\",2]",
+"xg set":"[2,\"#z\",\"#z\"]",
+"xg setns":"[\"#a\",true,null,\"xlink:href\",1,\"#b\",0]",
+"xg setns2":"[\"#a\",true,\"href\"]",
+"xg own":"[\"1\",true,3,\"2\",\"x:Kid\",0,0,1,1,1,2,null,0,2]",
+"xg h":"[2,2,0,13]",
+"xg doc2":"[1,4,1,\"linearGradient\",0,0]",
+"xg cl":"[\"text/xml\",2,\"r\",0,true]",
+"xs el":"\"<div xmlns=\\\"http://www.w3.org/1999/xhtml\\\" id=\\\"a\\\" class=\\\"x&quot;&lt;&gt;&amp;y\\\" data-q=\\\"1\\\">t &amp; &lt; &gt; \u00a0\\\"q\\\"<br /><img src=\\\"x\\\" /><p><\/p><!-- c --><svg xmlns=\\\"http://www.w3.org/2000/svg\\\" viewBox=\\\"0 0 1 1\\\"><path d=\\\"M0 0\\\"/><g/><use xmlns:xlink=\\\"http://www.w3.org/1999/xlink\\\" xlink:href=\\\"#q\\\"/><foreignObject><b xmlns=\\\"http://www.w3.org/1999/xhtml\\\">h<\/b><\/foreignObject><\/svg><script type=\\\"text/plain\\\">1&lt;2&amp;&amp;3<\/script><template><i>z<\/i><\/template><math xmlns=\\\"http://www.w3.org/1998/Math/MathML\\\"><mi>x<\/mi><\/math><input checked=\\\"\\\" /><\/div>\"",
+"xs br":"\"<br xmlns=\\\"http://www.w3.org/1999/xhtml\\\" />\"",
+"xs svg":"\"<svg xmlns=\\\"http://www.w3.org/2000/svg\\\"><use xmlns:xlink=\\\"http://www.w3.org/1999/xlink\\\" xlink:href=\\\"#z\\\" xml:lang=\\\"fr\\\"/><\/svg>\"",
+"xs path":"\"<path xmlns=\\\"http://www.w3.org/2000/svg\\\" d=\\\"M0 0\\\"/>\"",
+"xs use":"\"<use xmlns=\\\"http://www.w3.org/2000/svg\\\" xmlns:xlink=\\\"http://www.w3.org/1999/xlink\\\" xlink:href=\\\"#z\\\" xml:lang=\\\"fr\\\"/>\"",
+"xs text":"\"a&lt;b&gt;&amp;\\\"\u00a0\"",
+"xs comment":"\"<!--x-->\"",
+"xs frag":"\"a<p xmlns=\\\"http://www.w3.org/1999/xhtml\\\"><\/p><hr xmlns=\\\"http://www.w3.org/1999/xhtml\\\" />\"",
+"xs attr":"\"a\"",
+"xs nons":"\"<Foo/>\"",
+"xs ns":"\"<p:foo xmlns:p=\\\"urn:a\\\" xmlns:q=\\\"urn:b\\\" q:z=\\\"1\\\"><p:bar/><baz xmlns=\\\"urn:c\\\"/><div xmlns=\\\"http://www.w3.org/1999/xhtml\\\"><\/div><\/p:foo>\"",
+"xs ns2":"\"<svg xmlns=\\\"http://www.w3.org/2000/svg\\\" xmlns:xlink=\\\"http://www.w3.org/1999/xlink\\\"><use xlink:href=\\\"#a\\\"/><\/svg>\"",
+"xs ws":"\"<p xmlns=\\\"http://www.w3.org/1999/xhtml\\\" title=\\\"a&#9;b&#10;c&#13;d\\\">x\\ry<\/p>\"",
+"xs nsattr":"\"<p xmlns=\\\"http://www.w3.org/1999/xhtml\\\" xmlns:ns1=\\\"urn:x\\\" ns1:a=\\\"1\\\" ns1:b=\\\"1\\\" xmlns:ns2=\\\"urn:y\\\" ns2:c=\\\"1\\\"><\/p>\"",
+"xs xml":"\"<?xml version=\\\"1.0\\\"?><r a=\\\"1\\\"><c/><d>t<\/d><!--k--><\/r>\"",
+"xs xml2":"\"<z:c xmlns:z=\\\"urn:z\\\" z:k=\\\"1\\\"/><r xmlns=\\\"urn:q\\\" xmlns:z=\\\"urn:z\\\"><z:c z:k=\\\"1\\\"/><d xmlns=\\\"\\\"/><\/r>\"",
+"xs doctype":"\"<!DOCTYPE html>\"",
+"xs doc":"\"<!DOCTYPE html><html xmlns=\\\"http://www.w3.org/1999/xhtml\\\"><head><title>T<\/title><\/head><body><\/body><\/html>\"",
+"xs bad":"\"TypeError\"",
+"xs none":"\"TypeError\"",
+"xs cdata":"\"<r><![CDATA[a<b]]><?pi x?><\/r>\"",
+"xs gh":"true",
+"xs title":"\"<textarea xmlns=\\\"http://www.w3.org/1999/xhtml\\\">&lt;<\/textarea><style xmlns=\\\"http://www.w3.org/1999/xhtml\\\">a&gt;b<\/style>\"",
+"ln r":"[\"urn:k\",\"urn:d\",\"urn:d\",null,\"k\",null,true,false]",
+"ln a":"[\"urn:k\",\"urn:d\",\"k\",null,\"urn:k\",true,true,null]",
+"ln t":"[\"urn:k\",\"urn:d\",\"urn:k\",\"urn:k\",\"k\"]",
+"ln h":"[\"http://www.w3.org/1999/xhtml\",null,\"http://www.w3.org/XML/1998/namespace\",\"http://www.w3.org/2000/xmlns/\",null,true,\"http://www.w3.org/1999/xhtml\",true]",
+"ln f":"[null,null,true,null,null]",
+"ln c":"[\"urn:x\",\"urn:g\",\"p\",\"g\",null]",
+"xhr xml":"[\"r\",\"text/xml\",\"XMLDocument\"]",
+"xhr svg":"[\"svg\",\"image/svg+xml\",\"XMLDocument\"]",
+"xhr told xml":"[\"r\",\"text/xml\",\"XMLDocument\"]",
+"xhr not well formed":"null",
+"xhr html unasked":"null",
+"xhr xml document":"[true,\"application/xml\"]",
+"xhr text of one":"\"InvalidStateError\"",
+"xhr xml of json":"\"InvalidStateError\"",
+"xhr a charset":"\"\u00e9\"",
+"xhr told a charset":"\"\u00e9\"",
+"xhr html":"[true,\"t\",\"text/html\"]"};
+(function(){
+var P=new DOMParser,x=function(s,t){return P.parseFromString(s,t||'text/xml')},S=function(n){return new XMLSerializer().serializeToString(n)};
+var d=x('<?xml version="1.0" encoding="utf-8"?><!DOCTYPE rss [<!ENTITY e "ent">]><rss version="2.0" xmlns:dc="http://dc/"><channel><title>A &amp; B</title><link>http://x/</link><item><title>One</title><dc:creator>me</dc:creator><description><![CDATA[<b>hi</b>]]></description><pubDate>P</pubDate></item><item id="i2"><title>T &e;</title></item></channel></rss>');
+l('xd root',function(){return [d.documentElement.nodeName,d.documentElement.tagName,d.nodeType,d.contentType,d.childNodes.length,d.body,d.head,d.title,d.compatMode,d.characterSet,d.defaultView,d.URL===document.URL]});
+l('xd ctor',function(){return [d instanceof XMLDocument,d instanceof Document,d instanceof HTMLDocument,Object.prototype.toString.call(d),d.documentElement instanceof Element,d.documentElement instanceof HTMLElement,Object.prototype.toString.call(d.documentElement)]});
+l('xd tags',function(){return [d.getElementsByTagName('item').length,d.getElementsByTagName('ITEM').length,d.getElementsByTagName('pubDate').length,d.getElementsByTagName('dc:creator').length,d.getElementsByTagName('creator').length,d.getElementsByTagNameNS('http://dc/','creator').length,d.getElementsByTagNameNS('*','creator').length,d.getElementsByTagName('*').length]});
+l('xd qs',function(){return [d.querySelectorAll('xd item').length,d.querySelectorAll('xd ITEM').length,d.querySelector('item > title').textContent,d.querySelectorAll('xd pubDate').length,d.querySelectorAll('xd pubdate').length,d.querySelector('#i2')&&d.querySelector('#i2').nodeName,d.getElementById('i2')&&d.getElementById('i2').textContent,d.querySelector('dc\\:creator')&&1,d.querySelector('channel>link').textContent,d.querySelector('rss').getAttribute('version')]});
+l('xd cdata',function(){var e=d.querySelector('description');return [e.textContent,e.childNodes.length,e.firstChild.nodeType,e.firstChild.nodeName,e.innerHTML]});
+l('xd names',function(){var e=d.getElementsByTagName('dc:creator')[0];return [e.nodeName,e.localName,e.prefix,e.namespaceURI,e.tagName,d.querySelector('title').namespaceURI,d.querySelector('title').localName]});
+l('xd nav',function(){var c=d.documentElement.firstChild;return [c.nodeName,c.children.length,c.firstElementChild.nodeName,c.lastElementChild.nextSibling,c.parentNode.nodeName,c.ownerDocument===d,d.firstChild.nodeType,d.doctype&&d.doctype.name]});
+l('xd make',function(){var e=d.createElement('Foo'),t=d.createTextNode('x');e.appendChild(t);e.setAttribute('aB','1');d.documentElement.appendChild(e);return [e.nodeName,e.namespaceURI,e.getAttribute('aB'),e.getAttribute('ab'),e.attributes[0].name,S(e),d.querySelectorAll('xd Foo').length,d.createElementNS('u:x','p:Q').nodeName]});
+l('xd attrs',function(){var y=x('<a X="1" x="2" xml:lang="en" b="&#10;t"/>').documentElement;return [y.getAttribute('X'),y.getAttribute('x'),y.attributes.length,y.getAttribute('xml:lang'),y.getAttributeNS('http://www.w3.org/XML/1998/namespace','lang'),y.getAttribute('b'),y.hasAttribute('X')]});
+l('xd err',function(){var y=x('<a><b></a>');return [y.documentElement.nodeName,y.getElementsByTagName('parsererror').length,y.querySelector('parsererror')&&y.querySelector('parsererror').namespaceURI,S(y)]});
+l('xd err2',function(){var y=x('');return [y.documentElement.nodeName,S(y)]});
+l('xd err3',function(){var y=x('<a>&nbsp;</a>');return [y.documentElement.nodeName,y.querySelectorAll('xd parsererror').length]});
+l('xd err4',function(){return S(x('hello'))});
+l('xd err5',function(){return S(x('<a/><b/>'))});
+l('xd err6',function(){return S(x('<p:a/>'))});
+l('xd type',function(){return x('<a/>','text/foo')});
+l('xd svg',function(){var y=x('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 2 2"><linearGradient id="g"/><path d="M0"/></svg>','image/svg+xml'),r=y.documentElement;var n=document.importNode(r,true);document.body.appendChild(n);return [r.nodeName,r.namespaceURI,y.contentType,r instanceof SVGElement,r.getAttribute('viewBox'),n.ownerDocument===document,n.firstChild.nodeName,document.querySelectorAll('xd svg path').length,n.outerHTML,document.querySelector('linearGradient')&&1]});
+l('xd svgad',function(){var y=x('<svg xmlns="http://www.w3.org/2000/svg"><g/></svg>','image/svg+xml');document.body.appendChild(y.documentElement);return [y.documentElement,document.body.lastChild.nodeName,document.body.lastChild.ownerDocument===document]});
+l('xd xhtml',function(){var y=x('<html xmlns="http://www.w3.org/1999/xhtml"><head><title>q</title></head><body><p class="a b">x</p></body></html>','application/xhtml+xml');return [y.documentElement.nodeName,y.body&&y.body.nodeName,y.title,y.querySelector('p').className,y.querySelector('.a')&&1,y.querySelector('p') instanceof HTMLParagraphElement,y.querySelector('p').tagName,y.createElement('DIV').namespaceURI]});
+l('xd cd',function(){var y=document.implementation.createDocument('u:r','q:root',null);y.documentElement.appendChild(y.createElementNS('u:r','q:kid'));return [y.contentType,y instanceof XMLDocument,y.documentElement.nodeName,y.documentElement.namespaceURI,S(y),y.createElement('Ab').nodeName]});
+l('xd cd2',function(){var y=document.implementation.createDocument(null,'settings');var e=y.createElement('userName');e.textContent='<x>';y.documentElement.appendChild(e);return S(y)});
+l('xd pi',function(){var y=x('<?a b?><r/><!--z-->');return [y.childNodes.length,y.firstChild.nodeType,y.firstChild.nodeName,y.firstChild.nodeValue,y.lastChild.nodeType,S(y)]});
+l('xd inner',function(){var y=x('<r><a>1</a></r>'),r=y.documentElement;r.innerHTML='<B/><c>2</c>';return [r.innerHTML,r.outerHTML,r.childNodes.length,r.firstChild.nodeName]});
+l('xd innerbad',function(){var y=x('<r/>'),r=y.documentElement;r.innerHTML='<B>';return r.innerHTML});
+l('xd html',function(){var y=x('<p>x','text/html');return [y.contentType,y instanceof HTMLDocument,y.documentElement.nodeName,y.URL===document.URL]});
+l('xd ws',function(){var y=x('<r>\n <a/>\n</r>');return [y.documentElement.childNodes.length,y.documentElement.children.length]});
+l('xd ent',function(){return x('<!DOCTYPE r [<!ENTITY a "1"><!ATTLIST r k CDATA "def">]><r>&a;&#x41;&lt;</r>').documentElement.textContent});
+l('xd evt',function(){var y=x('<r><a/></r>'),n=0;y.documentElement.addEventListener('z',function(){n++});y.querySelector('a').dispatchEvent(new Event('z',{bubbles:true}));return n});
+l('xd clone',function(){var y=x('<r><Aa/></r>'),c=y.cloneNode(true);return [S(c),c.contentType,S(y.documentElement.cloneNode(true)),y.documentElement.isEqualNode(c.documentElement)]});
+l('xd xpath',function(){var y=x('<r><a n="1"/><a n="2"/></r>');return y.evaluate('//a[@n="2"]',y,null,9,null).singleNodeValue.getAttribute('n')});
+})();
+(function(){
+var P=new DOMParser,x=function(s,t){return P.parseFromString(s,t||'text/xml')},S=function(n){return new XMLSerializer().serializeToString(n)};
+['<?xml version="1.0" encoding="utf-8"?><a/>','<?xml version="1.0" encoding="iso-8859-1" standalone="yes"?><a/>','<?xml version="1.1"?><a/>','<!DOCTYPE a PUBLIC "p" "s"><a/>','<!DOCTYPE a SYSTEM "s"><a/>','<!DOCTYPE a [<!ENTITY z "1">]><a/>','\n<a/>','\n<?xml version="1.0"?><a/>','<a b="1" b="2"/>','<a>&amp;&quot;&apos;</a>','<a xmlns:x="u" x:b="1"><x:c/></a>','<a xmlns="u"><b xmlns="v"/><c/></a>','<a b=1/>','<a','<a>]]></a>','<a>\r\nb</a>','<a b="x\ny"/>','<a>&nope;</a>','<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml"><p>&nbsp;&copy;</p></html>'].forEach(function(s,i){l('xe p'+i,function(){return S(x(s)).replace(/<parsererror.*<\/parsererror>/,function(m){return '{'+/12px">(.*?)<\/div>/.exec(m)[1]+'}'})})});
+l('xe urls',function(){var i=document.implementation;return [i.createHTMLDocument('').URL,i.createDocument(null,'a').URL,x('<a/>').documentURI===document.URL,x('<a/>').baseURI===document.baseURI]});
+l('xe cdt',function(){var i=document.implementation;return [i.createDocument('http://www.w3.org/2000/svg','svg').contentType,i.createDocument('http://www.w3.org/1999/xhtml','html').contentType,i.createDocument('u','b').contentType]});
+l('xe nsnull',function(){var e=document.createElementNS(null,'Div');e.setAttribute('Ab','1');return [e.tagName,e.namespaceURI,e instanceof HTMLElement,e.localName,e.getAttribute('ab'),e.getAttribute('Ab')]});
+l('xe mix',function(){var y=x('<r><link>u</link><title>t</title><style>s</style><a href="q">k</a><input value="v"/></r>'),r=y.documentElement;return [r.firstChild.constructor.name,r.querySelector('link').textContent,r.children[3].href,r.children[4].value,r.children[2].sheet,r.children[1].text]});
+l('xe xsvg',function(){var y=x('<svg xmlns="http://www.w3.org/2000/svg"><style>a{}</style><text>q</text></svg>','image/svg+xml');return [y.constructor.name,y.documentElement.constructor.name,y.querySelector('text').textContent,y.rootElement&&1,y.documentElement.getElementsByTagName('text').length]});
+l('xe ga',function(){var y=x('<r id="q" class="c d"/>'),r=y.documentElement;return [r.id,r.className,r.classList.length,y.getElementsByClassName('c').length,y.querySelectorAll('xe [id=q]').length,r.matches('r.c')]});
+l('xe imp',function(){var y=x('<r><b/></r>'),n=document.importNode(y.documentElement,true);return [n.nodeName,n.ownerDocument===document,n.firstChild.nodeName,n.namespaceURI]});
+l('xe app',function(){var y=x('<r/>'),h=y.importNode(document.body,false);y.documentElement.appendChild(h);return S(y)});
+l('xe two',function(){var y=x('<r/>');y.appendChild(y.createElement('q'))});
+l('xe tc',function(){var y=x('<r>a<b>c</b><!--d--><![CDATA[e]]></r>');return [y.documentElement.textContent,y.textContent,y.documentElement.childNodes[3].wholeText,y.documentElement.childNodes[3].data]});
+l('xe mkc',function(){var y=x('<r/>');y.documentElement.appendChild(y.createCDATASection('a<b'));y.documentElement.appendChild(y.createProcessingInstruction('t','d'));y.documentElement.appendChild(y.createComment('m'));return S(y)});
+l('xe mkh',function(){document.createCDATASection('x')});
+l('xe pih',function(){var p=document.createProcessingInstruction('t','d');return [p.nodeType,p.target,p.data,p.nodeName]});
+})();
+(function(){
+var u=document.querySelector('use'),X='http://www.w3.org/1999/xlink';
+l('xg p',function(){return [u.getAttribute('xlink:href'),u.hasAttribute('xlink:href'),u.getAttribute('xml:lang'),u.attributes.length]});
+l('xg set',function(){u.setAttribute('xlink:href','#z');return [u.attributes.length,u.getAttribute('xlink:href'),u.getAttributeNS(X,'href')]});
+l('xg setns',function(){var e=document.createElementNS('http://www.w3.org/2000/svg','use');e.setAttributeNS(X,'xlink:href','#a');return [e.getAttribute('xlink:href'),e.hasAttribute('xlink:href'),e.getAttribute('href'),e.attributes[0].name,(e.setAttribute('xlink:href','#b'),e.attributes.length),e.getAttributeNS(X,'href'),(e.removeAttribute('xlink:href'),e.attributes.length)]});
+l('xg setns2',function(){var e=document.createElement('p');e.setAttributeNS(X,'href','#a');return [e.getAttribute('href'),e.hasAttribute('href'),e.attributes[0].name]});
+l('xg own',function(){var d=new DOMParser().parseFromString('<r xmlns:x="u" x:a="1" xml:id="k"><x:Kid/><kid/></r>','text/xml'),r=d.documentElement;return [r.getAttribute('x:a'),r.hasAttribute('x:a'),(r.setAttribute('x:a','2'),r.attributes.length),r.getAttribute('x:a'),r.querySelector('Kid')&&r.querySelector('Kid').nodeName,r.querySelectorAll('xg kid').length,r.getElementsByTagName('Kid').length,r.getElementsByTagName('x:Kid').length,r.getElementsByTagNameNS('u','Kid').length,r.getElementsByTagNameNS(null,'kid').length,r.getElementsByTagNameNS('*','*').length,r.querySelector('x\\:Kid'),r.querySelectorAll('xg r>Kid').length,(r.removeAttribute('x:a'),r.attributes.length)]});
+l('xg h',function(){document.documentElement.id='zz';return [document.getElementsByTagNameNS('http://www.w3.org/2000/svg','use').length,document.getElementsByTagNameNS('*','use').length,document.getElementsByTagNameNS('http://www.w3.org/1999/xhtml','use').length,document.getElementsByTagNameNS('http://www.w3.org/1999/xhtml','*').length]});
+l('xg doc2',function(){var d=new DOMParser().parseFromString('<html class=q><p>','text/html');return [d.getElementsByTagName('html').length,d.getElementsByTagName('*').length,d.getElementsByClassName('q').length,d.createElementNS('http://www.w3.org/2000/svg','linearGradient').nodeName,d.querySelectorAll('xg html').length,d.querySelectorAll('xg *').length]});
+l('xg cl',function(){var d=new DOMParser().parseFromString('<?xml version="1.0"?><!DOCTYPE r><r><Aa/></r>','text/xml'),c=d.cloneNode(true),e=d.cloneNode(false);return [c.contentType,c.childNodes.length,c.documentElement.nodeName,e.childNodes.length,c.URL===d.URL]});
+})();
+(function(){
+var X=new XMLSerializer,s=function(n){return X.serializeToString(n)};
+l('xs el',function(){return s(a)});
+l('xs br',function(){return s(document.createElement('br'))});
+l('xs svg',function(){return s(document.querySelector('svg'))});
+l('xs path',function(){return s(document.querySelector('path'))});
+l('xs use',function(){return s(document.querySelector('use'))});
+l('xs text',function(){return s(document.createTextNode('a<b>&"\u00a0'))});
+l('xs comment',function(){return s(document.createComment('x'))});
+l('xs frag',function(){var f=document.createDocumentFragment();f.append('a',document.createElement('p'),document.createElement('hr'));return s(f)});
+l('xs attr',function(){return s(a.attributes[0])});
+l('xs nons',function(){return s(document.createElementNS(null,'Foo'))});
+l('xs ns',function(){var e=document.createElementNS('urn:a','p:foo');e.setAttributeNS('urn:b','q:z','1');e.appendChild(document.createElementNS('urn:a','p:bar'));e.appendChild(document.createElementNS('urn:c','baz'));e.appendChild(document.createElement('div'));return s(e)});
+l('xs ns2',function(){var e=document.createElementNS('http://www.w3.org/2000/svg','svg');e.setAttribute('xmlns','http://www.w3.org/2000/svg');e.setAttributeNS('http://www.w3.org/2000/xmlns/','xmlns:xlink','http://www.w3.org/1999/xlink');var u=document.createElementNS('http://www.w3.org/2000/svg','use');u.setAttributeNS('http://www.w3.org/1999/xlink','xlink:href','#a');u.setAttributeNS('http://www.w3.org/1999/xlink','href','#a');e.appendChild(u);return s(e)});
+l('xs ws',function(){var e=document.createElement('p');e.title='a\tb\nc\rd';e.append('x\ry');return s(e)});
+l('xs nsattr',function(){var e=document.createElement('p');e.setAttributeNS('urn:x','a','1');e.setAttributeNS('urn:x','k:b','1');e.setAttributeNS('urn:y','c','1');return s(e)});
+l('xs xml',function(){var d=new DOMParser().parseFromString('<?xml version="1.0"?><r a="1"><c/><d>t</d><!--k--></r>','text/xml');return s(d)});
+l('xs xml2',function(){var d=new DOMParser().parseFromString('<r xmlns="urn:q" xmlns:z="urn:z"><z:c z:k="1"/><d xmlns=""/></r>','text/xml');return s(d.documentElement.firstChild)+s(d.documentElement)});
+l('xs doctype',function(){return s(document.doctype)});
+l('xs doc',function(){var d=document.implementation.createHTMLDocument('T');return s(d)});
+l('xs bad',function(){return s({})});l('xs none',function(){return X.serializeToString()});
+l('xs cdata',function(){var d=new DOMParser().parseFromString('<r><![CDATA[a<b]]><?pi x?></r>','text/xml');return s(d)});
+l('xs gh',function(){return a.getHTML()===a.innerHTML});
+l('xs title',function(){var t=document.createElement('textarea');t.textContent='<';var u=document.createElement('style');u.textContent='a>b';return s(t)+s(u)});
+})();
+(function(){
+var d=new DOMParser().parseFromString('<r xmlns="urn:d" xmlns:k="urn:k"><k:a z="1"><b xmlns=""/>t<!--c--></k:a></r>','text/xml'),r=d.documentElement,a=r.firstChild,b=a.firstChild;
+l('ln r',function(){return [r.lookupNamespaceURI('k'),r.lookupNamespaceURI(null),r.lookupNamespaceURI(''),r.lookupNamespaceURI('q'),r.lookupPrefix('urn:k'),r.lookupPrefix('urn:d'),r.isDefaultNamespace('urn:d'),r.isDefaultNamespace(null)]});
+l('ln a',function(){return [a.lookupNamespaceURI('k'),a.lookupNamespaceURI(null),a.lookupPrefix('urn:k'),b.lookupNamespaceURI(null),b.lookupNamespaceURI('k'),b.isDefaultNamespace(null),b.isDefaultNamespace(''),b.lookupPrefix('')]});
+l('ln t',function(){return [a.childNodes[1].lookupNamespaceURI('k'),a.childNodes[2].lookupNamespaceURI(null),a.attributes[0].lookupNamespaceURI('k'),d.lookupNamespaceURI('k'),d.lookupPrefix('urn:k')]});
+l('ln h',function(){var h=document.documentElement;return [h.lookupNamespaceURI(null),h.lookupNamespaceURI('svg'),h.lookupNamespaceURI('xml'),h.lookupNamespaceURI('xmlns'),h.lookupPrefix('http://www.w3.org/1999/xhtml'),h.isDefaultNamespace('http://www.w3.org/1999/xhtml'),document.lookupNamespaceURI(null),document.isDefaultNamespace('http://www.w3.org/1999/xhtml')]});
+l('ln f',function(){var f=document.createDocumentFragment();return [f.lookupNamespaceURI(null),f.lookupPrefix('x'),f.isDefaultNamespace(null),document.createTextNode('').lookupNamespaceURI(null),document.doctype.lookupNamespaceURI(null)]});
+l('ln c',function(){var e=document.createElementNS('urn:x','p:e');e.setAttributeNS('http://www.w3.org/2000/xmlns/','xmlns:g','urn:g');return [e.lookupNamespaceURI('p'),e.lookupNamespaceURI('g'),e.lookupPrefix('urn:x'),e.lookupPrefix('urn:g'),e.lookupNamespaceURI(null)]});
+})();
+
+(function(){
+function get(name,type,url,mime,f){
+	var x=new XMLHttpRequest();
+	x.open('GET',url);
+	x.responseType=type;
+	if(mime)x.overrideMimeType(mime);
+	x.onload=function(){l('xhr '+name,function(){return f(x);});};
+	x.send();}
+function root(x){var d=x.responseXML;return d&&[d.documentElement.nodeName,d.contentType,d.constructor.name];}
+get('xml','','data:text/xml,<r><a/></r>',null,root);
+get('svg','','data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg"/>',null,root);
+get('told xml','','data:text/plain,<r/>','text/xml',root);
+get('not well formed','','data:text/xml,<r>',null,root);
+get('html unasked','','data:text/html,<p>x',null,root);
+get('html','document','data:text/html,<title>t</title><p>x',null,function(x){return [x.response===x.responseXML,x.response.title,x.response.contentType];});
+get('xml document','document','data:application/xml,<r/>',null,function(x){return [x.response===x.responseXML,x.response.contentType];});
+get('text of one','document','data:application/xml,<r/>',null,function(x){return x.responseText;});
+get('xml of json','json','data:application/xml,1',null,function(x){return x.responseXML;});
+get('a charset','','data:text/plain;charset=iso-8859-1,%E9',null,function(x){return x.responseText;});
+get('told a charset','','data:text/plain,%E9','text/plain; charset=windows-1252',function(x){return x.responseText;});
+})();
+</script>

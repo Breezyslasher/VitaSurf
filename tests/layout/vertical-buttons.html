@@ -1,0 +1,46 @@
+<!doctype html>
+<!-- A button's writing is vertical where its style says so, and a vertical box is as long as its text whatever width it is given. -->
+<meta charset=utf-8><script>var out=[];function note(s){if(!/NOTHINGDROPPED/.test(s))out.push(s);}</script>
+<style>body{margin:0;font:20px/20px monospace}button,.v{font:20px/20px monospace;padding:10px;border:0;writing-mode:vertical-rl;box-sizing:border-box}#t{position:absolute}</style>
+<span id=t>Feedback</span>
+<div class=v>Feedback</div>
+<div class=v style="width:60px">Feedback</div>
+<div class=v style="position:absolute;width:60px">Feedback</div>
+<div class=v style="float:left;width:60px">Feedback</div>
+<div class=v style="display:inline-block;width:60px">Feedback</div>
+<button style="position:absolute;width:60px">Feedback</button>
+<button style="display:block;width:60px">Feedback</button>
+<button style="width:60px;height:200px">Feedback</button>
+<button style="width:30px">Feedback</button>
+<div style="width:300px"><div class=v>Feedback</div><button style="display:block">Feedback</button></div>
+<div class=v style="position:absolute;width:60px"><p style="margin:0">Feedback</p><p style="margin:0">Go</p></div>
+
+<button style="position:fixed;right:0;top:0;height:300px">Feedback</button>
+<button style="position:absolute;right:0;top:0">Feedback</button>
+<button style="float:left">Feedback</button>
+<button style="display:block;height:200px">Feedback</button>
+<input type=button class=v value=Feedback>
+<div style="display:flex"><button>Feedback</button><button style="height:200px">Feedback</button></div>
+<script>addEventListener('load',function(){var T=t.getBoundingClientRect().width+20;[].forEach.call(document.querySelectorAll('button,.v'),function(e,k){var r=e.getBoundingClientRect();note(''+k+' '+Math.round(r.width)+' wide, '+(Math.abs(r.height-T)<=1.5?'as tall as its text':Math.round(r.height)+' tall'))})})</script>
+<script>onload=function(){var want=[
+ "0 40 wide, as tall as its text",
+ "1 60 wide, as tall as its text",
+ "2 60 wide, as tall as its text",
+ "3 60 wide, as tall as its text",
+ "4 60 wide, as tall as its text",
+ "5 60 wide, as tall as its text",
+ "6 60 wide, as tall as its text",
+ "7 60 wide, 200 tall",
+ "8 30 wide, as tall as its text",
+ "9 40 wide, as tall as its text",
+ "10 40 wide, as tall as its text",
+ "11 60 wide, as tall as its text",
+ "12 40 wide, 300 tall",
+ "13 40 wide, as tall as its text",
+ "14 40 wide, as tall as its text",
+ "15 40 wide, 200 tall",
+ "16 40 wide, as tall as its text",
+ "17 40 wide, 200 tall",
+ "18 40 wide, 200 tall"
+ ];
+ for(var i=0;i<Math.max(out.length,want.length);i++)console.log((out[i]===want[i]?'PASS ':'FAIL ')+out[i]+(out[i]===want[i]?'':', Chrome: '+want[i]));};</script>

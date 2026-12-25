@@ -1,0 +1,177 @@
+diff --git a/content/handlers/css/select.c b/content/handlers/css/select.c
+index 7ff71c8..3ca42cd 100644
+--- a/content/handlers/css/select.c
++++ b/content/handlers/css/select.c
+@@ -2492,7 +2492,6 @@ css_error node_is_visited(void *pw, void *node, bool *match)
+ 	nscss_select_ctx *ctx = pw;
+ 	nsurl *url;
+ 	nserror error;
+-	const struct url_data *data;
+ 	struct visited_kept *slot = NULL;
+ 	dom_string *href_kept = NULL;
+ 
+@@ -2551,11 +2550,10 @@ css_error node_is_visited(void *pw, void *node, bool *match)
+ 		return CSS_NOMEM;
+ 	}
+ 
+-	data = urldb_get_url_data(url);
+-
+-	/* Visited if in the db and has
+-	 * non-zero visit count */
+-	if (data != NULL && data->visits > 0)
++	/* Visited if in the db and has non-zero visit count; not a part of a
++	 * page for the page's having been (VitaSurf): an article's own list of
++	 * contents had looked read */
++	if (urldb_url_visited(url))
+ 		*match = true;
+ 
+ 	nsurl_unref(url);
+diff --git a/content/handlers/html/layout.c b/content/handlers/html/layout.c
+index bcdf770..2be67bf 100644
+--- a/content/handlers/html/layout.c
++++ b/content/handlers/html/layout.c
+@@ -10435,7 +10435,7 @@ void layout_transform_offset(
+ 				border_width, 1.0f);
+ 	} else {
+ 		*x = FIXTOINT(css_unit_len2device_px(box->style, unit_len_ctx,
+-				hlength, hunit));
++				hlength, hunit) + (1 << (CSS_RADIX_POINT - 1)));
+ 	}
+ 
+ 	if (vunit == CSS_UNIT_PCT) {
+@@ -10445,7 +10445,7 @@ void layout_transform_offset(
+ 				border_height, 1.0f);
+ 	} else {
+ 		*y = FIXTOINT(css_unit_len2device_px(box->style, unit_len_ctx,
+-				vlength, vunit));
++				vlength, vunit) + (1 << (CSS_RADIX_POINT - 1)));
+ 	}
+ 	if (css_computed_transform_more(box->style, more)) {
+ 		*x += (int) lroundf(FIXTOFLT(css_unit_css2device_px(more[0][0],
+diff --git a/content/handlers/html/script.c b/content/handlers/html/script.c
+index 2a0c699..fcff2da 100644
+--- a/content/handlers/html/script.c
++++ b/content/handlers/html/script.c
+@@ -567,9 +567,9 @@ static void script_error_soon(html_content *c, dom_node *node)
+ 	script_task_soon(c, node, NULL, false);
+ }
+ 
+-/** Send load to the external script c->scripts[i], which has just run:
+- * what it sets off may add scripts, which moves the array. */
+-static void script_loaded(html_content *c, unsigned int i)
++/** Send an event to the external script c->scripts[i], which has just run or
++ * failed: what it sets off may add scripts, which moves the array. */
++static void script_event_now(html_content *c, unsigned int i, dom_string *type)
+ {
+ 	dom_node *node = c->scripts[i].node;
+ 	bool was;
+@@ -579,11 +579,17 @@ static void script_loaded(html_content *c, unsigned int i)
+ 	dom_node_ref(node);
+ 	/* sent where the script has just run, and may do what it might */
+ 	was = js_events_from_task(true);
+-	fire_generic_dom_event(corestring_dom_load, node, false, false);
++	fire_generic_dom_event(type, node, false, false);
+ 	js_events_from_task(was);
+ 	dom_node_unref(node);
+ }
+ 
++/** Send load to an external script that has just run. */
++static void script_loaded(html_content *c, unsigned int i)
++{
++	script_event_now(c, i, corestring_dom_load);
++}
++
+ /*
+  * A script fetch that finishes after the page was laid out was the last
+  * thing the page was waiting for (VitaSurf). The callbacks below only
+@@ -1318,11 +1324,13 @@ convert_script_sync_cb(hlcache_handle *script,
+ 		hlcache_handle_release(script);
+ 		s->data.handle = NULL;
+ 		parent->base.active--;
+-		script_error_soon(parent, s->node);
+ 
+ 		NSLOG(netsurf, INFO, "%d fetches active", parent->base.active);
+ 
+ 		s->already_started = true;
++		/* before the parser goes on, whose next script may use what
++		 * this event has the page put in its place */
++		script_event_now(parent, i, corestring_dom_error);
+ 
+ 		/* continue parse */
+ 		if (parent->parser != NULL && active_sync_scripts == 0) {
+@@ -1900,7 +1908,11 @@ static void html_script_run_blocked(html_content *c)
+ 	guit->misc->schedule(-1, html_script_css_timeout, c);
+ 
+ 	level = c->parser != NULL && dom_hubbub_parser_script_begin(c->parser);
++	/* it is still the parser's, which waits for it to be fetched: it had
++	 * been taken for one a script put in, and ran after those behind it */
++	script_from_parser = true;
+ 	err = html_process_script(c, node);
++	script_from_parser = false;
+ 	dom_node_unref(node);
+ 	/* it wrote a script that is still to run, which lifts the pause */
+ 	if (level && c->parser != NULL &&
+diff --git a/content/urldb.c b/content/urldb.c
+index 9c1d99e..7e73384 100644
+--- a/content/urldb.c
++++ b/content/urldb.c
+@@ -1101,6 +1101,12 @@ urldb_add_path_fragment(struct path_data *segment, lwc_string *fragment)
+ 	if (!fragment)
+ 		return segment;
+ 
++	/* once, however often it is gone to (VitaSurf) */
++	for (unsigned int i = 0; i < segment->frag_cnt; i++)
++		if (strcmp(segment->fragment[i],
++				lwc_string_data(fragment)) == 0)
++			return segment;
++
+ 	temp = realloc(segment->fragment,
+ 		       (segment->frag_cnt + 1) * sizeof(char *));
+ 	if (!temp)
+@@ -3686,6 +3692,26 @@ const struct url_data *urldb_get_url_data(nsurl *url)
+ }
+ 
+ 
++/* exported interface documented in content/urldb.h */
++bool urldb_url_visited(nsurl *url)
++{
++	struct path_data *p = urldb_find_url(url);
++	lwc_string *fragment;
++	unsigned int i;
++
++	if (p == NULL || p->urld.visits == 0)
++		return false;
++	fragment = nsurl_get_component(url, NSURL_FRAGMENT);
++	if (fragment == NULL)
++		return true;
++	for (i = 0; i < p->frag_cnt; i++)
++		if (strcmp(p->fragment[i], lwc_string_data(fragment)) == 0)
++			break;
++	lwc_string_unref(fragment);
++	return i < p->frag_cnt;
++}
++
++
+ /* exported interface documented in content/urldb.h */
+ nsurl *urldb_get_url(nsurl *url)
+ {
+diff --git a/include/netsurf/url_db.h b/include/netsurf/url_db.h
+index 0716756..d13029d 100644
+--- a/include/netsurf/url_db.h
++++ b/include/netsurf/url_db.h
+@@ -83,6 +83,15 @@ void urldb_iterate_entries(bool (*callback)(struct nsurl *url,	const struct url_
+ const struct url_data *urldb_get_url_data(struct nsurl *url);
+ 
+ 
++/**
++ * Whether a URL was visited, one with a fragment only if that part of the page
++ * was gone to (VitaSurf).
++ *
++ * \param url  absolute URL
++ */
++bool urldb_url_visited(struct nsurl *url);
++
++
+ /**
+  * Set certificate verification permissions
+  *

@@ -58,7 +58,7 @@ function make(proto, values){
  return e;
 }
 function syntaxError(m){
- return W.DOMException ? new W.DOMException(m, 'SyntaxError')
+ return REAL.DOMException ? new REAL.DOMException(m, 'SyntaxError')
                        : new SyntaxError(m);
 }
 function clone(v){
@@ -98,7 +98,7 @@ fields(PerformanceEntry.prototype, ['name', 'entryType', 'startTime',
                                     'duration']);
 method(PerformanceEntry.prototype, 'toJSON', function(){
  var s = slot(this, 'toJSON'), o = {}, k;
- for (k in s) o[k] = s[k];
+ for (k in s) if (HAS.call(s, k)) o[k] = s[k];
  return o;
 });
 
@@ -150,7 +150,21 @@ fields(PerformanceNavigationTiming.prototype, ['unloadEventStart',
  'domContentLoadedEventEnd', 'domComplete', 'loadEventStart', 'loadEventEnd',
  'type', 'redirectCount', 'criticalCHRestart', 'activationStart',
  'notRestoredReasons', 'confidence']);
+/*
+ * There from the start, as in a browser, what has not happened yet at 0:
+ * a page reads getEntries()[0] in its head. The one entry, with what is
+ * known now.
+ */
+var navEntry = null, navDone = false;
 function navigationEntry(){
+ var v;
+ if (navDone) return navEntry;
+ v = navigationValues();
+ if (navEntry) Object.assign(SLOT.get(navEntry), v);
+ else navEntry = make(PerformanceNavigationTiming.prototype, v);
+ return navEntry;
+}
+function navigationValues(){
  var t = TV, base = t.navigationStart, v = {};
  function rel(x){ return typeof x === 'number' && x ? x - base : 0; }
  v.name = W.location ? String(W.location.href) : 'document';
@@ -179,7 +193,16 @@ function navigationEntry(){
  v.activationStart = 0;
  v.notRestoredReasons = null;
  v.confidence = null;
- return make(PerformanceNavigationTiming.prototype, v);
+ return v;
+}
+/* the timeline, the page's own entry in it */
+function timeline(){
+ var e;
+ if (W.document && !navDone) {
+  e = navigationEntry();
+  if (entries.indexOf(e) < 0) entries.unshift(e);
+ }
+ return entries;
 }
 
 /*
@@ -232,7 +255,7 @@ function deliver(o){
  catch (e) { if (NV.__vitaReportError) NV.__vitaReportError(e); }
 }
 function record(entry){
- entries.push(entry);
+ if (entry !== navEntry || entries.indexOf(entry) < 0) entries.push(entry);
  if (entries.length > MAX_ENTRIES) entries.splice(0, entries.length - MAX_ENTRIES);
  var type = SLOT.get(entry).entryType;
  var matched = observers.filter(function(o){
@@ -262,7 +285,7 @@ method(PerformanceObserver.prototype, 'observe', function(options){
  types.forEach(function(t){ if (st.types.indexOf(t) < 0) st.types.push(t); });
  if (observers.indexOf(this) < 0) observers.push(this);
  if (options.buffered) {
-  var past = entries.filter(function(e){
+  var past = timeline().filter(function(e){
    return types.indexOf(SLOT.get(e).entryType) >= 0;
   });
   if (past.length) {
@@ -325,7 +348,7 @@ var navigation = make(PerformanceNavigation.prototype, NAVV);
 
 /* --- Performance itself ----------------------------------------------- */
 function Performance(){ illegal(); }
-Performance.prototype = Object.create(W.EventTarget ? W.EventTarget.prototype
+Performance.prototype = Object.create(REAL.EventTarget ? REAL.EventTarget.prototype
                                                     : Object.prototype);
 var P = Performance.prototype;
 
@@ -338,8 +361,8 @@ function toTimestamp(v){
  var name = `${v}`, i, s;
  if (TIMING.indexOf(name) >= 0) {
   var t = TV[name];
-  if (!t) throw W.DOMException
-   ? new W.DOMException("'" + name + "' is empty: either the event hasn't happened yet, or it would provide cross-origin timing information.", 'InvalidAccessError')
+  if (!t) throw REAL.DOMException
+   ? new REAL.DOMException("'" + name + "' is empty: either the event hasn't happened yet, or it would provide cross-origin timing information.", 'InvalidAccessError')
    : new TypeError(name);
   return t - TV.navigationStart;
  }
@@ -412,12 +435,12 @@ method(P, 'clearMarks', clearer('mark'));
 method(P, 'clearMeasures', clearer('measure'));
 method(P, 'clearResourceTimings', clearer('resource'));
 method(P, 'setResourceTimingBufferSize', function(){});
-method(P, 'getEntries', function(){ return chronological(entries); });
+method(P, 'getEntries', function(){ return chronological(timeline()); });
 method(P, 'getEntriesByType', function(t){
- return chronological(ofType(entries, t));
+ return chronological(ofType(timeline(), t));
 });
 method(P, 'getEntriesByName', function(n, t){
- return chronological(ofName(entries, n, t));
+ return chronological(ofName(timeline(), n, t));
 });
 
 /*
@@ -444,12 +467,12 @@ if (NV.__vitaWatchPerformance) {
  * page's: DOMContentLoaded is dispatched on the document as it becomes
  * interactive and reaches the window last, and load is dispatched on the
  * window as the document completes. The end of the load event is taken
- * once its listeners have run, and the navigation entry is made then,
+ * once its listeners have run, and the navigation entry is told of then,
  * when every timing it reports has happened. A page asking before then
- * gets one built from what is known so far, which is what a browser
- * gives too.
+ * gets it with what is known so far, which is what a browser gives too.
  */
 function stamp(){ return t0 + now(); }
+var later = W.setTimeout;
 if (W.document) W.document.addEventListener('DOMContentLoaded', function(){
  if (!TV.domInteractive) TV.domInteractive = stamp();
  if (!TV.domContentLoadedEventStart) TV.domContentLoadedEventStart = stamp();
@@ -460,10 +483,12 @@ W.addEventListener('DOMContentLoaded', function(){
 W.addEventListener('load', function(){
  if (!TV.domComplete) TV.domComplete = stamp();
  if (!TV.loadEventStart) TV.loadEventStart = TV.domComplete;
- Promise.resolve().then(function(){
+ /* a task of its own: a microtask runs before the next listener */
+ later(function(){
   if (!TV.loadEventEnd) TV.loadEventEnd = stamp();
   record(navigationEntry());
- });
+  navDone = true;
+ }, 0);
 }, true);
 
 W.Performance = Performance;

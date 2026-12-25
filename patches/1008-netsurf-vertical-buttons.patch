@@ -1,0 +1,133 @@
+diff --git a/content/handlers/html/box_inspect.c b/content/handlers/html/box_inspect.c
+index e321e95..a00ecb5 100644
+--- a/content/handlers/html/box_inspect.c
++++ b/content/handlers/html/box_inspect.c
+@@ -46,6 +46,7 @@
+ #include "html/clip_path.h"
+ #include "html/layout.h"
+ #include "html/font.h"
++#include "html/form_internal.h"
+ 
+ /**
+  * Direction to move in a box-tree walk
+@@ -949,8 +950,13 @@ uint8_t box_vertical(const struct box *box)
+ 
+ 	if (box->style == NULL || (box->type != BOX_BLOCK &&
+ 			box->type != BOX_INLINE_BLOCK) ||
+-			box->object != NULL || (box->flags & IFRAME) ||
+-			box->gadget != NULL)
++			box->object != NULL || (box->flags & IFRAME))
++		return 0;
++	/* of the form controls the buttons alone, whose content is a box's
++	 * as any other's */
++	if (box->gadget != NULL && box->gadget->type != GADGET_SUBMIT &&
++			box->gadget->type != GADGET_RESET &&
++			box->gadget->type != GADGET_BUTTON)
+ 		return 0;
+ 	/* the root and the body keep their pages horizontal */
+ 	if (box->parent == NULL || box->parent->parent == NULL)
+diff --git a/content/handlers/html/layout.c b/content/handlers/html/layout.c
+index ee78abb..3b7dc3b 100644
+--- a/content/handlers/html/layout.c
++++ b/content/handlers/html/layout.c
+@@ -7958,6 +7958,44 @@ static bool layout_inline_container(struct box *inline_container, int width,
+ }
+ 
+ 
++/**
++ * How long the lines of a vertical box are when none is broken (VitaSurf):
++ * the widest of what is in it. Its own max-content width is its style's
++ * where it has one, which is across its lines and not along them.
++ */
++static int layout_vertical_length(struct box *box, html_content *content)
++{
++	struct box *child;
++	int length = 0;
++	bool has_height;
++
++	for (child = box->children; child != NULL; child = child->next) {
++		switch (child->type) {
++		case BOX_FLEX:
++		case BOX_BLOCK:
++			layout_minmax_block(child, content->font_func, content);
++			break;
++		case BOX_INLINE_CONTAINER:
++			has_height = false;
++			layout_minmax_inline_container(child, &has_height,
++					content->font_func, content);
++			if (has_height)
++				child->flags |= HAS_HEIGHT;
++			else
++				child->flags &= ~HAS_HEIGHT;
++			break;
++		case BOX_TABLE:
++			layout_minmax_table(child, content->font_func, content);
++			break;
++		default:
++			continue;
++		}
++		if (!layout_out_of_flow(child) && length < child->max_width)
++			length = child->max_width;
++	}
++	return length;
++}
++
+ /**
+  * Layout a box that starts a vertical writing mode (VitaSurf).
+  *
+@@ -7988,16 +8026,7 @@ static bool layout_vertical(struct box *box, int viewport_height,
+ 	if (box->height != AUTO) {
+ 		inline_size = box->height;
+ 	} else {
+-		int mbp = box->padding[LEFT] + box->padding[RIGHT] +
+-				box->border[LEFT].width +
+-				box->border[RIGHT].width;
+-
+-		if (box->margin[LEFT] != AUTO)
+-			mbp += box->margin[LEFT];
+-		if (box->margin[RIGHT] != AUTO)
+-			mbp += box->margin[RIGHT];
+-		inline_size = box->max_width != UNKNOWN_MAX_WIDTH ?
+-				box->max_width - mbp : phys_w;
++		inline_size = layout_vertical_length(box, content);
+ 		if (viewport_height > 0 && inline_size > viewport_height)
+ 			inline_size = viewport_height;
+ 	}
+@@ -8011,6 +8040,10 @@ static bool layout_vertical(struct box *box, int viewport_height,
+ 	box_vertical_edges(box, box_vertical(box), true);
+ 	stack = box->height == AUTO ? 0 : box->height;
+ 
++	/* a button's content is in the middle of a width it is given */
++	if (box->gadget != NULL && !width_auto && phys_w > stack)
++		layout_move_children(box, 0, (phys_w - stack) / 2);
++
+ 	box->height = inline_size;
+ 	box->width = width_auto ? stack : phys_w;
+ 	return ok;
+@@ -9817,6 +9850,7 @@ layout_absolute(struct box *box,
+ 	int size_x, size_y;
+ 	bool from_height = false;
+ 	bool of_content = false;
++	bool from_right = false;	/* placed by its right, as wide as it is */
+ 	enum layout_abs_place place_x, place_y, own;
+ 	bool rtl = containing_block->style != NULL &&
+ 			css_computed_direction(containing_block->style) ==
+@@ -10048,6 +10082,7 @@ layout_absolute(struct box *box,
+ 			margin[RIGHT] = 0;
+ 
+ 		if (left == AUTO && width == AUTO && right != AUTO) {
++			from_right = true;
+ 			width = lh__shrink_to_fit(&content->unit_len_ctx, box,
+ 					available_width, layout_abs_edges(box));
+ 
+@@ -10229,6 +10264,10 @@ layout_absolute(struct box *box,
+ 		box->flags &= ~ABS_HEIGHT;
+ 		if (!laid)
+ 			return false;
++		/* a vertical box is as wide as its lines are deep, which is
++		 * known only now, and one placed by its right stays there */
++		if (from_right && box_vertical(box) != 0)
++			box->x += width - box->width;
+ 	} else if (box->type == BOX_TABLE) {
+ 		css_fixed tw = 0;
+ 		css_unit tu = CSS_UNIT_PX;

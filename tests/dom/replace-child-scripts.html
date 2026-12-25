@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<!-- A script that replaceChild puts in runs, as postscribe has it (Adobe's tag manager). The expected lines are Chrome's. -->
+<meta charset=utf-8><body><div id=h><span id=a></span></div><script>var out=[];function note(s){if(!/NOTHINGDROPPED/.test(s))out.push(s);}</script>
+<script>
+var lg=function(x){note(''+x)};
+function mk(n,cfg){var s=document.createElement('script');if(cfg!==0)s.text='lg("ran '+n+'")';return s}
+onload=function(){var h=document.getElementById('h');
+ h.replaceChild(mk('replaceChild'),document.getElementById('a'));lg('after 1');
+ h.innerHTML='<span id=a></span>';h.replaceChild(mk('replaceChild 2'),document.getElementById('a'));lg('after 2');
+ h.innerHTML='<div data-ps=1><span id=a></span></div>';document.getElementById('a').parentNode.replaceChild(mk('nested'),document.getElementById('a'));lg('after 3');
+ h.innerHTML='<span id=a></span>';document.getElementById('a').replaceWith(mk('replaceWith'));lg('after 4');
+ var d=document.createElement('div');d.innerHTML='<span id=q></span>';h.appendChild(d);d.replaceChild(mk('5'),d.firstChild);lg('after 5');
+ var s=document.createElement('script');s.setAttribute('x','1');s.text='lg("ran 6")';h.appendChild(s);lg('after 6');
+ s=document.createElement('SCRIPT');s.text='lg("ran 7")';h.insertBefore(s,h.firstChild);lg('after 7');
+ s=document.createElement('script');h.appendChild(s);s.text='lg("ran 8")';lg('after 8');
+ s=document.createElement('script');s.src='';s.text='lg("ran 9")';h.appendChild(s);lg('after 9');
+ var f=document.createDocumentFragment();f.appendChild(mk('10a'));f.appendChild(mk('10b'));h.replaceChild(f,h.firstChild);lg('after 10');
+ h.innerHTML='<b></b>';h.firstChild.outerHTML='<script>lg("ran 11")<\/script>';lg('after 11');
+ h.innerHTML='';h.insertAdjacentElement('beforeend',mk('12'));h.replaceChildren(mk('13'));h.append(mk('14'));h.prepend(mk('15'));lg('after 15');
+};</script>
+<script>setTimeout(function(){var want=[
+ "ran replaceChild",
+ "after 1",
+ "ran replaceChild 2",
+ "after 2",
+ "ran nested",
+ "after 3",
+ "ran replaceWith",
+ "after 4",
+ "ran 5",
+ "after 5",
+ "ran 6",
+ "after 6",
+ "ran 7",
+ "after 7",
+ "ran 8",
+ "after 8",
+ "after 9",
+ "ran 10a",
+ "ran 10b",
+ "after 10",
+ "after 11",
+ "ran 12",
+ "ran 13",
+ "ran 14",
+ "ran 15",
+ "after 15"
+ ];
+ for(var i=0;i<Math.max(out.length,want.length);i++)console.log((out[i]===want[i]?'PASS ':'FAIL ')+out[i]+(out[i]===want[i]?'':', Chrome: '+want[i]));},2200);</script>

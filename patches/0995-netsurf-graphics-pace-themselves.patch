@@ -1,0 +1,206 @@
+diff --git a/content/handlers/html/box_construct.c b/content/handlers/html/box_construct.c
+index 0c02be5..059533c 100644
+--- a/content/handlers/html/box_construct.c
++++ b/content/handlers/html/box_construct.c
+@@ -7634,7 +7634,7 @@ static enum box_restyle restyle_element(html_content *c, dom_node *n,
+ 			 * has no boxes, and its picture is made again */
+ 			if (restyle_in_svg(parent)) {
+ 				drawn = false;
+-				html_svg_note(c, parent);
++				html_svg_note(c, n);
+ 			}
+ 			dom_node_unref(parent);
+ 		}
+diff --git a/content/handlers/html/html.c b/content/handlers/html/html.c
+index 547069c..8db4030 100644
+--- a/content/handlers/html/html.c
++++ b/content/handlers/html/html.c
+@@ -1956,19 +1956,90 @@ static void html_svg_forget(html_content *c)
+ 	free(c->svg_stale);
+ 	c->svg_stale = NULL;
+ 	c->svg_stale_n = c->svg_stale_alloc = 0;
++	c->svg_stale_outer = false;
+ }
+ 
++static void html_svg_refresh(void *p);
++static bool html_animation_seen(html_content *c, dom_node *n,
++		const struct rect *view);
++
++/** What drawing and reading graphics has taken so far. */
++static uint64_t html_svg_spent(void)
++{
++	return vitasurf_us_redraw_all + vitasurf_us_svg_parse;
++}
++
++/**
++ * Make the pictures of the graphics that changed again.
++ *
++ * An animation changes its graphic for every frame, and a large one takes
++ * the console a third of a second to write, read and draw: what the last
++ * one took says how long the next waits, as for a CSS animation, and one
++ * out of view is made again once a second.
++ */
+ static void html_svg_refresh(void *p)
+ {
+ 	html_content *c = p;
+-	unsigned int i;
++	unsigned int i, kept = 0;
++	uint64_t from, cost, spent, now = 0;
++	struct rect view = { 0, 0, 0, 0 };
++	int x, y, w, h;
++	bool all = true;
++
++	if (c->layout == NULL || c->select_ctx == NULL ||
++			c->layout_provisional || c->aborted) {
++		html_svg_forget(c);
++		return;
++	}
++	nsu_getmonotonic_ms(&now);
++	from = vitasurf_clock_us();
++
++	/* the last one was read and drawn since; an eighth of the time goes
++	 * to them while the page loads, else a third */
++	spent = html_svg_spent();
++	cost = (c->svg_cost_us + spent - c->svg_spent_us) / 1000 *
++			(c->base.status != CONTENT_STATUS_DONE ||
++			 c->base.active > 0 ? 7 : 2);
++	if (cost > 2000)
++		cost = 2000;
++	if (c->svg_cost_us != 0 && now < c->svg_done_ms + cost) {
++		guit->misc->schedule((int) (c->svg_done_ms + cost - now),
++				html_svg_refresh, c);
++		return;
++	}
++
++	if (!c->svg_stale_outer && now - c->svg_away_ms < 1000 &&
++			c->bw != NULL && browser_window_view_rect(c->bw,
++				&c->base, &x, &y, &w, &h)) {
++		view.x0 = x - 64;
++		view.y0 = y - 64;
++		view.x1 = x + w + 64;
++		view.y1 = y + h + 64;
++		all = false;
++	} else {
++		c->svg_away_ms = now;
++	}
++	for (i = 0; i < c->svg_stale_n; i++) {
++		dom_node *n = c->svg_stale[i];
+ 
+-	if (c->layout != NULL && c->select_ctx != NULL &&
+-			!c->layout_provisional && !c->aborted) {
+-		for (i = 0; i < c->svg_stale_n; i++)
+-			box_svg_refresh(c, c->svg_stale[i]);
++		if (!all && !html_animation_seen(c, n, &view)) {
++			c->svg_stale[kept++] = n;
++			continue;
++		}
++		box_svg_refresh(c, n);
++		dom_node_unref(n);
+ 	}
+-	html_svg_forget(c);
++	c->svg_stale_n = kept;
++	c->svg_stale_outer = false;
++	if (kept == 0)
++		html_svg_forget(c);
++
++	/* none yet is nought */
++	c->svg_cost_us = (unsigned int) (vitasurf_clock_us() - from) + 1;
++	c->svg_spent_us = spent;
++	nsu_getmonotonic_ms(&c->svg_done_ms);
++	if (kept > 0)
++		guit->misc->schedule(250, html_svg_refresh, c);
+ }
+ 
+ /* exported function documented in html/private.h */
+@@ -1987,6 +2058,12 @@ void html_svg_note(html_content *c, dom_node *n)
+ 	}
+ 	if (at == NULL)
+ 		return;
++	/* its own size may have changed, and the page's layout with it */
++	if (at == n && !c->svg_stale_outer) {
++		c->svg_stale_outer = true;
++		if (c->svg_stale_n != 0)
++			guit->misc->schedule(0, html_svg_refresh, c);
++	}
+ 	for (i = c->svg_stale_n; i-- > 0; ) {
+ 		if (c->svg_stale[i] == at) {
+ 			dom_node_unref(at);
+@@ -2006,8 +2083,8 @@ void html_svg_note(html_content *c, dom_node *n)
+ 		c->svg_stale = more;
+ 		c->svg_stale_alloc = to;
+ 	}
+-	if (c->svg_stale_n == 0)
+-		guit->misc->schedule(0, html_svg_refresh, c);
++	/* those that wait already may be out of view, and this one not */
++	guit->misc->schedule(0, html_svg_refresh, c);
+ 	c->svg_stale[c->svg_stale_n++] = at;
+ }
+ 
+diff --git a/content/handlers/html/private.h b/content/handlers/html/private.h
+index 4bd6d65..0cefcef 100644
+--- a/content/handlers/html/private.h
++++ b/content/handlers/html/private.h
+@@ -128,6 +128,15 @@ typedef struct html_content {
+ 	struct dom_node **svg_stale;
+ 	unsigned int svg_stale_n;
+ 	unsigned int svg_stale_alloc;
++	/** one of those changed itself, not what is in it */
++	bool svg_stale_outer;
++	/** when pictures were last made again, and when those out of view
++	 * were, in ms; what the last ones cost, in us, and what had been
++	 * spent drawing and reading by then */
++	uint64_t svg_done_ms;
++	uint64_t svg_away_ms;
++	uint64_t svg_spent_us;
++	unsigned int svg_cost_us;
+ 	/** Device pixels to a CSS pixel, from the window when the
+ 	 * page's dimensions were read: devicePixelRatio (VitaSurf). */
+ 	float device_ratio;
+diff --git a/content/handlers/image/svg.c b/content/handlers/image/svg.c
+index 7557c57..f262d7d 100644
+--- a/content/handlers/image/svg.c
++++ b/content/handlers/image/svg.c
+@@ -478,6 +478,7 @@ static bool svg_parse_at(svg_content *svg, int width, int height)
+ 	struct svgtiny_diagram *fresh;
+ 	const uint8_t *source_data;
+ 	size_t source_size;
++	uint64_t from = vitasurf_clock_us();
+ 
+ 	fresh = svgtiny_create();
+ 	if (fresh == NULL) {
+@@ -496,6 +497,7 @@ static bool svg_parse_at(svg_content *svg, int width, int height)
+ 		      width,
+ 		      height);
+ 	svg_paint_make(svg);
++	vitasurf_us_svg_parse += vitasurf_clock_us() - from;
+ 
+ 	svg->parsed = true;
+ 	svg->current_width = width;
+diff --git a/utils/utils.c b/utils/utils.c
+index 7882519..b2d3302 100644
+--- a/utils/utils.c
++++ b/utils/utils.c
+@@ -598,6 +598,9 @@ uint64_t vitasurf_us_redraw_copies;
+ unsigned int vitasurf_redraw_calls;
+ uint64_t vitasurf_us_redraw_html;
+ uint64_t vitasurf_us_redraw_all;
++
++/* exported interface documented in utils/utils.h */
++uint64_t vitasurf_us_svg_parse;
+ unsigned int vitasurf_redraw_zscan;
+ unsigned int vitasurf_redraw_culled;
+ 
+diff --git a/utils/utils.h b/utils/utils.h
+index 908fa84..6edf3a1 100644
+--- a/utils/utils.h
++++ b/utils/utils.h
+@@ -159,6 +159,9 @@ extern unsigned int vitasurf_redraw_calls;
+ extern uint64_t vitasurf_us_redraw_html;
+ /* the same, never set back (VitaSurf) */
+ extern uint64_t vitasurf_us_redraw_all;
++
++/** Time spent reading the markup of vector graphics (VitaSurf) */
++extern uint64_t vitasurf_us_svg_parse;
+ extern unsigned int vitasurf_redraw_zscan;
+ /* boxes passed over as wholly outside the redraw (VitaSurf) */
+ extern unsigned int vitasurf_redraw_culled;

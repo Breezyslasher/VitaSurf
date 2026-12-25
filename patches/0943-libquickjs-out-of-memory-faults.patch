@@ -1,0 +1,105 @@
+diff --git a/libunicode.c b/libunicode.c
+index 0e933df..0f2db9f 100644
+--- a/libunicode.c
++++ b/libunicode.c
+@@ -978,6 +978,7 @@ int unicode_normalize(uint32_t **pdst, const uint32_t *src, int src_len,
+     to_nfd_rec(dbuf, (const int *)src, src_len, is_compat);
+     if (dbuf_error(dbuf)) {
+     fail:
++        dbuf_free(dbuf);    /* VitaSurf */
+         *pdst = NULL;
+         return -1;
+     }
+diff --git a/quickjs.c b/quickjs.c
+index 831ab17..f1811ed 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -8971,7 +8971,10 @@ static void build_backtrace(JSContext *ctx, JSValueConst error_val,
+                 if (JS_IsException(v))
+                     break;
+                 if (JS_DefinePropertyValueUint32(ctx, stack, j, v, JS_PROP_C_W_E) < 0) {
+-                    JS_FreeValue(ctx, v);
++                    /* v is freed already, and csd[j] with it (VitaSurf):
++                       both had been freed here again, which ended the
++                       browser on a page out of memory */
++                    j++;
+                     break;
+                 }
+             }
+@@ -26502,8 +26505,10 @@ static int cpool_add(JSParseState *s, JSValue val)
+     JSFunctionDef *fd = s->cur_func;
+ 
+     if (js_resize_array(s->ctx, (void *)&fd->cpool, sizeof(fd->cpool[0]),
+-                        &fd->cpool_size, fd->cpool_count + 1))
++                        &fd->cpool_size, fd->cpool_count + 1)) {
++        JS_FreeValue(s->ctx, val);  /* taken either way (VitaSurf) */
+         return -1;
++    }
+     fd->cpool[fd->cpool_count++] = val;
+     return fd->cpool_count - 1;
+ }
+@@ -29351,8 +29356,12 @@ static __exception int js_parse_class(JSParseState *s, bool is_class_expr,
+ static bool js_lit_push_at(JSFunctionDef *fd, int pos, int *plen)
+ {
+     const uint8_t *p = fd->byte_code.buf + pos;
+-    int op = p[0];
++    int op;
+ 
++    /* nothing was written there if memory ran out */
++    if (dbuf_error(&fd->byte_code) || (size_t)pos >= fd->byte_code.size)
++        return false;
++    op = p[0];
+     switch(op) {
+     case OP_push_i32:
+     case OP_push_atom_value:
+@@ -30606,7 +30615,8 @@ static __exception int js_parse_postfix_expr(JSParseState *s, int parse_flags)
+             /* the previous token is '/' or '/=', so no need to free */
+             if (js_parse_regexp(s))
+                 return -1;
+-            ret = emit_push_const(s, s->token.u.regexp.body, 0);
++            if (emit_push_const(s, s->token.u.regexp.body, 0))
++                return -1;
+             str = s->ctx->compile_regexp(s->ctx, s->token.u.regexp.body,
+                                          s->token.u.regexp.flags);
+             if (JS_IsException(str)) {
+@@ -36579,6 +36589,22 @@ static void free_bytecode_atoms(JSRuntime *rt,
+     }
+ }
+ 
++/* the labels of a function, with the jumps still waiting for one where a
++   compile ended half way, out of memory (VitaSurf) */
++static void free_label_slots(JSContext *ctx, JSFunctionDef *fd)
++{
++    RelocEntry *re, *next;
++    int i;
++
++    for (i = 0; fd->label_slots != NULL && i < fd->label_count; i++) {
++        for (re = fd->label_slots[i].first_reloc; re != NULL; re = next) {
++            next = re->next;
++            js_free(ctx, re);
++        }
++    }
++    js_free(ctx, fd->label_slots);
++}
++
+ #ifndef QJS_DISABLE_PARSER
+ 
+ static void js_free_function_def(JSContext *ctx, JSFunctionDef *fd)
+@@ -36600,7 +36626,7 @@ static void js_free_function_def(JSContext *ctx, JSFunctionDef *fd)
+                         fd->use_short_opcodes);
+     dbuf_free(&fd->byte_code);
+     js_free(ctx, fd->jump_slots);
+-    js_free(ctx, fd->label_slots);
++    free_label_slots(ctx, fd);
+     js_free(ctx, fd->source_loc_slots);
+ 
+     for(i = 0; i < fd->cpool_count; i++) {
+@@ -42370,7 +42396,7 @@ static int js_lazy_collapse(JSParseState *s, JSFunctionDef *fd)
+     js_free(ctx, fd->jump_slots);
+     fd->jump_slots = NULL;
+     fd->jump_size = fd->jump_count = 0;
+-    js_free(ctx, fd->label_slots);
++    free_label_slots(ctx, fd);
+     fd->label_slots = NULL;
+     fd->label_size = fd->label_count = 0;
+     js_free(ctx, fd->source_loc_slots);

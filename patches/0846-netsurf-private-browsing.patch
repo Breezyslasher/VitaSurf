@@ -1,0 +1,390 @@
+diff --git a/content/fetch.c b/content/fetch.c
+index 98055b8..84031e6 100644
+--- a/content/fetch.c
++++ b/content/fetch.c
+@@ -96,6 +96,7 @@ struct fetch {
+ 	bool top_level;		/**< navigates a top-level window (VitaSurf) */
+ 	bool user;		/**< a navigation the user started (VitaSurf) */
+ 	bool no_credentials;	/**< FETCH_META_NO_CREDENTIALS (VitaSurf) */
++	bool from_private;	/**< begun in a private session (VitaSurf) */
+ 	bool opaque;		/**< FETCH_META_OPAQUE (VitaSurf) */
+ 	bool no_cors;		/**< FETCH_META_NO_CORS (VitaSurf) */
+ 	unsigned int dest;	/**< FETCH_DEST_* (VitaSurf) */
+@@ -718,6 +719,7 @@ fetch_start(nsurl *url,
+ 	if (fetch == NULL) {
+ 		return NSERROR_NOMEM;
+ 	}
++	fetch->from_private = urldb_is_private();
+ 
+ 	/* The URL we're fetching must have a scheme */
+ 	scheme = nsurl_get_component(url, NSURL_SCHEME);
+@@ -1174,7 +1176,9 @@ char *fetch_get_cookie_string(struct fetch *fetch)
+ {
+ 	struct urldb_cookie_context ctx;
+ 
+-	if (fetch->no_credentials)
++	/* nor any but those of the session it was begun in (VitaSurf) */
++	if (fetch->no_credentials ||
++	    fetch->from_private != urldb_is_private())
+ 		return NULL;
+ 	fetch_cookie_context(fetch, &ctx);
+ 	return urldb_get_cookie_for(fetch->url, true, &ctx);
+@@ -1337,7 +1341,8 @@ void fetch_set_cookie(struct fetch *fetch, const char *data)
+ 	 * a third party's cookie, and SameSite decides where it goes and
+ 	 * whether a cross-site response may set it at all (VitaSurf). One
+ 	 * made without credentials gives none, as it sent none. */
+-	if (fetch->no_credentials)
++	if (fetch->no_credentials ||
++	    fetch->from_private != urldb_is_private())
+ 		return;
+ 	fetch_cookie_context(fetch, &ctx);
+ 	urldb_set_cookie_for(data, fetch->url, NULL, &ctx);
+diff --git a/content/handlers/javascript/js.h b/content/handlers/javascript/js.h
+index 07acff3..1338499 100644
+--- a/content/handlers/javascript/js.h
++++ b/content/handlers/javascript/js.h
+@@ -218,6 +218,12 @@ void js_styles_moved(void);
+ void js_motion_event(jsthread *thread, struct dom_node *node, int pseudo,
+ 		const char *type, const char *name, double elapsed);
+ 
++/**
++ * A private session is over (VitaSurf): what its pages kept in their
++ * storage goes.
++ */
++void js_private_end(void);
++
+ /**
+  * The user selects text with a finger (VitaSurf; __vitaPick in the
+  * prelude).
+diff --git a/content/handlers/javascript/none/none.c b/content/handlers/javascript/none/none.c
+index ca9fa00..0371388 100644
+--- a/content/handlers/javascript/none/none.c
++++ b/content/handlers/javascript/none/none.c
+@@ -81,6 +81,10 @@ void js_styles_moved(void)
+ {
+ }
+ 
++void js_private_end(void)
++{
++}
++
+ bool js_pick_text(jsthread *thread, int op, int x, int y)
+ {
+ 	return false;
+diff --git a/content/urldb.c b/content/urldb.c
+index ada3f46..9c1d99e 100644
+--- a/content/urldb.c
++++ b/content/urldb.c
+@@ -3177,6 +3177,51 @@ void urldb_destroy(void)
+ }
+ 
+ 
++/* what is put aside while a private session is on (VitaSurf) */
++static struct {
++	bool on;
++	struct host_part root;
++	struct search_node *trees[NUM_SEARCH_TREES];
++	struct bloom_filter *bloom;
++} urldb_aside;
++
++/* exported interface documented in content/urldb.h */
++bool urldb_is_private(void)
++{
++	return urldb_aside.on;
++}
++
++/* exported interface documented in content/urldb.h */
++void urldb_set_private(bool on)
++{
++	int i;
++
++	if (on == urldb_aside.on)
++		return;
++	if (on) {
++		/* the hosts at the top name db_root as their parent, which is
++		 * where it is put back */
++		urldb_aside.root = db_root;
++		memset(&db_root, 0, sizeof(db_root));
++		for (i = 0; i < NUM_SEARCH_TREES; i++) {
++			urldb_aside.trees[i] = search_trees[i];
++			search_trees[i] = &empty;
++		}
++		urldb_aside.bloom = url_bloom;
++		url_bloom = NULL;
++		urldb_visits_gen++;
++	} else {
++		urldb_destroy();
++		db_root = urldb_aside.root;
++		for (i = 0; i < NUM_SEARCH_TREES; i++)
++			search_trees[i] = urldb_aside.trees[i];
++		url_bloom = urldb_aside.bloom;
++		memset(&urldb_aside.root, 0, sizeof(urldb_aside.root));
++		urldb_aside.bloom = NULL;
++	}
++	urldb_aside.on = on;
++}
++
+ /* exported interface documented in netsurf/url_db.h */
+ nserror urldb_load(const char *filename)
+ {
+@@ -3404,6 +3449,11 @@ nserror urldb_save(const char *filename)
+ 
+ 	assert(filename);
+ 
++	/* a private session's are not kept, and the others were saved as it
++	 * began (VitaSurf) */
++	if (urldb_aside.on)
++		return NSERROR_OK;
++
+ 	fp = fopen(filename, "w");
+ 	if (!fp) {
+ 		NSLOG(netsurf, INFO, "Failed to open file '%s' for writing",
+@@ -4986,6 +5036,9 @@ nserror urldb_save_cookies(const char *filename)
+ 
+ 	assert(filename);
+ 
++	if (urldb_aside.on)
++		return NSERROR_OK;	/* as in urldb_save (VitaSurf) */
++
+ 	fp = fopen(filename, "w");
+ 	if (!fp)
+ 		return NSERROR_NOT_FOUND;
+diff --git a/content/urldb.h b/content/urldb.h
+index 800848b..183883b 100644
+--- a/content/urldb.h
++++ b/content/urldb.h
+@@ -117,6 +117,16 @@ void urldb_reset_url_visit_data(struct nsurl *url);
+  */
+ unsigned urldb_visits_generation(void);
+ 
++/**
++ * Begin or end a private session (VitaSurf): the addresses, cookies and
++ * passwords there are are put aside for a database with nothing in it, which
++ * is never saved, and come back when it ends, what it held then gone.
++ */
++void urldb_set_private(bool on);
++
++/** Whether a private session is on. */
++bool urldb_is_private(void);
++
+ 
+ /**
+  * Extract an URL from the db
+diff --git a/desktop/browser_private.h b/desktop/browser_private.h
+index 75ee38f..e1336d8 100644
+--- a/desktop/browser_private.h
++++ b/desktop/browser_private.h
+@@ -313,6 +313,9 @@ struct browser_window {
+ 	/** a top window's own number, never used again, and that of the
+ 	 *  one whose script opened it, or 0 (VitaSurf) */
+ 	unsigned int window_id;
++	/** a top window made in a private session, and one whose load was
++	 * stopped as such a session began (VitaSurf) */
++	bool private_window, private_stopped;
+ 	unsigned int opener_id;
+ 
+ 	/** the page coming into this frame does not let it be: it gets no
+@@ -545,4 +548,14 @@ struct browser_window *browser_window_by_id(unsigned int id);
+  */
+ struct browser_window *browser_window_top(int i);
+ 
++/**
++ * Begin or end private browsing (VitaSurf). While it is on the windows there
++ * were wait, what they were loading stopped, and those made are private: of
++ * a session with no history, cookies or stores of its own yet, none of which
++ * is ever saved (urldb_set_private). Its end destroys them, forgets what it
++ * held and lets the others go on, loading again what was stopped. The
++ * frontend shows a window of the right kind after either.
++ */
++void browser_windows_set_private(bool on);
++
+ #endif
+diff --git a/desktop/browser_window.c b/desktop/browser_window.c
+index 9eacea3..e8953b1 100644
+--- a/desktop/browser_window.c
++++ b/desktop/browser_window.c
+@@ -1127,7 +1127,8 @@ static nserror browser_window_content_ready(struct browser_window *bw)
+ 						   content_get_type(bw->current_content));
+ 
+ 			/* This is safe as we've just added the URL */
+-			global_history_add(urldb_get_url(url));
++			if (!urldb_is_private())
++				global_history_add(urldb_get_url(url));
+ 		}
+ 		/**
+ 		 * \todo Urldb / Thumbnails / Local history brokenness
+@@ -1247,7 +1248,9 @@ browser_window_content_done(struct browser_window *bw)
+ 
+ 	if (!bw->internal_nav) {
+ 		browser_window_history_update(bw, bw->current_content);
+-		hotlist_update_url(hlcache_handle_get_url(bw->current_content));
++		if (!urldb_is_private())
++			hotlist_update_url(hlcache_handle_get_url(
++					bw->current_content));
+ 	}
+ 
+ 	if (bw->refresh_interval != -1) {
+@@ -3603,6 +3606,43 @@ static void browser_window_root_add(struct browser_window *bw)
+ 	fetch_set_cookie_site_handler(browser_window_cookie_site);
+ }
+ 
++/* exported interface, documented in desktop/browser_private.h */
++void browser_windows_set_private(bool on)
++{
++	int i;
++
++	if (on == urldb_is_private())
++		return;
++	if (on) {
++		for (i = 0; i < bw_nroots; i++) {
++			bw_roots[i]->private_stopped =
++				browser_window_stop_available(bw_roots[i]);
++			if (bw_roots[i]->private_stopped)
++				browser_window_stop(bw_roots[i]);
++		}
++		urldb_set_private(true);
++		return;
++	}
++	/* each takes itself out of the list */
++	for (i = 0; i < bw_nroots; ) {
++		if (bw_roots[i]->private_window) {
++			browser_window_destroy(bw_roots[i]);
++			i = 0;
++		} else {
++			i++;
++		}
++	}
++	urldb_set_private(false);
++	js_private_end();
++	llcache_clean(true);
++	for (i = 0; i < bw_nroots; i++) {
++		if (bw_roots[i]->private_stopped) {
++			bw_roots[i]->private_stopped = false;
++			browser_window_reload(bw_roots[i], false);
++		}
++	}
++}
++
+ static void browser_window_root_remove(struct browser_window *bw)
+ {
+ 	int i;
+@@ -3803,6 +3843,8 @@ browser_window_create(enum browser_window_create_flags flags,
+ 	if (flags & BW_CREATE_FOCUS_LOCATION)
+ 		gw_flags |= GW_CREATE_FOCUS_LOCATION;
+ 
++	/* known to the frontend from the first (VitaSurf) */
++	ret->private_window = urldb_is_private();
+ 	ret->window = guit->window->create(ret,
+ 					   (existing != NULL) ? existing->window : NULL,
+ 					   gw_flags);
+@@ -5767,6 +5809,11 @@ bool browser_window_scripts_frozen(struct browser_window *bw,
+ 	struct browser_window *w;
+ 
+ 	for (w = bw; w != NULL; w = w->parent) {
++		/* the windows of the other kind wait for a private session
++		 * to end, or are of one that has */
++		if (w->parent == NULL && w->window_id != 0 &&
++		    w->private_window != urldb_is_private())
++			return true;
+ 		if (w->frozen_current != NULL &&
+ 		    w->frozen_current == w->current_content &&
+ 		    w->loading_content != NULL &&
+diff --git a/frontends/framebuffer/gui.c b/frontends/framebuffer/gui.c
+index 309c911..5ce36db 100644
+--- a/frontends/framebuffer/gui.c
++++ b/frontends/framebuffer/gui.c
+@@ -35,6 +35,7 @@
+ #include "utils/log.h"
+ #include "utils/messages.h"
+ #include "netsurf/browser_window.h"
++#include "desktop/browser_private.h"
+ #include "netsurf/keypress.h"
+ #include "desktop/browser_history.h"
+ #include "netsurf/plotters.h"
+@@ -3328,6 +3329,14 @@ static const struct fb_theme fb_theme_dark = {
+ 	0xFF2C2C2C, 0xFF4A4A4A, 0xFF1B1B1B, 0xFFE8E8E8
+ };
+ 
++/* and those of a private window, by either */
++static const struct fb_theme fb_theme_private_light = {
++	0xFFE8C4D6, FB_SCROLL_COLOUR, FB_COLOUR_WHITE, FB_COLOUR_BLACK
++};
++static const struct fb_theme fb_theme_private_dark = {
++	0xFF5C2A40, 0xFF4A4A4A, 0xFF1B1B1B, 0xFFE8E8E8
++};
++
+ /**
+  * Turn the lightness of an image's grey pixels over (VitaSurf): black
+  * lines become light ones and a greyed out button a dim one, while colours
+@@ -3378,7 +3387,7 @@ static void fb_theme_icons(bool dark)
+ void vitasurf_apply_theme(void)
+ {
+ 	bool dark = nsoption_bool(prefer_dark_mode);
+-	const struct fb_theme *t = dark ? &fb_theme_dark : &fb_theme_light;
++	const struct fb_theme *t;
+ 	struct gui_window *gw;
+ 
+ 	fb_theme_icons(dark);
+@@ -3391,6 +3400,11 @@ void vitasurf_apply_theme(void)
+ 		};
+ 		unsigned int i;
+ 
++		if (gw->bw != NULL && gw->bw->private_window)
++			t = dark ? &fb_theme_private_dark :
++				&fb_theme_private_light;
++		else
++			t = dark ? &fb_theme_dark : &fb_theme_light;
+ 		for (i = 0; i < sizeof(on_frame) / sizeof(on_frame[0]); i++)
+ 			fbtk_set_colours(on_frame[i], t->frame, t->text);
+ 		fbtk_set_colours(gw->url, t->field, t->text);
+diff --git a/frontends/monkey/browser.c b/frontends/monkey/browser.c
+index eb48910..5b2c2d1 100644
+--- a/frontends/monkey/browser.c
++++ b/frontends/monkey/browser.c
+@@ -32,6 +32,7 @@
+ #include "netsurf/keypress.h"
+ #include "netsurf/window.h"
+ #include "netsurf/browser_window.h"
++#include "desktop/browser_private.h"
+ #include "netsurf/plotters.h"
+ #include "html/html.h"
+ 
+@@ -651,7 +652,7 @@ monkey_window_handle_exec(int argc, char **argv)
+ 		moutf(MOUT_ERROR, "WINDOW EXEC ARGS BAD\n");
+ 	}
+ 
+-	gw = monkey_find_window_by_num(atoi(argv[2]));
++	gw = monkey_find_window_by_num(atoi(argv[3]));
+ 
+ 	if (gw == NULL) {
+ 		moutf(MOUT_ERROR, "WINDOW NUM BAD");
+@@ -663,7 +664,7 @@ monkey_window_handle_exec(int argc, char **argv)
+ 		}
+ 		char *cmd = calloc(total, 1);
+ 		if (cmd == NULL) {
+-			moutf(MOUT_ERROR, "JS WIN %d RET ENOMEM", atoi(argv[2]));
++			moutf(MOUT_ERROR, "JS WIN %d RET ENOMEM", atoi(argv[3]));
+ 			return;
+ 		}
+ 		char *cmdcur = cmd; /* string cursor */
+@@ -681,7 +682,7 @@ monkey_window_handle_exec(int argc, char **argv)
+ 
+ 		/* Now execute the JS */
+ 
+-		moutf(MOUT_WINDOW, "JS WIN %d RET %s", atoi(argv[2]),
++		moutf(MOUT_WINDOW, "JS WIN %d RET %s", atoi(argv[3]),
+ 		      browser_window_exec(gw->bw, cmd, total - 1) ? "TRUE" : "FALSE");
+ 
+ 		free(cmd);
+@@ -915,6 +916,11 @@ monkey_window_handle_command(int argc, char **argv)
+ 		}
+ 		r = html_page_drag(gw->bw, ph, touch, x, y);
+ 		moutf(MOUT_WINDOW, "DRAG WIN %s RESULT %u", argv[3], r);
++	} else if (strcmp(argv[1], "PRIVATE") == 0) {
++		/* `WINDOW PRIVATE` _%ON|OFF%_: private browsing, as the
++		 * Vita's Start menu has it (VitaSurf) */
++		browser_windows_set_private(argc > 2 &&
++				strcmp(argv[2], "ON") == 0);
+ 	} else if (strcmp(argv[1], "SCROLLAT") == 0) {
+ 		/* `WINDOW SCROLLAT WIN` _%id%_ `X` _%num%_ `Y` _%num%_ `BY`
+ 		 * _%dx%_ _%dy%_: scroll what is under the point, as a finger
