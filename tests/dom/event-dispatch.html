@@ -1,0 +1,183 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>How an event travels through the tree</title>
+<!--
+At its target an event met listeners in the order they were added, capturing or
+not, and one a capturing listener there stopped went on to the others; a
+listener for a node further up was missed when it was added on the way; once was
+taken away after the call, so an event of the type sent from inside ran it for
+ever; signal did nothing; an event stopped before it was sent went out all the
+same, and one sent twice was still stopped. Every expected value is Chrome's.
+-->
+<style>@keyframes ed { to { color: red } }</style>
+<div id="a"><p id="b"><span id="c">x</span></p></div>
+<label id="lab"><input type="checkbox" id="box"><button type="button" id="btn"><i id="ico">b</i></button><b id="txt">t</b></label>
+<script>
+var fails = 0, asked = 0;
+function eq(name, got, want){
+ asked++;
+ got = String(got); want = String(want);
+ if (got === want) console.log('PASS ' + name);
+ else { fails++; console.log('FAIL ' + name + ': got ' + got + ', want ' + want); }
+}
+function id(x){ return document.getElementById(x); }
+var a = id('a'), b = id('b'), c = id('c');
+(function(){
+ var log = [];
+ [window, document, a, c].forEach(function(t){
+  var n = t === window ? 'w' : t === document ? 'd' : t.id;
+  t.addEventListener('o', function(e){ log.push(n + 'b' + e.eventPhase); });
+  t.addEventListener('o', function(e){ log.push(n + 'c' + e.eventPhase); }, true);
+ });
+ c.dispatchEvent(new Event('o', { bubbles: true })); log.push('|');
+ c.dispatchEvent(new Event('o')); log.push('|');
+ document.dispatchEvent(new Event('o')); log.push('|');
+ window.dispatchEvent(new Event('o'));
+ eq('the order and the phases', log.join(' '),
+  'wc1 dc1 ac1 cc2 cb2 ab3 db3 wb3 | wc1 dc1 ac1 cc2 cb2 | wc1 dc2 db2 | wb2 wc2');
+})();
+(function(){
+ var log = [], e, n = 0;
+ c.addEventListener('s', function(ev){ log.push('capture'); if (n++ === 0) ev.stopPropagation(); }, true);
+ c.addEventListener('s', function(){ log.push('bubble'); });
+ a.addEventListener('s', function(){ log.push('a'); });
+ e = new Event('s', { bubbles: true });
+ c.dispatchEvent(e);
+ log.push(e.cancelBubble, e.eventPhase, e.currentTarget, e.target.id, e.composedPath().length);
+ c.dispatchEvent(e); log.push('|');
+ e.stopPropagation(); log.push(e.cancelBubble); c.dispatchEvent(e); log.push('|');
+ e.cancelBubble = true; e.cancelBubble = false; log.push(e.cancelBubble); document.dispatchEvent(e);
+ log.push(e.cancelBubble); window.dispatchEvent(e);
+ eq('stopped at the target, and sent again', log.join(),
+  'capture,false,0,,c,0,capture,bubble,a,|,true,|,true,false');
+})();
+(function(){
+ var log = [];
+ c.addEventListener('add', function(){
+  a.addEventListener('add', function(){ log.push('a'); });
+  c.addEventListener('add', function(){ log.push('late'); });
+  document.addEventListener('add', function(){ log.push('d'); });
+ });
+ c.dispatchEvent(new Event('add', { bubbles: true }));
+ eq('listeners added on the way', log.join(), 'a,d');
+})();
+(function(){
+ var n = 0, r = [], k = new AbortController(), gone = new AbortController(), f = function(){ r.push('x'); };
+ c.addEventListener('one', function(){ if (++n < 50) c.dispatchEvent(new Event('one')); }, { once: true });
+ c.dispatchEvent(new Event('one'));
+ window.addEventListener('one', function(){ if (++n < 50) window.dispatchEvent(new Event('one')); }, { once: true });
+ window.dispatchEvent(new Event('one'));
+ eq('once, sent again from inside', n, 2);
+ [c, document, window].forEach(function(t){
+  t.addEventListener('sig', f, { signal: k.signal });
+  t.addEventListener('sig', f, { signal: gone.signal, capture: true });
+ });
+ gone.abort();
+ c.addEventListener('sig', f, { signal: gone.signal, capture: true });
+ [c, document, window].forEach(function(t){ t.dispatchEvent(new Event('sig')); });
+ k.abort();
+ [c, document, window].forEach(function(t){ t.dispatchEvent(new Event('sig')); });
+ eq('signal', r.length, 3);
+})();
+(function(){
+ var got = [], e = new Event('n'), raw = document.createEvent('Event');
+ function named(f){ try { f(); got.push('none'); } catch (x) { got.push(x.name); } }
+ c.addEventListener('n', function(ev){
+  named(function(){ c.dispatchEvent(ev); });
+  ev.initEvent('other', true, true);
+  got.push(ev.type, ev.bubbles);
+ });
+ c.dispatchEvent(e);
+ named(function(){ c.dispatchEvent(raw); });
+ named(function(){ c.dispatchEvent(null); });
+ named(function(){ document.dispatchEvent({}); });
+ named(function(){ window.dispatchEvent(); });
+ named(function(){ c.addEventListener('n'); });
+ named(function(){ c.addEventListener('n', 3); });
+ named(function(){ c.addEventListener('n', null); });
+ named(function(){ raw.initEvent(); });
+ eq('what is refused', got.join(), 'InvalidStateError,n,false,InvalidStateError,TypeError,TypeError,TypeError,' +
+  'TypeError,TypeError,none,TypeError');
+ e = new Event('n', { cancelable: true });
+ e.preventDefault(); e.stopImmediatePropagation();
+ e.initEvent('m', 1, 0);
+ eq('initEvent', [e.type, e.bubbles, e.cancelable, e.defaultPrevented, e.cancelBubble].join(),
+  'm,true,false,false,false');
+ e = document.createEvent('MouseEvent');
+ e.initMouseEvent('click', true, true, window, 2, 3, 4, 5, 6, true, false, true, false, 1, a);
+ eq('initMouseEvent', [e.type, e.view === window, e.detail, e.screenX, e.screenY, e.clientX, e.clientY, e.ctrlKey,
+  e.altKey, e.shiftKey, e.metaKey, e.button, e.relatedTarget.id].join(),
+  'click,true,2,3,4,5,6,true,false,true,false,1,a');
+ e = document.createEvent('KeyboardEvent');
+ e.initKeyboardEvent('keydown', true, true, window, 'Enter', 2, false, true, false, true);
+ eq('initKeyboardEvent', [e.key, e.location, e.ctrlKey, e.altKey, e.shiftKey, e.metaKey].join(),
+  ',2,false,true,false,true');
+ e = document.createEvent('CustomEvent');
+ e.initCustomEvent('x');
+ eq('initCustomEvent', [e.detail, new CustomEvent('x', {}).detail].join(), ',');
+ e = 0;
+ c.addEventListener('', function(){ e++; });
+ c.dispatchEvent(new Event(''));
+ eq('a type of no letters', e, 1);
+})();
+(function(){
+ var got = [], t = new EventTarget(), host = document.body.appendChild(document.createElement('div')),
+  root = host.attachShadow({ mode: 'open' }), inner = root.appendChild(document.createElement('i')), d;
+ got.push(window.event);
+ c.addEventListener('ev', function(e){
+  got.push(event === e);
+  t.dispatchEvent(new Event('in'));
+  got.push(window.event === e);
+ });
+ t.addEventListener('in', function(e){ got.push(window.event === e); });
+ inner.addEventListener('ev', function(){ got.push(window.event); });
+ host.addEventListener('ev', function(e){ got.push(window.event === e); });
+ c.dispatchEvent(new Event('ev'));
+ inner.dispatchEvent(new Event('ev', { bubbles: true, composed: true }));
+ got.push(window.event);
+ d = Object.getOwnPropertyDescriptor(window, 'event');
+ got.push(typeof d.get, d.enumerable);
+ window.event = 'mine';
+ c.dispatchEvent(new Event('ev'));
+ got.push(window.event);
+ delete window.event;
+ eq('window.event', got.join(), ',true,true,true,,true,,function,true,false,false,false,mine');
+})();
+(function(){
+ var box = id('box'), got = [];
+ id('btn').click(); got.push(box.checked);
+ id('ico').click(); got.push(box.checked);
+ id('txt').click(); got.push(box.checked);
+ id('txt').dispatchEvent(new MouseEvent('click')); got.push(box.checked);
+ box.dispatchEvent(new Event('click', { bubbles: true })); got.push(box.checked);
+ box.dispatchEvent(new MouseEvent('click')); got.push(box.checked);
+ eq('a label and a button in it', got.join(), 'false,false,true,true,true,false');
+ box = document.createElement('input'); box.type = 'checkbox'; got = 0;
+ box.onchange = box.oninput = function(){ got++; };
+ box.click();
+ eq('a checkbox in no document', box.checked + ' ' + got, 'true 0');
+})();
+(function(){
+ var other = document.implementation.createHTMLDocument('o'), e = other.createEvent('Event'), got = [];
+ e.initEvent('z', true, true);
+ other.addEventListener('z', function(ev){ got.push(ev.target === other.body, ev.currentTarget === other); });
+ window.addEventListener('z', function(){ got.push('window'); });
+ other.body.dispatchEvent(e);
+ eq('in a document of its own', got.join(), 'true,true');
+})();
+/* the names old pages know: for a target that has none for the new one */
+var log = [];
+b.addEventListener('webkitAnimationEnd', function(e){ log.push('old ' + e.type + ' ' + e.isTrusted); });
+a.addEventListener('webkitAnimationEnd', function(e){ log.push('never'); });
+a.addEventListener('animationend', function(e){ log.push('new ' + e.type); });
+document.body.setAttribute('onwebkitanimationend', 'log.push("attribute " + event.type)');
+b.dispatchEvent(new Event('animationend'));
+window.addEventListener('load', function(){
+ b.style.animation = 'ed 20ms';
+ setTimeout(function(){
+  eq('webkitAnimationEnd', log.join(),
+   'old webkitAnimationEnd true,new animationend,attribute webkitAnimationEnd');
+  console.log(fails ? 'FAIL ' + fails + ' of ' + asked : 'PASS all ' + asked);
+ }, 600);
+});
+</script>

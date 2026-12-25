@@ -1,0 +1,78 @@
+diff --git a/src/parse/properties/flex.c b/src/parse/properties/flex.c
+index 4cbd2c7..4de2e89 100644
+--- a/src/parse/properties/flex.c
++++ b/src/parse/properties/flex.c
+@@ -177,8 +177,12 @@ css_error css__parse_flex(css_language *c,
+ 			if (error != CSS_OK)
+ 				goto css__parse_flex_cleanup;
+ 
++			/* 0%, as browsers have it (VitaSurf): in a column
++			 * whose height is not known that is the content's
++			 * size, where 0px left an item that clips, whose
++			 * least height is 0, with no height at all */
+ 			error = css__stylesheet_style_vappend(
+-					basis_style, 2, 0, UNIT_PX);
++					basis_style, 2, 0, UNIT_PCT);
+ 			if (error != CSS_OK)
+ 				goto css__parse_flex_cleanup;
+ 
+diff --git a/src/select/properties/helpers.c b/src/select/properties/helpers.c
+index a27acd0..9e057a9 100644
+--- a/src/select/properties/helpers.c
++++ b/src/select/properties/helpers.c
+@@ -410,7 +410,8 @@ css_error css__cascade_number(uint32_t opv, css_style *style,
+ 	if (hasFlagValue(opv) == false) {
+ 		switch (getValue(opv)) {
+ 		case ORPHANS_SET:
+-			value = 0;
++			/* that it is set: 0 is to inherit (VitaSurf) */
++			value = CSS_ORPHANS_SET;
+ 			length = *((css_fixed *) style->bytecode);
+ 			advance_bytecode(style, sizeof(length));
+ 			break;
+diff --git a/src/select/properties/orphans.c b/src/select/properties/orphans.c
+index b0fee43..1f9c1cb 100644
+--- a/src/select/properties/orphans.c
++++ b/src/select/properties/orphans.c
+@@ -14,10 +14,17 @@
+ #include "select/properties/properties.h"
+ #include "select/properties/helpers.h"
+ 
++/** Set from the cascade's fixed point number (VitaSurf). */
++static css_error set_orphans_number(css_computed_style *style, uint8_t type,
++		css_fixed count)
++{
++	return set_orphans(style, type, FIXTOINT(count));
++}
++
+ css_error css__cascade_orphans(uint32_t opv, css_style *style,
+ 		css_select_state *state)
+ {
+-	return css__cascade_number(opv, style, state, set_orphans);
++	return css__cascade_number(opv, style, state, set_orphans_number);
+ }
+ 
+ css_error css__set_orphans_from_hint(const css_hint *hint,
+diff --git a/src/select/properties/widows.c b/src/select/properties/widows.c
+index 853c08d..6fca1c5 100644
+--- a/src/select/properties/widows.c
++++ b/src/select/properties/widows.c
+@@ -14,10 +14,17 @@
+ #include "select/properties/properties.h"
+ #include "select/properties/helpers.h"
+ 
++/** Set from the cascade's fixed point number (VitaSurf). */
++static css_error set_widows_number(css_computed_style *style, uint8_t type,
++		css_fixed count)
++{
++	return set_widows(style, type, FIXTOINT(count));
++}
++
+ css_error css__cascade_widows(uint32_t opv, css_style *style,
+ 		css_select_state *state)
+ {
+-	return css__cascade_number(opv, style, state, set_widows);
++	return css__cascade_number(opv, style, state, set_widows_number);
+ }
+ 
+ css_error css__set_widows_from_hint(const css_hint *hint,

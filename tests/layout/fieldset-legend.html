@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>A legend takes the place of its fieldset's top border</title>
+<style>
+body { margin: 0; font: 16px/20px sans-serif }
+fieldset { margin: 0; padding: 6px 12px 10px; border: 4px solid; width: 200px }
+legend { padding: 0 2px }
+i { display: block; width: 50px; height: 20px }
+</style>
+<fieldset id=a><legend><i></i></legend><i></i></fieldset>
+<fieldset id=b><legend><i></i></legend></fieldset>
+<fieldset id=c><i></i></fieldset>
+<fieldset id=d style="border:0;padding:0"><legend><i></i></legend><i></i></fieldset>
+<fieldset id=e style="border-width:30px"><legend><i></i></legend><i></i></fieldset>
+<fieldset id=f><legend><i></i></legend><p style="margin:10px 0"><i></i></p></fieldset>
+<fieldset id=g style="height:50px"><legend><i></i></legend><i></i></fieldset>
+<fieldset id=h><legend align=center><i></i></legend><i></i></fieldset>
+<fieldset id=k><legend style="float:right"><i></i></legend><i></i></fieldset>
+<ul style="list-style:'- '" id=m><li id=n>x</ul>
+<script>
+var want = {
+	a: [60, [16, 0], [16, 26]],
+	b: [40, [16, 0], null],
+	c: [44, null, [16, 10]],
+	d: [40, [0, 0], [0, 20]],
+	e: [96, [42, 5], [42, 36]],
+	f: [80, [16, 0], [16, 36]],
+	g: [74, [16, 0], [16, 26]],
+	h: [60, [89, 0], [16, 26]],
+	k: [44, [162, 10], [16, 10]],
+	m: ["\"- \"", "\"- \""]
+};
+function measure() {
+	var got = {};
+	'abcdefghk'.split('').forEach(function (id) {
+		var f = document.getElementById(id), r = f.getBoundingClientRect(),
+			l = f.querySelector('legend'),
+			i = f.querySelector(':scope > i, p > i');
+		function at(e) {
+			var b = e && e.getBoundingClientRect();
+			return b ? [b.left - r.left, b.top - r.top] : null;
+		}
+		got[id] = [r.height, at(l), at(i)];
+	});
+	got.m = [getComputedStyle(m).listStyleType, getComputedStyle(n).listStyleType];
+	return got;
+}
+addEventListener('load', function () {
+	var got = measure(), k, bad = 0;
+	for (k in want)
+		if (JSON.stringify(got[k]) !== JSON.stringify(want[k])) {
+			console.log('FAIL ' + k + ' ' + JSON.stringify(got[k]) + ' not ' + JSON.stringify(want[k]));
+			bad++;
+		}
+	console.log(bad ? 'FAIL ' + bad : 'PASS fieldset-legend');
+});
+</script>

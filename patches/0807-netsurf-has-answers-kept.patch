@@ -1,0 +1,403 @@
+diff --git a/content/handlers/css/select.c b/content/handlers/css/select.c
+index 01bc032..73e5586 100644
+--- a/content/handlers/css/select.c
++++ b/content/handlers/css/select.c
+@@ -60,6 +60,8 @@ static css_error part_host(void *pw, void *node, lwc_string *const *names,
+ static css_error node_tree_scope(void *pw, void *node, void **scope);
+ static void note_order(void *pw, void *node, unsigned what);
+ static void note_has(void *pw, void *node, bool siblings);
++static void note_has_answer(void *pw, void *node, const void *args,
++		bool match);
+ static css_error sibling_node(void *pw, void *node, void **sibling);
+ static css_error first_child_node(void *pw, void *node, void **child);
+ static css_error next_sibling_node(void *pw, void *node, void **sibling);
+@@ -174,6 +176,7 @@ static css_select_handler selection_handler = {
+ 	node_tree_scope,
+ 	note_order,
+ 	note_has,
++	note_has_answer,
+ };
+ 
+ /* The size of a node's container, for @container (VitaSurf) */
+@@ -1092,7 +1095,9 @@ static css_error node_tree_scope(void *pw, void *node, void **scope)
+ #define MARK_ORDERED 1
+ #define MARK_HAS 2
+ /* and what they read (VitaSurf): the NSCSS_ORDER_* bits, from here up */
+-#define MARK_ORDER_SHIFT 2
++#define MARK_ORDER_SHIFT 3
++/* what a :has() answered of it could not be kept (note_has_answer) */
++#define MARK_HAS_LOST 4
+ 
+ /** Mark an element, adding to what it is marked with. */
+ static void mark_element(dom_node *n, uintptr_t bits)
+@@ -1169,6 +1174,143 @@ static void note_has(void *pw, void *node, bool siblings)
+ 	dom_node_unref(parent);
+ }
+ 
++/*
++ * What each :has() left of a combinator answered of an element when
++ * styles were selected by it (VitaSurf), so that a change such a :has()
++ * asks about restyles what it styles only when it answers otherwise:
++ * cnn.com's ".zone:has(...) .zone__items > *" had 560 to 1000 elements
++ * selected again for each element a script put in its body, 0.6 to 1.2 s
++ * a time in the Vita's log, and none of them came out different. One
++ * whose answer is no longer the one a style was given by (asked again
++ * after a change, for a box built then) is taken to have changed, as is
++ * every one of an element asked more than HAS_ANSWERS_MAX.
++ */
++#define HAS_ANSWERS_MAX 32
++
++struct has_answer {
++	const void *args;	/* which :has(), only ever compared */
++	unsigned asked;		/* the round it was last asked again in */
++	bool match;
++	bool both;		/* styles rest on either answer */
++	bool changed;		/* what that round found */
++};
++
++struct has_answers {
++	unsigned n, room;
++	bool full;		/* some were left out */
++	struct has_answer a[];
++};
++
++static void has_answers_handler(dom_node_operation operation,
++		dom_string *key, void *data, struct dom_node *src,
++		struct dom_node *dst)
++{
++	(void) key;
++	(void) src;
++	(void) dst;
++	/* a clone's data is its own, and an adopted or renamed element
++	 * keeps its own */
++	if (operation == DOM_NODE_DELETED)
++		free(data);
++}
++
++static struct has_answers *has_answers_of(dom_node *n)
++{
++	void *data = NULL;
++
++	if (dom_node_get_user_data(n, corestring_dom___ns_key_has_answers,
++			&data) != DOM_NO_ERR)
++		return NULL;
++	return data;
++}
++
++static void note_has_answer(void *pw, void *node, const void *args,
++		bool match)
++{
++	struct has_answers *h = has_answers_of(node), *grown;
++	unsigned i, room;
++	void *old = NULL;
++
++	(void) pw;
++	for (i = 0; h != NULL && i < h->n; i++) {
++		if (h->a[i].args == args) {
++			if (h->a[i].match != match)
++				h->a[i].both = true;
++			return;
++		}
++	}
++	if (h == NULL || h->n == h->room) {
++		if (h != NULL && (h->full || h->room >= HAS_ANSWERS_MAX)) {
++			h->full = true;
++			return;
++		}
++		room = h != NULL ? h->room * 2 : 2;
++		grown = realloc(h, sizeof(*h) + room * sizeof(h->a[0]));
++		if (grown == NULL) {
++			if (h != NULL)
++				h->full = true;
++			else
++				mark_element(node, MARK_HAS_LOST);
++			return;
++		}
++		if (h == NULL) {
++			grown->n = 0;
++			grown->full = false;
++		}
++		grown->room = room;
++		h = grown;
++		if (dom_node_set_user_data(node,
++				corestring_dom___ns_key_has_answers, h,
++				has_answers_handler, &old) != DOM_NO_ERR) {
++			/* with no list before it: replacing the data of a
++			 * key that has some needs no memory */
++			free(h);
++			mark_element(node, MARK_HAS_LOST);
++			return;
++		}
++	}
++	h->a[h->n].args = args;
++	h->a[h->n].asked = 0;
++	h->a[h->n].match = match;
++	h->a[h->n].both = false;
++	h->a[h->n].changed = false;
++	h->n++;
++}
++
++/* exported function documented in css/select.h */
++bool nscss_has_answer_changed(nscss_select_ctx *ctx, dom_node *n,
++		const void *args, unsigned round)
++{
++	struct has_answers *h = has_answers_of(n);
++	void *mark = NULL;
++	unsigned i;
++	bool match = false;
++
++	if (dom_node_get_user_data(n, corestring_dom___ns_key_children_ordered,
++			&mark) != DOM_NO_ERR ||
++			((uintptr_t) mark & MARK_HAS_LOST) != 0)
++		return true;
++	if (h == NULL)
++		return false;
++	for (i = 0; i < h->n; i++) {
++		struct has_answer *a = &h->a[i];
++
++		if (a->args != args)
++			continue;
++		if (a->asked == round)
++			return a->changed;
++		if (css_select_has_answer(ctx->ctx, n, args,
++				&selection_handler, ctx, &match) != CSS_OK)
++			return true;
++		a->changed = a->both || a->match != match;
++		a->asked = round;
++		a->match = match;
++		a->both = false;
++		return a->changed;
++	}
++	return h->full;
++}
++
+ /* exported function documented in css/select.h */
+ bool nscss_has_subject(dom_node *n)
+ {
+diff --git a/content/handlers/css/select.h b/content/handlers/css/select.h
+index 91bf2e4..4767ea4 100644
+--- a/content/handlers/css/select.h
++++ b/content/handlers/css/select.h
+@@ -111,6 +111,23 @@ bool nscss_children_ordered(dom_node *n);
+  */
+ bool nscss_has_subject(dom_node *n);
+ 
++/**
++ * Whether a :has() left of a combinator answers otherwise of an element
++ * than when styles were last selected by its answer (VitaSurf).
++ *
++ * The answer it gives now is the one kept, so what it styles is to be
++ * selected again when it does. One never asked of the element styled
++ * nothing by it.
++ *
++ * \param ctx    Selection context
++ * \param n      The element
++ * \param args   Which :has(), as libcss's css_has_asked is given
++ * \param round  Number, not 0, of the changes being put on the page: the
++ *               tree is the same throughout one, and each is asked once
++ */
++bool nscss_has_answer_changed(nscss_select_ctx *ctx, dom_node *n,
++		const void *args, unsigned round);
++
+ /**
+  * Take the selection data libcss cached on a node off it, without
+  * destroying it, so the node can be selected for again and the data put
+diff --git a/content/handlers/html/html.c b/content/handlers/html/html.c
+index 275ed37..591d010 100644
+--- a/content/handlers/html/html.c
++++ b/content/handlers/html/html.c
+@@ -7594,6 +7594,75 @@ static enum box_restyle html_restyle_has(html_content *c, dom_node *n,
+ 	return result;
+ }
+ 
++/*
++ * What html_restyle_has_outer() has restyled in this batch of changes
++ * (VitaSurf). A batch is put on the page once the script has made all of
++ * its changes, so a :has() left of a combinator answers as the tree is now
++ * for each of them, and what was restyled for one need not be for the
++ * next: CNN put four children into elements a :has() was asked of in each
++ * batch, every ten seconds, and each restyled the same 800 elements under
++ * .zone__items again, until the fourth ran past the budget and the page
++ * was built anyway. Only during html_restyle_attrs(), and cleared at its
++ * start and end.
++ */
++static struct {
++	bool on;
++	dom_node *top;		/* the element restyled from, with a ref */
++	bool all;		/* its whole subtree and its later siblings' */
++	css_dynamic_key *keys;	/* else what these find under them */
++	uint32_t n_keys;
++} ho_memo;
++/* the batch's number, or the change's outside one, for the answers asked
++ * again in it (nscss_has_answer_changed) */
++static unsigned ho_round;
++
++/** Whose ancestors a :has() is asked of again, for html_has_asked. */
++struct has_ask {
++	dom_node *n;		/* the element whose content or self changed */
++	bool self;		/* n itself is asked too */
++	unsigned round;
++	nscss_select_ctx ctx;
++};
++
++/**
++ * Whether a :has() left of a combinator that asks about a change answers
++ * otherwise for it of any element it was asked of (VitaSurf), as
++ * css_has_asked: it is asked again of the element's ancestors, whose
++ * subtrees the change is in. One that looks at siblings is taken to, as
++ * the elements asked are siblings of those.
++ */
++static bool html_has_asked(void *pw, const void *args, bool siblings)
++{
++	struct has_ask *a = pw;
++	dom_node *at, *next;
++	dom_node_type type;
++	bool changed = false;
++
++	if (siblings || a->ctx.ctx == NULL)
++		return true;
++	if (a->self)
++		at = dom_node_ref(a->n);
++	else if (dom_node_get_parent_node(a->n, &at) != DOM_NO_ERR)
++		return true;
++	while (at != NULL) {
++		if (dom_node_get_node_type(at, &type) != DOM_NO_ERR ||
++				type != DOM_ELEMENT_NODE)
++			break;
++		/* every one, so that each answer kept is the one it gives
++		   now */
++		if (nscss_has_subject(at) && nscss_has_answer_changed(
++				&a->ctx, at, args, a->round))
++			changed = true;
++		if (dom_node_get_parent_node(at, &next) != DOM_NO_ERR)
++			next = NULL;
++		dom_node_unref(at);
++		at = next;
++	}
++	if (at != NULL)
++		dom_node_unref(at);
++	return changed;
++}
++
+ /**
+  * The keys of what the document's :has() pseudo-classes left of a
+  * combinator can style (VitaSurf; css_stylesheet_has_outer_subjects):
+@@ -7755,7 +7824,7 @@ static bool html_subtree_present(dom_node *root, css_dynamic_key *present,
+ 	return ok;
+ }
+ 
+-static bool html_has_outer_subjects(html_content *c,
++static bool html_has_outer_subjects(html_content *c, dom_node *n0, bool self,
+ 		const struct html_reach_change *ch, dom_node *child,
+ 		css_dynamic_key **keys, uint32_t *n, bool *hits)
+ {
+@@ -7765,10 +7834,25 @@ static bool html_has_outer_subjects(html_content *c,
+ 	const css_dynamic_key *chk = NULL;
+ 	uint32_t alloc = 0, i, k, n_changed = 0, n_present = 0;
+ 	bool any = false;
++	struct has_ask ask;
+ 
+ 	*keys = NULL;
+ 	*n = 0;
+ 	*hits = false;
++	memset(&ask, 0, sizeof(ask));
++	ask.n = n0;
++	ask.self = self;
++	/* the tree stays as it is through a batch of changes; outside one,
++	   for this change alone */
++	if (!ho_memo.on || ho_round == 0)
++		if (++ho_round == 0)
++			ho_round = 1;
++	ask.round = ho_round;
++	ask.ctx.ctx = c->select_ctx;
++	ask.ctx.quirks = c->quirks == DOM_DOCUMENT_QUIRKS_MODE_FULL;
++	ask.ctx.base_url = c->base_url;
++	ask.ctx.universal = c->universal;
++	ask.ctx.html = c;
+ 	/* only the rules whose :has() asks about what changed, or may match
+ 	   in a subtree put in or taken out, where that can be said */
+ 	if (ch != NULL && html_reach_changed_keys(ch, changed, held,
+@@ -7797,10 +7881,12 @@ static bool html_has_outer_subjects(html_content *c,
+ 		if ((present != NULL ?
+ 			css_stylesheet_has_outer_subjects_present(
+ 				nscss_get_stylesheet(h), present, n_present,
+-				keys, n, &alloc, &any, hits) :
++				keys, n, &alloc, &any, hits,
++				html_has_asked, &ask) :
+ 			css_stylesheet_has_outer_subjects_for(
+ 				nscss_get_stylesheet(h), chk, n_changed,
+-				keys, n, &alloc, &any, hits)) != CSS_OK)
++				keys, n, &alloc, &any, hits,
++				html_has_asked, &ask)) != CSS_OK)
+ 			any = true;
+ 		imports = nscss_get_imports(h, &ni);
+ 		for (k = 0; k < ni && !any; k++) {
+@@ -7812,10 +7898,11 @@ static bool html_has_outer_subjects(html_content *c,
+ 			if ((present != NULL ?
+ 				css_stylesheet_has_outer_subjects_present(is,
+ 					present, n_present, keys, n, &alloc,
+-					&any, hits) :
++					&any, hits, html_has_asked, &ask) :
+ 				css_stylesheet_has_outer_subjects_for(is,
+ 					chk, n_changed, keys, n, &alloc,
+-					&any, hits)) != CSS_OK)
++					&any, hits, html_has_asked,
++					&ask)) != CSS_OK)
+ 				any = true;
+ 		}
+ 	}
+@@ -7830,24 +7917,6 @@ static bool html_has_outer_subjects(html_content *c,
+ 	return !any;
+ }
+ 
+-/*
+- * What html_restyle_has_outer() has restyled in this batch of changes
+- * (VitaSurf). A batch is put on the page once the script has made all of
+- * its changes, so a :has() left of a combinator answers as the tree is now
+- * for each of them, and what was restyled for one need not be for the
+- * next: CNN put four children into elements a :has() was asked of in each
+- * batch, every ten seconds, and each restyled the same 800 elements under
+- * .zone__items again, until the fourth ran past the budget and the page
+- * was built anyway. Only during html_restyle_attrs(), and cleared at its
+- * start and end.
+- */
+-static struct {
+-	bool on;
+-	dom_node *top;		/* the element restyled from, with a ref */
+-	bool all;		/* its whole subtree and its later siblings' */
+-	css_dynamic_key *keys;	/* else what these find under them */
+-	uint32_t n_keys;
+-} ho_memo;
+ 
+ static void ho_memo_clear(void)
+ {
+@@ -7990,7 +8059,7 @@ static enum box_restyle html_restyle_has_outer(html_content *c, dom_node *n,
+ 	/* what those rules style, by their subjects' keys, where the
+ 	   sheets give them: each of these elements alone, and under it
+ 	   only what has a key; else the whole subtree (VitaSurf) */
+-	keyed = html_has_outer_subjects(c, ch, child, &keys, &n_keys,
++	keyed = html_has_outer_subjects(c, n, self, ch, child, &keys, &n_keys,
+ 			&hits);
+ 
+ 	/* no such :has() asks about what changed (VitaSurf): CNN's video
+@@ -8949,6 +9018,8 @@ bool html_restyle_attrs(html_content *c,
+ 
+ 	ho_memo_clear();
+ 	ho_memo.on = true;
++	if (++ho_round == 0)
++		ho_round = 1;
+ 	ok = html_restyle_attrs_batch(c, changes, n, result, why, why_len,
+ 			max_ms);
+ 	ho_memo_clear();
+diff --git a/utils/corestringlist.h b/utils/corestringlist.h
+index 75de63f..e3f4563 100644
+--- a/utils/corestringlist.h
++++ b/utils/corestringlist.h
+@@ -400,6 +400,7 @@ CORESTRING_DOM_STRING(__ns_key_image_coords_node_data);
+ CORESTRING_DOM_STRING(__ns_key_html_content_data);
+ CORESTRING_DOM_STRING(__ns_key_canvas_node_data);
+ CORESTRING_DOM_STRING(__ns_key_children_ordered);
++CORESTRING_DOM_STRING(__ns_key_has_answers);
+ 
+ /* unusual DOM strings */
+ CORESTRING_DOM_VALUE(text_javascript, "text/javascript");

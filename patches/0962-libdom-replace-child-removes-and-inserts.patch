@@ -1,0 +1,182 @@
+diff --git a/src/core/node.c b/src/core/node.c
+index c671121..019c1e9 100644
+--- a/src/core/node.c
++++ b/src/core/node.c
+@@ -60,8 +60,6 @@ static inline dom_exception _dom_node_detach_range(dom_node_internal *first,
+ 		dom_node_internal *last);
+ static dom_exception _dom_node_detach_range_ev(dom_node_internal *first,
+ 		dom_node_internal *last, bool events);
+-static inline void _dom_node_replace(dom_node_internal *old, 
+-		dom_node_internal *replacement);
+ 
+ static const struct dom_node_vtable node_vtable = {
+ 	{
+@@ -983,13 +981,8 @@ dom_exception _dom_node_replace_child(dom_node_internal *node,
+ 		dom_node_internal *new_child, dom_node_internal *old_child,
+ 		dom_node_internal **result)
+ {
+-	dom_node_internal *n;
+-
+-	/* We don't support replacement of DocumentType or root Elements */
+-	if (node->type == DOM_DOCUMENT_NODE && 
+-			(new_child->type == DOM_DOCUMENT_TYPE_NODE || 
+-			new_child->type == DOM_ELEMENT_NODE))
+-		return DOM_NOT_SUPPORTED_ERR;
++	dom_node_internal *n, *next, *put = NULL;
++	dom_exception err;
+ 
+ 	/* A node from another document is adopted (VitaSurf) */
+ 	if (new_child->owner != NULL && new_child->owner != node->owner &&
+@@ -1026,13 +1019,18 @@ dom_exception _dom_node_replace_child(dom_node_internal *node,
+ 		dom_node_internal *c;
+ 		c = new_child->first_child;
+ 		while (c != NULL) {
+-			if (!_dom_node_permitted_child(node, c))
++			if (!_dom_node_permitted_child(node, c) &&
++					(node->type != DOM_DOCUMENT_NODE ||
++					 c->type != old_child->type))
+ 				return DOM_HIERARCHY_REQUEST_ERR;
+ 
+ 			c = c->next;
+ 		}
+ 	} else {
+-		if (!_dom_node_permitted_child(node, new_child))
++		/* a document's root goes for another */
++		if (!_dom_node_permitted_child(node, new_child) &&
++				(node->type != DOM_DOCUMENT_NODE ||
++				 new_child->type != old_child->type))
+ 			return DOM_HIERARCHY_REQUEST_ERR;
+ 	}
+ 
+@@ -1044,29 +1042,39 @@ dom_exception _dom_node_replace_child(dom_node_internal *node,
+ 		return DOM_NO_ERR;
+ 	}
+ 
+-	/* If new_child is already in the tree and 
+-	 * its parent isn't read only, remove it */
+-	if (new_child->parent != NULL) {
+-		if (_dom_node_readonly(new_child->parent))
+-			return DOM_NO_MODIFICATION_ALLOWED_ERR;
+-
+-		_dom_node_detach(new_child);
+-	}
+-
+-	/* When a Node is attached, it should be removed from the pending 
+-	 * list */
+-	dom_node_remove_pending(new_child);
++	if (new_child->parent != NULL && _dom_node_readonly(new_child->parent))
++		return DOM_NO_MODIFICATION_ALLOWED_ERR;
+ 
+-	/* Perform the replacement */
+-	_dom_node_replace(old_child, new_child);
++	/*
++	 * The old one is taken out and the new one put in, as the DOM has it
++	 * (VitaSurf), each sending the events it does by itself. The two had
++	 * been exchanged with none, so a script put in this way never ran,
++	 * and a style sheet, a link or an iframe never loaded: postscribe
++	 * puts scripts in with it, and every step of Adobe's tag manager
++	 * waited out its two seconds.
++	 */
++	next = old_child->next;
++	if (next == new_child)
++		next = new_child->next;
++	if (next != NULL)
++		dom_node_ref(next);
+ 
+-	/* Sort out the return value */
+-	dom_node_ref(old_child);
+-	/* The replaced node should be marded pending */
+-	dom_node_mark_pending(old_child);
+-	*result = old_child;
++	err = _dom_node_remove_child(node, old_child, result);
++	if (err == DOM_NO_ERR) {
++		err = _dom_node_insert_before(node, new_child,
++				next != NULL && next->parent == node ?
++				next : NULL, &put);
++		if (put != NULL)
++			dom_node_unref(put);
++		if (err != DOM_NO_ERR) {
++			dom_node_unref(*result);
++			*result = NULL;
++		}
++	}
++	if (next != NULL)
++		dom_node_unref(next);
+ 
+-	return DOM_NO_ERR;
++	return err;
+ }
+ 
+ /**
+@@ -2814,71 +2822,6 @@ static dom_exception _dom_node_detach_range_ev(dom_node_internal *first,
+ 	return err;
+ }
+ 
+-/**
+- * Replace a node in the tree
+- *
+- * \param old          Node to replace
+- * \param replacement  Replacement node
+- *
+- * This is not implemented in terms of attach/detach in case 
+- * we want to perform any special replacement-related behaviour 
+- * at a later date.  If the replacement is essentially empty (either NULL
+- * or an empty document fragment node) then this essentially just removes
+- * the old node from its parent.  It is up to the caller to deal with that.
+- */
+-void _dom_node_replace(dom_node_internal *old,
+-		dom_node_internal *replacement)
+-{
+-	dom_node_internal *first, *last;
+-	dom_node_internal *n;
+-
+-	_dom_vita_changed(true, false);
+-
+-	if (replacement->type == DOM_DOCUMENT_FRAGMENT_NODE) {
+-		first = replacement->first_child;
+-		last = replacement->last_child;
+-
+-		replacement->first_child = replacement->last_child = NULL;
+-	} else {
+-		first = replacement;
+-		last = replacement;
+-	}
+-
+-	if (first == NULL) {
+-		/* All we're doing is removing old */
+-		if (old->previous == NULL) {
+-			old->parent->first_child = old->next;
+-		}
+-		if (old->next == NULL) {
+-			old->parent->last_child = old->previous;
+-		}
+-		old->previous = old->next = old->parent = NULL;
+-		return;
+-	}
+-
+-	/* We're replacing old with first-to-last */
+-	_dom_vita_note_id_gain(first, last);
+-	first->previous = old->previous;
+-	last->next = old->next;
+-
+-	if (old->previous != NULL)
+-		old->previous->next = first;
+-	else
+-		old->parent->first_child = first;
+-
+-	if (old->next != NULL)
+-		old->next->previous = last;
+-	else
+-		old->parent->last_child = last;
+-
+-	for (n = first; n != NULL && n != last->next; n = n->next) {
+-		n->parent = old->parent;
+-	}
+-	_dom_html_vita_attached(first, last);
+-
+-	old->previous = old->next = old->parent = NULL;
+-}
+-
+ /**
+  * Merge two adjacent text nodes into one text node.
+  *

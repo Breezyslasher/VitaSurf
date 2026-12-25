@@ -1,0 +1,7 @@
+<!doctype html><title>A fixed box behind the page</title>
+<!-- paint: 50,50=#00ff00 300,300=#ff0000 50,150=#ff0000 -->
+<!-- position: fixed with a negative z-index is under the page's content,
+     over its background: it had been painted last, over everything. -->
+<style>body{margin:0;height:3000px}#b{position:fixed;inset:0;z-index:-1;background:#ff0000}
+#t{background:#00ff00;width:100px;height:100px}</style>
+<div id=t></div><div id=b></div>

@@ -1,0 +1,19 @@
+<!DOCTYPE html>
+<!-- A canvas given a size by script is measured with it. The values are Chrome's. -->
+<script>var out=[];function note(s){if(!/NOTHINGDROPPED/.test(s))out.push(s);}</script>
+<style>body{margin:0;font:0/0 a}.f{float:left}</style><body><canvas id=a></canvas><br><canvas id=b width=20 height=10 style="width:40px"></canvas><canvas id=c width=20 height=10 style="width:40px;height:9px"></canvas><div class=f><canvas id=d></canvas></div><div id=e></div><script>
+var $=function(i){return document.getElementById(i)};
+function s(){return 'abcd'.split('').map(function(i){var r=$(i).getBoundingClientRect();return r.width+'x'+r.height+'@'+r.x+','+r.y}).join(' ')}
+onload=function(){setTimeout(function(){note(''+s());$('a').width=50;note(''+s());$('a').height=20;note(''+s());$('b').width=80;note(''+s());$('c').width=80;$('d').width=33;$('d').setAttribute('height',44);note(''+s());$('d').removeAttribute('width');note(''+s());$('b').width=20;$('b').height=40;note(''+s());var n=document.createElement('canvas');$('e').appendChild(n);n.width=7;n.height=8;n.id='d';$('d').id='z';note(''+s())},300)}
+</script>
+<script>setTimeout(function(){var want=[
+ "300x150@0,0 40x20@300,150 40x9@340,161 300x150@0,150",
+ "50x150@0,0 40x20@300,150 40x9@340,161 300x150@0,150",
+ "50x20@0,0 40x20@300,20 40x9@340,31 300x150@0,20",
+ "50x20@0,0 40x5@300,24 40x9@340,20 300x150@0,20",
+ "50x20@0,0 40x5@33,24 40x9@73,20 33x44@0,20",
+ "50x20@0,0 40x5@300,24 40x9@340,20 300x44@0,20",
+ "50x20@0,0 40x80@300,20 40x9@340,91 300x44@0,20",
+ "50x20@0,0 40x80@300,20 40x9@340,91 7x8@0,100"
+ ];
+ for(var i=0;i<Math.max(out.length,want.length);i++)console.log((out[i]===want[i]?'PASS ':'FAIL ')+out[i]+(out[i]===want[i]?'':', Chrome: '+want[i]));},1800);</script>

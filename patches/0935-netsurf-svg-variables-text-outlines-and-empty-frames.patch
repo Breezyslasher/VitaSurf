@@ -1,0 +1,1168 @@
+diff --git a/content/fetchers/about/blank.c b/content/fetchers/about/blank.c
+index 7749c48..e4bca78 100644
+--- a/content/fetchers/about/blank.c
++++ b/content/fetchers/about/blank.c
+@@ -41,6 +41,7 @@
+ bool fetch_about_blank_handler(struct fetch_about_context *ctx)
+ {
+ 	const char *buffer = " ";
++	size_t length;
+ 
+ 	/*
+ 	 * An iframe's own blank document (VitaSurf): script can reach it the
+@@ -52,15 +53,19 @@ bool fetch_about_blank_handler(struct fetch_about_context *ctx)
+ 	if (html_frame_doc_is_blank(fetch_about_get_url(ctx))) {
+ 		buffer = "<html><head></head><body>";
+ 	}
++	length = strlen(buffer);
++	/* or the page of one with a javascript: address */
++	(void) html_frame_doc_source(fetch_about_get_url(ctx), &buffer,
++			&length);
+ 
+ 	/* content is going to return ok */
+ 	fetch_about_set_http_code(ctx, 200);
+ 
+ 	/* content type */
+-	if (fetch_about_send_header(ctx, "Content-Type: text/html"))
++	if (fetch_about_send_header(ctx, "Content-Type: text/html; charset=utf-8"))
+ 		goto fetch_about_blank_handler_aborted;
+ 
+-	if (fetch_about_senddata(ctx, (const uint8_t *) buffer, strlen(buffer)) != NSERROR_OK)
++	if (fetch_about_senddata(ctx, (const uint8_t *) buffer, length) != NSERROR_OK)
+ 		goto fetch_about_blank_handler_aborted;
+ 
+ 	fetch_about_send_finished(ctx);
+diff --git a/content/fetchers/about/query_fetcherror.c b/content/fetchers/about/query_fetcherror.c
+index 010a597..af8d63b 100644
+--- a/content/fetchers/about/query_fetcherror.c
++++ b/content/fetchers/about/query_fetcherror.c
+@@ -48,6 +48,7 @@ bool fetch_about_query_fetcherror_handler(struct fetch_about_context *ctx)
+ 	char *url_s;
+ 	size_t url_l;
+ 	const char *reason = "";
++	bool frame = false;
+ 	const char *title;
+ 	struct nsurl *siteurl = NULL;
+ 	char *description = NULL;
+@@ -63,6 +64,8 @@ bool fetch_about_query_fetcherror_handler(struct fetch_about_context *ctx)
+ 			}
+ 		} else if (strcmp(curmd->name, "reason") == 0) {
+ 			reason = curmd->value;
++		} else if (strcmp(curmd->name, "frame") == 0) {
++			frame = true;
+ 		}
+ 		curmd = curmd->next;
+ 	}
+@@ -80,6 +83,19 @@ bool fetch_about_query_fetcherror_handler(struct fetch_about_context *ctx)
+ 	}
+ 
+ 	title = messages_get("FetchErrorTitle");
++	if (frame) {
++		/* An advert that is blocked, or a widget whose server is
++		 * gone, had this page's form and buttons in the middle of
++		 * the page it is in (VitaSurf). A browser shows little or
++		 * nothing. */
++		if (fetch_about_ssenddataf(ctx, "<html><head><title>%s</title>"
++				"</head><body></body></html>\n", title) !=
++				NSERROR_OK)
++			goto fetch_about_query_fetcherror_handler_aborted;
++		fetch_about_send_finished(ctx);
++		nsurl_unref(siteurl);
++		return true;
++	}
+ 	res = fetch_about_ssenddataf(ctx,
+ 			"<html>\n<head>\n"
+ 			"<title>%s</title>\n"
+diff --git a/content/handlers/css/hints.c b/content/handlers/css/hints.c
+index 9bb97a5..416dfcb 100644
+--- a/content/handlers/css/hints.c
++++ b/content/handlers/css/hints.c
+@@ -1371,6 +1371,31 @@ static bool svg_font_family(const char *v, struct css_hint *hint)
+ 	return true;
+ }
+ 
++/**
++ * Add an attribute that spends a variable to the declarations the cascade
++ * is given for the element (VitaSurf): fill="var(--ink)".
++ */
++static void svg_declare(char *text, size_t size, const char *name,
++		const char *value)
++{
++	size_t at = strlen(text);
++	const char *c;
++	int deep = 0;
++
++	/* one value, and no way out of it */
++	if (strpbrk(value, ";{}[]!\\'\"") != NULL ||
++			strstr(value, "/*") != NULL)
++		return;
++	for (c = value; *c != '\0' && deep >= 0; c++)
++		deep += *c == '(' ? 1 : *c == ')' ? -1 : 0;
++	/* the end of the attribute closes what it left open */
++	if (deep < 0 || deep > 8 || at + strlen(name) + strlen(value) + deep +
++			3 > size)
++		return;
++	snprintf(text + at, size - at, "%s:%s%.*s;", name, value, deep,
++			"))))))))");
++}
++
+ /**
+  * An SVG element's paint and font attributes are presentation attributes
+  * (VitaSurf): they are the properties' values, below any rule of the page's. A url()
+@@ -1401,7 +1426,13 @@ static void css_hint_svg_paint(nscss_select_ctx *ctx, dom_node *node)
+ 		{ "dominant-baseline", CSS_PROP_DOMINANT_BASELINE },
+ 		{ "fill-rule", CSS_PROP_FILL_RULE },
+ 		{ "pointer-events", CSS_PROP_POINTER_EVENTS },
++		/* these the drawing reads, unless there is a variable */
++		{ "stroke-dasharray", CSS_N_PROPERTIES },
++		{ "stroke-dashoffset", CSS_N_PROPERTIES },
++		{ "stroke-miterlimit", CSS_N_PROPERTIES },
++		{ "letter-spacing", CSS_N_PROPERTIES },
+ 	};
++	char declared[1024] = "";
+ 	/* the values of those that are words, by the property's number */
+ 	static const struct {
+ 		uint32_t prop;
+@@ -1511,7 +1542,12 @@ static void css_hint_svg_paint(nscss_select_ctx *ctx, dom_node *node)
+ 		while (*v == ' ' || *v == '\t' || *v == '\n')
+ 			v++;
+ 		hint->prop = 0;
+-		if (i < 2) {
++		if (strstr(v, "var(") != NULL) {
++			svg_declare(declared, sizeof(declared), attrs[i].name,
++					v);
++		} else if (attrs[i].prop == CSS_N_PROPERTIES) {
++			/* not a hint */
++		} else if (i < 2) {
+ 			css_color c = 0;
+ 			bool ok = false;
+ 
+@@ -1591,6 +1627,13 @@ static void css_hint_svg_paint(nscss_select_ctx *ctx, dom_node *node)
+ 			css_hint_advance(&hint);
+ 		dom_string_unref(attr);
+ 	}
++	if (declared[0] != '\0') {
++		css_stylesheet *sheet = box_kept_inline_style(ctx->html,
++				declared, strlen(declared));
++
++		if (sheet != NULL)
++			css_select_ctx_set_presentation(ctx->ctx, sheet);
++	}
+ }
+ 
+ static void __attribute__((unused)) css_hint_height_width_canvas(
+diff --git a/content/handlers/css/select.h b/content/handlers/css/select.h
+index a9bf308..f0a3c41 100644
+--- a/content/handlers/css/select.h
++++ b/content/handlers/css/select.h
+@@ -27,6 +27,7 @@
+ 
+ struct content;
+ struct nsurl;
++struct html_content;
+ 
+ /**
+  * Selection context
+@@ -45,6 +46,15 @@ typedef struct nscss_select_ctx
+ 	bool for_script;
+ } nscss_select_ctx;
+ 
++/**
++ * A text of declarations made a sheet as a style attribute is, which the
++ * cache of those holds (VitaSurf).
++ *
++ * \return the sheet, good until some 60 others were asked for, or NULL
++ */
++css_stylesheet *box_kept_inline_style(struct html_content *c,
++		const char *text, size_t len);
++
+ css_stylesheet *nscss_create_inline_style(const uint8_t *data, size_t len,
+ 		const char *charset, const char *url, bool allow_quirks);
+ 
+diff --git a/content/handlers/html/box_construct.c b/content/handlers/html/box_construct.c
+index 8bd0d1d..0d6f901 100644
+--- a/content/handlers/html/box_construct.c
++++ b/content/handlers/html/box_construct.c
+@@ -552,6 +552,22 @@ static css_stylesheet *inline_style_get(const uint8_t *d, size_t len,
+ 	return sheet;
+ }
+ 
++/* exported function documented in css/select.h */
++css_stylesheet *box_kept_inline_style(struct html_content *c,
++		const char *text, size_t len)
++{
++	bool kept = false;
++	css_stylesheet *sheet = inline_style_get((const uint8_t *) text, len,
++			c->encoding, nsurl_access(c->base_url),
++			c->quirks != DOM_DOCUMENT_QUIRKS_MODE_NONE, &kept);
++
++	if (sheet != NULL && !kept) {
++		css_stylesheet_destroy(sheet);
++		sheet = NULL;
++	}
++	return sheet;
++}
++
+ /** Whether box_get_style selects for a script's read (VitaSurf), which
+  * wants every pseudo-element a rule styles. */
+ static bool box_style_for_script;
+diff --git a/content/handlers/html/box_construct.h b/content/handlers/html/box_construct.h
+index f10d989..30e88a2 100644
+--- a/content/handlers/html/box_construct.h
++++ b/content/handlers/html/box_construct.h
+@@ -372,8 +372,7 @@ unsigned box_restyle_reach(struct html_content *c, struct dom_node *n,
+  * \param parent_style  the parent element's style, or NULL for the root
+  * \param root_style    the root element's style, or NULL for the root
+  * \param n             the element
+- * 
+-eturn the results, or NULL
++ * \return the results, or NULL
+  */
+ struct css_select_results *html_select_style(struct html_content *c,
+ 		const struct css_computed_style *parent_style,
+diff --git a/content/handlers/html/box_special.c b/content/handlers/html/box_special.c
+index 00fa80e..c53ad7f 100644
+--- a/content/handlers/html/box_special.c
++++ b/content/handlers/html/box_special.c
+@@ -2232,6 +2232,8 @@ static float svg_transform_len(const struct svg_buf *b,
+ }
+ 
+ /** Room for the declarations svg_child_transform writes. */
++/* the longest attribute its variables are put into */
++#define SVG_VARS_MAX 4096
+ #define SVG_TRANSFORM_MAX 320
+ 
+ /**
+@@ -2691,6 +2693,92 @@ static void svg_paint_attributes(struct svg_buf *b, dom_node *node,
+ 	}
+ }
+ 
++/** The end of a var()'s name or fallback: its comma or closing bracket. */
++static const char *svg_var_part(const char *s, const char *end, bool name)
++{
++	int deep = 0;
++
++	for (; s < end; s++) {
++		if (*s == '(')
++			deep++;
++		else if (*s == ')' && deep-- == 0)
++			return s;
++		else if (*s == ',' && name && deep == 0)
++			return s;
++	}
++	return end;
++}
++
++/**
++ * Text with each var() replaced by what the variable is on the element
++ * (VitaSurf), as the drawing has no variables: stop-color="var(--from)".
++ *
++ * \return the text, to be freed, or NULL where it has none or one has no
++ *         value
++ */
++static char *svg_text_vars(const css_computed_style *style, const char *s,
++		size_t n)
++{
++	char *text;
++	int turns;
++
++	if (style == NULL || n > SVG_VARS_MAX)
++		return NULL;
++	text = strndup(s, n);
++	/* a fallback may have one in it, so again from the start */
++	for (turns = 0; text != NULL && turns < 64; turns++) {
++		char value[256], *grown;
++		char *at = strstr(text, "var("), *end = text + strlen(text);
++		const char *from, *to, *close, *with = value;
++		size_t len = 0, i;
++		lwc_string *name;
++
++		if (at == NULL)
++			break;
++		from = at + 4;
++		while (from < end && (*from == ' ' || *from == '\t' ||
++				*from == '\n'))
++			from++;
++		to = close = svg_var_part(from, end, true);
++		for (i = to - from; i > 0 && (from[i - 1] == ' ' ||
++				from[i - 1] == '\t' || from[i - 1] == '\n');)
++			i--;
++		if (*close == ',')
++			close = svg_var_part(close + 1, end, false);
++		if (close == end || lwc_intern_string(from, i, &name) !=
++				lwc_error_ok) {
++			free(text);
++			return NULL;
++		}
++		if (css_computed_custom_property(style, name, value,
++				sizeof(value), &len) != CSS_OK ||
++				len >= sizeof(value)) {
++			with = to + 1;
++			len = close - to - 1;
++			if (to == close)
++				len = SIZE_MAX;
++		}
++		lwc_string_unref(name);
++		/* no value at all, or one that has grown past reason */
++		if (len == SIZE_MAX || strlen(text) + len > SVG_VARS_MAX ||
++				(grown = malloc(strlen(text) + len + 1)) ==
++				NULL) {
++			free(text);
++			return NULL;
++		}
++		memcpy(grown, text, at - text);
++		memcpy(grown + (at - text), with, len);
++		strcpy(grown + (at - text) + len, close + 1);
++		free(text);
++		text = grown;
++	}
++	if (turns == 0 || turns == 64) {
++		free(text);
++		return NULL;
++	}
++	return text;
++}
++
+ /** Copy a style attribute, with currentColor replaced by the colour. */
+ static void svg_buf_style_current(struct svg_buf *b, const char *s, size_t n)
+ {
+@@ -3137,11 +3225,18 @@ static void svg_serialise_attributes(struct svg_buf *b, dom_node *node,
+ 						value != NULL) {
+ 					const char *vd = dom_string_data(value);
+ 					size_t vl = dom_string_byte_length(value);
++					char *put = strstr(vd, "var(") == NULL ?
++						NULL :
++						svg_text_vars(style, vd, vl);
+ 					bool paint = (nl == 4 &&
+ 						strncmp(nd, "fill", 4) == 0) ||
+ 						(nl == 6 &&
+ 						strncmp(nd, "stroke", 6) == 0);
+ 
++					if (put != NULL) {
++						vd = put;
++						vl = strlen(put);
++					}
+ 					if (paint && b->have_current &&
+ 					    vl == 12 &&
+ 					    strncasecmp(vd, "currentColor",
+@@ -3158,6 +3253,7 @@ static void svg_serialise_attributes(struct svg_buf *b, dom_node *node,
+ 					} else {
+ 						svg_buf_escaped(b, vd, vl);
+ 					}
++					free(put);
+ 					dom_string_unref(value);
+ 				}
+ 				svg_buf_lit(b, "\"");
+diff --git a/content/handlers/html/frame_doc.c b/content/handlers/html/frame_doc.c
+index 3c2b87f..e9e027c 100644
+--- a/content/handlers/html/frame_doc.c
++++ b/content/handlers/html/frame_doc.c
+@@ -29,6 +29,7 @@
+ #include <dom/dom.h>
+ 
+ #include "utils/utils.h"
++#include "utils/ascii.h"
+ #include "utils/errors.h"
+ #include "utils/corestrings.h"
+ #include "utils/nsurl.h"
+@@ -45,7 +46,7 @@ struct frame_doc {
+ 	html_content *owner;
+ 	dom_node *node;
+ 	bool srcdoc;
+-	char *text;		/**< srcdoc text, NULL for a blank document */
++	char *text;		/**< its text, NULL for a blank document */
+ 	size_t len;
+ 	nsurl *url;
+ 	nsurl *base;
+@@ -102,8 +103,8 @@ static void frame_doc_free(struct frame_doc *d)
+ }
+ 
+ /**
+- * The entry for an element's document of one kind, made if need be. A
+- * srcdoc that has changed gets a new entry, and so a new URL, which is
++ * The entry for an element's document of one kind, made if need be. One
++ * whose text has changed gets a new entry, and so a new URL, which is
+  * what makes the frame load it again.
+  */
+ static nserror frame_doc_get(html_content *c, dom_node *node, bool srcdoc,
+@@ -117,12 +118,13 @@ static nserror frame_doc_get(html_content *c, dom_node *node, bool srcdoc,
+ 		if (d->owner != c || d->node != node || d->srcdoc != srcdoc) {
+ 			continue;
+ 		}
+-		if (!srcdoc || (d->len == len &&
+-				memcmp(d->text, text, len) == 0)) {
++		if (text == NULL ? d->text == NULL : d->text != NULL &&
++				d->len == len &&
++				memcmp(d->text, text, len) == 0) {
+ 			*out = d;
+ 			return NSERROR_OK;
+ 		}
+-		/* the srcdoc changed: the old text is not needed again */
++		/* the text changed: the old one is not needed again */
+ 		*p = d->next;
+ 		frame_doc_free(d);
+ 		break;
+@@ -132,7 +134,7 @@ static nserror frame_doc_get(html_content *c, dom_node *node, bool srcdoc,
+ 	if (d == NULL) {
+ 		return NSERROR_NOMEM;
+ 	}
+-	if (srcdoc) {
++	if (text != NULL) {
+ 		d->text = malloc(len + 1);
+ 		if (d->text == NULL) {
+ 			free(d);
+@@ -176,6 +178,50 @@ static struct frame_doc *frame_doc_find(nsurl *url)
+ 	return NULL;
+ }
+ 
++/** The longest javascript: address a frame runs. */
++#define FRAME_SCRIPT_MAX 65536
++
++/**
++ * The page of a frame whose src is a javascript: address: a blank one that
++ * runs it, and has what it gives, if that is a string, for its contents.
++ *
++ * \param s    the address after its scheme
++ * \param len  updated to the page's length
++ * \return the page, to be freed, or NULL
++ */
++static char *frame_script_page(const char *s, size_t n, size_t *len)
++{
++	static const char before[] = "<html><head></head><body><script>"
++		"(function(s,r){s.remove();r=(0,eval)(\"";
++	static const char after[] = "\");if(typeof r===\"string\")"
++		"document.write(r)})(document.currentScript)</script>";
++	char *page;
++	size_t i, at = sizeof(before) - 1;
++
++	if (n > FRAME_SCRIPT_MAX)
++		return NULL;
++	page = malloc(sizeof(before) + n * 4 + sizeof(after));
++	if (page == NULL)
++		return NULL;
++	memcpy(page, before, at);
++	for (i = 0; i < n; i++) {
++		unsigned char c = s[i];
++
++		if (c == '%' && i + 2 < n && ascii_is_hex(s[i + 1]) &&
++				ascii_is_hex(s[i + 2])) {
++			c = ascii_hex_to_value_2_chars(s[i + 1], s[i + 2]);
++			i += 2;
++		}
++		if (c < ' ' || c == '"' || c == '\\' || c == '<' || c == '&')
++			at += sprintf(page + at, "\\x%02x", c);
++		else
++			page[at++] = c;
++	}
++	memcpy(page + at, after, sizeof(after));
++	*len = at + sizeof(after) - 1;
++	return page;
++}
++
+ /* exported interface documented in html/frame_doc.h */
+ nserror html_iframe_url(html_content *c, dom_node *node, nsurl **url)
+ {
+@@ -206,6 +252,26 @@ nserror html_iframe_url(html_content *c, dom_node *node, nsurl **url)
+ 
+ 	exc = dom_element_get_attribute(node, corestring_dom_src, &s);
+ 	if (exc == DOM_NO_ERR && s != NULL) {
++		const char *v = dom_string_data(s);
++		size_t len = dom_string_byte_length(s), page_len = 0;
++		char *page;
++
++		while (len > 0 && (unsigned char) *v <= ' ') {
++			v++;
++			len--;
++		}
++		if (len >= SLEN("javascript:") && strncasecmp(v, "javascript:",
++				SLEN("javascript:")) == 0) {
++			page = frame_script_page(v + SLEN("javascript:"),
++					len - SLEN("javascript:"), &page_len);
++			err = frame_doc_get(c, node, false, page, page_len,
++					&d);
++			free(page);
++			dom_string_unref(s);
++			if (err == NSERROR_OK)
++				*url = nsurl_ref(d->url);
++			return err;
++		}
+ 		if (box_extract_link(c, s, c->base_url, url) == false) {
+ 			dom_string_unref(s);
+ 			return NSERROR_NOMEM;
+@@ -315,7 +381,7 @@ bool html_frame_doc_source(nsurl *url, const char **data, size_t *len)
+ {
+ 	struct frame_doc *d = frame_doc_find(url);
+ 
+-	if (d == NULL || !d->srcdoc || !d->armed) {
++	if (d == NULL || d->text == NULL || !d->armed) {
+ 		return false;
+ 	}
+ 	*data = d->text;
+diff --git a/content/handlers/image/svg.c b/content/handlers/image/svg.c
+index b605f13..094f0b3 100644
+--- a/content/handlers/image/svg.c
++++ b/content/handlers/image/svg.c
+@@ -70,6 +70,9 @@ static size_t svg_raster_bytes;
+ struct svg_paint {
+ 	struct plot_gradient *fill, *stroke;
+ 	const struct plot_path_clip *clip;
++	/** the outline of a run of text that is drawn as one */
++	float *outline;
++	unsigned int outline_n;
+ };
+ 
+ typedef struct svg_content {
+@@ -80,6 +83,8 @@ typedef struct svg_content {
+ 	unsigned int paint_n;
+ 	struct plot_path_clip **clips;
+ 	unsigned int clips_n;
++	float **outlines;		/**< of the text in the clips */
++	unsigned int outlines_n;
+ 
+ 	bool parsed;		/**< the diagram has been read (VitaSurf) */
+ 	int current_width;
+@@ -115,7 +120,13 @@ static void svg_paint_free(svg_content *svg)
+ 	for (i = 0; i < svg->paint_n; i++) {
+ 		free(svg->paint[i].fill);
+ 		free(svg->paint[i].stroke);
++		free(svg->paint[i].outline);
+ 	}
++	for (i = 0; i < svg->outlines_n; i++)
++		free(svg->outlines[i]);
++	free(svg->outlines);
++	svg->outlines = NULL;
++	svg->outlines_n = 0;
+ 	for (i = 0; i < svg->clips_n; i++)
+ 		free(svg->clips[i]);
+ 	free(svg->paint);
+@@ -158,6 +169,181 @@ svg_gradient(const struct svgtiny_gradient *from, float opacity)
+ 	return g;
+ }
+ 
++static void svg_text_style(const struct svgtiny_shape *shape, float scale,
++		plot_font_style_t *fstyle);
++static float svg_text_down(const struct svgtiny_shape *sh, float scale,
++		const plot_font_style_t *fstyle);
++
++/** The most runs of a chunk of text whose outlines are made. */
++#define SVG_OUTLINE_RUNS 32
++
++/**
++ * The outlines of a chunk of text's runs, where it is drawn, in the
++ * diagram's units (VitaSurf): what text cuts out of a mask, and how text is
++ * drawn that has a line of its own or shows through a clip.
++ *
++ * \param run  the runs
++ * \param n    how many
++ * \param out  updated to the path of each, to be freed, or NULL
++ * \param len  updated to the length of each
++ */
++static void svg_text_outlines(const struct svgtiny_shape *const *run,
++		unsigned int n, float **out, unsigned int *len)
++{
++	const struct svgtiny_shape *first = run[0];
++	float dx = first->text_cos, dy = first->text_sin;
++	float width[SVG_OUTLINE_RUNS], along = 0, end = 0;
++	unsigned int i, k;
++
++	for (i = 0; i < n; i++) {
++		plot_font_style_t fstyle;
++		/* big enough that no letter is rounded to a pixel */
++		float scale = 100 / run[i]->text_size;
++
++		out[i] = NULL;
++		len[i] = 0;
++		width[i] = 0;
++		if (guit->layout->outline == NULL ||
++				!(run[i]->text_size > 0) ||
++				run[i]->text[0] == '\0')
++			continue;
++		svg_text_style(run[i], scale, &fstyle);
++		if (guit->layout->outline(&fstyle, run[i]->text,
++				strlen(run[i]->text), &out[i], &len[i],
++				&width[i]) != NSERROR_OK) {
++			out[i] = NULL;
++			len[i] = 0;
++			width[i] = 0;
++		}
++		width[i] /= scale;
++		along += width[i];
++		end = (run[i]->text_x - first->text_x) * dx +
++				(run[i]->text_y - first->text_y) * dy + along;
++	}
++	along = first->text_anchor == svgtiny_ANCHOR_MIDDLE ? -end / 2 :
++			first->text_anchor == svgtiny_ANCHOR_END ? -end : 0;
++	for (i = 0; i < n; i++) {
++		float x = run[i]->text_x + along * dx;
++		float y = run[i]->text_y + along * dy;
++		float *p = out[i], scale = 100 / run[i]->text_size;
++
++		along += width[i];
++		if (p != NULL) {
++			plot_font_style_t fstyle;
++			float down;
++
++			svg_text_style(run[i], scale, &fstyle);
++			down = svg_text_down(run[i], scale, &fstyle) / scale;
++			x -= down * dy;
++			y += down * dx;
++		}
++		for (k = 0; k < len[i]; ) {
++			int points = p[k] == PLOTTER_PATH_CLOSE ? 0 :
++					p[k] == PLOTTER_PATH_BEZIER ? 3 : 1;
++
++			for (k++; points > 0; points--, k += 2) {
++				float gx = p[k] / scale, gy = p[k + 1] / scale;
++
++				p[k] = x + gx * dx - gy * dy;
++				p[k + 1] = y + gx * dy + gy * dx;
++			}
++		}
++	}
++}
++
++/** Put the outlines of a clip's text in it. */
++static void svg_clip_text(svg_content *svg, const struct svgtiny_clip *c,
++		struct plot_path_clip *to)
++{
++	unsigned int i, n;
++
++	for (i = 0; i < c->n; i += n) {
++		const struct svgtiny_shape *run[SVG_OUTLINE_RUNS];
++		float *out[SVG_OUTLINE_RUNS], **grown;
++		unsigned int len[SVG_OUTLINE_RUNS], k;
++
++		n = 1;
++		if (c->part[i].text == NULL)
++			continue;
++		run[0] = c->part[i].text;
++		while (n < SVG_OUTLINE_RUNS && i + n < c->n &&
++				c->part[i + n].text != NULL &&
++				!c->part[i + n].text->text_chunk) {
++			run[n] = c->part[i + n].text;
++			n++;
++		}
++		grown = realloc(svg->outlines, (svg->outlines_n + n) *
++				sizeof(*grown));
++		if (grown == NULL)
++			return;
++		svg->outlines = grown;
++		svg_text_outlines(run, n, out, len);
++		for (k = 0; k < n; k++) {
++			svg->outlines[svg->outlines_n++] = out[k];
++			to->part[i + k].path = out[k];
++			to->part[i + k].path_length = len[k];
++			to->part[i + k].even_odd = false;
++		}
++	}
++}
++
++/**
++ * Whether a run of text is drawn as its outline, and not as letters are: it
++ * has a line of its own, or is seen through more than a plain rectangle,
++ * which text is not cut to.
++ */
++static bool svg_text_as_outline(const struct svgtiny_shape *s)
++{
++	const struct svgtiny_clip *c;
++
++	if (s->text == NULL)
++		return false;
++	if (s->stroke != svgtiny_TRANSPARENT && s->stroke_opacity > 0.002f &&
++			s->stroke_width_px > 0)
++		return true;
++	for (c = s->clip; c != NULL; c = c->next)
++		if (c->mask || c->n != 1 || c->part[0].path_length != 13)
++			return true;
++	return false;
++}
++
++/** Make the outlines of the text of a graphic that is drawn so. */
++static void svg_paint_text(svg_content *svg)
++{
++	const struct svgtiny_diagram *d = svg->diagram;
++	unsigned int i, n, k;
++
++	for (i = 0; i < d->shape_count; i += n) {
++		const struct svgtiny_shape *run[SVG_OUTLINE_RUNS];
++		float *out[SVG_OUTLINE_RUNS];
++		unsigned int len[SVG_OUTLINE_RUNS];
++		bool wanted;
++
++		n = 1;
++		if (d->shape[i].text == NULL)
++			continue;
++		run[0] = &d->shape[i];
++		wanted = svg_text_as_outline(run[0]);
++		while (i + n < d->shape_count &&
++				d->shape[i + n].text != NULL &&
++				!d->shape[i + n].text_chunk) {
++			if (n < SVG_OUTLINE_RUNS)
++				run[n] = &d->shape[i + n];
++			wanted = wanted || svg_text_as_outline(
++					&d->shape[i + n]);
++			n++;
++		}
++		if (!wanted || n > SVG_OUTLINE_RUNS ||
++				run[0]->text_track != NULL)
++			continue;
++		svg_text_outlines(run, n, out, len);
++		for (k = 0; k < n; k++) {
++			svg->paint[i + k].outline = out[k];
++			svg->paint[i + k].outline_n = len[k];
++		}
++	}
++}
++
+ /** Make the gradients and clips of a parsed graphic's shapes. */
+ static void svg_paint_make(svg_content *svg)
+ {
+@@ -165,7 +351,10 @@ static void svg_paint_make(svg_content *svg)
+ 	const struct svgtiny_clip *c;
+ 	unsigned int i, n;
+ 
+-	if (d->gradients == NULL && d->clips == NULL)
++	for (i = 0; i < d->shape_count; i++)
++		if (svg_text_as_outline(&d->shape[i]))
++			break;
++	if (d->gradients == NULL && d->clips == NULL && i == d->shape_count)
+ 		return;
+ 	svg->paint = calloc(d->shape_count + 1, sizeof(*svg->paint));
+ 	/* the newest is first, and they are numbered as they are made */
+@@ -195,6 +384,7 @@ static void svg_paint_make(svg_content *svg)
+ 			to->part[i].value = c->part[i].value;
+ 			to->part[i].weight = c->part[i].weight;
+ 		}
++		svg_clip_text(svg, c, to);
+ 		svg->clips[c->index] = to;
+ 	}
+ 	svg->clips_n = n;
+@@ -213,6 +403,7 @@ static void svg_paint_make(svg_content *svg)
+ 		if (s->clip != NULL)
+ 			svg->paint[i].clip = svg->clips[s->clip->index];
+ 	}
++	svg_paint_text(svg);
+ }
+ 
+ static nserror svg_create_svg_data(svg_content *c)
+@@ -687,8 +878,6 @@ static bool svg_text_paint(const struct svgtiny_shape *sh, float scale,
+ 		bool mask, colour mask_colour, plot_font_style_t *fstyle,
+ 		float *down)
+ {
+-	float px = sh->text_size * scale;
+-	float ascent = 0.93f, descent = 0.24f, line;
+ 	svgtiny_colour paint = sh->fill;
+ 	float opacity = sh->fill_opacity;
+ 
+@@ -703,34 +892,39 @@ static bool svg_text_paint(const struct svgtiny_shape *sh, float scale,
+ 	fstyle->foreground = svg_with_alpha(mask ? mask_colour : BGR(paint),
+ 			opacity);
+ 
+-	/* the baseline it is set on, across the way it runs */
++	*down = svg_text_down(sh, scale, fstyle);
++	return true;
++}
++
++/** How far a run of text's baseline is below the line it is set on, across
++ * the way it runs. */
++static float svg_text_down(const struct svgtiny_shape *sh, float scale,
++		const plot_font_style_t *fstyle)
++{
++	float px = sh->text_size * scale;
++	float ascent = 0.93f, descent = 0.24f, line;
++
+ 	if (sh->text_baseline != svgtiny_BASELINE_ALPHABETIC &&
+ 			!html_font_vertical_metrics(fstyle, &ascent,
+ 				&descent, &line)) {
+ 		ascent = 0.93f;
+ 		descent = 0.24f;
+ 	}
+-	*down = 0;
+ 	switch (sh->text_baseline) {
+ 	case svgtiny_BASELINE_ALPHABETIC:
+ 		break;
+ 	case svgtiny_BASELINE_MIDDLE:
+-		*down = 0.26f * px;
+-		break;
++		return 0.26f * px;
+ 	case svgtiny_BASELINE_CENTRAL:
+-		*down = (ascent - descent) / 2 * px;
+-		break;
++		return (ascent - descent) / 2 * px;
+ 	case svgtiny_BASELINE_HANGING:
+-		*down = 0.8f * ascent * px;
+-		break;
++		return 0.8f * ascent * px;
+ 	case svgtiny_BASELINE_TOP:
+-		*down = ascent * px;
+-		break;
++		return ascent * px;
+ 	case svgtiny_BASELINE_BOTTOM:
+-		*down = -descent * px;
+-		break;
++		return -descent * px;
+ 	}
+-	return true;
++	return 0;
+ }
+ 
+ /** A point text is tested for, instead of being drawn (VitaSurf). */
+@@ -1154,8 +1348,17 @@ svg_redraw_internal(svg_content *svg,
+ 	}
+ 
+ 	enlarged = sqrtf(fabsf(transform[0] * transform[3]));
+-	for (i = 0; i != diagram->shape_count; i++) {
+-		if (diagram->shape[i].path) {
++	for (i = 0; i < diagram->shape_count; i++) {
++		const float *path = diagram->shape[i].path;
++		unsigned int path_length = diagram->shape[i].path_length;
++
++		if (path == NULL && svg->paint != NULL &&
++				i < svg->paint_n &&
++				svg->paint[i].outline != NULL) {
++			path = svg->paint[i].outline;
++			path_length = svg->paint[i].outline_n;
++		}
++		if (path != NULL) {
+ 			/* stroke style */
+ 			if (diagram->shape[i].stroke == svgtiny_TRANSPARENT ||
+ 			    !(diagram->shape[i].stroke_opacity > 0.002f)) {
+@@ -1212,8 +1415,8 @@ svg_redraw_internal(svg_content *svg,
+ 			/* draw the path */
+ 			res = ctx->plot->path(ctx,
+ 					&pstyle,
+-					diagram->shape[i].path,
+-					diagram->shape[i].path_length,
++					path,
++					path_length,
+ 					transform);
+ 			if (res != NSERROR_OK) {
+ 				return false;
+diff --git a/desktop/browser_window.c b/desktop/browser_window.c
+index d281a58..cbe5c66 100644
+--- a/desktop/browser_window.c
++++ b/desktop/browser_window.c
+@@ -1647,6 +1647,15 @@ browser_window__handle_fetcherror(struct browser_window *bw,
+ 		goto out;
+ 	}
+ 
++	/* a frame that fails shows nothing in its place (VitaSurf) */
++	if (bw->parent != NULL) {
++		err = fetch_multipart_data_new_kv(&params.post_multipart,
++						  "frame", "1");
++		if (err != NSERROR_OK) {
++			goto out;
++		}
++	}
++
+ 	/* Now we issue the fetch */
+ 	bw->internal_nav = true;
+ 	err = browser_window__navigate_internal(bw, &params);
+@@ -2989,6 +2998,13 @@ browser_window_redraw(struct browser_window *bw,
+ 
+ 	if ((bw->current_content == NULL) &&
+ 	    (bw->children == NULL)) {
++		/* a frame with no page yet, or one that was refused, shows
++		 * what is behind it (VitaSurf). The fill is of the clip, which
++		 * is not cut to the frame: a hidden frame of stripe.com's that
++		 * had not loaded painted the whole page white. */
++		if (bw->window == NULL)
++			return true;
++
+ 		/* Browser window has no content, render blank fill */
+ 		ctx->plot->clip(ctx, clip);
+ 		return (ctx->plot->rectangle(ctx, plot_style_fill_white, clip) == NSERROR_OK);
+diff --git a/frontends/framebuffer/font_freetype.c b/frontends/framebuffer/font_freetype.c
+index ebb6c07..6d49e97 100644
+--- a/frontends/framebuffer/font_freetype.c
++++ b/frontends/framebuffer/font_freetype.c
+@@ -50,6 +50,7 @@
+ #include "framebuffer/findfile.h"
+ #include "framebuffer/emoji.h"
+ #include "framebuffer/shape.h"
++#include "framebuffer/glyph_path.h"
+ #include "utils/cjk_break.h"
+ #include "utils/text_space.h"
+ 
+@@ -2890,6 +2891,37 @@ static nserror fb_font_ink(const plot_font_style_t *fstyle, const char *string,
+ 	return NSERROR_OK;
+ }
+ 
++/* a string's letters as a path (VitaSurf); see gui_layout_table.outline */
++static nserror fb_font_outline(const plot_font_style_t *fstyle,
++		const char *string, size_t length, float **path,
++		unsigned int *n, float *width)
++{
++	struct glyph_path g = { .p = NULL };
++	size_t o = 0;
++
++	while (o < length) {
++		size_t was = o;
++		FT_Glyph glyph = fb_getglyph_outline(fstyle, string, length,
++				&o);
++
++		if (o <= was)
++			o = utf8_next(string, length, was);
++		if (glyph == NULL)
++			continue;
++		if (glyph->format == FT_GLYPH_FORMAT_OUTLINE &&
++				!glyph_path_add(&g, &((FT_OutlineGlyph)
++					glyph)->outline)) {
++			free(g.p);
++			return NSERROR_NOMEM;
++		}
++		g.x += glyph->advance.x / 65536.0f;
++	}
++	*path = g.p;
++	*n = g.n;
++	*width = g.x;
++	return NSERROR_OK;
++}
++
+ static struct gui_layout_table layout_table = {
+ 	.width = fb_font_width,
+ 	.position = fb_font_position,
+@@ -2898,6 +2930,7 @@ static struct gui_layout_table layout_table = {
+ 	.remove_face = fb_font_remove_face,
+ 	.aspect = fb_font_aspect,
+ 	.ink = fb_font_ink,
++	.outline = fb_font_outline,
+ };
+ 
+ struct gui_layout_table *framebuffer_layout_table = &layout_table;
+diff --git a/frontends/framebuffer/glyph_path.h b/frontends/framebuffer/glyph_path.h
+new file mode 100644
+index 0000000..d27937d
+--- /dev/null
++++ b/frontends/framebuffer/glyph_path.h
+@@ -0,0 +1,143 @@
++/*
++ * This file is part of NetSurf, http://www.netsurf-browser.org/
++ *
++ * NetSurf is free software; you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License as published by
++ * the Free Software Foundation; version 2 of the License.
++ *
++ * NetSurf is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program.  If not, see <http://www.gnu.org/licenses/>.
++ */
++
++/**
++ * \file
++ * A letter's outline as a path of the plotters' (VitaSurf). Kept apart from
++ * the framebuffer's fonts so that the native harness has it too.
++ */
++
++#ifndef NETSURF_FB_GLYPH_PATH_H
++#define NETSURF_FB_GLYPH_PATH_H
++
++#include <stdbool.h>
++#include <stdlib.h>
++#include <ft2build.h>
++#include FT_OUTLINE_H
++
++#include "netsurf/plotters.h"
++
++/** The most numbers in the outline of one string. */
++#define GLYPH_PATH_MAX 200000
++
++struct glyph_path {
++	float *p;
++	unsigned int n, cap;
++	float x;		/**< where the letter stands */
++	float cx, cy;		/**< where its outline has got to */
++	bool open, failed;
++};
++
++static bool glyph_path_room(struct glyph_path *g, unsigned int more)
++{
++	if (g->failed)
++		return false;
++	if (g->n + more > g->cap) {
++		unsigned int cap = g->cap * 2 + 256;
++		float *p = cap > GLYPH_PATH_MAX ? NULL :
++				realloc(g->p, cap * sizeof(*p));
++
++		if (p == NULL) {
++			g->failed = true;
++			return false;
++		}
++		g->p = p;
++		g->cap = cap;
++	}
++	return true;
++}
++
++static void glyph_path_at(struct glyph_path *g, const FT_Vector *v)
++{
++	g->p[g->n++] = g->cx = g->x + v->x / 64.0f;
++	g->p[g->n++] = g->cy = -v->y / 64.0f;
++}
++
++static int glyph_path_move(const FT_Vector *to, void *pw)
++{
++	struct glyph_path *g = pw;
++
++	if (!glyph_path_room(g, 4))
++		return 1;
++	if (g->open)
++		g->p[g->n++] = PLOTTER_PATH_CLOSE;
++	g->open = true;
++	g->p[g->n++] = PLOTTER_PATH_MOVE;
++	glyph_path_at(g, to);
++	return 0;
++}
++
++static int glyph_path_line(const FT_Vector *to, void *pw)
++{
++	struct glyph_path *g = pw;
++
++	if (!glyph_path_room(g, 3))
++		return 1;
++	g->p[g->n++] = PLOTTER_PATH_LINE;
++	glyph_path_at(g, to);
++	return 0;
++}
++
++static int glyph_path_conic(const FT_Vector *c, const FT_Vector *to, void *pw)
++{
++	struct glyph_path *g = pw;
++	float qx = g->x + c->x / 64.0f, qy = -c->y / 64.0f;
++	float tx = g->x + to->x / 64.0f, ty = -to->y / 64.0f;
++
++	if (!glyph_path_room(g, 7))
++		return 1;
++	g->p[g->n++] = PLOTTER_PATH_BEZIER;
++	g->p[g->n++] = g->cx + (qx - g->cx) * 2 / 3;
++	g->p[g->n++] = g->cy + (qy - g->cy) * 2 / 3;
++	g->p[g->n++] = tx + (qx - tx) * 2 / 3;
++	g->p[g->n++] = ty + (qy - ty) * 2 / 3;
++	glyph_path_at(g, to);
++	return 0;
++}
++
++static int glyph_path_cubic(const FT_Vector *a, const FT_Vector *b,
++		const FT_Vector *to, void *pw)
++{
++	struct glyph_path *g = pw;
++
++	if (!glyph_path_room(g, 7))
++		return 1;
++	g->p[g->n++] = PLOTTER_PATH_BEZIER;
++	glyph_path_at(g, a);
++	glyph_path_at(g, b);
++	glyph_path_at(g, to);
++	return 0;
++}
++
++/** Add a letter's outline to the path, at the path's x. */
++static bool glyph_path_add(struct glyph_path *g, FT_Outline *outline)
++{
++	static const FT_Outline_Funcs funcs = {
++		.move_to = glyph_path_move,
++		.line_to = glyph_path_line,
++		.conic_to = glyph_path_conic,
++		.cubic_to = glyph_path_cubic,
++	};
++
++	(void) FT_Outline_Decompose(outline, &funcs, g);
++	if (g->open && glyph_path_room(g, 1)) {
++		g->p[g->n++] = PLOTTER_PATH_CLOSE;
++		g->open = false;
++	}
++	return !g->failed;
++}
++
++#endif
+diff --git a/frontends/monkey/layout.c b/frontends/monkey/layout.c
+index dc7f236..c6e1b4a 100644
+--- a/frontends/monkey/layout.c
++++ b/frontends/monkey/layout.c
+@@ -44,6 +44,7 @@
+ #include FT_FREETYPE_H
+ #include FT_GLYPH_H
+ #include FT_STROKER_H
++#include "framebuffer/glyph_path.h"
+ 
+ /* VitaSurf: with VITASURF_MONKEY_FONT naming a directory that holds
+  * DejaVuSans.ttf and DejaVuSans-Bold.ttf, text is measured with their
+@@ -645,12 +646,46 @@ static nserror nsfont_ink(const plot_font_style_t *fstyle, const char *string,
+ 	return NSERROR_OK;
+ }
+ 
++#ifdef VITASURF_MONKEY_FREETYPE
++/* a string's letters as a path, as the framebuffer has it (VitaSurf) */
++static nserror nsfont_outline(const plot_font_style_t *fstyle,
++		const char *string, size_t length, float **path,
++		unsigned int *n, float *width)
++{
++	struct glyph_path g = { .p = NULL };
++	size_t o;
++
++	if (!ft_ready())
++		return NSERROR_NOT_IMPLEMENTED;
++	for (o = 0; o < length; o = utf8_next(string, length, o)) {
++		FT_Face face = ft_face[fstyle->weight >= 600];
++
++		FT_Set_Pixel_Sizes(face, 0, ft_px(fstyle));
++		if (FT_Load_Char(face, utf8_to_ucs4(string + o, length - o),
++				FT_LOAD_NO_BITMAP | FT_LOAD_NO_HINTING) != 0)
++			continue;
++		if (!glyph_path_add(&g, &face->glyph->outline)) {
++			free(g.p);
++			return NSERROR_NOMEM;
++		}
++		g.x += face->glyph->advance.x / 64.0f;
++	}
++	*path = g.p;
++	*n = g.n;
++	*width = g.x;
++	return NSERROR_OK;
++}
++#endif
++
+ static struct gui_layout_table layout_table = {
+ 	.width = nsfont_width,
+ 	.position = nsfont_position_in_string,
+ 	.split = nsfont_split,
+ 	.aspect = nsfont_aspect,
+ 	.ink = nsfont_ink,
++#ifdef VITASURF_MONKEY_FREETYPE
++	.outline = nsfont_outline,
++#endif
+ };
+ 
+ __attribute__((constructor)) static void nsfont_webfonts(void)
+diff --git a/include/netsurf/layout.h b/include/netsurf/layout.h
+index 1d9357d..1526b93 100644
+--- a/include/netsurf/layout.h
++++ b/include/netsurf/layout.h
+@@ -144,6 +144,23 @@ struct gui_layout_table
+ 	 */
+ 	nserror (*ink)(const struct plot_font_style *fstyle, const char *string,
+ 			size_t length, struct rect *ink);
++
++	/**
++	 * A string's letters as a path of the plotters' (VitaSurf), in
++	 * pixels from where it starts on its baseline, down being more.
++	 * Optional. Letters with no outline, an emoji's, are left out.
++	 *
++	 * \param[in] fstyle  style for this text, with no spacing
++	 * \param[in] string  UTF-8 string
++	 * \param[in] length  its length in bytes
++	 * \param[out] path   the path, to be freed, or NULL if it is empty
++	 * \param[out] n      how many numbers it has
++	 * \param[out] width  how far on what follows it would begin
++	 * \return NSERROR_OK, or an error and nothing to free
++	 */
++	nserror (*outline)(const struct plot_font_style *fstyle,
++			const char *string, size_t length, float **path,
++			unsigned int *n, float *width);
+ };
+ 
+ #endif

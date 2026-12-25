@@ -1,0 +1,591 @@
+diff --git a/include/libcss/computed.h b/include/libcss/computed.h
+index c6df363..c49eb52 100644
+--- a/include/libcss/computed.h
++++ b/include/libcss/computed.h
+@@ -168,6 +168,26 @@ uint32_t css_grid_line_name_find(const char *name, size_t len);
+ lwc_string *css_computed_kept(const css_computed_style *style,
+ 		const char *name, size_t len);
+ 
++/** The most shadows of a box taken (VitaSurf). */
++#define CSS_SHADOWS_MAX 8
++
++/** One shadow of a box (VitaSurf). */
++typedef struct css_shadow {
++	css_fixed length[4];	/**< across, down, blur and spread */
++	css_unit unit[4];
++	css_color colour;	/**< 1 for the element's own */
++	bool inset;
++} css_shadow;
++
++/**
++ * All of a style's box-shadow, the topmost first (VitaSurf);
++ * css_computed_box_shadow() and _2() are the first two that can be seen.
++ *
++ * \return how many there are
++ */
++int css_computed_box_shadows(const css_computed_style *style,
++		css_shadow list[CSS_SHADOWS_MAX]);
++
+ /** Whether a style has any such value (VitaSurf). */
+ bool css_computed_has_kept(const css_computed_style *style);
+ 
+diff --git a/src/parse/properties/box_shadow.c b/src/parse/properties/box_shadow.c
+index 2d95819..4b89b44 100644
+--- a/src/parse/properties/box_shadow.c
++++ b/src/parse/properties/box_shadow.c
+@@ -12,6 +12,8 @@
+ #include "bytecode/opcodes.h"
+ #include "parse/properties/properties.h"
+ #include "parse/properties/utils.h"
++#include "select/helpers.h"
++#include "select/shadow.h"
+ 
+ /*
+  * The shadow a box casts (VitaSurf).
+@@ -19,9 +21,7 @@
+  * box-shadow: none | <shadow>#, where a shadow is inset? && <length>{2,4}
+  * && <color>?, in any order. Cards, buttons and menus lean on it, and
+  * the census counts over a thousand declarations on eight of eleven
+- * sites. Only the first shadow in a list is kept: a second one is
+- * usually a fainter, tighter copy of the first, and the painter draws
+- * an approximation anyway.
++ * sites. A list is kept as select/shadow.h says.
+  */
+ 
+ /**
+@@ -182,27 +182,24 @@ css_error css__parse_box_shadow(css_language *c,
+ 	}
+ 
+ 	/*
+-	 * The list (VitaSurf): two shadows are kept, as box-shadow and
+-	 * box-shadow-2, and they are the first two that can be seen. A
+-	 * shadow in a transparent colour, or one outside the box with no
+-	 * offset, blur or spread, is passed over: Tailwind puts two of
++	 * The list (VitaSurf): a style has room for the first two that can be
++	 * seen. A shadow in a transparent colour, or one outside the box with
++	 * no offset, blur or spread, is passed over: Tailwind puts two of
+ 	 * those, "0 0 #0000" for its rings, in front of every shadow it
+-	 * draws, and keeping only the first two kept none of it.
++	 * draws, and keeping only the first two kept none of it. A list that
++	 * is more than those two is kept whole beside them.
+ 	 */
+ 	{
+-		struct {
+-			css_fixed l[4];
+-			uint32_t u[4];
+-			uint32_t c;
+-			bool inset;
+-		} sh[8];
+-		unsigned int n = 0, i, kept = 0;
++		css_shadow list[CSS_SHADOWS_MAX];
++		uint32_t units[CSS_SHADOWS_MAX][4];
++		char text[CSS__SHADOW_TEXT];
++		int n = 1, i, at[2];
++		size_t len;
+ 
+-		memcpy(sh[0].l, length, sizeof(sh[0].l));
+-		memcpy(sh[0].u, unit, sizeof(sh[0].u));
+-		sh[0].c = colour;
+-		sh[0].inset = inset;
+-		n = 1;
++		memcpy(list[0].length, length, sizeof(length));
++		memcpy(units[0], unit, sizeof(unit));
++		list[0].colour = colour;
++		list[0].inset = inset;
+ 
+ 		consumeWhitespace(vector, ctx);
+ 		token = parserutils_vector_peek(vector, *ctx);
+@@ -218,41 +215,40 @@ css_error css__parse_box_shadow(css_language *c,
+ 				*ctx = orig_ctx;
+ 				return error;
+ 			}
+-			if (n < sizeof(sh) / sizeof(sh[0])) {
+-				memcpy(sh[n].l, more, sizeof(sh[n].l));
+-				memcpy(sh[n].u, moreu, sizeof(sh[n].u));
+-				sh[n].c = morehc ? morec : 0x00000001;
+-				sh[n].inset = morei;
++			if (n < CSS_SHADOWS_MAX) {
++				memcpy(list[n].length, more, sizeof(more));
++				memcpy(units[n], moreu, sizeof(moreu));
++				list[n].colour = morehc ? morec : 0x00000001;
++				list[n].inset = morei;
+ 				n++;
+ 			}
+ 			consumeWhitespace(vector, ctx);
+ 			token = parserutils_vector_peek(vector, *ctx);
+ 		}
++		for (i = 0; i < n * 4; i++)
++			list[i / 4].unit[i % 4] = css__to_css_unit(
++					units[i / 4][i % 4]);
+ 
+-		for (i = 0; i < n && kept < 2; i++) {
+-			bool clear = (sh[i].c >> 24) == 0 &&
+-					sh[i].c != 0x00000001;
+-			bool flat = !sh[i].inset && sh[i].l[0] == 0 &&
+-					sh[i].l[1] == 0 && sh[i].l[2] == 0 &&
+-					sh[i].l[3] == 0;
+-
+-			if (clear || flat)
+-				continue;
+-			if (kept == 0) {
+-				memcpy(length, sh[i].l, sizeof(sh[i].l));
+-				memcpy(unit, sh[i].u, sizeof(sh[i].u));
+-				colour = sh[i].c;
+-				inset = sh[i].inset;
+-			} else {
+-				memcpy(length2, sh[i].l, sizeof(sh[i].l));
+-				memcpy(unit2, sh[i].u, sizeof(sh[i].u));
+-				colour2 = sh[i].c;
+-				inset2 = sh[i].inset;
+-				has_second = true;
++		has_second = css__shadow_seen(list, n, at) == 2;
++		memcpy(length, list[at[0]].length, sizeof(length));
++		memcpy(unit, units[at[0]], sizeof(unit));
++		colour = list[at[0]].colour;
++		inset = list[at[0]].inset;
++		if (has_second) {
++			memcpy(length2, list[at[1]].length, sizeof(length2));
++			memcpy(unit2, units[at[1]], sizeof(unit2));
++			colour2 = list[at[1]].colour;
++			inset2 = list[at[1]].inset;
++		}
++		len = css__shadow_text(list, n, text);
++		if (len > 0) {
++			error = css__keep_value(c, result, CSS_KEPT_BOX_SHADOW,
++					strlen(CSS_KEPT_BOX_SHADOW), text, len);
++			if (error != CSS_OK) {
++				*ctx = orig_ctx;
++				return error;
+ 			}
+-			kept++;
+ 		}
+-		/* none that shows: the first stands, drawing nothing */
+ 	}
+ 
+ 	error = css__stylesheet_style_appendOPV(result, CSS_PROP_BOX_SHADOW,
+diff --git a/src/select/Makefile b/src/select/Makefile
+index 89268e2..dc1b67a 100644
+--- a/src/select/Makefile
++++ b/src/select/Makefile
+@@ -3,6 +3,6 @@
+ select_generator:
+ 	python3 src/select/select_generator.py
+ 
+-DIR_SOURCES := arena.c blend.c calc.c computed.c custom.c dispatch.c filter.c hash.c kept.c select.c strings.c font_face.c format_list_style.c unit.c
++DIR_SOURCES := arena.c blend.c calc.c computed.c custom.c dispatch.c filter.c hash.c kept.c select.c shadow.c strings.c font_face.c format_list_style.c unit.c
+ 
+ include $(NSBUILD)/Makefile.subdir
+diff --git a/src/select/blend.c b/src/select/blend.c
+index 16cfea5..0ae4b56 100644
+--- a/src/select/blend.c
++++ b/src/select/blend.c
+@@ -24,6 +24,7 @@
+ #include "select/kept.h"
+ #include "select/propget.h"
+ #include "select/propset.h"
++#include "select/shadow.h"
+ #include "utils/utils.h"
+ 
+ struct blend {
+@@ -699,54 +700,56 @@ static void blend_scale(struct blend *c)
+ 	c->ok = true;
+ }
+ 
+-/** One shadow of a box's two; none is one with no size and no colour, set
+- * the way the other is. */
+-#define BLEND_SHADOW(prop)						\
+-static bool blend_##prop(struct blend *c)				\
+-{									\
+-	struct blend_len a[4], b[4];					\
+-	css_color ca = 0, cb = 0;					\
+-	uint8_t at, bt;							\
+-	int i;								\
+-									\
+-	memset(a, 0, sizeof(a));					\
+-	memset(b, 0, sizeof(b));					\
+-	at = get_##prop(c->a, &a[0].v, &a[0].u, &a[1].v, &a[1].u,	\
+-			&a[2].v, &a[2].u, &a[3].v, &a[3].u, &ca);	\
+-	bt = get_##prop(c->b, &b[0].v, &b[0].u, &b[1].v, &b[1].u,	\
+-			&b[2].v, &b[2].u, &b[3].v, &b[3].u, &cb);	\
+-	if (at <= CSS_BOX_SHADOW_NONE && bt <= CSS_BOX_SHADOW_NONE)	\
+-		return true;						\
+-	for (i = 0; i < 4; i++) {					\
+-		if (at <= CSS_BOX_SHADOW_NONE) {			\
+-			a[i].v = 0;					\
+-			a[i].u = CSS_UNIT_PX;				\
+-			ca = cb & 0xffffff;				\
+-		}							\
+-		if (bt <= CSS_BOX_SHADOW_NONE) {			\
+-			b[i].v = 0;					\
+-			b[i].u = CSS_UNIT_PX;				\
+-			cb = ca & 0xffffff;				\
+-		}							\
+-	}								\
+-	if (at <= CSS_BOX_SHADOW_NONE)					\
+-		at = bt;						\
+-	if (bt <= CSS_BOX_SHADOW_NONE)					\
+-		bt = at;						\
+-	if (at != bt)							\
+-		return false;						\
+-	for (i = 0; i < 4; i++)						\
+-		if (!mix_len(c, a[i], b[i], &a[i]))			\
+-			return false;					\
+-	if (a[2].v < 0)							\
+-		a[2].v = 0;						\
+-	c->error = set_##prop(c->out, at, a[0].v, a[0].u, a[1].v,	\
+-			a[1].u, a[2].v, a[2].u, a[3].v, a[3].u,		\
+-			mix_colour(ca, cb, c->f));			\
+-	return true;							\
++/** Two box-shadow lists mixed one by one (VitaSurf), the shorter going on with
++ * shadows of no size and no colour. */
++static bool blend_box_shadow(struct blend *c)
++{
++	css_shadow a[CSS_SHADOWS_MAX], b[CSS_SHADOWS_MAX];
++	css_color own[2] = { 0xff000000, 0xff000000 };
++	int na = css_computed_box_shadows(c->a, a);
++	int nb = css_computed_box_shadows(c->b, b), i, k;
++
++	if (na == 0 && nb == 0)
++		return true;
++	own_colour(c, c->a, &own[0]);
++	own_colour(c, c->b, &own[1]);
++	for (i = 0; i < na || i < nb; i++) {
++		if (i >= na || i >= nb) {
++			css_shadow *not = i < na ? &b[i] : &a[i];
++
++			*not = i < na ? a[i] : b[i];
++			if (not->colour == 0x00000001)
++				not->colour = own[i < na ? 0 : 1];
++			not->colour &= 0xffffff;
++			for (k = 0; k < 4; k++) {
++				not->length[k] = 0;
++				not->unit[k] = CSS_UNIT_PX;
++			}
++		}
++		if (a[i].inset != b[i].inset)
++			return false;
++		for (k = 0; k < 4; k++) {
++			struct blend_len to, from = { a[i].length[k],
++					a[i].unit[k] };
++
++			to.v = b[i].length[k];
++			to.u = b[i].unit[k];
++			if (!mix_len(c, from, to, &from))
++				return false;
++			a[i].length[k] = from.v;
++			a[i].unit[k] = from.u;
++		}
++		if (a[i].length[2] < 0)
++			a[i].length[2] = 0;
++		if (a[i].colour != 0x00000001 || b[i].colour != 0x00000001)
++			a[i].colour = mix_colour(a[i].colour == 0x00000001 ?
++					own[0] : a[i].colour,
++					b[i].colour == 0x00000001 ? own[1] :
++					b[i].colour, c->f);
++	}
++	c->error = css__shadow_set(c->out, a, i);
++	return true;
+ }
+-BLEND_SHADOW(box_shadow)
+-BLEND_SHADOW(box_shadow_2)
+ 
+ static void blend_text_shadow(struct blend *c)
+ {
+@@ -1279,7 +1282,8 @@ static void blend_one(struct blend *c, enum css_properties_e prop)
+ 		c->ok = blend_box_shadow(c);
+ 		break;
+ 	case CSS_PROP_BOX_SHADOW_2:
+-		c->ok = blend_box_shadow_2(c);
++		/* with the first */
++		c->ok = true;
+ 		break;
+ 	case CSS_PROP_TEXT_SHADOW:
+ 		blend_text_shadow(c);
+diff --git a/src/select/properties/box_shadow.c b/src/select/properties/box_shadow.c
+index 367b3f0..ed5705a 100644
+--- a/src/select/properties/box_shadow.c
++++ b/src/select/properties/box_shadow.c
+@@ -5,10 +5,14 @@
+  * Copyright 2026 The NetSurf Project
+  */
+ 
++#include <string.h>
++
+ #include "bytecode/bytecode.h"
+ #include "bytecode/opcodes.h"
+ #include "select/propset.h"
+ #include "select/propget.h"
++#include "select/kept.h"
++#include "select/shadow.h"
+ #include "utils/utils.h"
+ 
+ #include "select/properties/properties.h"
+@@ -94,6 +98,21 @@ css_error css__copy_box_shadow(
+ 		return CSS_OK;
+ 	}
+ 
++	if (css_computed_has_kept(from) || css_computed_has_kept(to)) {
++		/* the rest of a list is beside it (VitaSurf) */
++		lwc_string *text = css_computed_kept(from, CSS_KEPT_BOX_SHADOW,
++				strlen(CSS_KEPT_BOX_SHADOW));
++		css_error error = text == NULL && css_computed_kept(to,
++				CSS_KEPT_BOX_SHADOW,
++				strlen(CSS_KEPT_BOX_SHADOW)) == NULL ? CSS_OK :
++			css__kept_set(to, CSS_KEPT_BOX_SHADOW,
++				text != NULL ? lwc_string_data(text) : NULL,
++				text != NULL ? lwc_string_length(text) : 0);
++
++		if (error != CSS_OK)
++			return error;
++	}
++
+ 	return set_box_shadow(to, type, a, ua, b, ub, c, uc, d, ud, colour);
+ }
+ 
+diff --git a/src/select/select.c b/src/select/select.c
+index b6a3e71..0d4502e 100644
+--- a/src/select/select.c
++++ b/src/select/select.c
+@@ -28,6 +28,7 @@
+ #include "select/dispatch.h"
+ #include "select/hash.h"
+ #include "select/kept.h"
++#include "select/shadow.h"
+ #include "select/mq.h"
+ #include "select/propget.h"
+ #include "select/propset.h"
+@@ -707,6 +708,7 @@ static css_error anim_keep(const css_style *s, css_select_state *state)
+ 		enum css_properties_e prop;
+ 	} parts[] = {
+ 		{ CSS_KEPT_CLIP_PATH, CSS_PROP_CLIP_PATH },
++		{ CSS_KEPT_BOX_SHADOW, CSS_PROP_BOX_SHADOW },
+ 		{ CSS_KEPT_MASK_SIZE, CSS_PROP_MASK_SIZE },
+ 		{ CSS_KEPT_MASK_POSITION, CSS_PROP_MASK_POSITION }
+ 	};
+diff --git a/src/select/shadow.c b/src/select/shadow.c
+new file mode 100644
+index 0000000..a358161
+--- /dev/null
++++ b/src/select/shadow.c
+@@ -0,0 +1,178 @@
++/*
++ * This file is part of LibCSS.
++ * Licensed under the MIT License,
++ *		  http://www.opensource.org/licenses/mit-license.php
++ * Copyright 2026 VitaSurf contributors
++ */
++
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++
++#include "select/computed.h"
++#include "select/kept.h"
++#include "select/propget.h"
++#include "select/propset.h"
++#include "select/shadow.h"
++
++/* exported interface documented in select/shadow.h */
++int css__shadow_seen(const css_shadow *list, int n, int at[2])
++{
++	int i, k = 0;
++
++	for (i = 0; i < n && k < 2; i++) {
++		const css_shadow *s = &list[i];
++		bool clear = (s->colour >> 24) == 0 && s->colour != 0x00000001;
++		bool flat = !s->inset && s->length[0] == 0 &&
++				s->length[1] == 0 && s->length[2] == 0 &&
++				s->length[3] == 0;
++
++		if (!clear && !flat)
++			at[k++] = i;
++	}
++	/* none that shows: the first stands, drawing nothing */
++	if (k == 0 && n > 0)
++		at[k++] = 0;
++	return k;
++}
++
++/* exported interface documented in select/shadow.h */
++size_t css__shadow_text(const css_shadow *list, int n,
++		char text[CSS__SHADOW_TEXT])
++{
++	int at[2], i, k, len = 0;
++
++	if (css__shadow_seen(list, n, at) == n)
++		return 0;
++	for (i = 0; i < n; i++) {
++		for (k = 0; k < 4; k++)
++			len += snprintf(text + len, CSS__SHADOW_TEXT - len,
++					"%d:%d ", (int) list[i].length[k],
++					(int) list[i].unit[k]);
++		len += snprintf(text + len, CSS__SHADOW_TEXT - len, "%x,%d;",
++				(unsigned int) list[i].colour,
++				list[i].inset);
++	}
++	return (size_t) len;
++}
++
++static css_shadow one(const css_fixed l[4], const css_unit u[4],
++		css_color colour, bool inset)
++{
++	css_shadow s;
++
++	memcpy(s.length, l, sizeof(s.length));
++	memcpy(s.unit, u, sizeof(s.unit));
++	s.colour = colour;
++	s.inset = inset;
++	return s;
++}
++
++static bool same(const css_shadow *a, const css_shadow *b)
++{
++	int i;
++
++	for (i = 0; i < 4; i++)
++		if (a->length[i] != b->length[i] || a->unit[i] != b->unit[i])
++			return false;
++	return a->colour == b->colour && a->inset == b->inset;
++}
++
++/* exported interface documented in include/libcss/computed.h */
++int css_computed_box_shadows(const css_computed_style *style,
++		css_shadow list[CSS_SHADOWS_MAX])
++{
++	css_fixed l[4];
++	css_unit u[4];
++	css_color c = 0;
++	css_shadow own[2];
++	lwc_string *text;
++	const char *p;
++	uint8_t type;
++	int n = 0, k, kept, at[2];
++
++	type = get_box_shadow(style, &l[0], &u[0], &l[1], &u[1], &l[2], &u[2],
++			&l[3], &u[3], &c);
++	if (type != CSS_BOX_SHADOW_SET && type != CSS_BOX_SHADOW_INSET)
++		return 0;
++	own[n++] = one(l, u, c, type == CSS_BOX_SHADOW_INSET);
++	type = get_box_shadow_2(style, &l[0], &u[0], &l[1], &u[1], &l[2],
++			&u[2], &l[3], &u[3], &c);
++	if (type == CSS_BOX_SHADOW_2_SET || type == CSS_BOX_SHADOW_2_INSET)
++		own[n++] = one(l, u, c, type == CSS_BOX_SHADOW_2_INSET);
++	memcpy(list, own, n * sizeof(own[0]));
++
++	text = css_computed_kept(style, CSS_KEPT_BOX_SHADOW,
++			strlen(CSS_KEPT_BOX_SHADOW));
++	if (text == NULL)
++		return n;
++	p = lwc_string_data(text);
++	for (kept = 0; *p != '\0' && kept < CSS_SHADOWS_MAX; kept++) {
++		css_shadow *s = &list[kept];
++		char *end;
++
++		for (k = 0; k < 4; k++) {
++			s->length[k] = strtol(p, &end, 10);
++			if (*end != ':')
++				goto spoilt;
++			s->unit[k] = strtol(end + 1, &end, 10);
++			p = end;
++		}
++		s->colour = strtoul(p, &end, 16);
++		if (*end != ',')
++			goto spoilt;
++		s->inset = end[1] == '1';
++		p = strchr(end, ';');
++		if (p == NULL)
++			goto spoilt;
++		p++;
++	}
++	/* another rule's, that this one's took the place of */
++	if (css__shadow_seen(list, kept, at) != n ||
++			!same(&list[at[0]], &own[0]) ||
++			(n > 1 && !same(&list[at[1]], &own[1])))
++		goto spoilt;
++	return kept;
++
++spoilt:
++	memcpy(list, own, n * sizeof(own[0]));
++	return n;
++}
++
++/* exported interface documented in select/shadow.h */
++css_error css__shadow_set(css_computed_style *style, const css_shadow *list,
++		int n)
++{
++	char text[CSS__SHADOW_TEXT];
++	int at[2], k = css__shadow_seen(list, n, at);
++	size_t len = css__shadow_text(list, n, text);
++	const css_shadow *s;
++	css_error error;
++
++	error = css__kept_set(style, CSS_KEPT_BOX_SHADOW,
++			len > 0 ? text : NULL, len);
++	if (error != CSS_OK)
++		return error;
++	s = &list[at[0]];
++	if (k == 0)
++		error = set_box_shadow(style, CSS_BOX_SHADOW_NONE,
++				0, CSS_UNIT_PX, 0, CSS_UNIT_PX, 0, CSS_UNIT_PX,
++				0, CSS_UNIT_PX, 0);
++	else
++		error = set_box_shadow(style, s->inset ? CSS_BOX_SHADOW_INSET :
++				CSS_BOX_SHADOW_SET, s->length[0], s->unit[0],
++				s->length[1], s->unit[1], s->length[2],
++				s->unit[2], s->length[3], s->unit[3],
++				s->colour);
++	if (error != CSS_OK)
++		return error;
++	if (k < 2)
++		return set_box_shadow_2(style, CSS_BOX_SHADOW_2_NONE,
++				0, CSS_UNIT_PX, 0, CSS_UNIT_PX, 0, CSS_UNIT_PX,
++				0, CSS_UNIT_PX, 0);
++	s = &list[at[1]];
++	return set_box_shadow_2(style, s->inset ? CSS_BOX_SHADOW_2_INSET :
++			CSS_BOX_SHADOW_2_SET, s->length[0], s->unit[0],
++			s->length[1], s->unit[1], s->length[2], s->unit[2],
++			s->length[3], s->unit[3], s->colour);
++}
+diff --git a/src/select/shadow.h b/src/select/shadow.h
+new file mode 100644
+index 0000000..01602eb
+--- /dev/null
++++ b/src/select/shadow.h
+@@ -0,0 +1,37 @@
++/*
++ * This file is part of LibCSS.
++ * Licensed under the MIT License,
++ *		  http://www.opensource.org/licenses/mit-license.php
++ * Copyright 2026 VitaSurf contributors
++ */
++
++/*
++ * A box-shadow list (VitaSurf). A style has room for two shadows, the first
++ * two that can be seen; a list they do not say all of is kept beside them as
++ * text, "x:unit y:unit blur:unit spread:unit colour,inset;" a shadow. A later
++ * rule of one shadow or two leaves the text behind, so it counts only where
++ * the two are its own first ones.
++ */
++
++#ifndef css_select_shadow_h_
++#define css_select_shadow_h_
++
++#include <libcss/computed.h>
++
++#define CSS_KEPT_BOX_SHADOW " box-shadow"
++
++/* the longest text of a list */
++#define CSS__SHADOW_TEXT (CSS_SHADOWS_MAX * 80)
++
++/** Which shadows a style has room for: how many, and their places. */
++int css__shadow_seen(const css_shadow *list, int n, int at[2]);
++
++/** The text of a list, or 0 where the style's own two say it. */
++size_t css__shadow_text(const css_shadow *list, int n,
++		char text[CSS__SHADOW_TEXT]);
++
++/** Give a style a list: both properties, and the text. */
++css_error css__shadow_set(css_computed_style *style, const css_shadow *list,
++		int n);
++
++#endif

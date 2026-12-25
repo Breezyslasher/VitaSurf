@@ -1,0 +1,1193 @@
+diff --git a/content/content.c b/content/content.c
+index 88f4c0c..3e93ea7 100644
+--- a/content/content.c
++++ b/content/content.c
+@@ -525,6 +525,7 @@ void content_destroy(struct content *c)
+ 	if (c->fallback_charset != NULL) {
+ 		free(c->fallback_charset);
+ 	}
++	free(c->decoded);
+ 
+ 	free(c);
+ }
+@@ -881,6 +882,19 @@ bool content_matches_quirks(struct content *c, bool quirks)
+ }
+ 
+ 
++/* exported interface documented in content/content_protected.h */
++bool content_matches_charset(struct content *c, const char *charset)
++{
++	content_type type = c->handler->type();
++
++	if ((type != CONTENT_JS && type != CONTENT_CSS) ||
++	    c->fallback_charset == NULL || charset == NULL)
++		return true;
++
++	return strcasecmp(c->fallback_charset, charset) == 0;
++}
++
++
+ /* exported interface documented in content/content.h */
+ bool content_is_shareable(struct content *c)
+ {
+@@ -1423,6 +1437,11 @@ const uint8_t *content__get_source_data(struct content *c, size_t *size)
+ 	if (c == NULL)
+ 		return NULL;
+ 
++	if (c->decoded != NULL) {
++		*size = c->decoded_len;
++		return c->decoded;
++	}
++
+ 	return llcache_handle_get_source_data(c->llcache, size);
+ }
+ 
+diff --git a/content/content_protected.h b/content/content_protected.h
+index ce4fada..298304c 100644
+--- a/content/content_protected.h
++++ b/content/content_protected.h
+@@ -263,6 +263,13 @@ struct content {
+ 	 */
+ 	char *fallback_charset;
+ 
++	/**
++	 * The source data as UTF-8, where what was sent was in another
++	 * encoding, or NULL (VitaSurf)
++	 */
++	uint8_t *decoded;
++	size_t decoded_len;
++
+ 	/**
+ 	 * URL for refresh request
+ 	 */
+@@ -622,6 +629,16 @@ uint32_t content_count_users(struct content *c);
+  */
+ bool content_matches_quirks(struct content *c, bool quirks);
+ 
++/**
++ * Determine if a content is as it would be for another user (VitaSurf)
++ *
++ * \param c        Content to consider
++ * \param charset  Encoding the user would have it read in, if its server
++ *                 names none, or NULL
++ * \return False for a script or sheet read in another, true otherwise
++ */
++bool content_matches_charset(struct content *c, const char *charset);
++
+ /**
+  * Determine if a content is shareable
+  *
+diff --git a/content/handlers/html/box_construct.c b/content/handlers/html/box_construct.c
+index ce1c289..e68d361 100644
+--- a/content/handlers/html/box_construct.c
++++ b/content/handlers/html/box_construct.c
+@@ -32,6 +32,7 @@
+ 
+ #include <nsutils/time.h>
+ 
++#include "utils/charset.h"
+ #include "utils/errors.h"
+ #include "utils/nsoption.h"
+ #include "utils/corestrings.h"
+@@ -4322,8 +4323,18 @@ box_extract_link(const html_content *content,
+ 		}
+ 	}
+ 
+-	/* construct absolute URL */
+-	error = nsurl_join(base, s1, result);
++	/* construct absolute URL, with its query in the document's encoding
++	 * (VitaSurf) */
++	{
++		char *encoded = NULL;
++
++		error = content->encoding != NULL ? charset_query(s1,
++				content->encoding, &encoded) : NSERROR_OK;
++		if (error == NSERROR_OK)
++			error = nsurl_join(base, encoded != NULL ? encoded :
++					s1, result);
++		free(encoded);
++	}
+ 	free(s);
+ 	if (error != NSERROR_OK) {
+ 		*result = NULL;
+diff --git a/content/handlers/html/css.c b/content/handlers/html/css.c
+index 1a088cd..a3bf16a 100644
+--- a/content/handlers/html/css.c
++++ b/content/handlers/html/css.c
+@@ -927,7 +927,7 @@ html_stylesheet_from_domnode(html_content *c,
+ 	uint32_t key;
+ 	char urlbuf[64];
+ 
+-	child.charset = c->encoding;
++	child.charset = html_get_encoding(c);
+ 	child.quirks = c->base.quirks;
+ 
+ 	if (override != NULL) {
+@@ -1577,7 +1577,7 @@ static bool html_css_link_fetch(html_content *htmlc, dom_node *node)
+ 	 * those with a title attribute) should be loaded
+ 	 * (see HTML4 14.3) */
+ 
+-	ns_error = nsurl_join(htmlc->base_url, dom_string_data(href), &joined);
++	ns_error = html_url_join(htmlc, dom_string_data(href), &joined);
+ 	if (ns_error != NSERROR_OK) {
+ 		dom_string_unref(href);
+ 		goto no_memory;
+@@ -1630,7 +1630,7 @@ static bool html_css_link_fetch(html_content *htmlc, dom_node *node)
+ 			css_sheet_unused(htmlc, NULL, node, NULL, NULL);
+ 
+ 	/* start fetch */
+-	child.charset = htmlc->encoding;
++	child.charset = html_get_encoding(htmlc);
+ 	child.quirks = htmlc->base.quirks;
+ 	{
+ 		nsurl *from = html_policy_url(htmlc, CSP_STYLE, joined, node,
+@@ -1795,7 +1795,7 @@ nserror html_css_quirks_stylesheets(html_content *c)
+ 	assert(c->stylesheets != NULL);
+ 
+ 	if (c->quirks == DOM_DOCUMENT_QUIRKS_MODE_FULL) {
+-		child.charset = c->encoding;
++		child.charset = html_get_encoding(c);
+ 		child.quirks = c->base.quirks;
+ 
+ 		ns_error = hlcache_handle_retrieve(html_quirks_stylesheet_url,
+@@ -1841,7 +1841,7 @@ nserror html_css_new_stylesheets(html_content *c)
+ 	c->stylesheets[STYLESHEET_USER].sheet = NULL;
+ 	c->stylesheet_count = STYLESHEET_START;
+ 
+-	child.charset = c->encoding;
++	child.charset = html_get_encoding(c);
+ 	child.quirks = c->base.quirks;
+ 
+ 	ns_error = hlcache_handle_retrieve(html_default_stylesheet_url, 0,
+@@ -1901,7 +1901,7 @@ static css_stylesheet *html_css_parse_now(html_content *c, const uint8_t *data,
+ 	memset(&params, 0, sizeof(params));
+ 	params.params_version = CSS_STYLESHEET_PARAMS_VERSION_1;
+ 	params.level = CSS_LEVEL_DEFAULT;
+-	params.charset = c->encoding;
++	params.charset = html_get_encoding(c);
+ 	params.url = nsurl_access(c->base_url);
+ 	params.allow_quirks = c->base.quirks;
+ 	params.inline_style = false;
+diff --git a/content/handlers/html/dom_event.c b/content/handlers/html/dom_event.c
+index cff5611..aebc13d 100644
+--- a/content/handlers/html/dom_event.c
++++ b/content/handlers/html/dom_event.c
+@@ -313,7 +313,7 @@ static bool html_process_inserted_link(html_content *c, dom_node *node)
+ 	}
+ 
+ 	/* get nsurl */
+-	error = nsurl_join(c->base_url, dom_string_data(atr_string),
++	error = html_url_join(c, dom_string_data(atr_string),
+ 			&link.href);
+ 	dom_string_unref(atr_string);
+ 	if (error != NSERROR_OK) {
+@@ -877,7 +877,7 @@ static nserror html_process_inserted_meta(html_content *c, dom_node *n)
+ 			return NSERROR_NOMEM;
+ 		}
+ 
+-		error = nsurl_join(c->base_url, new_url, &nsurl);
++		error = html_url_join(c, new_url, &nsurl);
+ 		if (error == NSERROR_OK) {
+ 			/* broadcast valid refresh url */
+ 
+diff --git a/content/handlers/html/form.c b/content/handlers/html/form.c
+index b1b3004..9c1ae66 100644
+--- a/content/handlers/html/form.c
++++ b/content/handlers/html/form.c
+@@ -42,6 +42,7 @@
+ #include "utils/messages.h"
+ #include "utils/talloc.h"
+ #include "utils/url.h"
++#include "utils/charset.h"
+ #include "utils/utf8.h"
+ #include "utils/ascii.h"
+ #include "netsurf/browser_window.h"
+@@ -98,7 +99,7 @@ static plot_font_style_t plot_fstyle_entry = {
+ 
+ /**
+  * Convert a string from UTF-8 to the specified charset
+- * As a final fallback, this will attempt to convert to ISO-8859-1.
++ * As a final fallback, this will convert to windows-1252.
+  *
+  * \todo Return charset used?
+  *
+@@ -115,51 +116,21 @@ form_encode_item(const char *item,
+ 		 const char *charset,
+ 		 const char *fallback)
+ {
+-	nserror err;
+ 	char *ret = NULL;
+-	char cset[256];
+ 
+ 	if (!item || !charset)
+ 		return NULL;
+ 
+-	snprintf(cset, sizeof cset, "%s//TRANSLIT", charset);
+-
+-	err = utf8_to_enc(item, cset, 0, &ret);
+-	if (err == NSERROR_BAD_ENCODING) {
+-		/* charset not understood, try without transliteration */
+-		snprintf(cset, sizeof cset, "%s", charset);
+-		err = utf8_to_enc(item, cset, len, &ret);
+-
+-		if (err == NSERROR_BAD_ENCODING) {
+-			/* nope, try fallback charset (if any) */
+-			if (fallback) {
+-				snprintf(cset, sizeof cset,
+-						"%s//TRANSLIT", fallback);
+-				err = utf8_to_enc(item, cset, 0, &ret);
+-
+-				if (err == NSERROR_BAD_ENCODING) {
+-					/* and without transliteration */
+-					snprintf(cset, sizeof cset,
+-							"%s", fallback);
+-					err = utf8_to_enc(item, cset, 0, &ret);
+-				}
+-			}
+-
+-			if (err == NSERROR_BAD_ENCODING) {
+-				/* that also failed, use 8859-1 */
+-				err = utf8_to_enc(item, "ISO-8859-1//TRANSLIT",
+-						0, &ret);
+-				if (err == NSERROR_BAD_ENCODING) {
+-					/* and without transliteration */
+-					err = utf8_to_enc(item, "ISO-8859-1",
+-							0, &ret);
+-				}
+-			}
+-		}
+-	}
+-	if (err == NSERROR_NOMEM) {
+-		return NULL;
+-	}
++	/* by the Encoding Standard's own encoders, with &#N; for a character
++	 * the encoding does not have (VitaSurf): iconv knows few on the Vita,
++	 * and put a question mark there */
++	if (len == 0)
++		len = strlen(item);
++	if (charset_from_utf8(item, len, charset, &ret, NULL) ==
++			NSERROR_BAD_ENCODING &&
++	    (fallback == NULL || charset_from_utf8(item, len, fallback,
++			&ret, NULL) == NSERROR_BAD_ENCODING))
++		charset_from_utf8(item, len, "windows-1252", &ret, NULL);
+ 
+ 	return ret;
+ }
+diff --git a/content/handlers/html/html.c b/content/handlers/html/html.c
+index fdde002..0195876 100644
+--- a/content/handlers/html/html.c
++++ b/content/handlers/html/html.c
+@@ -29,6 +29,7 @@
+ #include <stdlib.h>
+ #include <nsutils/time.h>
+ 
++#include "utils/charset.h"
+ #include "utils/utils.h"
+ #include "utils/config.h"
+ #include "utils/corestrings.h"
+@@ -1269,11 +1270,17 @@ html_create_html_data(html_content *c, const http_parameter *params)
+ 
+ 	nerror = http_parameter_list_find_item(params, corestring_lwc_charset, &charset);
+ 	if (nerror == NSERROR_OK) {
+-		c->encoding = strdup(lwc_string_data(charset));
++		/* by the encoding's name, not the label it was given
++		 * (VitaSurf) */
++		const char *name = charset_from_label(lwc_string_data(charset),
++				lwc_string_length(charset));
++
++		if (name != NULL)
++			c->encoding = strdup(name);
+ 
+ 		lwc_string_unref(charset);
+ 
+-		if (c->encoding == NULL) {
++		if (name != NULL && c->encoding == NULL) {
+ 			lwc_string_unref(c->universal);
+ 			c->universal = NULL;
+ 			lwc_string_unref(c->media.prefers_color_scheme);
+@@ -1281,7 +1288,9 @@ html_create_html_data(html_content *c, const http_parameter *params)
+ 			return NSERROR_NOMEM;
+ 
+ 		}
+-		c->encoding_source = DOM_HUBBUB_ENCODING_SOURCE_HEADER;
++		if (name != NULL)
++			c->encoding_source =
++					DOM_HUBBUB_ENCODING_SOURCE_HEADER;
+ 	}
+ 
+ 	/* Create the parser binding */
+@@ -1468,7 +1477,7 @@ html_process_encoding_change(struct content *c,
+ 		/* Ok, we don't support the declared encoding. Bailing out
+ 		 * isn't exactly user-friendly, so fall back to Windows-1252 */
+ 		free(html->encoding);
+-		html->encoding = strdup("Windows-1252");
++		html->encoding = strdup("windows-1252");
+ 		if (html->encoding == NULL) {
+ 			return NSERROR_NOMEM;
+ 		}
+@@ -1574,6 +1583,7 @@ html_process_data(struct content *c, const char *data, unsigned int size)
+ 	 * own time is what html_parse_end() counts, less theirs.
+ 	 */
+ 	html_parse_begin(html);
++	html->encoding_known = true;
+ 	dom_ret = dom_hubbub_parser_parse_chunk(html->parser,
+ 					      (const uint8_t *) data,
+ 					      size);
+@@ -1799,6 +1809,36 @@ static bool html_forms_from_dom(html_content *htmlc)
+ static bool html_begin_conversion_inner(html_content *htmlc);
+ 
+ /* exported interface documented in html/private.h */
++/* exported internal interface documented in html/private.h */
++const char *html_get_encoding(html_content *c)
++{
++	if (c->encoding == NULL && c->encoding_known && c->parser != NULL)
++		c->encoding = strdup(dom_hubbub_parser_get_encoding(c->parser,
++				&c->encoding_source));
++
++	return c->encoding;
++}
++
++/* exported internal interface documented in html/private.h */
++nserror html_url_join(const html_content *c, const char *href, nsurl **url)
++{
++	/* asking for it may fill it in, which changes nothing said of it */
++	const char *charset = html_get_encoding((html_content *) c);
++	char *encoded = NULL;
++	nserror error;
++
++	if (charset != NULL) {
++		error = charset_query(href, charset, &encoded);
++		if (error == NSERROR_NOMEM)
++			return error;
++	}
++
++	error = nsurl_join(c->base_url, encoded != NULL ? encoded : href, url);
++	free(encoded);
++
++	return error;
++}
++
+ /**
+  * Take the encoding and the forms, and check the root is html, before
+  * the boxes are built: once, whether the parse's end or a geometry read
+@@ -1818,25 +1858,10 @@ static bool html_conversion_prepare(html_content *htmlc)
+ 	}
+ 
+ 	/* get encoding */
+-	if (htmlc->encoding == NULL) {
+-		const char *encoding;
+-
+-		encoding = dom_hubbub_parser_get_encoding(htmlc->parser,
+-					&htmlc->encoding_source);
+-		if (encoding == NULL) {
+-			content_broadcast_error(&htmlc->base,
+-						NSERROR_NOMEM,
+-						NULL);
+-			return false;
+-		}
+-
+-		htmlc->encoding = strdup(encoding);
+-		if (htmlc->encoding == NULL) {
+-			content_broadcast_error(&htmlc->base,
+-						NSERROR_NOMEM,
+-						NULL);
+-			return false;
+-		}
++	htmlc->encoding_known = true;
++	if (html_get_encoding(htmlc) == NULL) {
++		content_broadcast_error(&htmlc->base, NSERROR_NOMEM, NULL);
++		return false;
+ 	}
+ 
+ 	/* locate root element and ensure it is html */
+diff --git a/content/handlers/html/image_source.c b/content/handlers/html/image_source.c
+index ec6f7f3..f650353 100644
+--- a/content/handlers/html/image_source.c
++++ b/content/handlers/html/image_source.c
+@@ -607,7 +607,7 @@ static nserror make_url(const html_content *c, const char *s, size_t len,
+ 		return NSERROR_NOMEM;
+ 	memcpy(text, s, len);
+ 	text[len] = '\0';
+-	err = nsurl_join(c->base_url, text, url);
++	err = html_url_join(c, text, url);
+ 	free(text);
+ 	if (err != NSERROR_OK) {
+ 		*url = NULL;
+diff --git a/content/handlers/html/object.c b/content/handlers/html/object.c
+index f44305f..f8d89c5 100644
+--- a/content/handlers/html/object.c
++++ b/content/handlers/html/object.c
+@@ -661,7 +661,7 @@ bool html_loose_images_run(html_content *c, bool laid_out)
+ 			loose_drop(l);
+ 			continue;
+ 		}
+-		child.charset = c->encoding;
++		child.charset = html_get_encoding(c);
+ 		child.quirks = c->base.quirks;
+ 		l->state = LOOSE_LOADING;
+ 		if (loose_take_early(l, url)) {
+@@ -1206,7 +1206,7 @@ static bool html_replace_object(struct content_html_object *object, nsurl *url)
+ 
+ 	c = (html_content *) object->parent;
+ 
+-	child.charset = c->encoding;
++	child.charset = html_get_encoding(c);
+ 	child.quirks = c->base.quirks;
+ 
+ 	if (object->content != NULL) {
+@@ -1704,7 +1704,7 @@ static void html_object_lazy_start(html_content *c,
+ 	o->lazy_url = NULL;
+ 	if (c->lazy_pending > 0)
+ 		c->lazy_pending--;
+-	child.charset = c->encoding;
++	child.charset = html_get_encoding(c);
+ 	child.quirks = c->base.quirks;
+ 	error = object_retrieve(c, url, o->box != NULL ? o->box->node : NULL,
+ 			html_object_callback, o, &child, o->permitted_types,
+@@ -1888,7 +1888,7 @@ html_fetch_object_role(html_content *c,
+ 		return true;
+ 	}
+ 
+-	child.charset = c->encoding;
++	child.charset = html_get_encoding(c);
+ 	child.quirks = c->base.quirks;
+ 
+ 	object = calloc(1, sizeof(struct content_html_object));
+@@ -2040,7 +2040,7 @@ int html_object_set_src(html_content *c, struct box *box, nsurl *url)
+ 		}
+ 	}
+ 
+-	child.charset = c->encoding;
++	child.charset = html_get_encoding(c);
+ 	child.quirks = c->base.quirks;
+ 	error = object_retrieve(c, url, o->box != NULL ? o->box->node : NULL,
+ 			html_object_callback, o, &child, o->permitted_types,
+diff --git a/content/handlers/html/private.h b/content/handlers/html/private.h
+index 5a883e6..13497cd 100644
+--- a/content/handlers/html/private.h
++++ b/content/handlers/html/private.h
+@@ -141,6 +141,9 @@ typedef struct html_content {
+ 
+ 	/** Encoding of source, NULL if unknown. */
+ 	char *encoding;
++	/** Whether the parser has been given any of it, and so has settled
++	 * the encoding (VitaSurf) */
++	bool encoding_known;
+ 	/** Source of encoding information. */
+ 	dom_hubbub_encoding_source encoding_source;
+ 
+@@ -619,6 +622,27 @@ void html_filter_cache_drop(void);
+ void html_finish_conversion(html_content *htmlc);
+ 
+ 
++/**
++ * The encoding of a document, from its first bytes on (VitaSurf)
++ *
++ * \param c  The document's content
++ * \return Its name, which the content keeps, or NULL if out of memory or
++ *         there is nothing of the document yet
++ */
++const char *html_get_encoding(html_content *c);
++
++/**
++ * The address an attribute of a document names (VitaSurf)
++ *
++ * It is taken from the document's base, with its query in the document's
++ * encoding.
++ *
++ * \param c    The document's content
++ * \param href What the attribute says
++ * \param url  Updated to the address
++ */
++nserror html_url_join(const html_content *c, const char *href, struct nsurl **url);
++
+ /**
+  * Test if an HTML content conversion can begin
+  *
+diff --git a/content/handlers/html/script.c b/content/handlers/html/script.c
+index fcff2da..910670f 100644
+--- a/content/handlers/html/script.c
++++ b/content/handlers/html/script.c
+@@ -32,6 +32,7 @@
+ #include <nsutils/time.h>
+ 
+ #include "utils/config.h"
++#include "utils/charset.h"
+ #include "utils/corestrings.h"
+ #include "utils/log.h"
+ #include "utils/messages.h"
+@@ -87,6 +88,27 @@ static bool script_type_is_module(dom_string *type)
+ 		strncasecmp(dom_string_data(type), "module", 6) == 0;
+ }
+ 
++/** The encoding of a script whose server names none: its charset attribute's,
++ * else its page's, and a module's is always UTF-8 (VitaSurf) */
++static const char *script_charset(html_content *c, dom_node *node,
++				  dom_string *type)
++{
++	const char *charset = NULL;
++	dom_string *label = NULL;
++
++	if (script_type_is_module(type))
++		return "UTF-8";
++
++	if (dom_element_get_attribute(node, corestring_dom_charset, &label) ==
++			DOM_NO_ERR && label != NULL) {
++		charset = charset_from_label(dom_string_data(label),
++				dom_string_byte_length(label));
++		dom_string_unref(label);
++	}
++
++	return charset != NULL ? charset : html_get_encoding(c);
++}
++
+ static script_handler_t *select_script_handler(content_type ctype)
+ {
+ 	if (ctype == CONTENT_JS) {
+@@ -1382,7 +1404,7 @@ exec_src_script(html_content *c,
+ 	dom_exception exc; /* returned by libdom functions */
+ 
+ 	/* src url */
+-	ns_error = nsurl_join(c->base_url, dom_string_data(src), &joined);
++	ns_error = html_url_join(c, dom_string_data(src), &joined);
+ 	if (ns_error != NSERROR_OK) {
+ 		content_broadcast_error(&c->base, NSERROR_NOMEM, NULL);
+ 		return DOM_HUBBUB_NOMEM;
+@@ -1494,7 +1516,7 @@ exec_src_script(html_content *c,
+ 	nscript->ordered = script_ordered;
+ 
+ 	/* set up child fetch encoding and quirks */
+-	child.charset = c->encoding;
++	child.charset = script_charset(c, node, mimetype);
+ 	child.quirks = c->base.quirks;
+ 
+ 	nscript->asked = nsurl_ref(joined);
+@@ -1783,7 +1805,7 @@ bool html_process_module_preload(html_content *c, dom_string *href)
+ 		return false;
+ 	}
+ 
+-	child.charset = c->encoding;
++	child.charset = "UTF-8";
+ 	child.quirks = c->base.quirks;
+ 
+ 	nscript->asked = nsurl_ref(joined);
+diff --git a/content/handlers/javascript/content.c b/content/handlers/javascript/content.c
+index 9f37e12..1574d04 100644
+--- a/content/handlers/javascript/content.c
++++ b/content/handlers/javascript/content.c
+@@ -26,7 +26,10 @@
+ #include <stdbool.h>
+ #include <stdlib.h>
+ 
++#include "utils/charset.h"
++#include "utils/corestrings.h"
+ #include "utils/errors.h"
++#include "utils/http.h"
+ #include "utils/config.h"
+ #include "content/content_protected.h"
+ #include "content/content_factory.h"
+@@ -38,6 +41,7 @@
+ 
+ typedef struct javascript_content {
+ 	struct content base;
++	const char *charset;	/**< Encoding of what is sent (VitaSurf) */
+ } javascript_content;
+ 
+ static nserror javascript_create(const content_handler *handler,
+@@ -46,6 +50,7 @@ static nserror javascript_create(const content_handler *handler,
+ 		bool quirks, struct content **c)
+ {
+ 	javascript_content *script;
++	lwc_string *charset;
+ 	nserror error;
+ 
+ 	script = calloc(1, sizeof(javascript_content));
+@@ -59,13 +64,43 @@ static nserror javascript_create(const content_handler *handler,
+ 		return error;
+ 	}
+ 
++	/* its server's encoding, else its element's or its page's: a script
++	 * in any other than UTF-8 was refused as "invalid UTF-8", or had its
++	 * text garbled (VitaSurf) */
++	if (http_parameter_list_find_item(params, corestring_lwc_charset,
++			&charset) == NSERROR_OK) {
++		script->charset = charset_from_label(lwc_string_data(charset),
++				lwc_string_length(charset));
++		lwc_string_unref(charset);
++	}
++	if (script->charset == NULL && fallback_charset != NULL)
++		script->charset = charset_from_label(fallback_charset,
++				strlen(fallback_charset));
++
+ 	*c = (struct content *) script;
+ 
+ 	return NSERROR_OK;
+ }
+ 
++/** Have what was sent as UTF-8, which is what a script is compiled from */
++static void javascript_decode(javascript_content *script)
++{
++	struct content *c = &script->base;
++	const uint8_t *data;
++	size_t size;
++
++	if (c->decoded != NULL)
++		return;
++
++	data = content__get_source_data(c, &size);
++	charset_to_utf8(data, size,
++			script->charset != NULL ? script->charset : "UTF-8",
++			&c->decoded, &c->decoded_len);
++}
++
+ static bool javascript_convert(struct content *c)
+ {
++	javascript_decode((javascript_content *) c);
+ 	content_set_ready(c);
+ 	content_set_done(c);
+ 
+@@ -88,6 +123,10 @@ javascript_clone(const struct content *old, struct content **newc)
+ 		return error;
+ 	}
+ 
++	script->charset = ((const javascript_content *) old)->charset;
++	if (old->decoded != NULL)
++		javascript_decode(script);
++
+ 	*newc = (struct content *) script;
+ 
+ 	return NSERROR_OK;
+diff --git a/content/hlcache.c b/content/hlcache.c
+index ca38eb6..ccd1d7b 100644
+--- a/content/hlcache.c
++++ b/content/hlcache.c
+@@ -330,6 +330,12 @@ static nserror hlcache_find_content(hlcache_retrieval_ctx *ctx,
+ 				ctx->child.quirks) == false)
+ 			continue;
+ 
++		/* A script or sheet whose server names no encoding is read
++		 * in its page's, so another page's may not do (VitaSurf) */
++		if (content_matches_charset(entry->content,
++				ctx->child.charset) == false)
++			continue;
++
+ 		/* Ensure that content uses same low-level object as
+ 		 * low-level handle */
+ 		entry_llcache = content_get_llcache_handle(entry->content);
+diff --git a/utils/Makefile b/utils/Makefile
+index b17d623..07d70fa 100644
+--- a/utils/Makefile
++++ b/utils/Makefile
+@@ -2,6 +2,7 @@
+ 
+ S_UTILS := \
+ 	bloom.c \
++	charset.c \
+ 	corestrings.c \
+ 	file.c \
+ 	filepath.c \
+diff --git a/utils/charset.c b/utils/charset.c
+new file mode 100644
+index 0000000..32c34f8
+--- /dev/null
++++ b/utils/charset.c
+@@ -0,0 +1,408 @@
++/*
++ * This file is part of NetSurf, http://www.netsurf-browser.org/
++ *
++ * NetSurf is free software; you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License as published by
++ * the Free Software Foundation; version 2 of the License.
++ */
++
++/**
++ * \file
++ * Implementation of text in an encoding a page or server names.
++ */
++
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++
++#include <parserutils/charset/codec.h>
++#include <parserutils/charset/mibenum.h>
++
++#include "utils/ascii.h"
++#include "utils/charset.h"
++#include "utils/utf8.h"
++
++/** Bytes of UCS-4 converted at a time */
++#define PIVOT 1024
++
++/** Bytes that grow as they are written */
++struct bytes {
++	uint8_t *data;
++	size_t len;
++	size_t room;
++};
++
++static bool bytes_room(struct bytes *b, size_t more)
++{
++	uint8_t *data;
++	size_t room;
++
++	if (b->room - b->len >= more)
++		return true;
++	if (b->len > SIZE_MAX / 4 || more > SIZE_MAX / 4)
++		return false;
++
++	room = b->len + b->len / 2 + more;
++	data = realloc(b->data, room);
++	if (data == NULL)
++		return false;
++	b->data = data;
++	b->room = room;
++
++	return true;
++}
++
++/* exported interface documented in utils/charset.h */
++const char *charset_from_label(const char *label, size_t len)
++{
++	parserutils_charset_codec *codec;
++	const char *name;
++	uint16_t mib;
++
++	while (len > 0 && ascii_is_space(label[0])) {
++		label++;
++		len--;
++	}
++	while (len > 0 && ascii_is_space(label[len - 1]))
++		len--;
++	if (len == 0)
++		return NULL;
++
++	mib = parserutils_charset_mibenum_from_name(label, len);
++	name = mib != 0 ? parserutils_charset_mibenum_to_name(mib) : NULL;
++	if (name != NULL && (strcmp(name, "UTF-16") == 0 ||
++			strcmp(name, "ISO-10646-UCS-2") == 0))
++		name = "UTF-16LE";
++	if (name == NULL || parserutils_charset_codec_create(name, &codec) !=
++			PARSERUTILS_OK)
++		return NULL;
++	parserutils_charset_codec_destroy(codec);
++
++	return name;
++}
++
++/** Whether text is valid UTF-8, most of it being ASCII */
++static bool valid_utf8(const uint8_t *s, size_t n, bool *ascii)
++{
++	size_t i = 0;
++
++	*ascii = true;
++	while (i < n) {
++		uint8_t c = s[i];
++		uint8_t low = 0x80, high = 0xbf;
++		size_t more;
++
++		if (c < 0x80) {
++			uint32_t w;
++
++			i++;
++			while (n - i >= 4) {
++				memcpy(&w, s + i, 4);
++				if ((w & 0x80808080u) != 0)
++					break;
++				i += 4;
++			}
++			continue;
++		}
++
++		*ascii = false;
++		if (c >= 0xc2 && c <= 0xdf) {
++			more = 1;
++		} else if (c >= 0xe0 && c <= 0xef) {
++			more = 2;
++			if (c == 0xe0)
++				low = 0xa0;
++			if (c == 0xed)
++				high = 0x9f;
++		} else if (c >= 0xf0 && c <= 0xf4) {
++			more = 3;
++			if (c == 0xf0)
++				low = 0x90;
++			if (c == 0xf4)
++				high = 0x8f;
++		} else {
++			return false;
++		}
++
++		if (n - i <= more || s[i + 1] < low || s[i + 1] > high)
++			return false;
++		for (i += 2; more > 1; more--, i++) {
++			if ((s[i] & 0xc0) != 0x80)
++				return false;
++		}
++	}
++
++	return true;
++}
++
++/* exported interface documented in utils/charset.h */
++nserror charset_decode(const uint8_t *data, size_t len, const char *charset,
++		bool strict, size_t *held, uint8_t **out, size_t *out_len)
++{
++	parserutils_charset_codec *in = NULL, *to = NULL;
++	parserutils_charset_codec_optparams mode = {
++		.error_mode.mode = PARSERUTILS_CHARSET_CODEC_ERROR_STRICT
++	};
++	struct bytes b = { NULL, 0, 0 };
++	uint32_t pivot[PIVOT / 4];
++	/* the UTF-8 codec knows no end of text */
++	bool unicode = strcasecmp(charset, "UTF-8") == 0;
++	bool ended = false;
++	nserror ret = NSERROR_NOMEM;
++
++	if (parserutils_charset_codec_create(charset, &in) != PARSERUTILS_OK)
++		return NSERROR_BAD_ENCODING;
++	if (parserutils_charset_codec_create("UTF-8", &to) != PARSERUTILS_OK) {
++		parserutils_charset_codec_destroy(in);
++		return NSERROR_NOMEM;
++	}
++	if (strict)
++		parserutils_charset_codec_setopt(in,
++				PARSERUTILS_CHARSET_CODEC_ERROR_MODE, &mode);
++
++	/* a character of the pivot is four bytes, and no more than that in
++	 * UTF-8 */
++	while (len <= SIZE_MAX / 4 && bytes_room(&b, len + PIVOT)) {
++		uint8_t *p = (uint8_t *) pivot;
++		const uint8_t *q = p;
++		size_t n, room = sizeof(pivot);
++		parserutils_error error;
++
++		error = parserutils_charset_codec_decode(in, &data, &len,
++				&p, &room);
++		if (error != PARSERUTILS_OK && error != PARSERUTILS_NOMEM) {
++			ret = NSERROR_INVALID;
++			break;
++		}
++
++		n = sizeof(pivot) - room;
++		if (n > 0) {
++			p = b.data + b.len;
++			room = b.room - b.len;
++			if (parserutils_charset_codec_encode(to, &q, &n,
++					&p, &room) != PARSERUTILS_OK)
++				break;
++			b.len = p - b.data;
++		} else if (len == 0) {
++			if (held == NULL && !unicode && !ended) {
++				ended = true;
++				data = NULL;
++				continue;
++			}
++			ret = NSERROR_OK;
++			break;
++		}
++	}
++
++	if (held != NULL)
++		*held = parserutils_charset_codec_held(in);
++	parserutils_charset_codec_destroy(in);
++	parserutils_charset_codec_destroy(to);
++	if (ret != NSERROR_OK) {
++		free(b.data);
++		return ret;
++	}
++
++	*out = b.data;
++	*out_len = b.len;
++
++	return NSERROR_OK;
++}
++
++/* exported interface documented in utils/charset.h */
++nserror charset_to_utf8(const uint8_t *data, size_t len, const char *charset,
++		uint8_t **out, size_t *out_len)
++{
++	bool ascii;
++
++	*out = NULL;
++	*out_len = len;
++	if (data == NULL || len == 0)
++		return NSERROR_OK;
++
++	if (len >= 3 && memcmp(data, "\xef\xbb\xbf", 3) == 0) {
++		charset = "UTF-8";
++	} else if (len >= 2 && (memcmp(data, "\xff\xfe", 2) == 0 ||
++			memcmp(data, "\xfe\xff", 2) == 0)) {
++		charset = data[0] == 0xff ? "UTF-16LE" : "UTF-16BE";
++		data += 2;
++		len -= 2;
++	}
++
++	if (strncasecmp(charset, "UTF-16", 6) != 0 &&
++			strcasecmp(charset, "ISO-2022-JP") != 0 &&
++			valid_utf8(data, len, &ascii) &&
++			(ascii || strcasecmp(charset, "UTF-8") == 0))
++		return NSERROR_OK;
++
++	return charset_decode(data, len, charset, false, NULL, out, out_len);
++}
++
++/* exported interface documented in utils/charset.h */
++nserror charset_from_utf8(const char *text, size_t len, const char *charset,
++		char **out, size_t *out_len)
++{
++	parserutils_charset_codec *codec = NULL;
++	parserutils_charset_codec_optparams strict = {
++		.error_mode.mode = PARSERUTILS_CHARSET_CODEC_ERROR_STRICT
++	};
++	struct bytes b = { NULL, 0, 0 };
++	size_t i = 0;
++	bool as_is;
++
++	as_is = strcasecmp(charset, "UTF-8") == 0 ||
++			strncasecmp(charset, "UTF-16", 6) == 0;
++	if (!as_is) {
++		if (parserutils_charset_codec_create(charset, &codec) !=
++				PARSERUTILS_OK)
++			return NSERROR_BAD_ENCODING;
++		parserutils_charset_codec_setopt(codec,
++				PARSERUTILS_CHARSET_CODEC_ERROR_MODE, &strict);
++	}
++
++	if (len > SIZE_MAX / 4 || !bytes_room(&b, len + 16))
++		goto nomem;
++	if (as_is) {
++		memcpy(b.data, text, len);
++		b.len = i = len;
++	}
++
++	while (i <= len && !as_is) {
++		uint32_t ucs4 = 0;
++		const uint8_t *s = i < len ? (const uint8_t *) &ucs4 : NULL;
++		uint8_t *p;
++		size_t room, n = i < len ? 4 : 0;
++
++		/* the longest character, and the longest &#N; */
++		if (!bytes_room(&b, 64))
++			goto nomem;
++		p = b.data + b.len;
++		room = b.room - b.len;
++
++		if (i < len) {
++			uint32_t c = utf8_to_ucs4(text + i, len - i);
++
++			((uint8_t *) &ucs4)[0] = c >> 24;
++			((uint8_t *) &ucs4)[1] = c >> 16;
++			((uint8_t *) &ucs4)[2] = c >> 8;
++			((uint8_t *) &ucs4)[3] = c;
++			if (parserutils_charset_codec_encode(codec, &s, &n,
++					&p, &room) == PARSERUTILS_INVALID) {
++				char ref[16];
++				int k, digits = snprintf(ref, sizeof(ref),
++						"&#%u;", (unsigned) c);
++
++				for (k = 0; k < digits; k++) {
++					ucs4 = 0;
++					((uint8_t *) &ucs4)[3] = ref[k];
++					s = (const uint8_t *) &ucs4;
++					n = 4;
++					parserutils_charset_codec_encode(codec,
++						&s, &n, &p, &room);
++				}
++			}
++			i = utf8_next(text, len, i);
++		} else {
++			/* the end: an encoding with states goes back to its
++			 * first; the others are asked for nothing */
++			if (strcasecmp(charset, "ISO-2022-JP") == 0)
++				parserutils_charset_codec_encode(codec, &s, &n,
++						&p, &room);
++			i++;
++		}
++		b.len = p - b.data;
++	}
++
++	if (!bytes_room(&b, 1))
++		goto nomem;
++	b.data[b.len] = '\0';
++	if (codec != NULL)
++		parserutils_charset_codec_destroy(codec);
++	*out = (char *) b.data;
++	if (out_len != NULL)
++		*out_len = b.len;
++
++	return NSERROR_OK;
++
++nomem:
++	if (codec != NULL)
++		parserutils_charset_codec_destroy(codec);
++	free(b.data);
++
++	return NSERROR_NOMEM;
++}
++
++/* exported interface documented in utils/charset.h */
++nserror charset_query(const char *href, const char *charset, char **out)
++{
++	static const char hex[] = "0123456789ABCDEF";
++	const char *s = strchr(href, '?');
++	struct bytes b = { NULL, 0, 0 };
++
++	*out = NULL;
++	while (s != NULL && *s != '\0' && *s != '#' && (*s & 0x80) == 0)
++		s++;
++	if (s == NULL || (*s & 0x80) == 0 ||
++			strncasecmp(charset, "UTF-", 4) == 0)
++		return NSERROR_OK;
++
++	if (!bytes_room(&b, strlen(href) + 16))
++		return NSERROR_NOMEM;
++	b.len = s - href;
++	memcpy(b.data, href, b.len);
++
++	/* what is ASCII, and the fragment, stay as they are written */
++	while (*s != '\0' && *s != '#') {
++		size_t i, n = 0;
++		char *run;
++		nserror err;
++
++		if ((*s & 0x80) == 0) {
++			if (!bytes_room(&b, 1))
++				goto nomem;
++			b.data[b.len++] = *s++;
++			continue;
++		}
++
++		while ((s[n] & 0x80) != 0)
++			n++;
++		err = charset_from_utf8(s, n, charset, &run, &i);
++		if (err != NSERROR_OK) {
++			free(b.data);
++			return err;
++		}
++		s += n;
++		n = i;
++		if (!bytes_room(&b, n * 3)) {
++			free(run);
++			goto nomem;
++		}
++		for (i = 0; i < n; i++) {
++			uint8_t c = run[i];
++
++			/* the last three only come of a character the encoding
++			 * does not have, written &#N; */
++			if (c > 0x20 && c < 0x7f &&
++					strchr("\"<>'&#;", c) == NULL) {
++				b.data[b.len++] = c;
++			} else {
++				b.data[b.len++] = '%';
++				b.data[b.len++] = hex[c >> 4];
++				b.data[b.len++] = hex[c & 15];
++			}
++		}
++		free(run);
++	}
++
++	if (!bytes_room(&b, strlen(s) + 1))
++		goto nomem;
++	strcpy((char *) b.data + b.len, s);
++	*out = (char *) b.data;
++
++	return NSERROR_OK;
++
++nomem:
++	free(b.data);
++
++	return NSERROR_NOMEM;
++}
+diff --git a/utils/charset.h b/utils/charset.h
+new file mode 100644
+index 0000000..4269918
+--- /dev/null
++++ b/utils/charset.h
+@@ -0,0 +1,85 @@
++/*
++ * This file is part of NetSurf, http://www.netsurf-browser.org/
++ *
++ * NetSurf is free software; you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License as published by
++ * the Free Software Foundation; version 2 of the License.
++ */
++
++/**
++ * \file
++ * Text in an encoding a page or server names, by the Encoding Standard
++ * (VitaSurf).
++ */
++
++#ifndef NETSURF_UTILS_CHARSET_H
++#define NETSURF_UTILS_CHARSET_H
++
++#include <stdbool.h>
++#include <stddef.h>
++#include <stdint.h>
++
++#include "utils/errors.h"
++
++/**
++ * The encoding a label stands for
++ *
++ * \param label  The label, with white space around it or not
++ * \param len    Its length
++ * \return The encoding's name, or NULL if there is none that can be read
++ */
++const char *charset_from_label(const char *label, size_t len);
++
++/**
++ * Text as UTF-8, with U+FFFD for what is not valid
++ *
++ * \param data     The text
++ * \param len      Its length
++ * \param charset  Its encoding: a byte order mark says otherwise
++ * \param out      Updated to the UTF-8, for the caller to free, or to NULL
++ *                 where ::data is that already
++ * \param out_len  Updated to its length
++ */
++nserror charset_to_utf8(const uint8_t *data, size_t len, const char *charset,
++		uint8_t **out, size_t *out_len);
++
++/**
++ * Text as UTF-8, or part of it
++ *
++ * \param data     The text, with no byte order mark
++ * \param len      Its length
++ * \param charset  Its encoding, by charset_from_label()
++ * \param strict   Whether what is not valid is an error, not U+FFFD
++ * \param held     NULL if this is all of the text, else updated to how many
++ *                 bytes at its end are the start of a character
++ * \param out      Updated to the UTF-8, for the caller to free
++ * \param out_len  Updated to its length
++ * \return NSERROR_INVALID for what is not valid, if ::strict
++ */
++nserror charset_decode(const uint8_t *data, size_t len, const char *charset,
++		bool strict, size_t *held, uint8_t **out, size_t *out_len);
++
++/**
++ * UTF-8 text in the encoding of a form or an address
++ *
++ * \param text     The text
++ * \param len      Its length
++ * \param charset  The encoding: a UTF-16 one means UTF-8
++ * \param out      Updated to the bytes and a NUL, for the caller to free. A
++ *                 character the encoding does not have is written &#N;
++ * \param out_len  Updated to their number, or NULL
++ */
++nserror charset_from_utf8(const char *text, size_t len, const char *charset,
++		char **out, size_t *out_len);
++
++/**
++ * An address with its query in the encoding of the document it is in
++ *
++ * \param href     The address, as the document has it
++ * \param charset  The document's encoding
++ * \param out      Updated to the address, for the caller to free, or to NULL
++ *                 where ::href is that already
++ */
++nserror charset_query(const char *href, const char *charset, char **out);
++
++#endif

@@ -1,0 +1,27 @@
+<!doctype html><title>Full screen</title>
+<style>body{margin:0}#f{position:relative;overflow:hidden;height:100px;transform:translateX(3px)}
+#a{width:80px;height:60px;margin:4px;background:#0a0}#a:fullscreen{background:#00a}
+#o{position:fixed;left:0;top:0;width:200px;height:40px;z-index:99;background:#a00;top:200px}</style>
+<div id=f><div id=a>tap</div></div><div id=o></div>
+<script>
+/* a page may fill the screen from a tap, and the element is then the size
+   of the view and over everything; every answer but the last is Chrome's */
+var a=document.getElementById('a'),n=0;
+function is(w,g,x){console.log((g===x?'PASS':'FAIL')+' '+w+': '+g+(g===x?'':', want '+x));}
+document.addEventListener('fullscreenchange',function(e){n++;is('change '+n+' is told at the element',e.target.id,'a');});
+is('enabled',document.fullscreenEnabled,true);is('none yet',document.fullscreenElement,null);
+a.requestFullscreen().then(function(){is('without a tap','allowed','refused');},function(e){is('without a tap',e.name,'TypeError');});
+document.exitFullscreen().catch(function(e){is('leaving when not in',e.name,'TypeError');});
+a.onclick=function(){a.onclick=null;
+ a.requestFullscreen().then(function(){
+  var r=a.getBoundingClientRect();
+  is('element',document.fullscreenElement,a);is(':fullscreen',a.matches(':fullscreen'),true);
+  is('its place',[r.left,r.top,r.width===innerWidth,r.height===innerHeight].join(),'0,0,true,true');
+  is('its own rule',getComputedStyle(a).backgroundColor,'rgb(0, 0, 170)');
+  is('over a fixed box',document.elementFromPoint(20,210).id,'a');
+  return document.exitFullscreen();}).then(function(){
+  var r=a.getBoundingClientRect();
+  is('left',document.fullscreenElement,null);is('size again',r.width+'x'+r.height,'80x60');
+  is('the box is on top again',document.elementFromPoint(20,210).id,'o');
+  setTimeout(function(){is('changes told',n,2);console.log('done');},200);},function(e){is('allowed after a tap',e.name+e.message,'');});};
+</script>

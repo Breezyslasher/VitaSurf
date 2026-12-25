@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<!-- A style element in a document with no window, made by createHTMLDocument or DOMParser, has a sheet: YouTube's player has one parse a rule for it. The expected lines are Chrome's. -->
+
+<script>var out=[];function note(s){if(!/NOTHINGDROPPED/.test(s))out.push(s);}</script>
+<script>
+function T(n,f){var r;try{r=f();}catch(e){r='!'+e.name;}note(''+n+' '+r);}
+var d=document.implementation.createHTMLDocument(''),s=d.createElement('style');
+T('out',function(){return s.sheet;});d.head.appendChild(s);
+T('in',function(){return s.sheet;});
+T('insert',function(){var b=s.sheet;b.insertRule('a<b{color:red}'.replace('a<b','a>b'),0);return b.cssRules.length+' '+b.cssRules[0].cssText+' '+(b.cssRules[0] instanceof CSSStyleRule);});
+T('same',function(){return s.sheet===s.sheet;});
+T('list',function(){return d.styleSheets.length;});
+T('own',function(){return s.sheet.ownerNode===s;});
+T('text',function(){s.textContent='i{top:0}b{left:0}';return s.sheet.cssRules.length+' '+s.sheet.cssRules[0].selectorText;});
+var p=new DOMParser().parseFromString('<style>a{top:0}</style><link rel=stylesheet href="data:text/css,a{}">','text/html');
+T('parser',function(){return p.querySelector('style').sheet;});
+T('parser rules',function(){return p.querySelector('style').sheet.cssRules.length;});
+T('parser list',function(){return p.styleSheets.length;});
+T('parser link',function(){return p.querySelector('link').sheet;});
+s.remove();T('removed',function(){return s.sheet;});
+var t=document.createElement('template');t.innerHTML='<style>a{}</style>';T('template',function(){return t.content.firstChild.sheet;});
+document.head.appendChild(s);T('moved',function(){return s.sheet.cssRules.length;});
+var g=d.createElement('style');g.textContent='q{top:0}';d.body.appendChild(g);T('gcs',function(){return getComputedStyle(g).display;});
+</script>
+<script>onload=function(){var want=[
+ "out null",
+ "in [object CSSStyleSheet]",
+ "insert 1 a > b { color: red; } true",
+ "same true",
+ "list 1",
+ "own true",
+ "text 2 i",
+ "parser [object CSSStyleSheet]",
+ "parser rules 1",
+ "parser list 1",
+ "parser link null",
+ "removed null",
+ "template null",
+ "moved 2",
+ "gcs "
+ ];
+ for(var i=0;i<Math.max(out.length,want.length);i++)console.log((out[i]===want[i]?'PASS ':'FAIL ')+out[i]+(out[i]===want[i]?'':', Chrome: '+want[i]));};</script>

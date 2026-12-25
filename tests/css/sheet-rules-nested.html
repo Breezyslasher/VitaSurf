@@ -1,0 +1,94 @@
+<!doctype html>
+<!-- Rules in rules: nesting, declarations between nested rules, layers, containers, scopes, and what insertRule refuses. The expected lines are Chrome's. -->
+<script>var out=[];function note(s){if(!/NOTHINGDROPPED/.test(s))out.push(s);}</script>
+<style id=s>
+.n{color:red;&:hover{color:blue}top:1px;@media print{top:0;left:1px}.m &{left:0}right:0;}
+.e{& b{}}
+.f{}
+@media print{}
+@keyframes q{}
+@keyframes "a b"{from,20%{top:0;}}
+@import "x.css" layer(l.m) supports(display:grid) screen,print;
+@import url(y.css) layer;
+@media print{.a{color:red;> b{top:0}}}
+@layer x.y{@layer z{}}
+@container (width>10px) and style(--a:b){}
+@container n not (min-width:1px){}
+@page{size:a4;@top-left{content:"x"}}
+@scope{:scope{top:0}}
+@scope (.q){}
+@property --z{syntax:"*";inherits:true}
+@view-transition{navigation:auto}
+@font-feature-values F{@styleset{a:1}}
+@font-palette-values --p{font-family:F}
+@position-try --t{top:0}
+@supports not (a:b){}
+@media (min-width:1px) and (orientation:landscape), PRINT{}
+@charset "x";
+@foo;
+@layer;
+bad{color:red
+</style>
+<script>function L(s){note(''+s);}
+var sh=document.getElementById('s').sheet,R=sh.cssRules;
+function D(r,i){L(i+' '+r.constructor.name+' '+JSON.stringify(r.cssText)+(r.name!==undefined?' name '+r.name:'')+(r.conditionText!==undefined?' cond '+r.conditionText:'')+(r.nameList?' names '+r.nameList:'')+(r.containerName!==undefined?' cn '+r.containerName+' cq '+r.containerQuery:'')+(r.start!==undefined?' s '+r.start+' e '+r.end:'')+(r.layerName!==undefined?' ln '+r.layerName+' st '+r.supportsText+' '+r.media.mediaText:'')+(r.style?' st '+r.style.length:''));
+ if(r.cssRules)[].forEach.call(r.cssRules,function(q,j){D(q,i+'.'+j);});}
+[].forEach.call(R,function(r,i){D(r,i);});
+var n=R[0];L(n.insertRule('& i{top:3px}',0)+' '+n.cssRules.length+JSON.stringify(n.cssText));n.deleteRule(1);L(n.cssRules.length+JSON.stringify(n.cssText));
+function E(f){try{L(f());}catch(e){L(e.name+' '+e.message);}}
+E(function(){return sh.insertRule('@import "z.css";',R.length);});E(function(){return sh.insertRule('a{} b{}',0);});E(function(){return sh.insertRule('',0);});E(function(){return sh.insertRule('a{}',999);});E(function(){return sh.insertRule('@foo x{}',0);});E(function(){return sh.insertRule(':bad(((',0);});E(function(){return sh.insertRule('a',0);});E(function(){sh.deleteRule(999);});E(function(){return n.insertRule('color:red',0);});E(function(){n.deleteRule(99);});
+E(function(){return sh.insertRule('@namespace a "b";',0);});E(function(){return R[3].insertRule('@import "a";',0);});E(function(){return R[3].insertRule('q{top:0}');});L(JSON.stringify(R[3].cssText));
+</script>
+<script>onload=function(){var want=[
+ "0 CSSStyleRule \".n {\\n  color: red;\\n  &:hover { color: blue; }\\n  top: 1px;\\n  @media print {\\n  top: 0px; left: 1px;\\n}\\n  .m & { left: 0px; }\\n  right: 0px;\\n}\" st 1",
+ "0.0 CSSStyleRule \"&:hover { color: blue; }\" st 1",
+ "0.1 CSSNestedDeclarations \"top: 1px;\" st 1",
+ "0.2 CSSMediaRule \"@media print {\\n  top: 0px; left: 1px;\\n}\" cond print",
+ "0.2.0 CSSNestedDeclarations \"top: 0px; left: 1px;\" st 2",
+ "0.3 CSSStyleRule \".m & { left: 0px; }\" st 1",
+ "0.4 CSSNestedDeclarations \"right: 0px;\" st 1",
+ "1 CSSStyleRule \".e {\\n  & b { }\\n}\" st 0",
+ "1.0 CSSStyleRule \"& b { }\" st 0",
+ "2 CSSStyleRule \".f { }\" st 0",
+ "3 CSSMediaRule \"@media print {\\n}\" cond print",
+ "4 CSSKeyframesRule \"@keyframes q { \\n}\" name q",
+ "5 CSSKeyframesRule \"@keyframes a\\\\ b { \\n  0%, 20% { top: 0px; }\\n}\" name a b",
+ "5.0 CSSKeyframeRule \"0%, 20% { top: 0px; }\" st 1",
+ "6 CSSMediaRule \"@media print {\\n  .a {\\n  color: red;\\n  & > b { top: 0px; }\\n}\\n}\" cond print",
+ "6.0 CSSStyleRule \".a {\\n  color: red;\\n  & > b { top: 0px; }\\n}\" st 1",
+ "6.0.0 CSSStyleRule \"& > b { top: 0px; }\" st 1",
+ "7 CSSLayerBlockRule \"@layer x.y {\\n  @layer z {\\n}\\n}\" name x.y",
+ "7.0 CSSLayerBlockRule \"@layer z {\\n}\" name z",
+ "8 CSSContainerRule \"@container (width > 10px) and style(--a: b) {\\n}\" cond (width > 10px) and style(--a: b) cn  cq (width > 10px) and style(--a: b)",
+ "9 CSSContainerRule \"@container n not (min-width: 1px) {\\n}\" cond n not (min-width: 1px) cn n cq not (min-width: 1px)",
+ "10 CSSPageRule \"@page { size: a4; @top-left { content: \\\"x\\\"; } }\" st 1",
+ "10.0 CSSMarginRule \"@top-left { content: \\\"x\\\"; }\" name top-left st 1",
+ "11 CSSScopeRule \"@scope {\\n  :scope { top: 0px; }\\n}\" s null e null",
+ "11.0 CSSStyleRule \":scope { top: 0px; }\" st 1",
+ "12 CSSScopeRule \"@scope (.q) {\\n}\" s .q e null",
+ "13 CSSPropertyRule \"@property --z { syntax: \\\"*\\\"; inherits: true; }\" name --z",
+ "14 CSSViewTransitionRule \"@view-transition { navigation: auto; }\"",
+ "15 CSSFontFeatureValuesRule \"@font-feature-values F { @styleset { a: 1; } }\"",
+ "16 CSSFontPaletteValuesRule \"@font-palette-values --p { font-family: F; }\" name --p",
+ "17 CSSPositionTryRule \"@position-try --t { top: 0px; }\" name --t st 1",
+ "18 CSSSupportsRule \"@supports not (a:b) {\\n}\" cond not (a:b)",
+ "19 CSSMediaRule \"@media (min-width: 1px) and (orientation: landscape), print {\\n}\" cond (min-width: 1px) and (orientation: landscape), print",
+ "20 CSSStyleRule \"bad { color: red; }\" st 1",
+ "0 6\".n {\\n  color: red;\\n  & i { top: 3px; }\\n  &:hover { color: blue; }\\n  top: 1px;\\n  @media print {\\n  top: 0px; left: 1px;\\n}\\n  .m & { left: 0px; }\\n  right: 0px;\\n}\"",
+ "5\".n {\\n  color: red;\\n  & i { top: 3px; }\\n  top: 1px;\\n  @media print {\\n  top: 0px; left: 1px;\\n}\\n  .m & { left: 0px; }\\n  right: 0px;\\n}\"",
+ "HierarchyRequestError Failed to execute 'insertRule' on 'CSSStyleSheet': Failed to insert the rule.",
+ "SyntaxError Failed to execute 'insertRule' on 'CSSStyleSheet': Failed to parse the rule 'a{} b{}'.",
+ "SyntaxError Failed to execute 'insertRule' on 'CSSStyleSheet': Failed to parse the rule ''.",
+ "IndexSizeError Failed to execute 'insertRule' on 'CSSStyleSheet': The index provided (999) is larger than the maximum index (21).",
+ "SyntaxError Failed to execute 'insertRule' on 'CSSStyleSheet': Failed to parse the rule '@foo x{}'.",
+ "SyntaxError Failed to execute 'insertRule' on 'CSSStyleSheet': Failed to parse the rule ':bad((('.",
+ "SyntaxError Failed to execute 'insertRule' on 'CSSStyleSheet': Failed to parse the rule 'a'.",
+ "IndexSizeError Failed to execute 'deleteRule' on 'CSSStyleSheet': The index provided (999) is larger than the maximum index (20).",
+ "0",
+ "IndexSizeError Failed to execute 'deleteRule' on 'CSSStyleRule': the index 99 is greater than the length of the rule list.",
+ "InvalidStateError Failed to execute 'insertRule' on 'CSSStyleSheet': Failed to insert the rule",
+ "HierarchyRequestError Failed to execute 'insertRule' on 'CSSGroupingRule': '@import' rules cannot be inserted inside a group rule.",
+ "0",
+ "\"@media print {\\n  q { top: 0px; }\\n}\""
+ ];
+ for(var i=0;i<Math.max(out.length,want.length);i++)console.log((out[i]===want[i]?'PASS ':'FAIL ')+out[i]+(out[i]===want[i]?'':', Chrome: '+want[i]));};</script>

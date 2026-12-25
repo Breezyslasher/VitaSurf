@@ -1,0 +1,20 @@
+<!DOCTYPE html>
+<!-- An element a page made and put into its frame's document is measured, styled and changed there. The expected lines are Chrome's. -->
+
+<body style="width:400px"><div id=a>one</div><script>var out=[];function note(s){out.push(s);}</script>
+<script>
+var f=document.createElement('iframe');
+document.body.appendChild(f);var d=f.contentDocument;
+var q=document.createElement('p');q.style.width='21px';q.textContent='x';d.body.appendChild(q);
+var r=d.createElement('p');r.style.width='22px';d.body.appendChild(r);
+[q,r].forEach(function(q){
+note(''+f.contentWindow.getComputedStyle(q).width+' '+q.offsetWidth+' '+getComputedStyle(q).width+' '+q.isConnected+' '+d.contains(q)+' '+(q.ownerDocument===d)+' '+(q.getRootNode()===d)+' '+(q instanceof HTMLElement)+' '+(q instanceof f.contentWindow.HTMLElement)+' '+(q===d.body.children[q.style.width=='21px'?0:1])+' '+(q.parentNode===d.body));});
+setTimeout(function(){[q,r].forEach(function(q){note(''+'later '+f.contentWindow.getComputedStyle(q).width+' '+q.offsetWidth+' '+getComputedStyle(q).width)})},300);
+</script>
+<script>setTimeout(function(){var want=[
+ "21px 21 21px true true true true true false true true",
+ "22px 22 22px true true true true false true true true",
+ "later 21px 21 21px",
+ "later 22px 22 22px"
+ ];
+ for(var i=0;i<Math.max(out.length,want.length);i++)console.log((out[i]===want[i]?'PASS ':'FAIL ')+out[i]+(out[i]===want[i]?'':', Chrome: '+want[i]));},900);</script>

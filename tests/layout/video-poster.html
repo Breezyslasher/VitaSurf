@@ -1,0 +1,35 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>A video's poster</title>
+<!-- A video shows its poster until it plays, and is the poster's size until
+     its own is known (VitaSurf). The expected values are Chrome's. -->
+<style>video{display:block;margin:4px}</style>
+<video id="none"></video>
+<video id="own" poster="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAMgAAABkCAIAAABM5OhcAAABRklEQVR4nO3OAQkAMBDEsPNvejPxUCiFCMjelpzjB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1H61PnWZAR58tAAAAAASUVORK5CYII="></video>
+<video id="wide" width="400" poster="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAMgAAABkCAIAAABM5OhcAAABRklEQVR4nO3OAQkAMBDEsPNvejPxUCiFCMjelpzjB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1H61PnWZAR58tAAAAAASUVORK5CYII="></video>
+<video id="css" style="width:100px" poster="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAMgAAABkCAIAAABM5OhcAAABRklEQVR4nO3OAQkAMBDEsPNvejPxUCiFCMjelpzjB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1H61PnWZAR58tAAAAAASUVORK5CYII="></video>
+<video id="both" width="120" height="120" poster="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAMgAAABkCAIAAABM5OhcAAABRklEQVR4nO3OAQkAMBDEsPNvejPxUCiFCMjelpzjB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1HiB1H61PnWZAR58tAAAAAASUVORK5CYII="></video>
+<video id="later"></video>
+<video id="empty" poster=""></video>
+<video id="broken" poster="data:image/png;base64,AAAA"></video>
+<script>
+var bad=0;
+function is(n,got,want){var ok=got===want;if(!ok)bad++;console.log((ok?'PASS ':'FAIL ')+n+(ok?'':': got '+got+', want '+want));}
+function size(id){var r=document.getElementById(id).getBoundingClientRect();return r.width+'x'+r.height;}
+onload=function(){setTimeout(function(){
+ is('no poster',size('none'),'300x150');
+ is('its own size',size('own'),'200x100');
+ is('a width attribute',size('wide'),'400x200');
+ is('a width of the style',size('css'),'100x50');
+ is('both attributes',size('both'),'120x120');
+ is('an empty poster',size('empty'),'300x150');
+ is('a broken poster',size('broken'),'300x150');
+ is('the property',own.poster.slice(0,14)+' '+JSON.stringify(none.poster),'data:image/png '+'""');
+ is('a video has no size of its own',own.videoWidth+' '+own.videoHeight,'0 0');
+ later.poster='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAFAAAABQCAIAAAABc2X6AAAAd0lEQVR4nO3PMRHAQBDEsONPOmmewxbWjAFYd/fF2h8AAwMDAwMDZ9ofAAMDAwMDA2faHwADAwMDAwNn2h8AAwMDAwMDZ9ofAAMDAwMDA2faHwADAwMDAwNn2h8AAwMDAwMDZ9ofAAMDAwMDA2faHwADAwMDA79+7/joaVby7y0AAAAASUVORK5CYII=';
+ setTimeout(function(){
+  is('a poster given later',size('later'),'80x80');
+  own.removeAttribute('poster');
+  setTimeout(function(){is('a poster taken away',size('own'),'300x150');
+   console.log(bad?'FAIL '+bad:'PASS all');},500);},500);},300);};
+</script>

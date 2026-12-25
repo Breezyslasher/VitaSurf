@@ -1,0 +1,385 @@
+diff --git a/content/content.c b/content/content.c
+index 52bb778..88f4c0c 100644
+--- a/content/content.c
++++ b/content/content.c
+@@ -1356,6 +1356,14 @@ bool content_get_ratio_only(hlcache_handle *h)
+ 	return c != NULL && c->ratio_only;
+ }
+ 
++/* exported interface documented in netsurf/content.h */
++bool content_get_no_ratio(hlcache_handle *h)
++{
++	struct content *c = hlcache_handle_get_content(h);
++
++	return c != NULL && c->no_ratio;
++}
++
+ /* exported interface documented in netsurf/content.h */
+ bool content_get_no_size(hlcache_handle *h)
+ {
+diff --git a/content/content_protected.h b/content/content_protected.h
+index 21be4d6..ce4fada 100644
+--- a/content/content_protected.h
++++ b/content/content_protected.h
+@@ -232,6 +232,12 @@ struct content {
+ 	 * height are only what an <img> of one is given.
+ 	 */
+ 	bool no_size;
++	/**
++	 * Its sides have nothing to do with each other (VitaSurf): an SVG
++	 * with no viewBox that does not give both. One that is 300 by 150
++	 * for want of a size is 150 high however wide its box is.
++	 */
++	bool no_ratio;
+ 	/**
+ 	 * The size an image is drawn at, for the decode thread to decode
+ 	 * it to (VitaSurf); 0 when not known. Written on the main thread
+diff --git a/content/handlers/html/box_construct.c b/content/handlers/html/box_construct.c
+index 669baaa..262d335 100644
+--- a/content/handlers/html/box_construct.c
++++ b/content/handlers/html/box_construct.c
+@@ -2328,6 +2328,82 @@ static bool box_fetch_style_images(html_content *content, struct box *box)
+ 	return true;
+ }
+ 
++static bool restyle_in_svg(dom_node *n);
++
++/*
++ * exported interface documented in html/box_construct.h
++ *
++ * A picture, a frame or a form control has nothing inside it to lay out, so
++ * one that would be a flex or grid container or a table is a block, or an
++ * inline-block, and one of display: contents has no box at all (CSS Display
++ * 3, 2.5). slack.com's customers' logos, of display: flex, were laid out
++ * with no height.
++ */
++uint8_t box_display_of(dom_node *n, uint8_t display, bool computed)
++{
++	dom_html_element_type tag;
++	bool control = false;
++
++	switch (display) {
++	case CSS_DISPLAY_INHERIT:
++	case CSS_DISPLAY_INLINE:
++	case CSS_DISPLAY_BLOCK:
++	case CSS_DISPLAY_RUN_IN:
++	case CSS_DISPLAY_INLINE_BLOCK:
++	case CSS_DISPLAY_NONE:
++	case CSS_DISPLAY_FLOW_ROOT:
++		return display;
++	default:
++		break;
++	}
++	if (dom_html_element_get_tag_type(n, &tag) != DOM_NO_ERR)
++		return display;
++	switch (tag) {
++	case DOM_HTML_ELEMENT_TYPE_INPUT:
++	case DOM_HTML_ELEMENT_TYPE_SELECT:
++	case DOM_HTML_ELEMENT_TYPE_TEXTAREA:
++	case DOM_HTML_ELEMENT_TYPE_PROGRESS:
++	case DOM_HTML_ELEMENT_TYPE_METER:
++		control = true;
++		break;
++	case DOM_HTML_ELEMENT_TYPE_IMG:
++	case DOM_HTML_ELEMENT_TYPE_CANVAS:
++	case DOM_HTML_ELEMENT_TYPE_VIDEO:
++	case DOM_HTML_ELEMENT_TYPE_IFRAME:
++	case DOM_HTML_ELEMENT_TYPE_EMBED:
++		break;
++	default:
++		if (!restyle_in_svg(n))
++			return display;
++		break;
++	}
++	if (computed && display != CSS_DISPLAY_CONTENTS && (!control ||
++			display == CSS_DISPLAY_FLEX ||
++			display == CSS_DISPLAY_INLINE_FLEX ||
++			display == CSS_DISPLAY_GRID ||
++			display == CSS_DISPLAY_INLINE_GRID))
++		return display;
++	switch (display) {
++	case CSS_DISPLAY_CONTENTS:
++		return CSS_DISPLAY_NONE;
++	case CSS_DISPLAY_INLINE_FLEX:
++	case CSS_DISPLAY_INLINE_GRID:
++	case CSS_DISPLAY_INLINE_TABLE:
++		return CSS_DISPLAY_INLINE_BLOCK;
++	case CSS_DISPLAY_FLEX:
++	case CSS_DISPLAY_GRID:
++	case CSS_DISPLAY_TABLE:
++	case CSS_DISPLAY_LIST_ITEM:
++		return CSS_DISPLAY_BLOCK;
++	default:
++		/* a part of a table: columns stay as they are */
++		if (display == CSS_DISPLAY_TABLE_COLUMN ||
++				display == CSS_DISPLAY_TABLE_COLUMN_GROUP)
++			return display;
++		return control ? CSS_DISPLAY_INLINE_BLOCK : CSS_DISPLAY_BLOCK;
++	}
++}
++
+ static bool
+ box_construct_element(struct box_construct_ctx *ctx, bool *convert_children)
+ {
+@@ -2492,7 +2568,8 @@ box_construct_element(struct box_construct_ctx *ctx, bool *convert_children)
+ 		dom_string_unref(s);
+ 	}
+ 
+-	css_display = ns_computed_display_static(box->style);
++	css_display = box_display_of(ctx->n,
++			ns_computed_display_static(box->style), false);
+ 
+ 	/* a box the viewport holds in place (VitaSurf) */
+ 	if (css_computed_position(box->style) == CSS_POSITION_STICKY ||
+@@ -2549,8 +2626,9 @@ box_construct_element(struct box_construct_ctx *ctx, bool *convert_children)
+ 		box->type = BOX_BLOCK;
+ 	} else {
+ 		/* Normal mapping */
+-		box->type = box_map[ns_computed_display(box->style,
+-				props.node_is_root)];
++		box->type = box_map[box_display_of(ctx->n,
++				ns_computed_display(box->style,
++				props.node_is_root), false)];
+ 
+ 		if (css_display == CSS_DISPLAY_GRID ||
+ 		    css_display == CSS_DISPLAY_INLINE_GRID) {
+@@ -2736,6 +2814,9 @@ box_construct_element(struct box_construct_ctx *ctx, bool *convert_children)
+ 				     convert_children) == false) {
+ 		return false;
+ 	}
++	/* a control of display: contents was made one's box all the same */
++	if (css_display == CSS_DISPLAY_NONE && !props.node_is_root)
++		box->type = BOX_NONE;
+ 	nsu_getmonotonic_ms(&vs_sp1);
+ 	vitasurf_ms_box_special += (unsigned int)(vs_sp1 - vs_sp0);
+ 	vitasurf_box_specials++;
+diff --git a/content/handlers/html/box_construct.h b/content/handlers/html/box_construct.h
+index 30e88a2..d33b389 100644
+--- a/content/handlers/html/box_construct.h
++++ b/content/handlers/html/box_construct.h
+@@ -121,6 +121,17 @@ void finish_dom_to_box(void *box_conversion_context);
+  */
+ struct box *box_for_node(struct dom_node *node);
+ 
++/**
++ * The display an element's box has for the one its style has (VitaSurf): a
++ * picture, a frame or a form control is never a container or a table.
++ *
++ * \param node      the element
++ * \param display   its style's
++ * \param computed  give the computed value instead, which only a form
++ *                  control's and one of contents are changed in
++ */
++uint8_t box_display_of(struct dom_node *node, uint8_t display, bool computed);
++
+ /**
+  * Extract a URL from a relative link, handling junk like whitespace and
+  * attempting to read a real URL from "javascript:" links.
+diff --git a/content/handlers/html/box_special.c b/content/handlers/html/box_special.c
+index 377ea5f..a685330 100644
+--- a/content/handlers/html/box_special.c
++++ b/content/handlers/html/box_special.c
+@@ -3713,10 +3713,12 @@ static void svg_refs_free(struct svg_refs *refs)
+  * caller to free, or NULL when there is no memory.
+  *
+  * \param hits  whether it is to find what a point is on
++ * \param bare  whether only the element itself is wanted, which draws nothing
+  * \param len   updated with its length
+  */
+ static char *svg_markup(dom_node *n, html_content *content,
+-		const css_computed_style *style, bool hits, size_t *len)
++		const css_computed_style *style, bool hits, bool bare,
++		size_t *len)
+ {
+ 	struct svg_buf buf = { NULL, 0, 0, false, false, "",
+ 			&content->unit_len_ctx, content, NULL,
+@@ -3756,7 +3758,8 @@ static char *svg_markup(dom_node *n, html_content *content,
+ 			buf.have_current = true;
+ 		}
+ 
+-		svg_refs_collect(&refs, content->document, n, 0);
++		if (!bare)
++			svg_refs_collect(&refs, content->document, n, 0);
+ 		buf.root_style = content->unit_len_ctx.root_style;
+ 		svg_view_size(n, buf.view);
+ 
+@@ -3768,7 +3771,8 @@ static char *svg_markup(dom_node *n, html_content *content,
+ 			}
+ 			svg_buf_lit(&buf, "</defs>");
+ 		}
+-		svg_serialise_children(&buf, n, style);
++		if (!bare)
++			svg_serialise_children(&buf, n, style);
+ 		svg_serialise_close(&buf, n);
+ 
+ 		svg_refs_free(&refs);
+@@ -3782,8 +3786,8 @@ static char *svg_markup(dom_node *n, html_content *content,
+ }
+ 
+ /**
+- * An inline <svg>'s markup as an image's address, or NULL when it draws
+- * nothing or there is no memory, which *failed says.
++ * An inline <svg>'s markup as an image's address, or NULL when there is no
++ * memory, which *failed says.
+  */
+ static nsurl *svg_markup_url(dom_node *n, html_content *content,
+ 		const css_computed_style *style, bool *failed)
+@@ -3794,10 +3798,11 @@ static nsurl *svg_markup_url(dom_node *n, html_content *content,
+ 	nsurl *url = NULL;
+ 
+ 	*failed = false;
+-	if (svg_paints_something(n, 0) == false) {
+-		return NULL;
+-	}
+-	text = svg_markup(n, content, style, false, &len);
++	/* one that draws nothing still has its size: a chart measures the
++	 * <svg> it is about to fill, and it had been taken for an empty
++	 * inline */
++	text = svg_markup(n, content, style, false,
++			!svg_paints_something(n, 0), &len);
+ 	if (text == NULL || nsu_base64_encode_alloc((const uint8_t *) text,
+ 			len, &encoded, &encoded_len) != NSUERROR_OK) {
+ 		free(text);
+@@ -3900,7 +3905,8 @@ dom_node *box_svg_node_at(html_content *content, struct box *box, int x, int y)
+ 			svg_hits.width != box->width ||
+ 			svg_hits.height != box->height) {
+ 		box_svg_hits_forget(NULL);
+-		text = svg_markup(box->node, content, box->style, true, &len);
++		text = svg_markup(box->node, content, box->style, true,
++				false, &len);
+ 		if (text == NULL)
+ 			return NULL;
+ 		svg_hits.diagram = svgtiny_create();
+diff --git a/content/handlers/html/layout.c b/content/handlers/html/layout.c
+index 2dd23a6..943b2d5 100644
+--- a/content/handlers/html/layout.c
++++ b/content/handlers/html/layout.c
+@@ -584,6 +584,8 @@ static bool layout_intrinsic_ratio(struct box *box, int *rw, int *rh)
+ 
+ 	*rw = layout_intrinsic_width(box);
+ 	*rh = layout_intrinsic_height(box);
++	if (box->object != NULL && content_get_no_ratio(box->object))
++		return false;
+ 	if (box->object != NULL || box->node == NULL ||
+ 			dom_html_element_get_tag_type(box->node, &type) !=
+ 			DOM_NO_ERR)
+diff --git a/content/handlers/html/object.c b/content/handlers/html/object.c
+index a07d622..f44305f 100644
+--- a/content/handlers/html/object.c
++++ b/content/handlers/html/object.c
+@@ -289,7 +289,10 @@ static nserror object_retrieve(html_content *c, nsurl *url, dom_node *node,
+ 			types == CONTENT_IMAGE ? CSP_IMG : CSP_OBJECT, url,
+ 			node, false);
+ 	nserror error = hlcache_handle_retrieve(from,
+-			HLCACHE_RETRIEVE_SNIFF_TYPE, content_get_url(&c->base),
++			HLCACHE_RETRIEVE_SNIFF_TYPE |
++			(types == CONTENT_ANY ?
++				HLCACHE_RETRIEVE_SUCCESS_ONLY : 0),
++			content_get_url(&c->base),
+ 			NULL, cb, pw, child, types, result);
+ 
+ 	nsurl_unref(from);
+diff --git a/content/handlers/image/svg.c b/content/handlers/image/svg.c
+index 3e78896..10a3d48 100644
+--- a/content/handlers/image/svg.c
++++ b/content/handlers/image/svg.c
+@@ -578,7 +578,7 @@ static bool svg_scan_length(const char *value, size_t len, float *out)
+  * \return true if the root element was read
+  */
+ static bool svg_scan_root_size(struct content *c, int *width, int *height,
+-			       bool *ratio_only)
++			       bool *ratio_only, bool *no_ratio)
+ {
+ 	const uint8_t *data;
+ 	size_t size, i;
+@@ -734,6 +734,12 @@ static bool svg_scan_root_size(struct content *c, int *width, int *height,
+ 			*height = (int) vb[3];
+ 			*ratio_only = true;
+ 		}
++	} else if ((have_w && w > 0) || (have_h && h > 0)) {
++		/* one side alone says nothing of the other, which is what an
++		 * element with no size has */
++		*width = have_w ? (int) w : 300;
++		*height = have_h ? (int) h : 150;
++		*no_ratio = true;
+ 	} else {
+ 		return false;
+ 	}
+@@ -762,8 +768,8 @@ static bool svg_convert(struct content *c)
+ 	 * the page, which on the Vita is half a second each. Anything
+ 	 * the scan cannot read falls back to that parse.
+ 	 */
+-	if (svg_scan_root_size(c, &c->width, &c->height, &c->ratio_only) ==
+-			false) {
++	if (svg_scan_root_size(c, &c->width, &c->height, &c->ratio_only,
++			&c->no_ratio) == false) {
+ 		svg_parse_at(svg, 0, 0);
+ 		c->width = svg->diagram->width;
+ 		c->height = svg->diagram->height;
+@@ -782,6 +788,7 @@ static bool svg_convert(struct content *c)
+ 		c->height = 150;
+ 		c->ratio_only = false;
+ 		c->no_size = true;
++		c->no_ratio = true;
+ 	}
+ 
+ 	content_set_ready(c);
+@@ -823,7 +830,7 @@ static bool svg_read_for(svg_content *svg,
+ 	const struct content *c = &svg->base;
+ 	int width = c->width, height = c->height;
+ 
+-	if (c->ratio_only || c->no_size) {
++	if (c->ratio_only || c->no_ratio) {
+ 		float scale = data->scale > 0 ? data->scale : 1;
+ 
+ 		width = (int) (data->width / scale + 0.5f);
+diff --git a/content/hlcache.c b/content/hlcache.c
+index 5b24427..ca38eb6 100644
+--- a/content/hlcache.c
++++ b/content/hlcache.c
+@@ -490,7 +490,8 @@ static nserror hlcache_migrate_ctx(hlcache_retrieval_ctx *ctx,
+ 	/* a script whose answer is not a success has nothing to run, and
+ 	 * its element is told error: a 404 page had been run as script,
+ 	 * or refused only for being HTML (VitaSurf) */
+-	if (ctx->accepted_types == CONTENT_SCRIPT) {
++	if (ctx->accepted_types == CONTENT_SCRIPT ||
++			(ctx->flags & HLCACHE_RETRIEVE_SUCCESS_ONLY)) {
+ 		long code = llcache_handle_get_http_code(ctx->llcache);
+ 
+ 		if (code != 0 && (code < 200 || code > 299)) {
+diff --git a/content/hlcache.h b/content/hlcache.h
+index e636ae1..ad3d641 100644
+--- a/content/hlcache.h
++++ b/content/hlcache.h
+@@ -96,7 +96,10 @@ enum hlcache_retrieve_flag {
+ 	/** A classic script, which runs whatever type it is sent as but
+ 	 * an image, audio, video or CSV one, unless the response says
+ 	 * nosniff (VitaSurf) */
+-	HLCACHE_RETRIEVE_CLASSIC_SCRIPT = (1 << 29)
++	HLCACHE_RETRIEVE_CLASSIC_SCRIPT = (1 << 29),
++	/** An answer whose status is not a success is an error: an
++	 * <object>'s, which shows what is inside it then (VitaSurf) */
++	HLCACHE_RETRIEVE_SUCCESS_ONLY = (1 << 28)
+ };
+ 
+ /**
+diff --git a/include/netsurf/content.h b/include/netsurf/content.h
+index eaaf173..9855e7c 100644
+--- a/include/netsurf/content.h
++++ b/include/netsurf/content.h
+@@ -171,6 +171,15 @@ bool content_get_ratio_only(struct hlcache_handle *h);
+  */
+ bool content_get_no_size(struct hlcache_handle *h);
+ 
++/**
++ * Whether a content's width and height have no ratio to keep (VitaSurf): an
++ * SVG with no viewBox that does not give both.
++ *
++ * \param[in] h the content
++ * \return true if they have none
++ */
++bool content_get_no_ratio(struct hlcache_handle *h);
++
+ 
+ /**
+  * Invalidate content reuse data.

@@ -95,6 +95,56 @@ static int on_strip(fbtk_widget_t *w, fbtk_callback_info *i)
 	(void)w; (void)i; stripped++; return 0;
 }
 
+/* A menu over a page that redraws itself, as an animated image does: the
+ * menu is drawn again over what the page drew. */
+static int page_drawn, menu_drawn, order;
+
+static int draw_page(fbtk_widget_t *w, fbtk_callback_info *i)
+{
+	(void)w; (void)i; page_drawn = ++order; return 0;
+}
+
+static int draw_menu(fbtk_widget_t *w, fbtk_callback_info *i)
+{
+	(void)w; (void)i; menu_drawn = ++order; return 0;
+}
+
+static void overlay(fbtk_widget_t *root)
+{
+	fbtk_widget_t *win = fbtk_create_window(root, 0, 0, 200, 200, 0xffffff);
+	fbtk_widget_t *page = fbtk_create_user(win, 0, 0, 200, 200, NULL);
+	fbtk_widget_t *menu = fbtk_create_window(root, 50, 50, 100, 100, 0);
+	fbtk_widget_t *item = fbtk_create_user(menu, 0, 0, 100, 40, NULL);
+	nsfb_bbox_t cover;
+
+	fbtk_set_handler(page, FBTK_CBT_REDRAW, draw_page, NULL);
+	fbtk_set_handler(item, FBTK_CBT_REDRAW, draw_menu, NULL);
+	fbtk_set_mapping(win, true);
+	fbtk_set_mapping(page, true);
+	fbtk_set_mapping(menu, true);
+	fbtk_set_mapping(item, true);
+	fbtk_redraw(root);
+
+	order = page_drawn = menu_drawn = 0;
+	fbtk_request_redraw(page);
+	fbtk_redraw(root);
+	t("a menu is drawn again over a page that redraws",
+	  page_drawn > 0 && menu_drawn > page_drawn);
+	t("and the page is known to be covered there",
+	  fbtk_get_cover(page, &cover) && cover.x0 == 50 && cover.y0 == 50 &&
+	  cover.x1 == 150 && cover.y1 == 150);
+
+	fbtk_set_mapping(menu, false);
+	fbtk_redraw(root);
+	order = page_drawn = menu_drawn = 0;
+	fbtk_request_redraw(page);
+	fbtk_redraw(root);
+	t("a hidden menu is not drawn and covers nothing",
+	  page_drawn > 0 && menu_drawn == 0 && !fbtk_get_cover(page, &cover));
+	fbtk_destroy_widget(menu);
+	fbtk_destroy_widget(win);
+}
+
 static fbtk_widget_t *screen(fbtk_widget_t *root, fbtk_widget_t **row)
 {
 	fbtk_widget_t *win = fbtk_create_window(root, 0, 0, 200, 200, 0xffffff);
@@ -141,6 +191,7 @@ int main(void)
 	}
 	t("each row was entered and clicked", entered == 6 && clicked == 6);
 	t("none is told of anything once it has gone", left == 0 && stripped == 0);
+	overlay(root);
 	fbtk_destroy_widget(root);
 	nsfb_free(fb);
 	printf(bad ? "%d FAILED\n" : "all passed\n", bad);

@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<!-- The width aspect-ratio makes of a height: a block's in normal flow, a flex or grid item's, and an absolute box's between a top and a bottom. The expected lines are Chrome's. -->
+
+<script>var out=[];function note(s){out.push(s);}</script>
+<style>body{margin:0;font:16px/20px monospace}.w{width:400px;margin-bottom:5px}i{display:block;width:30px;height:10px}.g{display:grid}.f{display:flex}.c{flex-direction:column}</style>
+<div class=w><div style="aspect-ratio:2;height:60px"></div></div>
+<div class=w><div style="aspect-ratio:2;height:60px"><i></i></div></div>
+<div class=w><div style="aspect-ratio:2;height:60px;padding:10px"><i></i></div></div>
+<div class=w><div style="aspect-ratio:2;height:60px;padding:10px;box-sizing:border-box"><i></i></div></div>
+<div class=w><div style="aspect-ratio:2;height:60px;margin:0 auto"><i></i></div></div>
+<div class=w><div style="aspect-ratio:2;height:10px"><i style="width:90px"></i></div></div>
+<div class=w><div style="aspect-ratio:2;height:60px;max-width:80px"><i></i></div></div>
+<div class=w><div style="aspect-ratio:2;height:60px;min-width:180px"><i></i></div></div>
+<div class=w><div style="aspect-ratio:2;height:60px;max-height:40px"><i></i></div></div>
+<div class=w style="height:80px"><div style="aspect-ratio:2;height:100%"><i></i></div></div>
+<div class=w style="height:80px"><div style="aspect-ratio:2;max-height:100%"><i></i></div></div>
+<div class="w g"><div style="aspect-ratio:2;height:60px"><i></i></div></div>
+<div class="w g" style="grid-template-columns:200px 200px"><div style="aspect-ratio:2;height:60px"><i></i></div></div>
+<div class="w g" style="justify-items:center"><div style="aspect-ratio:2;height:60px"><i></i></div></div>
+<div class="w f"><div style="aspect-ratio:2;height:60px"><i></i></div></div>
+<div class="w f" style="height:60px"><div style="aspect-ratio:2"><i></i></div></div>
+<div class="w f" style="height:60px"><div style="aspect-ratio:2;height:100%"><i></i></div></div>
+<div class="w f c"><div style="aspect-ratio:2;height:60px"><i></i></div></div>
+<div class="w f c" style="align-items:center"><div style="aspect-ratio:2;height:60px"><i></i></div></div>
+<div class="w f c" style="height:90px"><div style="aspect-ratio:2;flex:1"><i></i></div></div>
+<div class="w f c" style="height:90px;align-items:center"><div style="aspect-ratio:2;flex:1"><i></i></div></div>
+<div class=w><div style="display:flex;aspect-ratio:2;height:60px"><i></i></div></div>
+<div class=w><div style="display:grid;aspect-ratio:2;height:60px"><i></i></div></div>
+<div class=w><div style="aspect-ratio:2;height:60px;overflow:hidden"><i style="width:200px"></i></div></div>
+<div class=w style="position:relative;height:80px"><div style="position:absolute;inset:0;aspect-ratio:1"><i></i></div></div>
+<div class=w style="position:relative;height:80px"><div style="position:absolute;top:0;bottom:0;aspect-ratio:1"><i></i></div></div>
+<div class=w style="position:relative;height:80px"><div style="position:absolute;inset:0;margin:auto;aspect-ratio:1;height:50%"><i></i></div></div>
+<div class=w style="position:relative;height:80px"><div style="position:absolute;left:0;height:100%;aspect-ratio:1"><i></i></div></div>
+<div class=w><div style="aspect-ratio:2;height:60px;min-height:100px"><i></i></div></div>
+<div class=w><div style="aspect-ratio:2;width:300px;height:60px"><i></i></div></div>
+<div class=w><div style="aspect-ratio:2;width:fit-content"><i></i></div></div>
+<div class=w><div style="aspect-ratio:2;height:60px;width:100%"><i></i></div></div>
+<div class=w><div style="aspect-ratio:2;height:200px;width:auto;max-width:100%"><i></i></div></div>
+<div class=w><button style="aspect-ratio:1;height:44px;padding:0;border:0;box-sizing:border-box">x</button></div>
+<div class=w><div style="aspect-ratio:1;height:44px;display:flex;align-items:center;justify-content:center;border-radius:50%">x</div></div>
+<script>onload=function(){[].forEach.call(document.querySelectorAll('.w'),function(w,i){var a=w.getBoundingClientRect();note(''+i+' '+Math.round(a.height)+' '+[].map.call(w.querySelectorAll('div,button,i'),function(e){var r=e.getBoundingClientRect();return Math.round(r.width)+'x'+Math.round(r.height)+'@'+Math.round(r.left-a.left)+','+Math.round(r.top-a.top)}).join(' '))})}</script>
+<script>setTimeout(function(){var want=[
+ "0 60 120x60@0,0",
+ "1 60 120x60@0,0 30x10@0,0",
+ "2 80 140x80@0,0 30x10@10,10",
+ "3 60 120x60@0,0 30x10@10,10",
+ "4 60 120x60@140,0 30x10@140,0",
+ "5 10 90x10@0,0 90x10@0,0",
+ "6 60 80x60@0,0 30x10@0,0",
+ "7 60 180x60@0,0 30x10@0,0",
+ "8 40 80x40@0,0 30x10@0,0",
+ "9 80 160x80@0,0 30x10@0,0",
+ "10 80 160x80@0,0 30x10@0,0",
+ "11 60 120x60@0,0 30x10@0,0",
+ "12 60 120x60@0,0 30x10@0,0",
+ "13 60 120x60@140,0 30x10@140,0",
+ "14 60 120x60@0,0 30x10@0,0",
+ "15 60 120x60@0,0 30x10@0,0",
+ "16 60 120x60@0,0 30x10@0,0",
+ "17 60 400x60@0,0 30x10@0,0",
+ "18 60 120x60@140,0 30x10@140,0",
+ "19 90 400x200@0,0 30x10@0,0",
+ "20 90 180x90@110,0 30x10@110,0",
+ "21 60 120x60@0,0 30x10@0,0",
+ "22 60 120x60@0,0 30x10@0,0",
+ "23 60 120x60@0,0 200x10@0,0",
+ "24 80 400x400@0,0 30x10@0,0",
+ "25 80 80x80@0,0 30x10@0,0",
+ "26 80 40x40@180,20 30x10@180,20",
+ "27 80 80x80@0,0 30x10@0,0",
+ "28 100 200x100@0,0 30x10@0,0",
+ "29 60 300x60@0,0 30x10@0,0",
+ "30 15 30x15@0,0 30x10@0,0",
+ "31 60 400x60@0,0 30x10@0,0",
+ "32 200 400x200@0,0 30x10@0,0",
+ "33 44 44x44@0,0",
+ "34 44 44x44@0,0"
+ ];
+ for(var i=0;i<Math.max(out.length,want.length);i++)console.log((out[i]===want[i]?'PASS ':'FAIL ')+out[i]+(out[i]===want[i]?'':', Chrome: '+want[i]));},900);</script>

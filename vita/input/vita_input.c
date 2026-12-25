@@ -59,8 +59,13 @@
 #include "netsurf/content_type.h"
 #include "netsurf/keypress.h"
 #include "netsurf/mouse.h"
+#include "netsurf/clipboard.h"
 #include "netsurf/window.h"
 #include "desktop/browser_history.h"
+#include "framebuffer/gui.h"
+#include "framebuffer/fbtk.h"
+#include "framebuffer/local_history.h"
+#include "content/urldb.h"
 #include "desktop/browser_private.h"
 #include "desktop/scrollbar.h"
 #include "desktop/gui_internal.h"
@@ -77,7 +82,9 @@
 
 #include "vita_platform.h"
 #include "vita_surface.h"
+#include "content/handlers/javascript/js.h"
 #include "vita_input.h"
+#include "vita_autofill.h"
 #include "vita_ime.h"
 #include "vita_picture.h"
 #include "vita_menu.h"
@@ -120,7 +127,7 @@ struct target {
 };
 
 /** What the open IME dialog is for. */
-enum ime_target { IME_NONE, IME_URL, IME_FIELD, IME_GADGET, IME_EDIT };
+enum ime_target { IME_NONE, IME_URL, IME_FIELD, IME_GADGET, IME_EDIT, IME_FIND };
 
 /* the control a dialog of ours gives a value to: a colour input */
 static void *ime_gadget_node;
@@ -156,6 +163,10 @@ static nsurl *load_url;
 
 static enum ime_target ime_for = IME_NONE;
 static bool ime_field_multiline;
+/* its address says that the keyboard was asked for over a field's list */
+static int chose_keyboard;
+/* the field's keyboard ends with Enter sent to the page */
+static bool ime_field_submits;
 static bool caret_active;          /**< a page text field has the caret */
 static uint64_t last_activation_us; /**< last Cross click or pointer click */
 
@@ -372,27 +383,38 @@ static void clear_overlay(void)
 }
 
 /** Recompute where the focus rectangle sits on screen and redraw it. */
+/* Find in page (VitaSurf): what was looked for, and where the match shown is
+ * on the page, for as long as L and R go through them. */
+static struct {
+	bool on;
+	char text[256];
+	struct rect r;
+	struct hlcache_handle *content;
+} find;
+
 static void refresh_overlay(void)
 {
 	int sx, sy, vw, vh;
 	int bx, by;
 	float scale;
 	nsfb_bbox_t o, clip;
+	struct rect at;
 
-	if (!focus.valid || the_gw == NULL) {
+	if ((!focus.valid && !find.on) || the_gw == NULL) {
 		clear_overlay();
 		return;
 	}
+	at = focus.valid ? focus.r : find.r;
 
 	viewport(&sx, &sy, &vw, &vh);
 	scale = page_scale();
 	bx = fbtk_get_absx(the_gw->browser);
 	by = fbtk_get_absy(the_gw->browser);
 
-	o.x0 = bx + (int)(focus.r.x0 * scale) - sx - FOCUS_PAD;
-	o.y0 = by + (int)(focus.r.y0 * scale) - sy - FOCUS_PAD;
-	o.x1 = bx + (int)(focus.r.x1 * scale) - sx + FOCUS_PAD;
-	o.y1 = by + (int)(focus.r.y1 * scale) - sy + FOCUS_PAD;
+	o.x0 = bx + (int)(at.x0 * scale) - sx - FOCUS_PAD;
+	o.y0 = by + (int)(at.y0 * scale) - sy - FOCUS_PAD;
+	o.x1 = bx + (int)(at.x1 * scale) - sx + FOCUS_PAD;
+	o.y1 = by + (int)(at.y1 * scale) - sy + FOCUS_PAD;
 
 	clip.x0 = bx;
 	clip.y0 = by;
@@ -952,6 +974,65 @@ static void start_url_entry(void)
 }
 
 /* ------------------------------------------------------------------------ */
+/* Find in page                                                             */
+
+/* qjs.c */
+extern bool vita_js_find(struct browser_window *bw, const char *text, int way,
+			 int out[6]) __attribute__((weak));
+
+/** Say how a search goes in the status bar. */
+static void find_say(const char *text)
+{
+	if (the_gw != NULL && guit->window->set_status != NULL) {
+		guit->window->set_status(the_gw, text);
+	}
+}
+
+/** Go to the first match in sight, the next or the one before. */
+static void find_go(int way)
+{
+	char say[128];
+	int at[6] = { 0, 0, 0, 0, 0, 0 };
+
+	find.on = false;
+	if (find.text[0] == '\0') {
+		return;
+	}
+	if (vita_js_find == NULL ||
+	    !vita_js_find(the_gw->bw, find.text, way, at)) {
+		find_say("Nothing can be found in this page");
+		return;
+	}
+	if (at[0] == 0) {
+		snprintf(say, sizeof(say), "Not found: %.80s", find.text);
+		find_say(say);
+		refresh_overlay();
+		return;
+	}
+	drop_focus();
+	find.on = true;
+	find.content = browser_window_get_content(the_gw->bw);
+	find.r.x0 = at[2];
+	find.r.y0 = at[3];
+	find.r.x1 = at[2] + at[4];
+	find.r.y1 = at[3] + at[5];
+	snprintf(say, sizeof(say), "%d of %d: L and R go through them, %s "
+		 "ends", at[1], at[0], VITA_CANCEL_NAME);
+	find_say(say);
+	refresh_overlay();
+}
+
+void vita_input_find(void)
+{
+	if (the_gw == NULL || vita_ime_running()) {
+		return;
+	}
+	if (vita_ime_start("Find in this page", find.text, false) == 0) {
+		ime_for = IME_FIND;
+	}
+}
+
+/* ------------------------------------------------------------------------ */
 /* Form field text entry                                                    */
 
 /**
@@ -1074,6 +1155,47 @@ static const char *gadget_attr(struct form_control *g, const char *name,
 }
 
 /*
+ * Whether a field is one line that Enter acts on (VitaSurf): a search box,
+ * or a textarea a page made one line high and submits on Enter itself, as
+ * search boxes that grow with their text are. The system's multi-line
+ * keyboard only breaks the line with Enter, and has no key to run a search.
+ */
+static bool field_takes_enter(struct form_control *g)
+{
+	char value[24];
+
+	if (g->type != GADGET_TEXTAREA && g->type != GADGET_TEXTBOX) {
+		return false;
+	}
+	gadget_attr(g, "enterkeyhint", value, sizeof(value));
+	if (strcmp(value, "search") == 0 || strcmp(value, "go") == 0 ||
+	    strcmp(value, "send") == 0) {
+		return true;
+	}
+	if (strcmp(value, "enter") == 0) {
+		return false;
+	}
+	gadget_attr(g, "role", value, sizeof(value));
+	if (strcmp(value, "searchbox") == 0 || strcmp(value, "combobox") == 0) {
+		return true;
+	}
+	gadget_attr(g, "inputmode", value, sizeof(value));
+	if (strcmp(value, "search") == 0) {
+		return true;
+	}
+	if (g->type == GADGET_TEXTAREA) {
+		gadget_attr(g, "rows", value, sizeof(value));
+		return strcmp(value, "1") == 0;
+	}
+	gadget_attr(g, "type", value, sizeof(value));
+	if (strcmp(value, "search") == 0) {
+		return true;
+	}
+	gadget_attr(g, "name", value, sizeof(value));
+	return strcmp(value, "q") == 0;
+}
+
+/*
  * The keyboard a field asks for (VitaSurf): its inputmode, else its
  * type, as a phone browser chooses its keyboard; and for a date or time
  * the form its text takes, in the dialog's title.
@@ -1180,7 +1302,64 @@ void vita_input_edit_start(const char *initial, bool multiline)
 	}
 }
 
-/** Open the keyboard on the focused field, holding what the field holds. */
+/* qjs.c */
+extern int vita_js_suggestions(void *field, char **values, char **labels,
+			       int max) __attribute__((weak));
+
+static void open_field_keyboard(void *p);
+
+/** Show what the focused field's <datalist> offers, if it has one. */
+static bool offer_suggestions(struct form_control *gadget)
+{
+	static char *values[VITA_SUGGEST_MAX], *labels[VITA_SUGGEST_MAX];
+	int n;
+
+	if (vita_js_suggestions == NULL) {
+		return false;
+	}
+	n = vita_js_suggestions(form_control_vita_node(gadget), values, labels,
+				VITA_SUGGEST_MAX);
+	return n > 0 && vita_menu_suggest(values, labels, n);
+}
+
+void vita_input_field_hold(void *field)
+{
+	dom_node_ref((dom_node *)field);
+}
+
+void vita_input_field_drop(void *field)
+{
+	dom_node_unref((dom_node *)field);
+}
+
+/** What was typed, or chosen, is in the field: a login or an entry may be
+ * kept of it. */
+static void field_entered(const char *text)
+{
+	struct form_control *gadget = focused_field();
+
+	if (gadget != NULL && (gadget->type == GADGET_TEXTBOX ||
+			       gadget->type == GADGET_PASSWORD)) {
+		vita_autofill_entered(the_gw->bw,
+				      form_control_vita_node(gadget), text);
+	}
+}
+
+void vita_input_field_give(const char *text)
+{
+	if (vita_autofill_choose(text)) {
+		return;		/* a kept login, whose fields are filled */
+	}
+	if (text != NULL) {
+		type_into_field(text);
+		field_entered(text);
+	} else {
+		open_field_keyboard(&chose_keyboard);
+	}
+}
+
+/** Open the keyboard on the focused field, holding what the field holds; or
+ * first its list, unless the keyboard was chosen from it (p). */
 static void open_field_keyboard(void *p)
 {
 	struct form_control *gadget;
@@ -1188,18 +1367,26 @@ static void open_field_keyboard(void *p)
 	const char *title = "Enter text";
 	enum vita_ime_kind kind;
 
-	(void)p;
 	gadget = vita_ime_running() ? NULL : focused_field();
 	if (gadget == NULL) {
+		return;
+	}
+	if (p != &chose_keyboard &&
+	    (((gadget->type == GADGET_TEXTBOX ||
+	       gadget->type == GADGET_PASSWORD) &&
+	      vita_autofill_offer(the_gw->bw,
+				  form_control_vita_node(gadget))) ||
+	     (gadget->type == GADGET_TEXTBOX && offer_suggestions(gadget)))) {
 		return;
 	}
 	/* a value the page's script set is not in the widget yet */
 	form_gadget_sync_with_dom(gadget);
 	ime_field_multiline = false;
 	kind = field_kind(gadget, &title);
+	ime_field_submits = field_takes_enter(gadget);
 	switch (gadget->type) {
 	case GADGET_TEXTAREA:
-		ime_field_multiline = true;
+		ime_field_multiline = !ime_field_submits;
 		break;
 	case GADGET_PASSWORD:
 		title = "Enter password";
@@ -1311,6 +1498,76 @@ bool vita_input_choose_image(int x, int y)
 	return true;
 }
 
+/* the link a finger was held on, for the prompt's answers */
+static nsurl *chosen_link;
+
+/** Note the link at x, y on the screen, if there is one. */
+static bool choose_link(int x, int y)
+{
+	struct browser_window_features found;
+	int bx, by, sx, sy, vw, vh;
+
+	if (chosen_link != NULL) {
+		nsurl_unref(chosen_link);
+		chosen_link = NULL;
+	}
+	if (the_gw == NULL || the_gw->bw == NULL) {
+		return false;
+	}
+	viewport(&sx, &sy, &vw, &vh);
+	bx = x - fbtk_get_absx(the_gw->browser);
+	by = y - fbtk_get_absy(the_gw->browser);
+	if (bx < 0 || by < 0 || bx >= vw || by >= vh ||
+	    browser_window_get_features(the_gw->bw, bx + sx, by + sy,
+					&found) != NSERROR_OK ||
+	    found.link == NULL) {
+		return false;
+	}
+	chosen_link = nsurl_ref(found.link);
+	return true;
+}
+
+void vita_input_open_link(void)
+{
+	if (chosen_link != NULL && !vita_window_new(nsurl_access(chosen_link))) {
+		vita_log("input: no room for another window");
+	}
+}
+
+void vita_input_copy_link(void)
+{
+	if (chosen_link != NULL) {
+		guit->clipboard->set(nsurl_access(chosen_link),
+				     nsurl_length(chosen_link), NULL, 0);
+	}
+}
+
+/** What the text prompt answered: HTML_PAGE_DRAG_PICK_ALL and the rest.
+ * true if text is selected, or was copied, after it. */
+static bool pick(enum html_page_drag_phase what)
+{
+	return the_gw != NULL && the_gw->bw != NULL &&
+		(html_page_drag(the_gw->bw, what, true, 0, 0) &
+		 HTML_PAGE_DRAG_PICKED) != 0;
+}
+
+void vita_input_copy_text(void)
+{
+	vita_log("input: selected text %s", pick(HTML_PAGE_DRAG_PICK_COPY) ?
+		 "copied" : "not copied: there is none, or the page took it");
+	pick(HTML_PAGE_DRAG_PICK_NONE);
+}
+
+bool vita_input_select_all(void)
+{
+	return pick(HTML_PAGE_DRAG_PICK_ALL);
+}
+
+void vita_input_select_none(void)
+{
+	pick(HTML_PAGE_DRAG_PICK_NONE);
+}
+
 bool vita_input_image_chosen(void)
 {
 	return chosen_url != NULL;
@@ -1347,6 +1604,24 @@ extern void vita_js_profile_before_load(void) __attribute__((weak));
 extern void precompile_stats_reset(void) __attribute__((weak));
 extern void precompile_stats_log(void) __attribute__((weak));
 
+/* when the page being loaded had its load event, from the load's start, or 0:
+ * what a browser calls loaded, and what goes on after it, the advertisers'
+ * scripts for the most part, is not the page's (js_fire_event) */
+static unsigned int load_event_ms;
+
+void vitasurf_load_event(void);
+void vitasurf_load_event(void)
+{
+	if (load_started_us != 0 && load_event_ms == 0)
+		load_event_ms = (unsigned int)((sceKernelGetProcessTimeWide() -
+				load_started_us) / 1000);
+}
+
+unsigned int vita_input_load_event_ms(void)
+{
+	return load_event_ms;
+}
+
 void vita_input_load_started(struct gui_window *gw)
 {
 	/* NetSurf says so again whenever a frame starts loading, and a
@@ -1355,6 +1630,7 @@ void vita_input_load_started(struct gui_window *gw)
 	 * which then "loaded in 441 ms" with its figures thrown away */
 	if (gw == the_gw && load_started_us == 0) {
 		load_started_us = sceKernelGetProcessTimeWide();
+		load_event_ms = 0;
 		vitasurf_profile_reset();
 		if (precompile_stats_reset != NULL)
 			precompile_stats_reset();
@@ -1399,6 +1675,13 @@ static bool flaresolverr_should_try(struct gui_window *gw)
 	return ok;
 }
 
+/* the page has the buttons, as the user chose in the menu, until it is
+ * chosen again or VitaSurf ends */
+static bool page_buttons;
+
+/* qjs.c: a gamepad came to or went from the page of a window */
+extern void vita_js_gamepad(struct browser_window *bw, bool there);
+
 /*
  * A Cloudflare check ("Just a moment...") that is not passing: the check
  * page came back, or it is still there after a minute. Ask what to do
@@ -1407,6 +1690,17 @@ static bool flaresolverr_should_try(struct gui_window *gw)
 #define CHECK_PATIENCE_MS 60000
 #define SOLVER_POLL_MS 250
 #define CHECK_ASK_MS 500
+/** It works for minutes on this processor, and Retry throws that away: it
+ * is asked about once it has done nothing, nor been tapped, for this long,
+ * or after so much longer that it will not end. */
+#define CHECK_QUIET_US 20000000ull
+#define CHECK_LONGEST_US 300000000ull
+#define CHECK_AGAIN_MS 2000
+
+static uint64_t check_since_us;	/* when the check page on show came */
+static bool check_ended;	/* it had come before, so it did not pass */
+static uint64_t page_worked_us;	/* when the page was last seen at work */
+static uint64_t page_seen_us;	/* and when it was last looked at */
 
 static struct hlcache_handle *check_content; /* the check page last seen */
 
@@ -1437,11 +1731,35 @@ static void check_ask(void *p)
 	vita_menu_check_prompt();
 }
 
+/** Whether the check on the screen is still being got on with. */
+static bool check_working(void)
+{
+	uint64_t now = sceKernelGetProcessTimeWide();
+	uint64_t last = page_worked_us;
+
+	if (check_ended || now - check_since_us >= CHECK_LONGEST_US) {
+		return false;
+	}
+	/* a long run of script has just ended, or is ending: how busy that
+	 * was is not known yet */
+	if (now - page_seen_us > CHECK_AGAIN_MS * 1000ull) {
+		return true;
+	}
+	if (last_activation_us > last) {
+		last = last_activation_us;
+	}
+	return now - last < CHECK_QUIET_US;
+}
+
 static void check_stuck(void *p)
 {
 	struct gui_window *gw = p;
 
 	if (!check_showing(gw) || gw->bw->loading_content != NULL) {
+		return;
+	}
+	if (check_working()) {
+		framebuffer_schedule(CHECK_AGAIN_MS, check_stuck, gw);
 		return;
 	}
 	vita_log("page: Cloudflare browser check not passing, asked what to do");
@@ -1523,10 +1841,14 @@ static void check_loaded(struct gui_window *gw)
 		}
 	}
 	if (again) {
+		/* it came back, so it has ended: asked at once */
 		framebuffer_schedule(-1, check_stuck, gw);
+		check_ended = true;
 		check_stuck(gw);
 		return;
 	}
+	check_ended = false;
+	check_since_us = sceKernelGetProcessTimeWide();
 	vita_log("page: Cloudflare browser check, still running");
 	if (guit->window->set_status != NULL) {
 		guit->window->set_status(gw,
@@ -2018,6 +2340,10 @@ static unsigned int settle_reports;
 
 void vita_input_settled(unsigned int sched_ms, unsigned int span_ms)
 {
+	page_seen_us = sceKernelGetProcessTimeWide();
+	if (sched_ms > span_ms / 10) {
+		page_worked_us = page_seen_us;
+	}
 	if (settle_watching == false || the_gw == NULL) {
 		return;
 	}
@@ -2073,6 +2399,13 @@ void vita_input_load_finished(struct gui_window *gw)
 	nsurl *url = NULL;
 	unsigned int ms;
 
+	/* a page opened it for what turned out to be a download: there is
+	   nothing to show in it */
+	if (gw->bw != NULL && gw->bw->opener_id != 0 &&
+	    gw->bw->current_content == NULL &&
+	    gw->bw->loading_content == NULL) {
+		vita_window_close(gw);
+	}
 	if (gw != the_gw || load_started_us == 0) {
 		return;
 	}
@@ -2104,6 +2437,9 @@ void vita_input_load_finished(struct gui_window *gw)
 	} else if (browser_window_get_url(gw->bw, false, &url) == NSERROR_OK &&
 		   url != NULL) {
 		vita_log("page: %s loaded in %u ms", nsurl_access(url), ms);
+		if (load_event_ms != 0 && load_event_ms + 100 < ms)
+			vita_log("page: its load event came at %u ms, and it "
+				 "went on loading after it", load_event_ms);
 	}
 	if (load_url != NULL) {
 		nsurl_unref(load_url);
@@ -2780,6 +3116,9 @@ void vita_input_report_page(struct gui_window *gw, unsigned int ms)
 	}
 
 	check_loaded(gw);
+	if (page_buttons && gw == the_gw && gw->bw != NULL) {
+		vita_js_gamepad(gw->bw, true);
+	}
 }
 
 /*
@@ -2922,12 +3261,18 @@ static float pinch_factor(void)
 	return (z > 0.0f && s > 0.0f) ? s / z : 1.0f;
 }
 
+/* how near the page's top or bottom a finger selecting text scrolls it, and
+ * by how much a tick */
+#define PICK_EDGE 48
+#define PICK_STEP 8
+
 enum touch_phase {
 	TOUCH_NONE,	/* no finger, or one already dealt with */
 	TOUCH_PRESSED,	/* down on the page, not yet moved or held */
 	TOUCH_PAGE,	/* the page has the drag */
 	TOUCH_SCROLL,	/* the drag scrolls */
 	TOUCH_HOLD,	/* held: contextmenu was sent */
+	TOUCH_PICK,	/* held on text: the drag selects */
 	TOUCH_PINCH,	/* two fingers */
 	TOUCH_OFF	/* not on the page: drags scroll, taps click */
 };
@@ -2954,6 +3299,18 @@ static struct {
 	float ax, ay;		/**< sub-pixel carry */
 	uint64_t last_us;
 } fling;
+
+/* the left stick is pushed, and nothing of the browser's has it */
+static bool stick_scrolls;
+
+/* Whether the user is scrolling (VitaSurf), for the page's scrollend and
+ * scroll snapping, which wait until it is over: called by qjs.c. */
+bool vita_input_scrolling(void);
+bool vita_input_scrolling(void)
+{
+	return fling.on || stick_scrolls ||
+		(touch.phase != TOUCH_NONE && touch.phase != TOUCH_HOLD);
+}
 
 /** Scroll the gesture's box or the page by dx, dy content pixels; true
  * if anything moved. */
@@ -3097,6 +3454,9 @@ static void touch_gestures(struct vita_input_state *st)
 			html_page_drag(the_gw->bw, HTML_PAGE_DRAG_CANCEL, true,
 				       touch.x, touch.y);
 		}
+		if (touch.phase == TOUCH_PICK) {
+			vita_input_select_none();
+		}
 		touch.phase = TOUCH_NONE;
 		fling.on = false;
 		if (tapped && st->tap_touch_id == touch.id) {
@@ -3126,6 +3486,9 @@ static void touch_gestures(struct vita_input_state *st)
 		case TOUCH_PAGE:
 		case TOUCH_HOLD:
 			touch_release_page();
+			break;
+		case TOUCH_PICK:
+			vita_menu_text_prompt();
 			break;
 		case TOUCH_SCROLL:
 			touch_scroll(-ddx, -ddy);
@@ -3187,7 +3550,7 @@ static void touch_gestures(struct vita_input_state *st)
 
 	/* a second finger: a pinch, unless the page has the touch */
 	if (st->touching && st->touch2 && touch.phase != TOUCH_PAGE &&
-	    touch.phase != TOUCH_PINCH && touch.phase != TOUCH_NONE) {
+	    touch.phase != TOUCH_PICK && touch.phase != TOUCH_PINCH && touch.phase != TOUCH_NONE) {
 		if (touch.phase == TOUCH_PRESSED || touch.phase == TOUCH_HOLD) {
 			html_page_drag(the_gw->bw, HTML_PAGE_DRAG_CANCEL, true,
 				       touch.x, touch.y);
@@ -3258,16 +3621,49 @@ static void touch_gestures(struct vita_input_state *st)
 			vita_log("input: a long press%s",
 				 r & HTML_PAGE_DRAG_CANCELLED ?
 				 ", which the page took" : "");
-			/* on an image, unless the page has a menu of its
-			 * own there: whether to save it */
+			/* on a link or an image, unless the page has a menu
+			 * of its own there: what to do with it; and on
+			 * text, the word there is selected and more of it
+			 * as the finger moves */
 			if (!(r & HTML_PAGE_DRAG_CANCELLED) &&
-			    !vita_ime_running() &&
-			    vita_input_choose_image(st->touch_start_x,
-						    st->touch_start_y)) {
-				vita_menu_image_prompt();
+			    !vita_ime_running()) {
+				bool link = choose_link(st->touch_start_x,
+							st->touch_start_y);
+				bool image = vita_input_choose_image(
+							st->touch_start_x,
+							st->touch_start_y);
+
+				if (link || image) {
+					vita_menu_hold_prompt(link, image);
+				} else if (html_page_drag(the_gw->bw,
+						HTML_PAGE_DRAG_PICK, true,
+						touch.x, touch.y) &
+						HTML_PAGE_DRAG_PICKED) {
+					touch.phase = TOUCH_PICK;
+					touch.latched = false;
+				}
 			}
 		}
 		return;
+	case TOUCH_PICK: {
+		/* near the top or the bottom the page goes on under it */
+		int top = fbtk_get_absy(the_gw->browser);
+		int bottom = top + fbtk_get_height(the_gw->browser);
+		int by = st->touch_y < top + PICK_EDGE ? -PICK_STEP :
+			 st->touch_y >= bottom - PICK_EDGE ? PICK_STEP : 0;
+
+		if (by != 0 && st->dragging) {
+			touch_scroll(0, by);
+		}
+		if (screen_to_page(st->touch_x, st->touch_y, &x, &y) &&
+		    (x != touch.x || y != touch.y)) {
+			touch.x = x;
+			touch.y = y;
+			html_page_drag(the_gw->bw, HTML_PAGE_DRAG_PICK_TO,
+				       true, x, y);
+		}
+		return;
+	}
 	case TOUCH_PAGE:
 	case TOUCH_HOLD:
 		if (screen_to_page(st->touch_x, st->touch_y, &x, &y) &&
@@ -3389,6 +3785,38 @@ static void pointer_button(bool down)
 /* ------------------------------------------------------------------------ */
 /* Timer                                                                    */
 
+bool vita_input_page_buttons(void)
+{
+	return page_buttons;
+}
+
+void vita_input_give_buttons(bool given)
+{
+	page_buttons = given;
+	vita_log("input: the buttons are the %s's", given ? "page" : "browser");
+	if (the_gw != NULL && the_gw->bw != NULL) {
+		drop_focus();
+		vita_js_gamepad(the_gw->bw, given);
+	}
+}
+
+/* what the page's Gamepad API reads (qjs.c) */
+bool vita_gamepad_read(unsigned int *buttons, int axes[4]);
+bool vita_gamepad_read(unsigned int *buttons, int axes[4])
+{
+	if (!page_buttons) {
+		return false;
+	}
+	/* a menu or the keyboard over the page has them meanwhile */
+	if (vita_menu_is_open() || vita_ime_running()) {
+		*buttons = 0;
+		memset(axes, 0, 4 * sizeof(axes[0]));
+	} else {
+		vita_surface_gamepad(buttons, axes);
+	}
+	return true;
+}
+
 static void tick(void *p)
 {
 	struct vita_input_state st;
@@ -3401,6 +3829,8 @@ static void tick(void *p)
 		return;
 	}
 
+	vita_surface_give_buttons(page_buttons && !vita_menu_is_open() &&
+				  !vita_ime_running());
 	vita_surface_read_input(&st);
 	check_resume();
 	/* the touch screen: taps reach the menu too (VitaSurf) */
@@ -3447,6 +3877,8 @@ static void tick(void *p)
 	} else if (abs(st.ly) * 2 < abs(st.lx)) {
 		st.ly = 0;
 	}
+
+	stick_scrolls = st.lx != 0 || st.ly != 0;
 
 	/* stick: quadratic response so small deflections crawl */
 	{
@@ -3553,10 +3985,20 @@ static void tick(void *p)
 	case VITA_IME_DONE:
 		if (ime_for == IME_FIELD) {
 			type_into_field(text);
+			field_entered(text);
+			/* the keyboard's Enter is the field's Enter */
+			if (ime_field_submits && focused_field() != NULL) {
+				browser_window_key_press(the_gw->bw,
+					focused_field()->type == GADGET_TEXTAREA ?
+					NS_KEY_NL : NS_KEY_CR);
+			}
 		} else if (ime_for == IME_EDIT) {
 			if (!vita_js_edit_text(text)) {
 				vita_log("input: the editable text was not taken");
 			}
+		} else if (ime_for == IME_FIND) {
+			snprintf(find.text, sizeof(find.text), "%s", text);
+			find_go(0);
 		} else if (ime_for == IME_GADGET) {
 			if (ime_gadget_node != NULL &&
 			    !html_gadget_give_text(
@@ -3580,11 +4022,20 @@ static void tick(void *p)
 		ime_gadget_node = NULL;
 	}
 
+	/* and a new page has nothing found in it */
+	if (find.on &&
+	    browser_window_get_content(the_gw->bw) != find.content) {
+		find.on = false;
+	}
 	/* a new page invalidates the focus */
 	if (focus.valid &&
 	    browser_window_get_content(the_gw->bw) != focus.content) {
 		drop_focus();
 	}
+	vita_autofill_tick(the_gw->bw, vita_menu_is_open() ||
+			   vita_ime_running() ||
+			   browser_window_stop_available(the_gw->bw),
+			   sceKernelGetProcessTimeWide());
 	refresh_overlay();
 
 	framebuffer_schedule(TICK_MS, tick, NULL);
@@ -3598,9 +4049,169 @@ struct gui_window *vita_input_window(void)
 	return the_gw;
 }
 
+/* the most windows there are at once, and the heap another wants, in KB:
+   as win_vita_win_open has them, for those script opens */
+#define WINDOWS_MAX 4
+#define WINDOWS_HEAP_KB (48 * 1024)
+
+void vita_window_front(struct gui_window *gw)
+{
+	if (gw == NULL) {
+		return;
+	}
+	if (gw != the_gw) {
+		/* nothing of the one before it goes on over this one */
+		if (the_gw != NULL) {
+			drop_focus();
+			fling.on = false;
+			press_drag.live = false;
+			caret_active = false;
+			framebuffer_schedule(-1, check_stuck, the_gw);
+			framebuffer_schedule(-1, check_ask, the_gw);
+		}
+		load_started_us = 0;
+		if (load_url != NULL) {
+			nsurl_unref(load_url);
+			load_url = NULL;
+		}
+		load_from_content = NULL;
+		the_gw = gw;
+	}
+	fb_window_show(gw);
+}
+
+struct browser_window *vita_window_nth(int i)
+{
+	struct browser_window *bw;
+	int n;
+
+	for (n = 0; (bw = browser_window_top(n)) != NULL; n++) {
+		if (bw->private_window == urldb_is_private() && i-- == 0) {
+			return bw;
+		}
+	}
+	return NULL;
+}
+
+/* the window shown when private browsing began */
+static unsigned int private_from;
+
+static void private_leave(void *p)
+{
+	struct browser_window *bw;
+
+	(void)p;
+	if (!urldb_is_private()) {
+		return;
+	}
+	drop_focus();
+	browser_windows_set_private(false);
+	vita_log_private(false);
+	vita_log("private browsing ended");
+	bw = browser_window_by_id(private_from);
+	if (bw == NULL) {
+		bw = vita_window_nth(0);
+	}
+	if (bw != NULL) {
+		vita_window_front(bw->window);
+	}
+}
+
+bool vita_private_set(bool on)
+{
+	if (on == urldb_is_private() || the_gw == NULL || the_gw->bw == NULL) {
+		return on == urldb_is_private();
+	}
+	if (!on) {
+		/* not under the menu's click, which one of them is under */
+		framebuffer_schedule(0, private_leave, NULL);
+		return true;
+	}
+	if (vita_heap_free_kb() < WINDOWS_HEAP_KB) {
+		return false;
+	}
+	private_from = the_gw->bw->window_id;
+	vita_menu_autosave(true);
+	vita_log("private browsing: nothing more is logged until it ends");
+	browser_windows_set_private(true);
+	vita_log_private(true);
+	if (!vita_window_new(GUIDE_URL)) {
+		private_leave(NULL);
+		return false;
+	}
+	return true;
+}
+
+static void close_window(void *p)
+{
+	struct browser_window *bw = browser_window_by_id(
+			(unsigned int)(uintptr_t)p);
+
+	if (bw != NULL && bw->private_window && vita_window_nth(1) == NULL) {
+		private_leave(NULL);	/* its last one ends it */
+	} else if (bw != NULL && vita_window_nth(1) != NULL) {
+		vita_log("window %u closed", bw->window_id);
+		browser_window_destroy(bw);
+	}
+}
+
+void vita_window_close(struct gui_window *gw)
+{
+	if (gw != NULL && gw->bw != NULL) {
+		framebuffer_schedule(0, close_window,
+				     (void *)(uintptr_t)gw->bw->window_id);
+	}
+}
+
+bool vita_window_new(const char *address)
+{
+	struct browser_window *bw = NULL;
+	nsurl *url = NULL;
+	bool made;
+	int n = 0;
+
+	while (vita_window_nth(n) != NULL) {
+		n++;
+	}
+	if (n >= WINDOWS_MAX || vita_heap_free_kb() < WINDOWS_HEAP_KB ||
+	    nsurl_create(address, &url) != NSERROR_OK) {
+		return false;
+	}
+	made = browser_window_create(BW_CREATE_HISTORY | BW_CREATE_FOREGROUND,
+				     url, NULL, NULL, &bw) == NSERROR_OK;
+	nsurl_unref(url);
+	return made;
+}
+
+void vita_input_detach(struct gui_window *gw)
+{
+	struct browser_window *from;
+
+	framebuffer_schedule(-1, check_stuck, gw);
+	framebuffer_schedule(-1, check_ask, gw);
+	framebuffer_schedule(-1, solver_poll, gw);
+	if (gw != the_gw) {
+		return;
+	}
+	/* back to the one that opened it, or whichever was last shown */
+	from = gw->bw != NULL ? browser_window_by_id(gw->bw->opener_id) : NULL;
+	if (from == NULL || from == gw->bw) {
+		from = vita_window_nth(0);
+		if (from == gw->bw) {
+			from = vita_window_nth(1);
+		}
+	}
+	drop_focus();
+	the_gw = NULL;
+	vita_window_front(from != NULL ? from->window : fb_window_first());
+	if (from == NULL && urldb_is_private()) {
+		framebuffer_schedule(0, private_leave, NULL);
+	}
+}
+
 void vita_input_attach(struct gui_window *gw)
 {
-	the_gw = gw;
+	vita_window_front(gw);
 	vita_log("input: attached to window, pointer mode %s",
 		 pointer_mode ? "on" : "off");
 	if (!tick_running) {
@@ -3698,12 +4309,35 @@ bool vita_input_global_key(const nsfb_event_t *event)
 	if (vita_menu_is_open()) {
 		return vita_menu_key(key, down);
 	}
+	/* out of the toolbar's history view without picking a page */
+	if (fb_local_history_is_open() &&
+	    (key == VITA_KEY_CANCEL || key == VITA_KEY_START)) {
+		if (down) {
+			fb_local_history_hide();
+		}
+		return true;
+	}
+
+	if (find.on && (key == VITA_KEY_L || key == VITA_KEY_R ||
+			key == VITA_KEY_CANCEL)) {
+		if (down && key == VITA_KEY_CANCEL) {
+			find.on = false;
+			find_say("");
+			refresh_overlay();
+		} else if (down) {
+			find_go(key == VITA_KEY_L ? -1 : 1);
+		}
+		return true;
+	}
 
 	switch (key) {
 	case VITA_KEY_L:
 		if (down && browser_window_history_back_available(the_gw->bw)) {
 			drop_focus();
 			browser_window_history_back(the_gw->bw, false);
+		} else if (down && the_gw->bw->opener_id != 0) {
+			/* back from a window a page opened is out of it */
+			vita_window_close(the_gw);
 		}
 		return true;
 
@@ -3753,6 +4387,9 @@ bool vita_input_global_key(const nsfb_event_t *event)
 		return true;
 
 	case VITA_KEY_CANCEL:
+		if (down && js_leave_fullscreen()) {
+			return true;
+		}
 		if (down) {
 			if (browser_window_stop_available(the_gw->bw)) {
 				browser_window_stop(the_gw->bw);

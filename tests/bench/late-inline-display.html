@@ -1,0 +1,4 @@
+<!DOCTYPE html><!-- A late sheet spreads an empty link over a large block (restyle_shown_again); the log's "css: 1 sheets joined" line has the time. -->
+<meta charset=utf-8><title>Late display of an inline</title><style>#w{position:relative}</style><div id=w><a class=m></a><div id=d></div></div><script>
+var h='';for(var i=0;i<1500;i++)h+='<p>row <b>'+i+'</b> <a href="#">link</a></p>';d.innerHTML=h;
+onload=function(){setTimeout(function(){var s=document.createElement('style');s.textContent='.m{display:block;position:absolute;top:0;bottom:0;left:0;right:0}';document.head.appendChild(s);setTimeout(function(){console.log('late-inline-display: '+(document.querySelector('.m').offsetHeight>1000));},300);},200);};</script>

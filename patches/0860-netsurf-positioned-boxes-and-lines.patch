@@ -1,0 +1,1116 @@
+diff --git a/content/handlers/html/box_construct.c b/content/handlers/html/box_construct.c
+index dfce666..e42524f 100644
+--- a/content/handlers/html/box_construct.c
++++ b/content/handlers/html/box_construct.c
+@@ -222,6 +222,94 @@ composed_has_children(html_content *c, dom_node *n, bool *has)
+ 	return DOM_NO_ERR;
+ }
+ 
++/** Whether a box is positioned out of the flow (VitaSurf): text and a break
++ * have the style of what they are in. */
++static bool box_out_of_flow(const struct box *b)
++{
++	return b->style != NULL && b->type != BOX_TEXT &&
++			b->type != BOX_BR && b->type != BOX_INLINE_END &&
++			(css_computed_position(b->style) ==
++				CSS_POSITION_ABSOLUTE ||
++			css_computed_position(b->style) ==
++				CSS_POSITION_FIXED);
++}
++
++/** The last box of a line that is in the flow, or NULL (VitaSurf). */
++static struct box *box_line_last(const struct box *line)
++{
++	struct box *b = line->last;
++
++	while (b != NULL && box_out_of_flow(b))
++		b = b->prev;
++	return b;
++}
++
++/**
++ * The line a block's inline content goes on with (VitaSurf): the one it ends
++ * with, or one that only blocks positioned out of the flow are after, which
++ * do not end a line. A menu opened in the middle of a row of links, or a tip
++ * in a sentence, had put what is after it on a line of its own. One that holds
++ * nothing in the flow is left, as nothing of it shows.
++ *
++ * \param cb    the block
++ * \return  the line, or NULL if there is to be a new one
++ */
++static struct box *box_line_behind(const struct box *cb)
++{
++	struct box *b, *c;
++
++	if (cb == NULL || cb->type == BOX_FLEX || cb->type == BOX_INLINE_FLEX)
++		return NULL;
++	for (b = cb->last; b != NULL && b->type != BOX_INLINE_CONTAINER;
++			b = b->prev) {
++		if ((b->type != BOX_BLOCK && b->type != BOX_FLEX) ||
++				(b->flags & MATH_BOX) || !box_out_of_flow(b))
++			return NULL;
++	}
++	if (b == NULL || b == cb->last)
++		return b;
++	for (c = b->children; c != NULL; c = c->next)
++		if (!box_out_of_flow(c) && c->type != BOX_FLOAT_LEFT &&
++				c->type != BOX_FLOAT_RIGHT)
++			return b;
++	return NULL;
++}
++
++/** Whether two lines, or what is positioned about them, would be one if
++ * nothing in the flow were between a box and the next (VitaSurf). */
++static bool box_lines_meet(const struct box *prev, const struct box *next)
++{
++	while (prev != NULL && prev->type != BOX_INLINE_CONTAINER &&
++			box_out_of_flow(prev))
++		prev = prev->prev;
++	while (next != NULL && next->type != BOX_INLINE_CONTAINER &&
++			box_out_of_flow(next))
++		next = next->next;
++	return prev != NULL && prev->type == BOX_INLINE_CONTAINER &&
++			next != NULL && next->type == BOX_INLINE_CONTAINER;
++}
++
++/** Take the line box_line_behind gives, the positioned blocks after it put in
++ * it, where layout places them below what is before them (VitaSurf). */
++static struct box *box_line_rejoin(struct box *cb)
++{
++	struct box *line = box_line_behind(cb), *b;
++
++	while (line != NULL && (b = line->next) != NULL) {
++		line->next = b->next;
++		if (b->next != NULL)
++			b->next->prev = line;
++		else
++			cb->last = line;
++		b->next = b->prev = NULL;
++		b->type = b->type == BOX_FLEX ? BOX_INLINE_FLEX :
++				BOX_INLINE_BLOCK;
++		box_add_child(line, b);
++		line->max_width = UNKNOWN_MAX_WIDTH;
++	}
++	return line;
++}
++
+ /**
+  * Extract transient construction properties
+  *
+@@ -1195,7 +1283,10 @@ box_generated_add_text(dom_node *n,
+ 	 * content already there; ::before runs before the element has
+ 	 * any children and starts a run.
+ 	 */
+-	container = parent->last;
++	container = css_computed_float(style) == CSS_FLOAT_NONE &&
++			css_computed_position(style) != CSS_POSITION_ABSOLUTE &&
++			css_computed_position(style) != CSS_POSITION_FIXED ?
++			box_line_rejoin(parent) : parent->last;
+ 	if (container == NULL || container->type != BOX_INLINE_CONTAINER) {
+ 		/* a new run is added only if there is something in it */
+ 		container = box_create(NULL, NULL, false, NULL, NULL, NULL,
+@@ -1997,7 +2088,11 @@ box_construct_element(struct box_construct_ctx *ctx, bool *convert_children)
+ 			 */
+ 			box->type = BOX_BLOCK;
+ 		} else {
+-			box->type = box_map[CSS_DISPLAY_INLINE_BLOCK];
++			/* a flex container stays one (VitaSurf): what was in
++			 * a badge of display: inline-flex was not centred */
++			box->type = css_display == CSS_DISPLAY_INLINE_FLEX ?
++					BOX_INLINE_FLEX :
++					box_map[CSS_DISPLAY_INLINE_BLOCK];
+ 		}
+ 	} else if (props.node_is_root) {
+ 		/* Special case for root element: force it to BLOCK, or the
+@@ -2251,6 +2346,15 @@ box_construct_element(struct box_construct_ctx *ctx, bool *convert_children)
+ 	if (box->object != NULL)
+ 		html_object_box_has_node(ctx->content, box);
+ 
++	/* in the line there was, past what is positioned (VitaSurf) */
++	if (props.inline_container == NULL && !props.node_is_root &&
++			(box->type == BOX_INLINE || box->type == BOX_BR ||
++			 box->type == BOX_INLINE_BLOCK ||
++			 box->type == BOX_INLINE_FLEX) &&
++			!box__style_is_float(box) && !box_out_of_flow(box))
++		props.inline_container = box_line_rejoin(
++				props.containing_block);
++
+ 	if (props.inline_container == NULL &&
+ 			(box->type == BOX_INLINE ||
+ 			 box->type == BOX_BR ||
+@@ -2509,6 +2613,10 @@ static void box_construct_element_after_inner(dom_node *n,
+ 			}
+ 
+ 			/* Create inline container if we don't have one */
++			props.inline_container = box_line_rejoin(
++					props.containing_block);
++		}
++		if (props.inline_container == NULL) {
+ 			props.inline_container = box_create(NULL, NULL, false,
+ 					NULL, NULL, NULL, NULL, content->bctx);
+ 			if (props.inline_container == NULL)
+@@ -2886,9 +2994,10 @@ static bool box_details_shut(dom_node *block, dom_node *text)
+  */
+ static void box_space_after(struct box *b)
+ {
+-	while (b != NULL && b->type == BOX_INLINE && b->object == NULL &&
++	while (b != NULL && (box_out_of_flow(b) ||
++			(b->type == BOX_INLINE && b->object == NULL &&
+ 			b->gadget == NULL &&
+-			!(b->flags & (IS_REPLACED | IFRAME))) {
++			!(b->flags & (IS_REPLACED | IFRAME))))) {
+ 		b = b->prev;
+ 	}
+ 	if (b != NULL) {
+@@ -2944,16 +3053,19 @@ static bool box_construct_text(struct box_construct_ctx *ctx)
+ 		/* if the text is just a space, combine it with the preceding
+ 		 * text node, if any */
+ 		if (text[0] == ' ' && text[1] == 0) {
++			if (props.inline_container == NULL)
++				props.inline_container = box_line_behind(
++						props.containing_block);
+ 			if (props.inline_container != NULL) {
+-				assert(props.inline_container->last != NULL);
++				struct box *end = box_line_last(
++						props.inline_container);
+ 
+-				if (box_atomic_in_line(
+-						props.inline_container->last)) {
++				if (box_atomic_in_line(end)) {
+ 					free(text);
+ 					return box_space_after_atomic(ctx,
+ 							&props);
+ 				}
+-				box_space_after(props.inline_container->last);
++				box_space_after(end);
+ 			}
+ 
+ 			free(text);
+@@ -2963,9 +3075,12 @@ static bool box_construct_text(struct box_construct_ctx *ctx)
+ 
+ 		/* text after an atomic inline that starts with a space:
+ 		 * the space, then the text (VitaSurf) */
++		if (props.inline_container == NULL)
++			props.inline_container = box_line_rejoin(
++					props.containing_block);
+ 		if (text[0] == ' ' && props.inline_container != NULL &&
+-				box_atomic_in_line(
+-					props.inline_container->last) &&
++				box_atomic_in_line(box_line_last(
++					props.inline_container)) &&
+ 				!box_space_after_atomic(ctx, &props)) {
+ 			free(text);
+ 			return false;
+@@ -3183,6 +3298,9 @@ static bool box_construct_text(struct box_construct_ctx *ctx)
+ 
+ 			current[len] = 0;
+ 
++			if (props.inline_container == NULL)
++				props.inline_container = box_line_rejoin(
++						props.containing_block);
+ 			if (props.inline_container == NULL) {
+ 				/* Child of a block without a current container
+ 				 * (i.e. this box is the first child of its
+@@ -4064,6 +4182,16 @@ static bool box_show_element(html_content *c, dom_node *n,
+ 	if (!show_place(c, n, pb, &next_box))
+ 		return false;
+ 	if (inline_level) {
++		/* or it would join a line that positioned blocks are after,
++		 * which go into it */
++		show_why = "it goes on a line behind a positioned block";
++		if (css_computed_position(style) != CSS_POSITION_ABSOLUTE &&
++				css_computed_position(style) !=
++					CSS_POSITION_FIXED &&
++				pb->last != NULL && pb->last->type !=
++					BOX_INLINE_CONTAINER &&
++				box_line_behind(pb) != NULL)
++			return false;
+ 		show_why = "it is inline-level and blocks follow it";
+ 		/* in a line of its own between two blocks, which box
+ 		 * construction makes at the end of a block that ends with
+@@ -4083,6 +4211,15 @@ static bool box_show_element(html_content *c, dom_node *n,
+ 			line_last = line->last;
+ 		}
+ 	}
++	/* one positioned in the flow's place does not part the lines */
++	show_why = "it is positioned in the middle of a line";
++	if (!flex && !inline_level && next_box != NULL &&
++			(css_computed_position(style) ==
++				CSS_POSITION_ABSOLUTE ||
++			 css_computed_position(style) ==
++				CSS_POSITION_FIXED) &&
++			box_lines_meet(next_box->prev, next_box))
++		return false;
+ 	if (show_subtree_unsafe(c, n))
+ 		return false;
+ 	show_why = "it could not be built";
+@@ -4843,9 +4980,7 @@ static bool box_hide_element(html_content *c, struct box *box)
+ 	}
+ 	/* what is before it and after it is one line once it has gone, and
+ 	 * would stay two */
+-	if (box->prev != NULL && box->next != NULL &&
+-			box->prev->type == BOX_INLINE_CONTAINER &&
+-			box->next->type == BOX_INLINE_CONTAINER) {
++	if (box_lines_meet(box->prev, box->next)) {
+ 		hide_why = "the text around it becomes one line";
+ 		return false;
+ 	}
+@@ -5859,7 +5994,8 @@ static bool restyle_moved_same_boxes(const struct box *box,
+ 			((box->prev != NULL &&
+ 			  box->prev->type == BOX_INLINE_CONTAINER) ||
+ 			 (box->next != NULL &&
+-			  box->next->type == BOX_INLINE_CONTAINER)))
++			  box->next->type == BOX_INLINE_CONTAINER) ||
++			 box_lines_meet(box->prev, box->next)))
+ 		return false;
+ 	return css_computed_style_same_boxes_moved(a, b);
+ }
+@@ -7420,6 +7556,9 @@ static bool box_child_text_at(html_content *c, dom_node *child,
+ 	if (pb->last != NULL && pb->last->type == BOX_INLINE_CONTAINER) {
+ 		line = pb->last;
+ 		line_last = line->last;
++	} else if (box_line_behind(pb) != NULL) {
++		child_why_set(child, "goes on a line behind a positioned block");
++		return false;
+ 	}
+ 	old_last = pb->last;
+ 	memset(&ctx, 0, sizeof(ctx));
+diff --git a/content/handlers/html/font.c b/content/handlers/html/font.c
+index 608c40c..a0b30d4 100644
+--- a/content/handlers/html/font.c
++++ b/content/handlers/html/font.c
+@@ -234,11 +234,32 @@ bool html_font_vertical_metrics(const plot_font_style_t *fstyle,
+ }
+ 
+ 
++/* exported interface documented in html/font.h */
++void html_font_content_area(const plot_font_style_t *fstyle, int *above,
++		int *below)
++{
++	float ascent = 0.8f, descent = 0.2f, line, em;
++
++	if (fstyle->size <= 0) {
++		*above = *below = 0;
++		return;
++	}
++	html_font_vertical_metrics(fstyle, &ascent, &descent, &line);
++	em = (float) fstyle->size / PLOT_STYLE_SCALE *
++			FIXTOFLT(nscss_screen_dpi) / 72.0f;
++	*above = (int) lroundf(ascent * em);
++	*below = (int) lroundf(descent * em);
++}
++
++
+ /* exported interface documented in html/font.h */
+ float html_text_baseline(const plot_font_style_t *fstyle, int height)
+ {
+ 	float ascent, descent, line, em;
+ 
++	/* no letters: half the line's space is above them, half below */
++	if (fstyle != NULL && fstyle->size <= 0)
++		return height / 2.0f;
+ 	if (fstyle == NULL || fstyle->size <= 0 ||
+ 	    !html_font_vertical_metrics(fstyle, &ascent, &descent, &line))
+ 		return height * 0.75f;
+diff --git a/content/handlers/html/font.h b/content/handlers/html/font.h
+index 21e93fb..c7e59ee 100644
+--- a/content/handlers/html/font.h
++++ b/content/handlers/html/font.h
+@@ -49,6 +49,13 @@ void font_plot_style_from_css(const css_unit_ctx *unit_len_ctx,
+ bool html_font_vertical_metrics(const struct plot_font_style *fstyle,
+ 		float *ascent, float *descent, float *line);
+ 
++/**
++ * How far a font's letters go above their baseline and below it, in pixels
++ * (VitaSurf): what vertical-align: text-top and text-bottom go by.
++ */
++void html_font_content_area(const struct plot_font_style *fstyle, int *above,
++		int *below);
++
+ /**
+  * Where text's baseline falls in a line box of the given height
+  * (VitaSurf): half the leading the font leaves above it, and its
+diff --git a/content/handlers/html/layout.c b/content/handlers/html/layout.c
+index 5b96844..b0e937b 100644
+--- a/content/handlers/html/layout.c
++++ b/content/handlers/html/layout.c
+@@ -1469,7 +1469,9 @@ static inline bool box_has_percentage_max_width(struct box *b)
+  */
+ static inline bool layout_out_of_flow(const struct box *box)
+ {
+-	return box->style != NULL &&
++	/* text and a break have the style of what they are in */
++	return box->style != NULL && box->type != BOX_TEXT &&
++		box->type != BOX_BR && box->type != BOX_INLINE_END &&
+ 		(css_computed_position(box->style) == CSS_POSITION_ABSOLUTE ||
+ 		 css_computed_position(box->style) == CSS_POSITION_FIXED);
+ }
+@@ -1525,6 +1527,7 @@ layout_minmax_line(struct box *first,
+ 		NSLOG(layout, DEBUG, "%p: min %i, max %i", b, min, max);
+ 
+ 		if (b->type == BOX_BR) {
++			*line_has_height = true;
+ 			b = b->next;
+ 			break;
+ 		}
+@@ -3314,7 +3317,8 @@ layout_block_find_dimensions(const css_unit_ctx *unit_len_ctx,
+ 				(margin[LEFT] == AUTO ? 0 : margin[LEFT]) +
+ 				(margin[RIGHT] == AUTO ? 0 : margin[RIGHT]);
+ 
+-		width = lh__intrinsic_width(box, CSS_WIDTH_FIT_CONTENT,
++		width = lh__intrinsic_width(unit_len_ctx, box,
++				CSS_WIDTH_FIT_CONTENT,
+ 				available_width, mbp);
+ 	}
+ 	if (height == AUTO && box->gadget != NULL &&
+@@ -4507,31 +4511,10 @@ layout_float_find_dimensions(
+ 			height = layout_field_natural(box, unit_len_ctx,
+ 					false);
+ 	} else if (width == AUTO) {
+-		/* CSS 2.1 section 10.3.5 */
+-		width = min(max(box->min_width, available_width),
+-				box->max_width);
+-
+-		/* width includes margin, borders and padding */
+-		if (width == available_width) {
+-			width -= box->margin[LEFT] + box->border[LEFT].width +
+-					box->padding[LEFT] +
+-					box->padding[RIGHT] +
+-					box->border[RIGHT].width +
+-					box->margin[RIGHT];
+-		} else {
+-			/* width was obtained from a min_width or max_width
+-			 * value, so need to use the same method for calculating
+-			 * mbp as was used in layout_minmax_block() */
+-			int fixed = 0;
+-			float frac = 0;
+-			calculate_mbp_width(unit_len_ctx, box->style, LEFT,
+-					true, true, true, &fixed, &frac);
+-			calculate_mbp_width(unit_len_ctx, box->style, RIGHT,
+-					true, true, true, &fixed, &frac);
+-			/* a negative margin counts, as it did there
+-			 * (VitaSurf) */
+-			width -= fixed;
+-		}
++		width = lh__shrink_to_fit(unit_len_ctx, box, available_width,
++				margin[LEFT] + border[LEFT].width +
++				padding[LEFT] + padding[RIGHT] +
++				border[RIGHT].width + margin[RIGHT]);
+ 
+ 		if (max_width >= 0 && width > max_width) width = max_width;
+ 		if (min_width >  0 && width < min_width) width = min_width;
+@@ -4975,6 +4958,10 @@ static int layout_text_baseline(const struct box *d, html_content *content)
+ 	return (int) lroundf(html_text_baseline(&fs, d->height));
+ }
+ 
++/* A run of lines keeps where the first one's baseline is in its rows, and the
++ * last one's in its columns, which are otherwise a table's (VitaSurf) */
++#define LINE_BASELINE_NONE (~0u)
++
+ /**
+  * The baseline of the first or last line in a box, from its padding box's
+  * top, or false where it has none in flow (VitaSurf).
+@@ -4997,6 +4984,12 @@ static bool layout_line_baseline_in(const struct box *box, bool last,
+ 			continue;
+ 		if (c->type == BOX_INLINE_CONTAINER) {
+ 			const struct box *t;
++			unsigned int line = last ? c->columns : c->rows;
++
++			if (line != LINE_BASELINE_NONE) {
++				*out = c->y + (int) line;
++				return true;
++			}
+ 
+ 			for (t = last ? c->last : c->children; t != NULL;
+ 					t = last ? t->prev : t->next) {
+@@ -5050,6 +5043,28 @@ bool layout_line_baseline(const struct box *box, html_content *content,
+ 	return layout_line_baseline_in(box, false, content, 0, out);
+ }
+ 
++/**
++ * The first baseline of a flex or grid item, from its padding's top
++ * (VitaSurf): its first line's, whatever its overflow, or its bottom edge.
++ *
++ * \return  false if it is of a kind that is not known
++ */
++static bool layout_item_baseline(const struct box *c, html_content *content,
++		int depth, int *out)
++{
++	if (depth > 8 || (c->type != BOX_BLOCK && c->type != BOX_FLEX) ||
++			c->style == NULL)
++		return false;
++	if (c->object == NULL && c->gadget == NULL &&
++			!(c->flags & (IS_REPLACED | REPLACE_DIM | IFRAME)) &&
++			layout_line_baseline_in(c, false, content, depth + 1,
++				out))
++		return true;
++	*out = c->padding[TOP] + c->height + c->padding[BOTTOM] +
++			c->border[BOTTOM].width;
++	return true;
++}
++
+ /**
+  * The baseline of an atomic inline from its margin box's top (VitaSurf):
+  * an inline-block's last line's, an inline flex container's first line's,
+@@ -5086,9 +5101,21 @@ static int layout_atomic_baseline(const struct box *d, html_content *content,
+ 				(int) lroundf(html_text_baseline(&fs, lh));
+ 	}	if (d->type == BOX_INLINE || d->object != NULL ||
+ 			(d->style != NULL && d->gadget == NULL &&
++			 d->type != BOX_INLINE_FLEX &&
+ 			 box_overflow_contains(box_overflow_y(d))))
+ 		return outer;
+ 
++	if (d->type == BOX_INLINE_FLEX) {
++		/* its first item's, or that item's bottom (Flexbox 8.5) */
++		const struct box *c = d->children;
++
++		while (c != NULL && layout_out_of_flow(c))
++			c = c->next;
++		if (c != NULL && layout_item_baseline(c, content, depth, &r))
++			return d->margin[TOP] + d->border[TOP].width + c->y +
++					r;
++	}
++
+ 	if (layout_line_baseline_in(d, d->type != BOX_INLINE_FLEX, content,
+ 			depth, &r))
+ 		return d->margin[TOP] + d->border[TOP].width + r;
+@@ -5130,8 +5157,8 @@ static int layout_line_align(struct box *first, struct box *b, int y0,
+ 	const css_computed_style *block_style =
+ 			first->parent != NULL && first->parent->parent != NULL ?
+ 			first->parent->parent->style : NULL;
+-	int asc = 0, desc = 0, tall = 0;
+-	int em = 0;
++	int asc = 0, desc = 0, tall = 0, tall_up = 0;
++	int em = 0, font_asc = 0, font_desc = 0;
+ 	bool text = false, atomic = false;
+ 	struct box *d;
+ 
+@@ -5168,9 +5195,15 @@ static int layout_line_align(struct box *first, struct box *b, int y0,
+ 		return used_height;
+ 	}
+ 
+-	if (block_style != NULL)
++	if (block_style != NULL) {
++		plot_font_style_t fs;
++
+ 		em = FIXTOINT(css_unit_len2device_px(block_style,
+ 				&content->unit_len_ctx, F_1, CSS_UNIT_EM));
++		font_plot_style_from_css(&content->unit_len_ctx, block_style,
++				&fs);
++		html_font_content_area(&fs, &font_asc, &font_desc);
++	}
+ 
+ 	for (d = first; d != b; d = d->next) {
+ 		enum line_align kind = layout_line_kind(d);
+@@ -5204,10 +5237,13 @@ static int layout_line_align(struct box *first, struct box *b, int y0,
+ 				&value, &unit) : CSS_VERTICAL_ALIGN_BASELINE;
+ 		switch (va) {
+ 		case CSS_VERTICAL_ALIGN_TOP:
+-		case CSS_VERTICAL_ALIGN_BOTTOM:
+ 			if (tall < h)
+ 				tall = h;
+ 			continue;
++		case CSS_VERTICAL_ALIGN_BOTTOM:
++			if (tall_up < h)
++				tall_up = h;
++			continue;
+ 		case CSS_VERTICAL_ALIGN_SUB:
+ 			a -= em / 5 + 1;
+ 			break;
+@@ -5217,6 +5253,12 @@ static int layout_line_align(struct box *first, struct box *b, int y0,
+ 		case CSS_VERTICAL_ALIGN_MIDDLE:
+ 			a = h / 2 + em / 4;
+ 			break;
++		case CSS_VERTICAL_ALIGN_TEXT_TOP:
++			a = font_asc;
++			break;
++		case CSS_VERTICAL_ALIGN_TEXT_BOTTOM:
++			a = h - font_desc;
++			break;
+ 		case CSS_VERTICAL_ALIGN_SET:
+ 			a += FIXTOINT(unit == CSS_UNIT_PCT ?
+ 					FDIV(FMUL(value, INTTOFIX(
+@@ -5256,9 +5298,21 @@ static int layout_line_align(struct box *first, struct box *b, int y0,
+ 			desc = lh - sa;
+ 	}
+ 
++	/* a box at the line's top or bottom that is taller than the rest makes
++	 * it taller the other way */
++	if (desc < tall - asc)
++		desc = tall - asc;
++	if (asc < tall_up - desc)
++		asc = tall_up - desc;
+ 	used_height = asc + desc;
+-	if (used_height < tall)
+-		used_height = tall;
++	/* the lines' own baselines, which are not those of what is on them:
++	 * a button's text with an icon after it at vertical-align: middle sat
++	 * by the icon's bottom */
++	if (first->parent != NULL && y0 + asc >= 0) {
++		if (first->parent->rows == LINE_BASELINE_NONE)
++			first->parent->rows = y0 + asc;
++		first->parent->columns = y0 + asc;
++	}
+ 
+ 	for (d = first; d != b; d = d->next) {
+ 		enum line_align kind = layout_line_kind(d);
+@@ -5304,6 +5358,12 @@ static int layout_line_align(struct box *first, struct box *b, int y0,
+ 		case CSS_VERTICAL_ALIGN_MIDDLE:
+ 			a = h / 2 + em / 4;
+ 			break;
++		case CSS_VERTICAL_ALIGN_TEXT_TOP:
++			a = font_asc;
++			break;
++		case CSS_VERTICAL_ALIGN_TEXT_BOTTOM:
++			a = h - font_desc;
++			break;
+ 		case CSS_VERTICAL_ALIGN_SET:
+ 			a += FIXTOINT(unit == CSS_UNIT_PCT ?
+ 					FDIV(FMUL(value, INTTOFIX(
+@@ -5323,6 +5383,24 @@ static int layout_line_align(struct box *first, struct box *b, int y0,
+ 	return used_height;
+ }
+ 
++/**
++ * Whether a positioned box in a line is a block by its own display
++ * (VitaSurf): box construction puts one there that is between inline content.
++ */
++static bool layout_static_block(const struct box *box)
++{
++	switch (ns_computed_display_static(box->style)) {
++	case CSS_DISPLAY_INLINE:
++	case CSS_DISPLAY_INLINE_BLOCK:
++	case CSS_DISPLAY_INLINE_FLEX:
++	case CSS_DISPLAY_INLINE_GRID:
++	case CSS_DISPLAY_INLINE_TABLE:
++		return false;
++	default:
++		return true;
++	}
++}
++
+ /**
+  * Position a line of boxes in inline formatting context.
+  *
+@@ -5356,13 +5434,14 @@ layout_line(struct box *first,
+ 	int x1 = *width;
+ 	int x, h, x_previous;
+ 	int fy = cy;
++	int dent = 0;	/* what text-indent moves the line by */
+ 	struct box *left;
+ 	struct box *right;
+ 	struct box *b;
+ 	struct box *split_box = 0;
+ 	struct box *d;
+ 	struct box *br_box = 0;
+-	bool move_y = false;
++	bool move_y = false, past;
+ 	bool place_below = false;
+ 	int space_before = 0, space_after = 0;
+ 	unsigned int inline_count = 0;
+@@ -5427,11 +5506,9 @@ layout_line(struct box *first,
+ 
+ 		if (lh__box_is_float_box(b))
+ 			continue;
+-		if (b->type == BOX_INLINE_BLOCK &&
+-				(css_computed_position(b->style) ==
+-						CSS_POSITION_ABSOLUTE ||
+-				 css_computed_position(b->style) ==
+-						CSS_POSITION_FIXED))
++		if ((b->type == BOX_INLINE_BLOCK ||
++				b->type == BOX_INLINE_FLEX) &&
++				layout_out_of_flow(b))
+ 			continue;
+ 
+ 		assert(b->style != NULL);
+@@ -5645,8 +5722,9 @@ layout_line(struct box *first,
+ 	x1 -= cx;
+ 
+ 	if (indent)
+-		x0 += layout_text_indent(&content->unit_len_ctx,
++		dent = layout_text_indent(&content->unit_len_ctx,
+ 				first->parent->parent->style, *width);
++	x0 += dent;
+ 
+ 	if (x1 < x0)
+ 		x1 = x0;
+@@ -5663,11 +5741,9 @@ layout_line(struct box *first,
+ 
+ 		NSLOG(layout, DEBUG,  "pass 2: b %p, x %i", b, x);
+ 
+-		if (b->type == BOX_INLINE_BLOCK &&
+-				(css_computed_position(b->style) ==
+-						CSS_POSITION_ABSOLUTE ||
+-				 css_computed_position(b->style) ==
+-						CSS_POSITION_FIXED)) {
++		if ((b->type == BOX_INLINE_BLOCK ||
++				b->type == BOX_INLINE_FLEX) &&
++				layout_out_of_flow(b)) {
+ 			b->x = x + space_after;
+ 
+ 		} else if (lh__box_is_inline_flow(b)) {
+@@ -5723,6 +5799,14 @@ layout_line(struct box *first,
+ 			b->width = 0;
+ 			br_box = b;
+ 			b = b->next;
++			/* the ends of the inlines it is last in are on its
++			 * line (VitaSurf): they had been one of their own, a
++			 * blank line after "text<br></b>" */
++			for (; b != NULL && b->type == BOX_INLINE_END;
++					b = b->next) {
++				b->x = x;
++				b->width = 0;
++			}
+ 			split_box = 0;
+ 			move_y = true;
+ 			break;
+@@ -5781,7 +5865,9 @@ layout_line(struct box *first,
+ 				 *
+ 				 * Float affects current line */
+ 				if (b->type == BOX_FLOAT_LEFT) {
+-					b->x = cx + x0;
++					/* the text's indent is not the
++					 * float's (VitaSurf) */
++					b->x = cx + x0 - dent;
+ 					if (b->width > 0)
+ 						x0 += b->width;
+ 					left = b;
+@@ -6198,6 +6284,26 @@ layout_line(struct box *first,
+ 	 * (VitaSurf) */
+ 	used_height = layout_line_align(first, b, *y, used_height, content);
+ 
++	/* nor has a line after a break that only empty inlines are on */
++	if (used_height != 0 && first->prev != NULL && !br_box && b != first) {
++		for (d = first; d != b; d = d->next) {
++			if (lh__box_is_float_box(d) || layout_out_of_flow(d))
++				continue;
++			if ((d->type != BOX_INLINE &&
++					d->type != BOX_INLINE_END) ||
++					lh__box_is_replace(d) ||
++					d->margin[LEFT] != 0 ||
++					d->margin[RIGHT] != 0 ||
++					d->padding[LEFT] != 0 ||
++					d->padding[RIGHT] != 0 ||
++					d->border[LEFT].width != 0 ||
++					d->border[RIGHT].width != 0)
++				break;
++		}
++		if (d == b)
++			used_height = 0;
++	}
++
+ 	/*
+ 	 * A line that came out of nothing -- no text, no replaced box,
+ 	 * no inline with a box of its own to draw -- is a line box of no
+@@ -6226,6 +6332,25 @@ layout_line(struct box *first,
+ 		}
+ 	}
+ 
++	/* a block positioned out of the flow is where it would be as a block:
++	 * at the start of the line, below it if there is something on it
++	 * before the block (VitaSurf) */
++	for (d = first, past = false; d != b; d = d->next) {
++		if ((d->type == BOX_INLINE_BLOCK ||
++				d->type == BOX_INLINE_FLEX) &&
++				layout_out_of_flow(d)) {
++			if (layout_static_block(d)) {
++				d->x = 0;
++				d->y = *y + (past ? used_height : 0);
++			}
++		} else if (!lh__box_is_float_box(d) &&
++				((d->type != BOX_INLINE &&
++				  d->type != BOX_INLINE_END) ||
++				 lh__box_is_replace(d))) {
++			past = true;
++		}
++	}
++
+ 	/* handle clearance for br */
+ 	if (br_box && css_computed_clear(br_box->style) != CSS_CLEAR_NONE) {
+ 		int clear_y = layout_clear(cont->float_children,
+@@ -6342,6 +6467,8 @@ static bool layout_inline_container(struct box *inline_container, int width,
+ 
+ 	/* cut for these lines, not where the last ones were cut */
+ 	layout_text_join(inline_container->children);
++	inline_container->rows = inline_container->columns =
++			LINE_BASELINE_NONE;
+ 
+ 	for (c = inline_container->children; c; ) {
+ 
+@@ -7513,6 +7640,42 @@ layout_lists(const html_content *content, struct box *box)
+ }
+ 
+ 
++/**
++ * Whether a block's height is given to it, and not its content's, so that a
++ * percentage of it is a length (CSS 2.1 10.5) (VitaSurf).
++ */
++static bool layout_height_given(const css_unit_ctx *unit_len_ctx,
++		const struct box *box)
++{
++	for (; box != NULL; box = box->parent) {
++		int px;
++
++		if (box->type == BOX_INLINE_CONTAINER ||
++				box->type == BOX_FLOAT_LEFT ||
++				box->type == BOX_FLOAT_RIGHT)
++			continue;
++		if (box->style == NULL)
++			return false;
++		if (box->parent == NULL || lh__box_is_flex_item(box) ||
++				box->type == BOX_TABLE_CELL)
++			return true;
++		if (css_computed_height_px(box->style, unit_len_ctx, 0, &px) !=
++				CSS_HEIGHT_SET) {
++			return layout_out_of_flow(box) &&
++				css_computed_top_px(box->style, unit_len_ctx,
++					0, &px) == CSS_TOP_SET &&
++				css_computed_bottom_px(box->style,
++					unit_len_ctx, 0, &px) ==
++					CSS_BOTTOM_SET;
++		}
++		if (layout_out_of_flow(box) || !lh__length_needs_basis(
++				css_computed_height_px, box->style,
++				unit_len_ctx))
++			return true;
++	}
++	return true;
++}
++
+ /**
+  * Compute box offsets for a relatively or absolutely positioned box with
+  * respect to a box.
+@@ -7567,6 +7730,19 @@ layout_compute_offsets(const css_unit_ctx *unit_len_ctx,
+ 		*top = *right = *bottom = *left = AUTO;
+ 		break;
+ 	case CSS_POSITION_RELATIVE:
++		/* a share of a height nothing has given is auto (VitaSurf) */
++		if ((*top != AUTO || *bottom != AUTO) &&
++				!layout_height_given(unit_len_ctx,
++					containing_block)) {
++			if (*top != AUTO && lh__length_needs_basis(
++					css_computed_top_px, box->style,
++					unit_len_ctx))
++				*top = AUTO;
++			if (*bottom != AUTO && lh__length_needs_basis(
++					css_computed_bottom_px, box->style,
++					unit_len_ctx))
++				*bottom = AUTO;
++		}
+ 		if (*left == AUTO && *right == AUTO) {
+ 			*left = *right = 0;
+ 		} else if (*left == AUTO) {
+@@ -8071,6 +8247,15 @@ static int layout_abs_into(enum layout_abs_place place, int size, int outer)
+ 	return place == ABS_PLACE_END ? size - outer : 0;
+ }
+ 
++/** A box's margins, borders and padding at its sides (VitaSurf). */
++static int layout_abs_edges(const struct box *box)
++{
++	return (box->margin[LEFT] == AUTO ? 0 : box->margin[LEFT]) +
++			box->border[LEFT].width + box->padding[LEFT] +
++			box->padding[RIGHT] + box->border[RIGHT].width +
++			(box->margin[RIGHT] == AUTO ? 0 : box->margin[RIGHT]);
++}
++
+ /**
+  * Layout and position an absolutely positioned box.
+  *
+@@ -8148,16 +8333,35 @@ layout_absolute(struct box *box,
+ 			margin, padding, border);
+ 	box->float_container = NULL;
+ 
+-	/* width: stretch is what its insets leave (VitaSurf) */
++	/* the room it has is what its insets leave, or its static position
++	 * does of the containing block, on the side it grows to, or on the
++	 * nearer side twice (VitaSurf): a menu opened near the right edge had
++	 * been as wide as the whole block */
++	if (left != AUTO || right != AUTO) {
++		available_width -= (left == AUTO ? 0 : left) +
++				(right == AUTO ? 0 : right);
++	} else if (place_x == ABS_PLACE_START) {
++		available_width -= static_left;
++	} else if (place_x == ABS_PLACE_END) {
++		available_width = static_left + size_x;
++	} else {
++		int mid = 2 * static_left + size_x;
++
++		available_width = min(mid, 2 * available_width - mid);
++	}
++
++	/* width: stretch and fit-content go by that (VitaSurf) */
+ 	{
+ 		css_fixed value = 0;
+ 		css_unit unit = CSS_UNIT_PX;
++		uint8_t type = css_computed_width(box->style, &value, &unit);
+ 
+-		if (css_computed_width(box->style, &value, &unit) ==
+-				CSS_WIDTH_STRETCH && width != AUTO) {
+-			width -= (left == AUTO ? 0 : left) +
+-					(right == AUTO ? 0 : right);
+-			width = max(width, 0);
++		if ((type == CSS_WIDTH_STRETCH ||
++				type == CSS_WIDTH_FIT_CONTENT) &&
++				width != AUTO) {
++			width = lh__intrinsic_width(&content->unit_len_ctx,
++					box, type, max(available_width, 0),
++					layout_abs_edges(box));
+ 		}
+ 	}
+ 
+@@ -8175,24 +8379,8 @@ layout_absolute(struct box *box,
+ 		if (margin[RIGHT] == AUTO)
+ 			margin[RIGHT] = 0;
+ 
+-		/* the room is what its static position leaves of the
+-		 * containing block, on the side it grows to, or on the
+-		 * nearer side twice (VitaSurf): a menu opened near the
+-		 * right edge had been as wide as the whole block */
+-		if (place_x == ABS_PLACE_START) {
+-			available_width -= static_left;
+-		} else if (place_x == ABS_PLACE_END) {
+-			available_width = static_left + size_x;
+-		} else {
+-			int mid = 2 * static_left + size_x;
+-
+-			available_width = min(mid, 2 * available_width - mid);
+-		}
+-		width = min(max(box->min_width, available_width),
+-			box->max_width);
+-		width -= box->margin[LEFT] + box->border[LEFT].width +
+-			box->padding[LEFT] + box->padding[RIGHT] +
+-			box->border[RIGHT].width + box->margin[RIGHT];
++		width = lh__shrink_to_fit(&content->unit_len_ctx, box,
++				available_width, layout_abs_edges(box));
+ 
+ 		/* Adjust for {min|max}-width */
+ 		if (max_width >= 0 && width > max_width) width = max_width;
+@@ -8225,8 +8413,8 @@ layout_absolute(struct box *box,
+ 				padding[RIGHT] + border[RIGHT].width +
+ 				margin[RIGHT];
+ 		if (width == AUTO) {
+-			width = min(max(box->min_width, area),
+-					box->max_width) - edges;
++			width = lh__shrink_to_fit(&content->unit_len_ctx,
++					box, area, edges);
+ 		}
+ 		if (max_width >= 0 && width > max_width) width = max_width;
+ 		if (width < min_width) width = min_width;
+@@ -8291,13 +8479,8 @@ layout_absolute(struct box *box,
+ 			margin[RIGHT] = 0;
+ 
+ 		if (left == AUTO && width == AUTO && right != AUTO) {
+-			available_width -= right;
+-
+-			width = min(max(box->min_width, available_width),
+-				box->max_width);
+-			width -= box->margin[LEFT] + box->border[LEFT].width +
+-				box->padding[LEFT] + box->padding[RIGHT] +
+-				box->border[RIGHT].width + box->margin[RIGHT];
++			width = lh__shrink_to_fit(&content->unit_len_ctx, box,
++					available_width, layout_abs_edges(box));
+ 
+ 			/* Adjust for {min|max}-width */
+ 			if (max_width >= 0 && width > max_width)
+@@ -8329,13 +8512,8 @@ layout_absolute(struct box *box,
+ 					padding[LEFT] - width - padding[RIGHT] -
+ 					border[RIGHT].width - margin[RIGHT];
+ 		} else if (left != AUTO && width == AUTO && right == AUTO) {
+-			available_width -= left;
+-
+-			width = min(max(box->min_width, available_width),
+-				box->max_width);
+-			width -= box->margin[LEFT] + box->border[LEFT].width +
+-				box->padding[LEFT] + box->padding[RIGHT] +
+-				box->border[RIGHT].width + box->margin[RIGHT];
++			width = lh__shrink_to_fit(&content->unit_len_ctx, box,
++					available_width, layout_abs_edges(box));
+ 
+ 			/* Adjust for {min|max}-width */
+ 			if (max_width >= 0 && width > max_width)
+@@ -8519,6 +8697,24 @@ layout_absolute(struct box *box,
+ 	      padding[BOTTOM], border[BOTTOM].width, margin[BOTTOM], bottom,
+ 	      containing_block->height);
+ 
++	/* its min-height and max-height say its height before that places it
++	 * (CSS 2.1 10.7) (VitaSurf): one kept from its bottom, or centred by
++	 * its margins, had been placed by the height it would have had */
++	if (height != AUTO) {
++		box->height = height;
++	} else if (top != AUTO && bottom != AUTO && own == ABS_PLACE_NONE) {
++		box->height = containing_block->height - top - bottom -
++				(margin[TOP] == AUTO ? 0 : margin[TOP]) -
++				border[TOP].width - padding[TOP] -
++				padding[BOTTOM] - border[BOTTOM].width -
++				(margin[BOTTOM] == AUTO ? 0 : margin[BOTTOM]);
++		if (box->height < 0)
++			box->height = 0;
++	}
++	if (layout_apply_minmax_height(&content->unit_len_ctx, box,
++			containing_block))
++		height = box->height;
++
+ 	if (top == AUTO && height == AUTO && bottom == AUTO) {
+ 		height = box->height;
+ 		if (margin[TOP] == AUTO)
+@@ -8618,11 +8814,7 @@ layout_absolute(struct box *box,
+ 					padding[BOTTOM] - border[BOTTOM].width -
+ 					margin[BOTTOM] - bottom;
+ 		} else if (top != AUTO && height == AUTO && bottom != AUTO) {
+-			height = containing_block->height -
+-					top - margin[TOP] - border[TOP].width -
+-					padding[TOP] - padding[BOTTOM] -
+-					border[BOTTOM].width - margin[BOTTOM] -
+-					bottom;
++			height = box->height;
+ 		} else if (top != AUTO && height != AUTO && bottom == AUTO) {
+ 			bottom = containing_block->height -
+ 					top - margin[TOP] - border[TOP].width -
+@@ -8647,7 +8839,6 @@ layout_absolute(struct box *box,
+ 		/** \todo Inline ancestors */
+ 	}
+ 	box->height = height;
+-	layout_apply_minmax_height(&content->unit_len_ctx, box, containing_block);
+ 
+ 	return true;
+ }
+@@ -8825,13 +9016,15 @@ static void layout_compute_relative_offset(
+ 			css_computed_position(box->style) ==
+ 			CSS_POSITION_RELATIVE);
+ 
+-	if (box->float_container &&
+-			(css_computed_float(box->style) == CSS_FLOAT_LEFT ||
+-			css_computed_float(box->style) == CSS_FLOAT_RIGHT)) {
+-		containing_block = box->float_container;
+-	} else {
+-		containing_block = box->parent;
+-	}
++	/* the block it is in, a float too, which had gone by the block whose
++	 * floats it is one of (VitaSurf) */
++	for (containing_block = box->parent;
++			containing_block->parent != NULL &&
++			(containing_block->type == BOX_INLINE_CONTAINER ||
++			 containing_block->type == BOX_FLOAT_LEFT ||
++			 containing_block->type == BOX_FLOAT_RIGHT);
++			containing_block = containing_block->parent)
++		;
+ 
+ 	layout_compute_offsets(unit_len_ctx, box, containing_block,
+ 			&top, &right, &bottom, &left);
+diff --git a/content/handlers/html/layout_internal.h b/content/handlers/html/layout_internal.h
+index b4d9c5d..59a5cf6 100644
+--- a/content/handlers/html/layout_internal.h
++++ b/content/handlers/html/layout_internal.h
+@@ -840,6 +840,47 @@ static inline bool lh__is_intrinsic_size(uint8_t type)
+ 	       type == CSS_WIDTH_FIT_CONTENT;
+ }
+ 
++/**
++ * How much of a box's measured widths (layout_minmax_block) is its margins,
++ * borders and padding at its sides (VitaSurf): percentages, which are of a
++ * width not known then, are no part of them.
++ */
++static inline int lh__measured_edges(const css_unit_ctx *unit_len_ctx,
++		const struct box *box)
++{
++	int fixed = 0;
++	float frac = 0;
++
++	if (box->style == NULL)
++		return 0;
++	calculate_mbp_width(unit_len_ctx, box->style, LEFT, true, true, true,
++			&fixed, &frac);
++	calculate_mbp_width(unit_len_ctx, box->style, RIGHT, true, true, true,
++			&fixed, &frac);
++	return fixed;
++}
++
++/**
++ * A box's content width when it is as wide as what is in it asks for, within
++ * the width there is (CSS 2.1 10.3.5) (VitaSurf).
++ *
++ * \param mbp  its margins, borders and padding at its sides, percentages of
++ *             its containing block's width among them: what is in it had been
++ *             made narrower by those
++ */
++static inline int lh__shrink_to_fit(const css_unit_ctx *unit_len_ctx,
++		const struct box *box, int available_width, int mbp)
++{
++	int fixed = lh__measured_edges(unit_len_ctx, box);
++	int w = available_width - mbp;
++
++	if (w > box->max_width - fixed)
++		w = box->max_width - fixed;
++	if (w < box->min_width - fixed)
++		w = box->min_width - fixed;
++	return w;
++}
++
+ /**
+  * The content width an intrinsic sizing keyword gives a box (VitaSurf).
+  *
+@@ -851,6 +892,7 @@ static inline bool lh__is_intrinsic_size(uint8_t type)
+  * below the minimum, as a float shrinks to fit. stretch, which Safari
+  * and Chrome also know as -webkit-fill-available, is the space there is.
+  *
++ * \param unit_len_ctx     length conversion context
+  * \param box              the box, its min_width and max_width known
+  * \param type             the keyword
+  * \param available_width  width of the containing block
+@@ -859,7 +901,8 @@ static inline bool lh__is_intrinsic_size(uint8_t type)
+  * 
+ eturn the content width, or AUTO if the box has none measured
+  */
+-static inline int lh__intrinsic_width(const struct box *box, uint8_t type,
++static inline int lh__intrinsic_width(const css_unit_ctx *unit_len_ctx,
++		const struct box *box, uint8_t type,
+ 		int available_width, int mbp)
+ {
+ 	int w;
+@@ -875,19 +918,15 @@ static inline int lh__intrinsic_width(const struct box *box, uint8_t type,
+ 
+ 	switch (type) {
+ 	case CSS_WIDTH_MAX_CONTENT:
+-		w = box->max_width;
++		w = box->max_width - lh__measured_edges(unit_len_ctx, box);
+ 		break;
+ 	case CSS_WIDTH_MIN_CONTENT:
+-		w = box->min_width;
++		w = box->min_width - lh__measured_edges(unit_len_ctx, box);
+ 		break;
+ 	default:
+-		w = box->max_width < available_width ?
+-				box->max_width : available_width;
+-		if (w < box->min_width)
+-			w = box->min_width;
++		w = lh__shrink_to_fit(unit_len_ctx, box, available_width, mbp);
+ 		break;
+ 	}
+-	w -= mbp;
+ 	return w < 0 ? 0 : w;
+ }
+ 
+@@ -1213,17 +1252,20 @@ static inline void layout_find_dimensions(
+ 		}
+ 
+ 		if (width_kw != 0) {
+-			*width = lh__intrinsic_width(box, width_kw,
++			*width = lh__intrinsic_width(unit_len_ctx, box,
++					width_kw,
+ 					available_width, mbp);
+ 		}
+ 		if (min_width_kw != 0) {
+-			int w = lh__intrinsic_width(box, min_width_kw,
++			int w = lh__intrinsic_width(unit_len_ctx, box,
++					min_width_kw,
+ 					available_width, mbp);
+ 
+ 			*min_width = w == AUTO ? 0 : w;
+ 		}
+ 		if (max_width_kw != 0) {
+-			int w = lh__intrinsic_width(box, max_width_kw,
++			int w = lh__intrinsic_width(unit_len_ctx, box,
++					max_width_kw,
+ 					available_width, mbp);
+ 
+ 			*max_width = w == AUTO ? -1 : w;

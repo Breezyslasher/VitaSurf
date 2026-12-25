@@ -1,0 +1,227 @@
+diff --git a/content/handlers/html/box_construct.c b/content/handlers/html/box_construct.c
+index 4c1b0f0..1665dac 100644
+--- a/content/handlers/html/box_construct.c
++++ b/content/handlers/html/box_construct.c
+@@ -6470,19 +6470,6 @@ static bool neighbour_same_type(dom_node *a, dom_string *name)
+  * had been selected again, and the Guardian's body, whose children are
+  * read by "~", came to more than may be restyled for each child put in.
+  */
+-/* what such rules can style under a sibling, gathered once a settle */
+-static css_dynamic_key *settle_keys;
+-static uint32_t settle_n_keys;
+-static bool settle_keyed, settle_keys_ready;
+-
+-static void settle_keys_drop(void)
+-{
+-	free(settle_keys);
+-	settle_keys = NULL;
+-	settle_n_keys = 0;
+-	settle_keys_ready = false;
+-}
+-
+ /* box_restyle_keyed_under keeps the selection data libcss holds for the
+  * elements under the element it is given (VitaSurf): it lets it go where
+  * an ancestor's class, id or attribute changed, which the data's filter
+@@ -6511,25 +6498,30 @@ static enum box_restyle neighbour_restyle(html_content *c, dom_node *n,
+ 		/* under it, only what those rules can style, by their
+ 		   subjects' keys, where they have them (VitaSurf): the
+ 		   Guardian's sheets have such rules, and each sibling's
+-		   whole subtree came to more than may be restyled */
+-		if (!settle_keys_ready) {
+-			settle_keyed = html_order_outer_subjects(c,
+-					&settle_keys, &settle_n_keys);
+-			settle_keys_ready = true;
+-		}
+-		r = box_restyle(c, n, !settle_keyed, budget);
+-		if (settle_keyed && settle_n_keys > 0 &&
+-				r != BOX_RESTYLE_LAYOUT) {
++		   whole subtree came to more than may be restyled. And only
++		   the rules this sibling can be the one read by: with
++		   "li:last-child a" in a sheet, every link under each of
++		   the body's children, none of them an li, was restyled for
++		   each advert put into the body, a second a time on the
++		   Vita on npr.org */
++		css_dynamic_key *under = NULL;
++		uint32_t n_under = 0;
++		bool keyed = html_order_outer_subjects(c, n, &under,
++				&n_under);
++
++		r = box_restyle(c, n, !keyed, budget);
++		if (keyed && n_under > 0 && r != BOX_RESTYLE_LAYOUT) {
+ 			enum box_restyle u;
+ 
+ 			keyed_keep_data = true;
+-			u = box_restyle_keyed_under(c, n, settle_keys,
+-					settle_n_keys, false, budget);
++			u = box_restyle_keyed_under(c, n, under, n_under,
++					false, budget);
+ 			keyed_keep_data = false;
+ 
+ 			if (u > r)
+ 				r = u;
+ 		}
++		free(under);
+ 	}
+ 	if (r == BOX_RESTYLE_LAYOUT && *budget == 0)
+ 		restyle_why = "the siblings a selector reads are more than "
+@@ -6789,7 +6781,6 @@ enum box_restyle box_child_settle(html_content *c, bool discard)
+ 	}
+ 	n_neighbours = 0;
+ 	neighbours_over = false;
+-	settle_keys_drop();
+ 	return res;
+ }
+ 
+diff --git a/content/handlers/html/html.c b/content/handlers/html/html.c
+index 3de9c84..275ed37 100644
+--- a/content/handlers/html/html.c
++++ b/content/handlers/html/html.c
+@@ -7031,15 +7031,68 @@ static bool html_child_of(dom_node *n, dom_node *e)
+ }
+ 
+ /** The css_has_shape bits of every sheet the document has (VitaSurf). */
++/** What an element's name, id and classes are, for libcss. */
++static void html_order_element_get(dom_node *e, css_order_element *el)
++{
++	dom_string *s = NULL;
++
++	memset(el, 0, sizeof(*el));
++	if (dom_node_get_node_name(e, &s) == DOM_NO_ERR && s != NULL) {
++		if (dom_string_intern(s, &el->name) != DOM_NO_ERR)
++			el->name = NULL;
++		dom_string_unref(s);
++	}
++	s = NULL;
++	if (dom_element_get_attribute(e, corestring_dom_id, &s) ==
++			DOM_NO_ERR && s != NULL) {
++		if (dom_string_intern(s, &el->id) != DOM_NO_ERR)
++			el->id = NULL;
++		dom_string_unref(s);
++	}
++	if (dom_element_get_classes(e, &el->classes, &el->n_classes) !=
++			DOM_NO_ERR) {
++		el->classes = NULL;
++		el->n_classes = 0;
++	}
++}
++
+ /* exported interface documented in html/private.h */
+-bool html_order_outer_subjects(html_content *c, css_dynamic_key **keys,
+-		uint32_t *n)
++bool html_order_outer_subjects(html_content *c, dom_node *e,
++		css_dynamic_key **keys, uint32_t *n)
+ {
+ 	uint32_t alloc = 0, i, k;
+ 	bool any = false;
++	/* the element and its ancestors: one deeper than this has every
++	 * rule counted */
++	css_order_element el[64];
++	uint32_t depth = 0;
++	dom_node *at = dom_node_ref(e);
+ 
+ 	*keys = NULL;
+ 	*n = 0;
++	while (at != NULL) {
++		dom_node *up = NULL;
++		dom_node_type type;
++
++		if (dom_node_get_node_type(at, &type) != DOM_NO_ERR ||
++				type != DOM_ELEMENT_NODE) {
++			dom_node_unref(at);
++			break;
++		}
++		if (depth == sizeof(el) / sizeof(el[0])) {
++			dom_node_unref(at);
++			any = true;
++			break;
++		}
++		html_order_element_get(at, &el[depth]);
++		if (depth > 0)
++			el[depth - 1].parent = &el[depth];
++		depth++;
++		if (dom_node_get_parent_node(at, &up) != DOM_NO_ERR)
++			up = NULL;
++		dom_node_unref(at);
++		at = up;
++	}
+ 	for (i = 0; i < c->stylesheet_count && !any; i++) {
+ 		struct hlcache_handle *h = c->stylesheets[i].sheet;
+ 		struct nscss_import *imports;
+@@ -7048,18 +7101,28 @@ bool html_order_outer_subjects(html_content *c, css_dynamic_key **keys,
+ 		if (!dynamic_sheet_ready(h))
+ 			continue;
+ 		if (css_stylesheet_order_outer_subjects(
+-				nscss_get_stylesheet(h), keys, n, &alloc,
+-				&any) != CSS_OK)
++				nscss_get_stylesheet(h), &el[0], keys, n,
++				&alloc, &any) != CSS_OK)
+ 			any = true;
+ 		imports = nscss_get_imports(h, &ni);
+ 		for (k = 0; k < ni && !any; k++) {
+ 			if (dynamic_sheet_ready(imports[k].c) &&
+ 			    css_stylesheet_order_outer_subjects(
+ 					nscss_get_stylesheet(imports[k].c),
+-					keys, n, &alloc, &any) != CSS_OK)
++					&el[0], keys, n, &alloc, &any) !=
++					CSS_OK)
+ 				any = true;
+ 		}
+ 	}
++	while (depth-- > 0) {
++		if (el[depth].name != NULL)
++			lwc_string_unref(el[depth].name);
++		if (el[depth].id != NULL)
++			lwc_string_unref(el[depth].id);
++		/* the list is the element's, with a reference to each */
++		for (i = 0; i < el[depth].n_classes; i++)
++			lwc_string_unref(el[depth].classes[i]);
++	}
+ 	if (any) {
+ 		free(*keys);
+ 		*keys = NULL;
+diff --git a/content/handlers/html/private.h b/content/handlers/html/private.h
+index 1b6f1ae..5e6e48e 100644
+--- a/content/handlers/html/private.h
++++ b/content/handlers/html/private.h
+@@ -1225,10 +1225,12 @@ uint32_t html_sheets_has_shape(html_content *c);
+  * The keys of what the document's rules that read a compound's siblings
+  * left of a descendant or child combinator can style (VitaSurf;
+  * css_stylesheet_order_outer_subjects): false when some such rule's
+- * subject has none, and every element counts. The caller frees *keys.
++ * subject has none, and every element counts. Of the rules e, one of
++ * those siblings, can be read by, by its name, id and classes. The caller
++ * frees *keys.
+  */
+-bool html_order_outer_subjects(html_content *c, css_dynamic_key **keys,
+-		uint32_t *n);
++bool html_order_outer_subjects(html_content *c, dom_node *e,
++		css_dynamic_key **keys, uint32_t *n);
+ 
+ /**
+  * Enter and leave the document's parser, feeding or resuming it
+diff --git a/frontends/framebuffer/framebuffer.c b/frontends/framebuffer/framebuffer.c
+index 0588ef4..5465c96 100644
+--- a/frontends/framebuffer/framebuffer.c
++++ b/frontends/framebuffer/framebuffer.c
+@@ -281,6 +281,8 @@ framebuffer_plot_rectangle(const struct redraw_context *ctx,
+ }
+ 
+ 
++static nsfb_colour_t fb_colour(colour c);
++
+ /**
+  * Plot a polygon
+  *
+@@ -301,7 +303,11 @@ framebuffer_plot_polygon(const struct redraw_context *ctx,
+ 		   const int *p,
+ 		   unsigned int n)
+ {
+-	if (!nsfb_plot_polygon(nsfb, p, n, style->fill_colour)) {
++	/* the surface library's alpha is of what is seen, NetSurf's of what
++	 * is not (VitaSurf): handed over as it was, every solid polygon, the
++	 * mitred corners of borders and the player's play mark among them,
++	 * was one of no opacity at all, and drew nothing */
++	if (!nsfb_plot_polygon(nsfb, p, n, fb_colour(style->fill_colour))) {
+ 		return NSERROR_INVALID;
+ 	}
+ 	return NSERROR_OK;

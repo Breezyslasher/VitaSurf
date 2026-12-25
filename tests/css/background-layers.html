@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<title>Backgrounds of several layers, and gradients, as computed</title>
+<div id=a></div><div id=b style="background:inherit"></div>
+<script>
+/* What getComputedStyle says of each; the answers are Chrome's. */
+var g = getComputedStyle(a);
+function is(name, got, want) { console.log(got === want ? 'PASS ' + name : 'FAIL ' + name + ': ' + got + ' for ' + want); }
+var RB = 'rgb(255, 0, 0), rgb(0, 0, 255))';
+[
+ ['linear-gradient(red,blue)', 'linear-gradient(' + RB],
+ ['linear-gradient(to top left,red 10%,blue)', 'linear-gradient(to left top, rgb(255, 0, 0) 10%, rgb(0, 0, 255))'],
+ ['linear-gradient(30deg,red,blue 20px)', 'linear-gradient(30deg, rgb(255, 0, 0), rgb(0, 0, 255) 20px)'],
+ ['radial-gradient(red,blue)', 'radial-gradient(' + RB],
+ ['radial-gradient(circle,red,blue)', 'radial-gradient(circle, ' + RB],
+ ['radial-gradient(circle closest-side at 10px 20%,red,blue 40%)', 'radial-gradient(circle closest-side at 10px 20%, rgb(255, 0, 0), rgb(0, 0, 255) 40%)'],
+ ['radial-gradient(30px at left top,red,blue)', 'radial-gradient(30px at 0% 0%, ' + RB],
+ ['radial-gradient(30% 20px at bottom,red,blue)', 'radial-gradient(30% 20px at 50% 100%, ' + RB],
+ ['conic-gradient(red,blue)', 'conic-gradient(' + RB],
+ ['repeating-linear-gradient(red,blue 20%)', 'repeating-linear-gradient(rgb(255, 0, 0), rgb(0, 0, 255) 20%)'],
+ ['none', 'none'],
+ ['linear-gradient(red,blue),url(http://a/b.png)', 'linear-gradient(' + RB + ', url("http://a/b.png")'],
+ ['none,url(http://a/b.png)', 'none, url("http://a/b.png")'],
+].forEach(function(c) { a.style.backgroundImage = ''; a.style.backgroundImage = c[0]; is(c[0], g.backgroundImage, c[1]); });
+/* what is no gradient is not taken */
+['linear-gradient()', 'radial-gradient(circle 10px 20px,red,blue)', 'radial-gradient(30%,red,blue)',
+ 'radial-gradient(10px at right 10px bottom,red,blue)', 'linear-gradient(in nowhere,red,blue)', 'conic-gradient(at,red,blue)',
+ 'linear-gradient(red,30%)', 'url(a),red'].forEach(function(v) { is('refused: ' + v, CSS.supports('background-image', v), false); });
+['linear-gradient(red)', 'linear-gradient(in oklab,red,blue)', 'linear-gradient(to right in oklch longer hue,red,blue)', 'conic-gradient(in hsl from 1turn,red,blue)',
+ 'radial-gradient(circle at center in lab,red,blue)', 'linear-gradient(red,30%,blue)'].forEach(function(v) { is('taken: ' + v, CSS.supports('background-image', v), true); });
+
+a.style.cssText = 'background:url(http://a/1) 10px 20px/30px no-repeat padding-box content-box,' +
+ 'linear-gradient(red,blue) right 10px bottom/cover space round border-box,green';
+is('position', g.backgroundPosition, '10px 20px, calc(100% - 10px) 100%, 0% 0%');
+is('position-x', g.backgroundPositionX, '10px, calc(100% - 10px), 0%');
+is('size', g.backgroundSize, '30px auto, cover, auto');
+is('repeat', g.backgroundRepeat, 'no-repeat, space round, repeat');
+is('origin', g.backgroundOrigin, 'padding-box, border-box, padding-box');
+is('clip', g.backgroundClip, 'content-box, border-box, border-box');
+is('the colour is the last layer\'s', g.backgroundColor, 'rgb(0, 128, 0)');
+a.appendChild(b);
+is('inherited', getComputedStyle(b).backgroundSize + ' ' + getComputedStyle(b).backgroundPosition, '30px auto, cover, auto 10px 20px, calc(100% - 10px) 100%, 0% 0%');
+a.style.backgroundSize = '5px';
+is('one value for all', g.backgroundSize, '5px auto, 5px auto, 5px auto');
+is('a colour above another layer', CSS.supports('background', 'red,url(a)'), false);
+a.style.cssText = 'background-image:url(a),url(b);background-size:10px 20px,30px 40px!important;background-position:1px 2px,3px 4px!important';
+is('important', g.backgroundSize + ' ' + g.backgroundPosition, '10px 20px, 30px 40px 1px 2px, 3px 4px');
+a.style.cssText = 'background-size:10px 20px!important';
+is('important, and one', g.backgroundSize, '10px 20px');
+</script>

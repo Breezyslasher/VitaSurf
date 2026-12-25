@@ -1,0 +1,135 @@
+diff --git a/frontends/framebuffer/fbtk/fbtk.c b/frontends/framebuffer/fbtk/fbtk.c
+--- a/frontends/framebuffer/fbtk/fbtk.c
++++ b/frontends/framebuffer/fbtk/fbtk.c
+@@ -647,6 +647,60 @@
+ 	return root->redraw.needed | root->redraw.child;
+ }
+ 
++/** A widget's box on the screen (VitaSurf). */
++static void widget_box(fbtk_widget_t *widget, nsfb_bbox_t *box)
++{
++	box->x0 = fbtk_get_absx(widget);
++	box->y0 = fbtk_get_absy(widget);
++	box->x1 = box->x0 + widget->width;
++	box->y1 = box->y0 + widget->height;
++}
++
++static bool boxes_overlap(const nsfb_bbox_t *a, const nsfb_bbox_t *b)
++{
++	return a->x0 < b->x1 && b->x0 < a->x1 &&
++			a->y0 < b->y1 && b->y0 < a->y1;
++}
++
++/** Grow one box, which may be empty, to take in another. */
++static void box_add(nsfb_bbox_t *to, const nsfb_bbox_t *box)
++{
++	if (to->x1 <= to->x0) {
++		*to = *box;
++		return;
++	}
++	if (box->x0 < to->x0)
++		to->x0 = box->x0;
++	if (box->y0 < to->y0)
++		to->y0 = box->y0;
++	if (box->x1 > to->x1)
++		to->x1 = box->x1;
++	if (box->y1 > to->y1)
++		to->y1 = box->y1;
++}
++
++/* exported function documented in fbtk.h */
++bool
++fbtk_get_cover(fbtk_widget_t *widget, nsfb_bbox_t *cover)
++{
++	nsfb_bbox_t own, box;
++	fbtk_widget_t *w, *above;
++
++	widget_box(widget, &own);
++	cover->x0 = cover->y0 = cover->x1 = cover->y1 = 0;
++	for (w = widget; w->parent != NULL; w = w->parent) {
++		/* prev is the next one up */
++		for (above = w->prev; above != NULL; above = above->prev) {
++			if (!above->mapped)
++				continue;
++			widget_box(above, &box);
++			if (boxes_overlap(&own, &box))
++				box_add(cover, &box);
++		}
++	}
++	return cover->x1 > cover->x0;
++}
++
+ /** Perform a depth-first tree-walk, calling the redraw callback of the widgets in turn.
+  *
+  * This function makes no decisions of its own and simply walks the
+@@ -682,8 +736,24 @@
+ 
+ 	/* walk the widgets children if child flag is set */
+ 	if (widget->redraw.child) {
++		/* bottom to top; what is drawn under a widget has drawn over
++		 * it, so it is drawn again: a page's animated image was
++		 * left on top of the menu (VitaSurf) */
++		nsfb_bbox_t drawn = { 0, 0, 0, 0 };
++		nsfb_bbox_t box;
++
+ 		cwidget = widget->last_child;
+ 		while (cwidget != NULL) {
++			if (cwidget->mapped && drawn.x1 > drawn.x0) {
++				widget_box(cwidget, &box);
++				if (boxes_overlap(&drawn, &box))
++					fbtk_request_redraw(cwidget);
++			}
++			if (cwidget->mapped && (cwidget->redraw.needed ||
++					cwidget->redraw.child)) {
++				widget_box(cwidget, &box);
++				box_add(&drawn, &box);
++			}
+ 			do_redraw(nsfb, cwidget);
+ 			cwidget = cwidget->prev;
+ 		}
+diff --git a/frontends/framebuffer/fbtk.h b/frontends/framebuffer/fbtk.h
+--- a/frontends/framebuffer/fbtk.h
++++ b/frontends/framebuffer/fbtk.h
+@@ -308,6 +308,14 @@
+ void fbtk_request_redraw(fbtk_widget_t *widget);
+ 
+ /**
++ * What lies over a widget: the box around the widgets above it, or above
++ * what holds it, that overlap it (VitaSurf).
++ *
++ * \return false if nothing does
++ */
++bool fbtk_get_cover(fbtk_widget_t *widget, nsfb_bbox_t *cover);
++
++/**
+  * Destroy a widget and all its descendants.
+  *
+  * Removes a widget from the hierachy and frees it and all its children.
+diff --git a/frontends/framebuffer/gui.c b/frontends/framebuffer/gui.c
+--- a/frontends/framebuffer/gui.c
++++ b/frontends/framebuffer/gui.c
+@@ -546,7 +546,7 @@
+ 	}
+ 	if (bwidget->pany >= height || bwidget->pany <= -height ||
+ 	    bwidget->panx >= width || bwidget->panx <= -width ||
+-	    pinned_n < 0) {
++	    pinned_n < 0 || fbtk_get_cover(widget, &dstbox)) {
+ 
+ 		bwidget->scrolly += bwidget->pany;
+ 		bwidget->scrollx += bwidget->panx;
+@@ -1791,6 +1791,15 @@
+ 		fbtk_redraw(fbtk);
+ 
+ #ifdef __vita__
++		/* videos are drawn by the GPU over the screen: not over
++		 * what lies on the page (VitaSurf) */
++		if (window_list != NULL) {
++			nsfb_bbox_t cover;
++
++			vita_surface_video_cover(fbtk_get_cover(
++					window_list->browser, &cover) ?
++					&cover : NULL);
++		}
+ 		draw_us += vita_now_us() - a;
+ 		rounds++;
+ 		if (vita_now_us() - report_us >= 1000000ull) {

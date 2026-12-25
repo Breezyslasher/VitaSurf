@@ -5,9 +5,10 @@
 # Needs gcc-arm-linux-gnueabihf, g++-arm-linux-gnueabihf and qemu-user.
 #   tests/cdm/run.sh [OUT_DIR]
 # TRACE=FILE writes the module's calls into VitaSurf there (cdm_trace.c)
-set -e
+set -eo pipefail
 R=$(cd "$(dirname "$0")/../.." && pwd)
 OUT=${1:-$(mktemp -d)}
+[ $# -gt 0 ] || trap 'rm -rf "${OUT:?}"' EXIT
 CC=arm-linux-gnueabihf-gcc
 CXX=arm-linux-gnueabihf-g++
 # MODE=thumb builds both sides as Thumb-2, as the Vita build is
@@ -34,3 +35,18 @@ echo
 mkdir -p "$OUT/store"
 qemu-arm -L /usr/arm-linux-gnueabihf "$OUT/cdm-load-test" \
   "$OUT/libfakecdm.so" "$OUT/store" ${TRACE:+"$TRACE"}
+# the stand-ins against glibc
+$CC $CF -std=gnu99 -static -I"$R/vita/cdm" -Wl,--wrap=vsnprintf -w \
+  -o "$OUT/shim-test" "$R/tests/cdm/shim-test.c" "$OUT/glibc_shim.o" \
+  "$OUT/elf_arm.o" "$OUT/cdm_log.o" "$OUT/vproc.o" -lpthread -lm
+qemu-arm "$OUT/shim-test"
+# the loader against changed modules, laid out in one block and a segment
+# at a time
+$CC $CF -fPIC -shared -nostartfiles -Wl,-z,max-page-size=0x1000 \
+  -Wl,-z,separate-code -Wl,--hash-style=${HASH:-both} -w \
+  -o "$OUT/small.so" "$R/tests/cdm/small-module.c"
+$CC $CF -std=gnu99 -static -I"$R/vita/cdm" -o "$OUT/elf-fuzz" \
+  "$R/tests/cdm/elf-fuzz.c" "$OUT/elf_arm.o" "$OUT/vproc.o" -lpthread
+qemu-arm "$OUT/elf-fuzz" "$OUT/small.so" "${ROUNDS:-4000}" "${SEED:-1}"
+CDM_SEGMENTED=1 qemu-arm "$OUT/elf-fuzz" "$OUT/small.so" "${ROUNDS:-4000}" \
+  "${SEED:-1}"

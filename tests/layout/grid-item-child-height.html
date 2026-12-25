@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<!-- What is a share of a grid item's height has the height the item was stretched to: nos.nl's menu, height: 100% in a list item of its bar, was as tall as its words. The expected lines are Chrome's. -->
+
+<script>var out=[];function note(s){if(!/NOTHINGDROPPED/.test(s))out.push(s);}</script>
+<style>body{margin:0}.g{display:grid;grid-template-columns:auto minmax(auto,300px) auto;width:700px;height:72px}.g>*{background:#ddd}
+.b{height:100%;width:fit-content;display:flex;align-items:center;border:0;padding:8px;box-sizing:border-box}.x{width:20px;height:20px;background:red}</style>
+<div class=g id=a><div><div class=b><i class=x></i></div></div><div><div class=b><i class=x></i></div></div><div style="margin-left:auto"><div class=b><i class=x></i></div></div></div>
+<div class=g id=c><div style="margin-right:auto"><div class=b><i class=x></i></div></div><div style="justify-self:end"><div class=b><i class=x></i></div></div><div style="margin:auto"><div class=b><i class=x></i></div></div></div>
+<div class=g id=d style="height:auto"><div style="height:90px"></div><div style="margin-left:auto"><button class=b><i class=x></i></button></div><div style="justify-self:center"><div class=b><i class=x></i></div></div></div>
+<div class=g id=e style="display:flex"><div style="margin-left:auto"><div class=b><i class=x></i></div></div><div style="margin-top:auto"><div class=b><i class=x></i></div></div><div style="align-self:center"><div class=b><i class=x></i></div></div></div>
+<div class=g id=f style="grid-template-rows:30px 42px;grid-template-columns:1fr 1fr"><div style="margin-left:auto;grid-row:1/3"><div class=b><i class=x></i></div></div><div style="width:50px"><div class=b></div></div><div style="width:50px;margin-left:auto"><div class=b></div></div></div>
+<script>
+onload=function(){['a','c','d','e','f'].forEach(function(k){var g=document.getElementById(k);[].forEach.call(g.children,function(e,i){var c=e.firstElementChild,r=e.getBoundingClientRect(),q=c?c.getBoundingClientRect():{},t=g.getBoundingClientRect().top;note(''+k+i+' '+[r.left,r.top-t,r.width,r.height]+' / '+[q.left,q.top-t,q.width,q.height]);});});};
+</script>
+<script>setTimeout(function(){var want=[
+ "a0 0,0,200,72 / 0,0,36,72",
+ "a1 200,0,300,72 / 200,0,36,72",
+ "a2 664,0,36,72 / 664,0,36,72",
+ "c0 0,0,36,72 / 0,0,36,72",
+ "c1 464,0,36,72 / 464,0,36,72",
+ "c2 582,18,36,36 / 582,18,36,36",
+ "d0 0,0,182,90 / ,NaN,,",
+ "d1 446,0,36,90 / 446,0,36,90",
+ "d2 573,0,36,90 / 573,0,36,90",
+ "e0 592,0,36,72 / 592,0,36,72",
+ "e1 628,36,36,36 / 628,36,36,36",
+ "e2 664,18,36,36 / 664,18,36,36",
+ "f0 314,0,36,72 / 314,0,36,72",
+ "f1 350,0,50,30 / 350,0,16,30",
+ "f2 650,30,50,42 / 650,30,16,42"
+ ];
+ for(var i=0;i<Math.max(out.length,want.length);i++)console.log((out[i]===want[i]?'PASS ':'FAIL ')+out[i]+(out[i]===want[i]?'':', Chrome: '+want[i]));},1800);</script>

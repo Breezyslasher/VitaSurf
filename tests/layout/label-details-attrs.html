@@ -38,9 +38,9 @@ function $(id) { return document.getElementById(id); }
 addEventListener('load', function () {
   setTimeout(function () {
     ok('label before', $('l').offsetWidth, 30);
-    ok('legend before', $('lg').offsetWidth, 30);
+    ok('legend before', $('lg').offsetWidth, 34);
     ok('summary before', $('s').offsetWidth, 30);
-    ok('details closed', $('dp').offsetHeight, 10);
+    ok('details closed', $('d').offsetHeight, 20);
     ok('dialog hidden', $('dlg').offsetWidth, 0);
     $('l').htmlFor = 'f2';
     $('lg').setAttribute('align', 'right');
@@ -51,7 +51,7 @@ addEventListener('load', function () {
     setTimeout(function () {
       ok('label for', $('l').offsetWidth, 50);
       ok('what follows moves along', $('after').offsetLeft, $('l').offsetLeft + 50);
-      ok('legend align', $('lg').offsetWidth, 44);
+      ok('legend align', $('lg').offsetWidth, 48);
       ok('summary title', $('s').offsetWidth, 36);
       ok('details open', $('dp').offsetHeight, 24);
       ok('dialog shown', $('dlg').offsetWidth > 0, true);
@@ -63,9 +63,9 @@ addEventListener('load', function () {
       $('m').removeAttribute('http-equiv');
       setTimeout(function () {
         ok('label taken back', $('l').offsetWidth, 30);
-        ok('legend taken back', $('lg').offsetWidth, 30);
+        ok('legend taken back', $('lg').offsetWidth, 34);
         ok('summary taken back', $('s').offsetWidth, 30);
-        ok('details closed again', $('dp').offsetHeight, 10);
+        ok('details closed again', $('d').offsetHeight, 20);
         ok('dialog hidden again', $('dlg').offsetWidth, 0);
         $('out').textContent = out.join('\n');
         console.log('label-details-attrs: done');

@@ -1,0 +1,20 @@
+<!DOCTYPE html><meta charset=utf-8><title>Escapes and comments round rewritten selectors</title>
+<!-- libcss's text passes (nesting, :not() of combinators, @scope) take an
+     escaped quote as a name's and a comment's text as nothing (VitaSurf):
+     either had begun a string that took the rules after it, as Tailwind's
+     list-image-[url('data:...')] did on its own site. Chrome passes all. -->
+<style>i{display:block}</style>
+<style>.a\'b{color:red}.k0:not(.o *){height:9px}</style>
+<style>@layer u{.k1{height:1px}.a-\[url\(\'data\:x\;b\'\)\]{color:red}.k1:not(.o *){height:9px}}</style>
+<style>.a\"b{color:red}.k2:not(.o,.p .q){height:9px}</style>
+<style>/* it's */.k3:not(.o *){height:9px}</style>
+<style>.a{color:red}/* don't */.k4:not(.o *){height:9px}</style>
+<style>.k5/* it's, */:not(.o *){height:9px}</style>
+<style>.a{color:red}/*"*/.k6:not(.o,.p .q){height:9px}</style>
+<style>@scope (html){.a\'b{color:red}.k7{height:9px}}</style>
+<style>@scope (html) to (.z){/* it's */.k8{height:9px}}</style>
+<style>/* url( */.a{;;}.k9:not(.o *){height:9px}</style>
+<style>.a/* url( */{color:red;&:not(.o *) .w{color:red}}.k10{height:9px}</style>
+<style>.a{background:url(data:image/png;base64,AA/*=)}.k11:not(.o *){height:9px}</style>
+<i class=k0 title="an escaped quote in a class"></i><i class=k1 title="in a layer"></i><i class=k2 title="an escaped double quote"></i><i class=k3 title="an apostrophe in a comment"></i><i class=k4 title="a comment after a rule"></i><i class=k5 title="a comment in the selector"></i><i class=k6 title="a quote in a comment"></i><i class=k7 title="in a scope"></i><i class=k8 title="in a scope with a limit"></i><i class=k9 title="url( in a comment"></i><i class=k10 title="url( in a comment, nested"></i><i class=k11 title="a mark of a comment in a url"></i>
+<script>onload=function(){[].forEach.call(document.querySelectorAll('i'),function(e){var g=e.getBoundingClientRect().height;console.log((g===9?'PASS ':'FAIL ')+e.title+(g===9?'':' '+g));});};</script>

@@ -1,0 +1,7 @@
+<!DOCTYPE html>
+<!-- A late sheet with ::selection for everything, which no element is styled
+     by here, builds nothing: the log must not say "built again". -->
+<meta charset=utf-8><p id=a>one</p><script>
+onload=function(){setTimeout(function(){var s=document.createElement('style');s.textContent='*::selection{color:red}::-webkit-scrollbar{width:3px}#a::selection{color:red}#a{color:rgb(1,2,3)}*::backdrop{color:red}';document.head.appendChild(s);
+setTimeout(function(){console.log('late-selection-sheet: '+(getComputedStyle(document.getElementById('a')).color==='rgb(1, 2, 3)'?'PASS':'FAIL')+' the rest of it');console.log('late-selection-sheet: done');},150);},100);};
+</script>

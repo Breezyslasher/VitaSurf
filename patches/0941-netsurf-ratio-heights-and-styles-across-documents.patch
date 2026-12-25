@@ -1,0 +1,490 @@
+diff --git a/content/handlers/html/css.c b/content/handlers/html/css.c
+index f80a71e..c5f0cbf 100644
+--- a/content/handlers/html/css.c
++++ b/content/handlers/html/css.c
+@@ -172,10 +172,11 @@ static dom_string *sheet_attribute(dom_node *node, dom_string *attr,
+  * \param value  that attribute's new value, or NULL
+  */
+ /**
+- * Whether a node is in the document (VitaSurf): its tree's root is the
+- * document, or a shadow root whose host is in it.
++ * Whether a node is in the page's document (VitaSurf): its tree's root is
++ * the document, or a shadow root whose host is in it. In another, as where a
++ * script moved a STYLE into a frame's, it is as good as in none.
+  */
+-static bool css_node_connected(dom_node *node)
++static bool css_node_connected(const html_content *c, dom_node *node)
+ {
+ 	dom_node *n = dom_node_ref(node), *up = NULL;
+ 	dom_node_type type;
+@@ -192,7 +193,7 @@ static bool css_node_connected(dom_node *node)
+ 		if (dom_node_get_node_type(n, &type) != DOM_NO_ERR)
+ 			break;
+ 		if (type == DOM_DOCUMENT_NODE) {
+-			connected = true;
++			connected = n == (dom_node *) c->document;
+ 			break;
+ 		}
+ 		if (type != DOM_DOCUMENT_FRAGMENT_NODE ||
+@@ -244,7 +245,7 @@ static bool css_sheet_unused(html_content *c, const struct html_stylesheet *s,
+ 	/* a STYLE or LINK out of the document has no sheet in its
+ 	 * cascade, as CSSOM has it (VitaSurf): one a script removed went
+ 	 * on styling the page */
+-	if (!css_node_connected(node) && !css_adopted_by_document(node)) {
++	if (!css_node_connected(c, node) && !css_adopted_by_document(node)) {
+ 		return true;
+ 	}
+ 
+@@ -951,6 +952,7 @@ html_create_style_element(html_content *c, dom_node *style)
+ 	c->stylesheets[c->stylesheet_count].is_link = false;
+ 	c->stylesheets[c->stylesheet_count].blocks_scripts = false;
+ 	c->stylesheets[c->stylesheet_count].disconnected = false;
++	c->stylesheets[c->stylesheet_count].strayed = false;
+ 	c->stylesheets[c->stylesheet_count].override = NULL;
+ 	c->stylesheets[c->stylesheet_count].unused = css_sheet_unused(c,
+ 			&c->stylesheets[c->stylesheet_count], style, NULL,
+@@ -1152,6 +1154,19 @@ bool html_css_update_style(html_content *c, dom_node *style)
+ }
+ 
+ 
++/** Whether an element is another document's now (VitaSurf). */
++static bool css_node_strayed(const html_content *c, dom_node *node)
++{
++	dom_document *doc = NULL;
++
++	if (dom_node_get_owner_document(node, &doc) != DOM_NO_ERR)
++		return false;
++	if (doc != NULL)
++		dom_node_unref(doc);
++	return doc != c->document;
++}
++
++
+ /**
+  * Take a sheet out of the cascade, or put it back, when its element has
+  * left the document or come back since last looked (VitaSurf). The page
+@@ -1171,8 +1186,10 @@ static void html_css_check_connected(html_content *c)
+ 
+ 		if (s->node == NULL)
+ 			continue;
+-		gone = !css_node_connected(s->node) &&
++		gone = !css_node_connected(c, s->node) &&
+ 		       !css_adopted_by_document(s->node);
++		if (gone && !s->is_link && css_node_strayed(c, s->node))
++			s->strayed = true;
+ 		if (gone != s->disconnected) {
+ 			s->disconnected = gone;
+ 			changed = true;
+@@ -1278,6 +1295,12 @@ bool html_css_process_style(html_content *c, dom_node *node)
+ 		return html_css_update_style(c, node);
+ 	}
+ 
++	/* back from another document, where its text may have changed */
++	if (s->strayed) {
++		s->strayed = false;
++		s->modified = true;
++		guit->misc->schedule(0, html_css_process_modified_styles, c);
++	}
+ 	s->unused = css_sheet_unused(c, s, node, NULL, NULL);
+ 
+ 	return true;
+@@ -1337,7 +1360,7 @@ void html_css_link_disabled(html_content *c, dom_node *node, bool disabled)
+ 		}
+ 		return;
+ 	}
+-	if (!disabled && css_node_connected(node))
++	if (!disabled && css_node_connected(c, node))
+ 		html_css_link_fetch(c, node);
+ }
+ 
+@@ -1483,6 +1506,7 @@ static bool html_css_link_fetch(html_content *htmlc, dom_node *node)
+ 			htmlc->parsing > 0 && htmlc->script_depth == 0;
+ 	htmlc->stylesheets[htmlc->stylesheet_count].override = NULL;
+ 	htmlc->stylesheets[htmlc->stylesheet_count].disconnected = false;
++	htmlc->stylesheets[htmlc->stylesheet_count].strayed = false;
+ 	htmlc->stylesheets[htmlc->stylesheet_count].modified = false;
+ 	htmlc->stylesheets[htmlc->stylesheet_count].off = false;
+ 	htmlc->stylesheets[htmlc->stylesheet_count].off_attr = false;
+diff --git a/content/handlers/html/html.h b/content/handlers/html/html.h
+index f260f62..39146aa 100644
+--- a/content/handlers/html/html.h
++++ b/content/handlers/html/html.h
+@@ -70,6 +70,9 @@ struct html_stylesheet {
+ 	/** its element was out of the document when last looked, which
+ 	 * takes the sheet out of the cascade (VitaSurf) */
+ 	bool disconnected;
++	/** its STYLE was another document's when last looked, so its text
++	 * is to be read again when it comes back (VitaSurf) */
++	bool strayed;
+ 	/** script switched it off; its LINK has a disabled attribute; and the
+ 	 * media list script gave it in place of its attribute's, malloc'd
+ 	 * (VitaSurf) */
+diff --git a/content/handlers/html/layout.c b/content/handlers/html/layout.c
+index 21d0f09..3a632cb 100644
+--- a/content/handlers/html/layout.c
++++ b/content/handlers/html/layout.c
+@@ -520,9 +520,8 @@ layout_replaced_natural(struct box *box, int *w, int *h)
+ 	}
+ }
+ 
+-/** Whether a box's size follows intrinsic dimensions (VitaSurf). */
+-static bool
+-layout_has_intrinsic(struct box *box)
++/* exported interface documented in html/layout_internal.h */
++bool layout_has_intrinsic(struct box *box)
+ {
+ 	int w, h;
+ 
+@@ -3571,6 +3570,11 @@ layout_block_find_dimensions(const css_unit_ctx *unit_len_ctx,
+ 				layout_ratio_only_width(box, available_width));
+ 	}
+ 
++	if (width == AUTO && height == AUTO)
++		layout_ratio_limits(unit_len_ctx, box, available_width,
++				&min_width, &max_width,
++				min_height, max_height);
++
+ 	box->width = layout_solve_width(box, available_width, width, lm, rm,
+ 			max_width, min_width);
+ 
+@@ -3585,6 +3589,14 @@ layout_block_find_dimensions(const css_unit_ctx *unit_len_ctx,
+ 				available_width, box->width);
+ 	box->height = height;
+ 	layout_ratio_mark(box);
++	/* held to its limits now, as what is a share of it is of what it
++	 * comes to */
++	if (box->flags & RATIO_HEIGHT) {
++		if (max_height >= 0 && box->height > max_height)
++			box->height = max_height;
++		if (min_height > 0 && box->height < min_height)
++			box->height = min_height;
++	}
+ 
+ 	if (margin[TOP] == AUTO)
+ 		margin[TOP] = 0;
+@@ -4204,7 +4216,11 @@ bool layout_table(
+ 					containing_block->height != AUTO &&
+ 					(css_computed_position(table->style) ==
+ 							CSS_POSITION_ABSOLUTE ||
+-					htype == CSS_HEIGHT_SET)) {
++					htype == CSS_HEIGHT_SET ||
++					(containing_block->flags &
++						(ABS_HEIGHT | RATIO_HEIGHT)) ||
++					lh__box_is_flex_item(
++						containing_block))) {
+ 				/* Table is absolutely positioned or its
+ 				 * containing block has a valid specified
+ 				 * height. (CSS 2.1 Section 10.5) */
+@@ -4572,7 +4588,8 @@ static bool layout_minmax_height_of(
+ 			containing_block->height != AUTO &&
+ 			(lh__box_is_absolute(box) ||
+ 				htype == CSS_HEIGHT_SET ||
+-				(containing_block->flags & ABS_HEIGHT) ||
++				(containing_block->flags & (ABS_HEIGHT |
++						RATIO_HEIGHT)) ||
+ 				lh__box_is_flex_item(containing_block))) {
+ 			/* Box is absolutely positioned or its containing
+ 			 * block has a valid specified height.
+@@ -8897,7 +8914,8 @@ static bool layout_height_given(const css_unit_ctx *unit_len_ctx,
+ 		if (box->style == NULL)
+ 			return false;
+ 		if (box->parent == NULL || lh__box_is_flex_item(box) ||
+-				box->type == BOX_TABLE_CELL)
++				box->type == BOX_TABLE_CELL ||
++				(box->flags & RATIO_HEIGHT))
+ 			return true;
+ 		if (css_computed_height_px(box->style, unit_len_ctx, 0, &px) !=
+ 				CSS_HEIGHT_SET) {
+@@ -9830,7 +9848,20 @@ layout_absolute(struct box *box,
+ 		/** \todo inline ancestors */
+ 	}
+ 	box->width = width;
++	/* the ratio's height for the width it came to, unless a top and a
++	 * bottom make one (VitaSurf) */
++	if (height == AUTO && !layout_has_intrinsic(box) &&
++			(top == AUTO || bottom == AUTO ||
++			 own != ABS_PLACE_NONE))
++		height = layout_ratio_height(&content->unit_len_ctx, box,
++				box->style, containing_block->width, width);
+ 	box->height = height;
++	layout_ratio_mark(box);
++	if (box->flags & RATIO_HEIGHT) {
++		layout_apply_minmax_height(&content->unit_len_ctx, box,
++				containing_block);
++		height = box->height;
++	}
+ 
+ 	if (box->type == BOX_BLOCK || box->type == BOX_INLINE_BLOCK ||
+ 			box->object || box->flags & IFRAME) {
+diff --git a/content/handlers/html/layout_flex.c b/content/handlers/html/layout_flex.c
+index 077f46c..91ef654 100644
+--- a/content/handlers/html/layout_flex.c
++++ b/content/handlers/html/layout_flex.c
+@@ -2229,6 +2229,8 @@ bool layout_flex(struct box *flex, int available_width,
+ 		html_content *content)
+ {
+ 	int max_height, min_height;
++	int given_width = available_width;
++	bool grows = false;
+ 	struct flex_ctx *ctx;
+ 	bool success = false;
+ 
+@@ -2279,6 +2281,15 @@ bool layout_flex(struct box *flex, int available_width,
+ 		layout_flex_given_box = NULL;
+ 		layout_flex_given_main = false;
+ 	}
++	/* the height aspect-ratio makes of its width, for its items to be
++	 * placed in (VitaSurf): a container with a ratio had been as tall
++	 * as what is in it */
++	if (flex->height == AUTO && flex->width >= 0) {
++		flex->height = layout_ratio_height(ctx->unit_len_ctx, flex,
++				flex->style, given_width, flex->width);
++		layout_ratio_mark(flex);
++		grows = flex->height != AUTO && layout_ratio_grows(flex);
++	}
+ 
+ 	{
+ 		/*
+@@ -2332,8 +2343,8 @@ bool layout_flex(struct box *flex, int available_width,
+ 	 * alone too: the room had been unknown, so an item of height 150px
+ 	 * did not shrink into a column of max-height 20px.
+ 	 */
+-	if (!ctx->horizontal && flex->height == AUTO &&
+-			(ctx->available_main != AUTO || max_height >= 0)) {
++	if (!ctx->horizontal && (grows || (flex->height == AUTO &&
++			(ctx->available_main != AUTO || max_height >= 0)))) {
+ 		int sum = 0, in_flow = 0;
+ 
+ 		for (size_t i = 0; i < ctx->item.count; i++) {
+@@ -2350,7 +2361,11 @@ bool layout_flex(struct box *flex, int available_width,
+ 			sum = max_height;
+ 		if (min_height > 0 && sum < min_height)
+ 			sum = min_height;
+-		ctx->available_main = sum;
++		/* one its ratio makes tall enough stays so */
++		if (!grows || sum > ctx->available_main)
++			ctx->available_main = sum;
++		if (grows)
++			flex->height = ctx->available_main;
+ 	}
+ 
+ 	/* Place items onto lines. */
+@@ -2359,6 +2374,14 @@ bool layout_flex(struct box *flex, int available_width,
+ 		goto cleanup;
+ 	}
+ 
++	/* what does not fit the height of a ratio makes it taller */
++	if (grows && ctx->horizontal && ctx->cross_size > flex->height) {
++		flex->height = ctx->cross_size;
++		if (max_height >= 0 && flex->height > max_height)
++			flex->height = max_height;
++		ctx->available_cross = flex->height;
++	}
++
+ 	/*
+ 	 * A single line is as big across as the container when the
+ 	 * container's size that way is definite, else as its biggest item
+diff --git a/content/handlers/html/layout_grid.c b/content/handlers/html/layout_grid.c
+index 13a891e..502b594 100644
+--- a/content/handlers/html/layout_grid.c
++++ b/content/handlers/html/layout_grid.c
+@@ -2216,6 +2216,10 @@ static bool grid_layout_item(struct grid_ctx *ctx, struct grid_item *it,
+ 	if (b->width == AUTO) {
+ 		enum css_justify_self_e j = lh__box_justify_self(ctx->grid, b);
+ 
++		layout_ratio_limits(ctx->unit_len_ctx, b, area_w,
++				&it->min_width, &it->max_width,
++				it->min_height, it->max_height);
++
+ 		int own;
+ 
+ 		b->width = area_w - lh__delta_outer_width(b);
+@@ -2262,6 +2266,22 @@ static bool grid_layout_item(struct grid_ctx *ctx, struct grid_item *it,
+ 	if (b->width < 0) {
+ 		b->width = 0;
+ 	}
++	/* a block's height from its ratio; a flex or grid container works
++	 * out its own (VitaSurf) */
++	if (b->type == BOX_BLOCK && !layout_has_intrinsic(b) &&
++			lh__box_size_cross_is_auto(true, b)) {
++		int h = layout_ratio_height(ctx->unit_len_ctx, b, b->style,
++				area_w, b->width);
++
++		if (h != AUTO) {
++			if (it->max_height >= 0 && h > it->max_height)
++				h = it->max_height;
++			if (it->min_height > 0 && h < it->min_height)
++				h = it->min_height;
++			b->height = h;
++			layout_ratio_mark(b);
++		}
++	}
+ 
+ 	/* laid out with these inputs already this pass (VitaSurf); not a
+ 	 * subgrid, whose tracks are its parent grid's and no input of the
+@@ -2966,7 +2986,7 @@ bool layout_grid(struct box *grid, int available_width,
+ 	const struct grid_subgrid_req *sub;
+ 	uint8_t flow;
+ 	unsigned i;
+-	bool success = false;
++	bool success = false, grows = false;
+ 
+ 	/* its memo goes, as in layout_flex (VitaSurf) */
+ 	grid->memo_pass = 0;
+@@ -2999,6 +3019,13 @@ bool layout_grid(struct box *grid, int available_width,
+ 		layout_flex_given_box = NULL;
+ 		layout_flex_given_main = false;
+ 	}
++	/* and the height aspect-ratio makes of its width (VitaSurf) */
++	if (grid->height == AUTO) {
++		grid->height = layout_ratio_height(ctx.unit_len_ctx, grid,
++				grid->style, available_width, grid->width);
++		layout_ratio_mark(grid);
++		grows = grid->height != AUTO && layout_ratio_grows(grid);
++	}
+ 	/* its rows are sized in the height it will have, held to its
+ 	 * max-height and min-height (VitaSurf): a grid of height 70px and
+ 	 * max-height 20px stretched its items to 70 */
+@@ -3306,6 +3333,11 @@ bool layout_grid(struct box *grid, int available_width,
+ 			 * (VitaSurf): a grid of max-height 90px with a
+ 			 * margin-bottom of auto was laid out again at 90, and
+ 			 * its rows kept to that where Chromium lets them grow */
++			/* one with an aspect-ratio keeps the height that
++			 * gives it, as Chromium has it (VitaSurf) */
++			if (b->flags & RATIO_HEIGHT &&
++					!layout_has_intrinsic(b))
++				break;
+ 			if (lh__box_size_cross_is_auto(true, b) &&
+ 					(free_h != 0 ||
+ 					 (!v_auto_margin &&
+@@ -3348,7 +3380,7 @@ bool layout_grid(struct box *grid, int available_width,
+ 	}
+ 
+ 	/* container height */
+-	if (grid->height == AUTO) {
++	if (grid->height == AUTO || grows) {
+ 		int h = 0;
+ 
+ 		if (ctx.n_rows > 0) {
+@@ -3360,7 +3392,11 @@ bool layout_grid(struct box *grid, int available_width,
+ 				h = ctx.rows[i - 1].pos - grid->padding[TOP];
+ 			}
+ 		}
+-		grid->height = h > 0 ? h : 0;
++		if (h < 0)
++			h = 0;
++		/* taller than its ratio has it where its rows are */
++		if (!grows || h > grid->height)
++			grid->height = h;
+ 	}
+ 	if (max_height >= 0 && grid->height > max_height) {
+ 		grid->height = max_height;
+diff --git a/content/handlers/html/layout_internal.h b/content/handlers/html/layout_internal.h
+index 3dec415..bfb02bf 100644
+--- a/content/handlers/html/layout_internal.h
++++ b/content/handlers/html/layout_internal.h
+@@ -143,6 +143,9 @@ bool layout_grid_minmax(
+ 		int *min,
+ 		int *max);
+ 
++/** Whether a box's size follows intrinsic dimensions (VitaSurf). */
++bool layout_has_intrinsic(struct box *box);
++
+ /**
+  * The content width a replaced element takes from its own size and its
+  * style's height, min-height and max-height, its width being auto
+@@ -791,6 +794,74 @@ static inline int layout_ratio_height(
+ 	return (int) h - dv > 0 ? (int) h - dv : 0;
+ }
+ 
++/**
++ * The content width aspect-ratio gives a box of a given content height
++ * (VitaSurf), or -1 when it names no ratio: layout_ratio_height the other
++ * way about.
++ */
++static inline int layout_ratio_width(
++		const css_unit_ctx *unit_len_ctx,
++		const css_computed_style *style,
++		int available_width,
++		int content_height)
++{
++	css_fixed ar_w = 0, ar_h = 0;
++	float w;
++	int edges[2] = { 0, 0 };
++
++	if (style == NULL || content_height < 0 ||
++	    css_computed_aspect_ratio(style, &ar_w, &ar_h) !=
++			CSS_ASPECT_RATIO_SET || ar_w <= 0 || ar_h <= 0)
++		return -1;
++	if (css_computed_box_sizing(style) == CSS_BOX_SIZING_BORDER_BOX) {
++		static const int side[2][2] = { { LEFT, RIGHT },
++				{ TOP, BOTTOM } };
++		int i, j;
++
++		for (i = 0; i < 2; i++) {
++			int fixed = 0;
++			float frac = 0;
++
++			for (j = 0; j < 2; j++)
++				calculate_mbp_width(unit_len_ctx, style,
++						side[i][j], false, true, true,
++						&fixed, &frac);
++			edges[i] = (int) (frac * available_width) + fixed;
++		}
++	}
++	w = (content_height + edges[1]) * FIXTOFLT(ar_w) / FIXTOFLT(ar_h) +
++			0.5f;
++	return (int) w > edges[0] ? (int) w - edges[0] : 0;
++}
++
++/**
++ * Bring a box's least and most height through its ratio to its least and
++ * most width (VitaSurf), for a width and height that are both automatic:
++ * CSS Sizing 4's transferred sizes.
++ */
++static inline void layout_ratio_limits(
++		const css_unit_ctx *unit_len_ctx,
++		struct box *box,
++		int available_width,
++		int *min_width, int *max_width,
++		int min_height, int max_height)
++{
++	int least = min_height > 0 ? layout_ratio_width(unit_len_ctx,
++			box->style, available_width, min_height) : -1;
++	int most = max_height >= 0 ? layout_ratio_width(unit_len_ctx,
++			box->style, available_width, max_height) : -1;
++
++	if ((least < 0 && most < 0) || layout_has_intrinsic(box))
++		return;
++	if (most >= 0 && most < least)
++		most = least;
++	if (most >= 0 && (*max_width < 0 || most < *max_width))
++		*max_width = most > *min_width ? most : *min_width;
++	if (least > *min_width)
++		*min_width = *max_width >= 0 && least > *max_width ?
++				*max_width : least;
++}
++
+ /**
+  * Note on a box whether its height came from aspect-ratio (VitaSurf):
+  * its height property is auto and it names a ratio, and it has a height.
+@@ -1101,7 +1172,8 @@ static inline void layout_find_dimensions(
+ 			containing_block->height != AUTO &&
+ 			(lh__box_is_absolute(box) ||
+ 				cbhtype == CSS_HEIGHT_SET ||
+-				(containing_block->flags & ABS_HEIGHT) ||
++				(containing_block->flags & (ABS_HEIGHT |
++						RATIO_HEIGHT)) ||
+ 				lh__box_is_flex_item(containing_block))) {
+ 			/* Box is absolutely positioned or its containing
+ 			 * block has a valid specified height.
+@@ -1112,7 +1184,8 @@ static inline void layout_find_dimensions(
+ 			 * declared a height, and Flexbox 9.8 resolves a
+ 			 * percentage against it (VitaSurf). So is an
+ 			 * absolutely positioned box's whose top and bottom
+-			 * make it (ABS_HEIGHT). Immich's login
++			 * make it (ABS_HEIGHT), and one aspect-ratio gives
++			 * (RATIO_HEIGHT). Immich's login
+ 			 * card holds a scroll pane of height 100%, which
+ 			 * had nothing to be a percentage of and collapsed
+ 			 * to its padding, leaving the form hanging out of

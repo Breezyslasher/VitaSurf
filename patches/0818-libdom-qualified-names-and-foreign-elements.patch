@@ -1,0 +1,178 @@
+diff --git a/src/core/element.c b/src/core/element.c
+index 0f7aa93..7cf06bf 100644
+--- a/src/core/element.c
++++ b/src/core/element.c
+@@ -251,6 +251,52 @@ static dom_attr_list * _dom_element_attr_list_find_by_name(
+ 	return NULL;
+ }
+ 
++/**
++ * Find an attribute as the calls without a namespace do, by its qualified
++ * name (VitaSurf): one in a namespace has its prefix there. An SVG use's
++ * xlink:href read as if it were not there, and setting it added a second.
++ *
++ * \param list       The attribute list
++ * \param name       The qualified name; made the local one, where that is
++ *                   what finds the attribute again with its namespace
++ * \param namespace  Filled in with the attribute's namespace, or NULL
++ * Neither gains a reference.
++ */
++static void _dom_element_attr_qualified(dom_attr_list *list,
++		dom_string **name, dom_string **namespace)
++{
++	dom_attr_list *a = list;
++	const char *want;
++	size_t len;
++
++	*namespace = NULL;
++	if (list == NULL || *name == NULL ||
++			_dom_element_attr_list_find_by_name(list, *name, NULL))
++		return;
++	want = dom_string_data(*name);
++	len = dom_string_byte_length(*name);
++	do {
++		dom_string *prefix;
++		size_t p, l;
++
++		if (a->namespace == NULL)
++			continue;
++		prefix = ((dom_node_internal *) a->attr)->prefix;
++		p = prefix != NULL ? dom_string_byte_length(prefix) + 1 : 0;
++		l = dom_string_byte_length(a->name);
++		if (p + l == len &&
++				(p == 0 || (want[p - 1] == ':' &&
++				memcmp(want, dom_string_data(prefix),
++						p - 1) == 0)) &&
++				memcmp(want + p, dom_string_data(a->name),
++						l) == 0) {
++			*name = a->name;
++			*namespace = a->namespace;
++			return;
++		}
++	} while ((a = _dom_element_attr_list_next(a)) != list);
++}
++
+ /**
+  * Get the number of elements in this attribute list
+  *
+@@ -737,7 +783,10 @@ dom_exception _dom_element_get_tag_name(struct dom_element *element,
+ dom_exception _dom_element_get_attribute(struct dom_element *element,
+ 		dom_string *name, dom_string **value)
+ {
+-	return _dom_element_get_attr(element, NULL, name, value);
++	dom_string *ns;
++
++	_dom_element_attr_qualified(element->attributes, &name, &ns);
++	return _dom_element_get_attr(element, ns, name, value);
+ }
+ 
+ /**
+@@ -753,7 +802,19 @@ dom_exception _dom_element_get_attribute(struct dom_element *element,
+ dom_exception _dom_element_set_attribute(struct dom_element *element,
+ 		dom_string *name, dom_string *value)
+ {
+-	return _dom_element_set_attr(element, NULL, NULL, name, value);
++	dom_string *ns, *held;
++	dom_exception err;
++
++	_dom_element_attr_qualified(element->attributes, &name, &ns);
++	if (ns == NULL)
++		return _dom_element_set_attr(element, NULL, NULL, name, value);
++	/* the attribute's own, which a listener might take away */
++	held = dom_string_ref(name);
++	dom_string_ref(ns);
++	err = _dom_element_set_attr(element, ns, NULL, held, value);
++	dom_string_unref(held);
++	dom_string_unref(ns);
++	return err;
+ }
+ 
+ /**
+@@ -767,7 +828,19 @@ dom_exception _dom_element_set_attribute(struct dom_element *element,
+ dom_exception _dom_element_remove_attribute(struct dom_element *element,
+ 		dom_string *name)
+ {
+-	return _dom_element_remove_attr(element, NULL, name);
++	dom_string *ns;
++	dom_exception err;
++
++	_dom_element_attr_qualified(element->attributes, &name, &ns);
++	/* they may be the attribute's own, which goes */
++	dom_string_ref(name);
++	if (ns != NULL)
++		dom_string_ref(ns);
++	err = _dom_element_remove_attr(element, ns, name);
++	dom_string_unref(name);
++	if (ns != NULL)
++		dom_string_unref(ns);
++	return err;
+ }
+ 
+ /**
+@@ -785,7 +858,10 @@ dom_exception _dom_element_remove_attribute(struct dom_element *element,
+ dom_exception _dom_element_get_attribute_node(struct dom_element *element, 
+ 		dom_string *name, struct dom_attr **result)
+ {
+-	return _dom_element_get_attr_node(element, NULL, name, result);
++	dom_string *ns;
++
++	_dom_element_attr_qualified(element->attributes, &name, &ns);
++	return _dom_element_get_attr_node(element, ns, name, result);
+ }
+ 
+ /**
+@@ -1080,7 +1156,10 @@ dom_exception _dom_element_get_elements_by_tag_name_ns(
+ dom_exception _dom_element_has_attribute(struct dom_element *element,
+ 		dom_string *name, bool *result)
+ {
+-	return _dom_element_has_attr(element, NULL, name, result);
++	dom_string *ns;
++
++	_dom_element_attr_qualified(element->attributes, &name, &ns);
++	return _dom_element_has_attr(element, ns, name, result);
+ }
+ 
+ /**
+diff --git a/src/core/node.c b/src/core/node.c
+index 19e5e5d..2966c93 100644
+--- a/src/core/node.c
++++ b/src/core/node.c
+@@ -1529,7 +1529,7 @@ dom_string *dom_node_vita_local_name(dom_node *node)
+ /*
+  * Whether element n is what a selector of the one bare tag names: the
+  * name in any ASCII case for an element in the HTML namespace or none,
+- * and for any other its tag name exactly.
++ * and for any other its local name exactly, whatever its prefix.
+  */
+ static inline bool vita_tag_is(dom_node_internal *n, lwc_string *tag)
+ {
+@@ -1538,7 +1538,7 @@ static inline bool vita_tag_is(dom_node_internal *n, lwc_string *tag)
+ 	if (n->namespace == NULL || dom_string_isequal(n->namespace,
+ 			dom_namespaces[DOM_NAMESPACE_HTML]))
+ 		return true;
+-	return n->prefix == NULL && dom_string_lwc_isequal(n->name, tag);
++	return dom_string_lwc_isequal(n->name, tag);
+ }
+ 
+ dom_node *dom_node_vita_find_tag(dom_node *root, dom_node *after,
+diff --git a/src/html/html_document.c b/src/html/html_document.c
+index 971f8da..de73a1b 100644
+--- a/src/html/html_document.c
++++ b/src/html/html_document.c
+@@ -577,7 +577,15 @@ _dom_html_document_create_element_internal(
+ 		params.name = dom_string_ref(in_tag_name);
+ 	}
+ 
+-	params.type = _dom_html_document_get_element_type(html, params.name);
++	/* a name is HTML's in its namespace alone (VitaSurf): an INPUT made in
++	 * another was a form's field, and one of no type, which nothing that
++	 * makes a field's box expects */
++	if (namespace == NULL ||
++	    dom_string_isequal(namespace, dom_namespaces[DOM_NAMESPACE_HTML]))
++		params.type = _dom_html_document_get_element_type(html,
++				params.name);
++	else
++		params.type = DOM_HTML_ELEMENT_TYPE__UNKNOWN;
+ 	params.doc = html;
+ 	params.namespace = namespace;
+ 	params.prefix = prefix;

@@ -1,0 +1,29 @@
+<!DOCTYPE html><meta charset=utf-8><title>What one graphic paints with from another</title>
+<!-- Gradients, clips and masks another svg of the page defines, before or after
+     it, by attribute, style and rule.
+     The points and colours are Chrome's. -->
+<!-- painted: 149,26=#ebcdcd 104,87=#001be4 131,90=#00ef11 26,87=#00e21d 130,43=#faf4f4 69,34=#d19090
+  131,60=#faf2f2 48,39=#e3bbbb 109,104=#000ef1 26,30=#f5e7e7 20,48=#faf3f3 17,115=#00f906
+  180,98=#00718d 188,45=#c97d7d 206,114=#002fcf 278,43=#3366cc 180,55=#d08e8e 179,22=#d19090
+  198,86=#0043bb 168,61=#daa6a6 174,118=#00807e 161,106=#00a25d 216,33=#b14444 170,32=#d8a2a2
+  349,65=#3366cc 377,63=#3366cc 363,23=#3366cc 350,19=#3366cc 385,33=#3366cc 369,73=#3366cc
+  350,44=#3366cc 375,49=#3366cc 391,66=#3366cc 379,20=#3366cc 393,48=#3366cc 362,37=#3366cc
+  514,46=#008800 586,22=#ecd3d3 498,16=#008800 493,40=#008800 567,68=#fdfafa 573,41=#f8eded
+  506,24=#008800 565,33=#fefefe 595,16=#e6c1c1 572,25=#f9f0f0 525,29=#008800 591,67=#e8c9c9
+  730,18=#9b9b9b 714,31=#b8b8b8 703,25=#cccccc 643,21=#bc5f5f 662,21=#ac3838 738,35=#8d8d8d
+  615,19=#d49898 702,63=#cecece 713,58=#bbbbbb 693,47=#dedede 656,31=#b14444 649,67=#b75353
+  879,61=#001ce3 863,35=#006e91 798,44=#e8c7c7 855,64=#009769 796,21=#ecd0d0 817,36=#c87b7b
+  802,57=#e1b8b8 815,62=#cc8383 854,24=#009b63 772,65=#515151 822,72=#bf6666 842,39=#00d926
+  66,141=#007c84 33,141=#00d02f 46,143=#00af50 91,143=#003cc3 19,143=#00f30b 136,142=#00e11d
+  108,140=#0010ee 149,140=#00c13f 180,140=#00718d 214,142=#001ae4 195,141=#004bb4 165,141=#009767 -->
+<style>body{font:0/0 a;margin:10px}svg{margin:5px}</style>
+<svg width="100" height="60"><defs><linearGradient id="q"><stop offset="0" stop-color="#fff"/><stop offset="1" stop-color="#a33"/></linearGradient><clipPath id="c"><circle cx="50" cy="30" r="25"/></clipPath><mask id="m"><rect width="50" height="60" fill="#fff"/></mask><symbol id="s" viewBox="0 0 10 10"><path d="M0 0H10L5 10z"/></symbol></defs><rect width="100" height="60" fill="url(#q)"/></svg>
+<svg width="100" height="60"><rect width="100" height="60" fill="url(#q)"/></svg>
+<svg width="100" height="60"><rect width="100" height="60" fill="#36c" clip-path="url(#c)"/></svg>
+<svg width="100" height="60"><rect width="100" height="60" fill="#36c" mask="url(#m)"/></svg>
+<svg width="100" height="60" fill="#080"><use href="#s"/></svg>
+<svg width="100" height="60"><rect width="100" height="60" fill="none" stroke="url(#q)" stroke-width="20"/></svg>
+<svg width="100" height="60" style="filter:grayscale(1)"><rect width="100" height="60" fill="url(#q)"/></svg>
+<svg width="100" height="60"><style>.zz{fill:url(#q)}.zy{fill:url("#later")}</style><rect class="zz" width="50" height="60"/><rect class="zy" x="50" width="50" height="60"/></svg><br><svg width="100" height="60"><rect width="100" height="60" fill="url(#later)"/></svg>
+<svg width="0" height="0" style="position:absolute"><linearGradient id="later"><stop offset="0" stop-color="#0f0"/><stop offset="1" stop-color="#00f"/></linearGradient></svg>
+<svg width="100" height="60"><rect width="100" height="60" style="fill:url(#later)"/></svg>

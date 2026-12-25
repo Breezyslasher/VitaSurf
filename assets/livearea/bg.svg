@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="840" height="500" viewBox="0 0 840 500">
+  <defs>
+    <radialGradient id="sea" cx="0.36" cy="0.28" r="0.78"><stop offset="0" stop-color="#7fdcff"/><stop offset="0.45" stop-color="#2285d0"/><stop offset="1" stop-color="#08244d"/></radialGradient>
+    <linearGradient id="wave" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#35e0d0"/><stop offset="1" stop-color="#0a6f9e"/></linearGradient>
+    <linearGradient id="deep" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1795b8"/><stop offset="1" stop-color="#0a3566"/></linearGradient>
+    <linearGradient id="gloss" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffffff" stop-opacity="0.75"/><stop offset="1" stop-color="#ffffff" stop-opacity="0"/></linearGradient>
+    <radialGradient id="rim" cx="0.5" cy="0.5" r="0.5"><stop offset="0.78" stop-color="#000a20" stop-opacity="0"/><stop offset="1" stop-color="#000a20" stop-opacity="0.6"/></radialGradient>
+    <linearGradient id="night" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1d4478"/><stop offset="1" stop-color="#061128"/></linearGradient>
+  </defs>
+  <rect width="840" height="500" fill="url(#night)"/>
+  <g fill="none" stroke="#7fdcff" stroke-opacity="0.12" stroke-width="3" transform="translate(690,120)">
+    <circle r="190"/><ellipse rx="95" ry="190"/><path d="M0,-190 V190 M-190,0 H190 M-165,-95 Q0,-50 165,-95 M-165,95 Q0,50 165,95"/>
+  </g>
+  <path id="sea-1" d="M0,330 C143,293 277,367 420,330 S697,367 840,330 V500 H0 Z" fill="url(#deep)" fill-opacity="0.55"/>
+  <path id="sea-2" d="M0,381 C143,418 277,344 420,381 S697,344 840,381 V500 H0 Z" fill="url(#wave)" fill-opacity="0.45"/>
+  <path id="sea-3" d="M0,435 C143,398 277,473 420,435 S697,473 840,435 V500 H0 Z" fill="url(#deep)" fill-opacity="1"/>
+</svg>

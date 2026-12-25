@@ -103,6 +103,7 @@ struct site {
 	   not found, a connection refused): no load of the site at all */
 	bool failed;
 	unsigned int load_ms;
+	unsigned int event_ms;	/* its load event, or 0 if it had none */
 	unsigned int parse_ms, css_ms, image_ms, boxes_ms, layout_ms;
 	unsigned int script_ms, draw_ms, prelude_ms;
 	unsigned int free_kb;
@@ -150,11 +151,12 @@ static void state_result(int i)
 	const struct site *s = &sites[i];
 	char line[160];
 
-	snprintf(line, sizeof(line), "%d %c %u %u %u %u %u %u %u %u %u %u\n",
+	snprintf(line, sizeof(line), "%d %c %u %u %u %u %u %u %u %u %u %u %u\n",
 		 i, s->crashed ? 'c' : s->timed_out ? 't' :
 		 s->failed ? 'f' : 'd', s->load_ms,
 		 s->script_ms, s->layout_ms, s->boxes_ms, s->parse_ms,
-		 s->css_ms, s->image_ms, s->draw_ms, s->prelude_ms, s->free_kb);
+		 s->css_ms, s->image_ms, s->draw_ms, s->prelude_ms, s->free_kb,
+		 s->event_ms);
 	state_line(line);
 }
 
@@ -179,7 +181,7 @@ static int state_resume(void)
 	while (fgets(line, sizeof(line), f) != NULL) {
 		int i;
 		char c;
-		unsigned int v[10];
+		unsigned int v[11] = { 0 };
 
 		if (sscanf(line, "at %d", &i) == 1) {
 			if (i >= 0 && i < nsites) {
@@ -187,9 +189,9 @@ static int state_resume(void)
 			}
 			continue;
 		}
-		if (sscanf(line, "%d %c %u %u %u %u %u %u %u %u %u %u", &i, &c,
+		if (sscanf(line, "%d %c %u %u %u %u %u %u %u %u %u %u %u", &i, &c,
 			   &v[0], &v[1], &v[2], &v[3], &v[4], &v[5], &v[6],
-			   &v[7], &v[8], &v[9]) != 12 || i < 0 || i >= nsites) {
+			   &v[7], &v[8], &v[9], &v[10]) < 12 || i < 0 || i >= nsites) {
 			continue;
 		}
 		sites[i].done = c == 'd' || c == 'f';
@@ -206,6 +208,7 @@ static int state_resume(void)
 		sites[i].draw_ms = v[7];
 		sites[i].prelude_ms = v[8];
 		sites[i].free_kb = v[9];
+		sites[i].event_ms = v[10];
 		if (i + 1 > next) {
 			next = i + 1;
 		}
@@ -353,6 +356,23 @@ static void finish(void)
 		qsort(times, (size_t)loaded, sizeof(times[0]), cmp_uint);
 		median = times[loaded / 2];
 	}
+	{
+		int n = 0, soon = 0;
+
+		for (i = 0; i < nsites; i++) {
+			if (sites[i].event_ms == 0 || sites[i].failed)
+				continue;
+			times[n++] = sites[i].event_ms;
+			if (sites[i].event_ms <= 20000)
+				soon++;
+		}
+		if (n > 0) {
+			qsort(times, (size_t)n, sizeof(times[0]), cmp_uint);
+			vita_log("sitetest: %d had their load event, the "
+				 "median at %u ms, %d within 20 s", n,
+				 times[n / 2], soon);
+		}
+	}
 	vita_log("sitetest: finished %d sites in %u s: %d loaded (median %u "
 		 "ms, %d within 20 s), %d did not finish within %u s, %d "
 		 "could not be fetched, %d crashed the browser",
@@ -469,10 +489,13 @@ static void site_limit(void *p)
 	}
 	waiting = false;
 	sites[current].timed_out = true;
+	sites[current].event_ms = vita_input_load_event_ms();
 	sites[current].free_kb = vita_heap_free_kb();
-	vita_log("sitetest: %d/%d %s did not finish within %u s",
+	vita_log("sitetest: %d/%d %s did not finish within %u s, "
+		 "its load event at %u ms",
 		 current + 1, nsites, sites[current].url,
-		 (unsigned int)(SITE_LIMIT_MS / 1000));
+		 (unsigned int)(SITE_LIMIT_MS / 1000),
+		 sites[current].event_ms);
 	state_result(current);
 	if (gw != NULL) {
 		browser_window_stop(gw->bw);
@@ -583,6 +606,7 @@ void vita_sitetest_load_finished(const char *url, unsigned int ms)
 	s = &sites[current];
 	s->done = true;
 	s->load_ms = ms;
+	s->event_ms = vita_input_load_event_ms();
 	s->parse_ms = vitasurf_ms_html_parse;
 	s->css_ms = vitasurf_ms_css;
 	s->image_ms = vitasurf_ms_image;
@@ -613,10 +637,11 @@ void vita_sitetest_load_finished(const char *url, unsigned int ms)
 		return;
 	}
 	vita_log("sitetest: %d/%d %s loaded in %u ms (%u ms since asked): "
-		 "script %u, layout %u, styles %u, parse %u, css %u, images "
+		 "event %u, script %u, layout %u, styles %u, parse %u, css %u, images "
 		 "%u, drawing %u, prelude %u; %u KB free; ended at %s",
 		 current + 1, nsites, s->url, ms,
-		 (unsigned int)(now_ms() - site_started_ms), s->script_ms,
+		 (unsigned int)(now_ms() - site_started_ms), s->event_ms,
+		 s->script_ms,
 		 s->layout_ms, s->boxes_ms, s->parse_ms, s->css_ms,
 		 s->image_ms, s->draw_ms, s->prelude_ms, s->free_kb,
 		 url != NULL ? url : "?");

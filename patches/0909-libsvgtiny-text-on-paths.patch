@@ -1,0 +1,375 @@
+diff --git a/include/svgtiny.h b/include/svgtiny.h
+index 229d05c..f1f0dfa 100644
+--- a/include/svgtiny.h
++++ b/include/svgtiny.h
+@@ -123,6 +123,16 @@ struct svgtiny_shape {
+ 	float text_cos, text_sin;
+ 	int text_weight;
+ 	bool text_italic;
++	/** the line a chunk of text runs along (VitaSurf), as text_track_n
++	 * points of two numbers, in the diagram's units, or NULL for a
++	 * straight one: each character stands on it, its middle over it, from
++	 * text_start on, which the chunk's text_anchor is placed at. Its other
++	 * runs have the chunk's. text_down is how far a run is moved off it,
++	 * and text_length, if not 0, what the spaces between the chunk's
++	 * characters are to make it as long as. */
++	float *text_track;
++	unsigned int text_track_n;
++	float text_start, text_down, text_length;
+ 	svgtiny_colour fill;
+ 	svgtiny_colour stroke;
+ 	int stroke_width;
+diff --git a/src/svgtiny.c b/src/svgtiny.c
+index 89a8923..d77a217 100644
+--- a/src/svgtiny.c
++++ b/src/svgtiny.c
+@@ -1583,17 +1583,23 @@ struct svgtiny_text_pen {
+ 	float x, y;	/**< where the next run goes, the runs' widths apart */
+ 	bool chunk;	/**< the next run begins a chunk */
+ 	bool space;	/**< a space now would follow one, or begin the text */
++	float *track;	/**< what the next chunk runs along, or NULL */
++	unsigned int track_n;
++	float start;	/**< how far along it it begins */
++	float down;	/**< the dy so far, which is across it */
++	float length;	/**< the textLength it is spread to, or 0 */
+ 	unsigned int first;	/**< the element's first shape */
+ };
+ 
+ /**
+  * Read a list of lengths, with an em the element's own font size.
+  *
+- * \return how many there were, at most SVGTINY_TEXT_LIST
++ * \param most  how many list has room for
++ * \return how many there were, at most that
+  */
+ static unsigned int
+ svgtiny_text_lengths(dom_element *node, dom_string *name, float viewport,
+-		float font_size, float *list)
++		float font_size, float *list, unsigned int most)
+ {
+ 	dom_string *attr = NULL;
+ 	const char *s;
+@@ -1605,7 +1611,7 @@ svgtiny_text_lengths(dom_element *node, dom_string *name, float viewport,
+ 		return 0;
+ 	s = dom_string_data(attr);
+ 	len = dom_string_byte_length(attr);
+-	while (n < SVGTINY_TEXT_LIST) {
++	while (n < most) {
+ 		size_t end;
+ 
+ 		while (at < len && (s[at] == ',' || s[at] == ' ' ||
+@@ -1629,6 +1635,11 @@ svgtiny_text_lengths(dom_element *node, dom_string *name, float viewport,
+ 	return n;
+ }
+ 
++static svgtiny_code
++svgtiny_parse_text_content(dom_element *text,
++		struct svgtiny_parse_state state,
++		struct svgtiny_text_pen *pen, unsigned int depth);
++
+ /** Add one run of text, set as the state has it. */
+ static svgtiny_code
+ svgtiny_add_text(struct svgtiny_parse_state *state,
+@@ -1680,11 +1691,208 @@ svgtiny_add_text(struct svgtiny_parse_state *state,
+ 				shape->stroke = c;
+ 		}
+ 	}
++	/* the chunk's first run has the line it runs along */
++	shape->text_track = NULL;
++	shape->text_track_n = 0;
++	shape->text_start = pen->start;
++	shape->text_down = pen->down * sqrtf(fabsf(det));
++	shape->text_length = pen->length * sqrtf(fabsf(det));
++	if (pen->chunk && pen->track != NULL) {
++		shape->text_track = malloc(pen->track_n * 2 * sizeof(float));
++		if (shape->text_track == NULL) {
++			free(copy);
++			return svgtiny_OUT_OF_MEMORY;
++		}
++		memcpy(shape->text_track, pen->track,
++				pen->track_n * 2 * sizeof(float));
++		shape->text_track_n = pen->track_n;
++	}
+ 	pen->chunk = false;
+ 	state->diagram->shape_count++;
+ 	return svgtiny_OK;
+ }
+ 
++/** The most points of a line text runs along (VitaSurf). */
++#define SVGTINY_TRACK_MAX 1024
++
++/**
++ * The line a <textPath> has its text run along (VitaSurf): the outline of the
++ * element it names, its curves flattened.
++ *
++ * \param length  updated to how long it is, in the diagram's units
++ * \return its points, or NULL if there is none
++ */
++static float *
++svgtiny_text_track(dom_element *node, struct svgtiny_parse_state state,
++		unsigned int *n, float *length)
++{
++	struct svgtiny_diagram scratch;
++	dom_element *ref = NULL;
++	float *track = NULL;
++	unsigned int i, at = 0;
++
++	*n = 0;
++	*length = 0;
++	if (svgtiny_parse_element_from_href(node, &state, &ref) !=
++			svgtiny_OK || ref == NULL)
++		return NULL;
++	memset(&scratch, 0, sizeof(scratch));
++	if (state.depth < SVGTINY_DEPTH_MAX && is_ancestor_node(
++			(dom_node *) ref, (dom_node *) node) != svgtiny_OK) {
++		dom_string *name = NULL;
++
++		state.depth++;
++		state.diagram = &scratch;
++		/* its shape, whatever it is painted with, and one out of
++		 * sight in a <defs> too */
++		state.geometry = true;
++		state.hidden = state.undisplayed = false;
++		state.opacity = 1;
++		state.clip_ref = state.mask_ref = NULL;
++		if (dom_node_get_node_name(ref, &name) == DOM_NO_ERR &&
++				name != NULL) {
++			/* a path alone, as browsers have it */
++			if (dom_string_caseless_isequal(name,
++					state.interned_path))
++				(void) parse_element(ref, &state);
++			dom_string_unref(name);
++		}
++	}
++	dom_node_unref(ref);
++
++	if (scratch.shape_count > 0 && scratch.shape[0].path != NULL)
++		track = malloc(SVGTINY_TRACK_MAX * 2 * sizeof(float));
++	if (track != NULL) {
++		const float *p = scratch.shape[0].path;
++		unsigned int len = scratch.shape[0].path_length;
++		float x = 0, y = 0, sx = 0, sy = 0;
++
++#define TRACK(X, Y) do { \
++			x = (X); y = (Y); \
++			if (at < SVGTINY_TRACK_MAX) { \
++				if (at > 0) \
++					*length += hypotf(x - \
++						track[2 * at - 2], \
++						y - track[2 * at - 1]); \
++				track[2 * at] = x; \
++				track[2 * at++ + 1] = y; \
++			} } while (0)
++		for (i = 0; i < len; ) {
++			if (p[i] == svgtiny_PATH_MOVE && i + 2 < len) {
++				/* its first piece is all that is followed */
++				if (at > 1)
++					break;
++				at = 0;
++				sx = p[i + 1];
++				sy = p[i + 2];
++				TRACK(sx, sy);
++				i += 3;
++			} else if (p[i] == svgtiny_PATH_LINE && i + 2 < len) {
++				TRACK(p[i + 1], p[i + 2]);
++				i += 3;
++			} else if (p[i] == svgtiny_PATH_BEZIER &&
++					i + 6 < len) {
++				const float *q = p + i;
++				float x0 = x, y0 = y;
++				int k, steps = (hypotf(q[1] - x0, q[2] - y0) +
++						hypotf(q[3] - q[1],
++							q[4] - q[2]) +
++						hypotf(q[5] - q[3],
++							q[6] - q[4])) / 3 + 2;
++
++				if (steps > 48)
++					steps = 48;
++				for (k = 1; k <= steps; k++) {
++					float t = (float) k / steps;
++					float u = 1 - t;
++
++					TRACK(u * u * u * x0 +
++						3 * u * u * t * q[1] +
++						3 * u * t * t * q[3] +
++						t * t * t * q[5],
++						u * u * u * y0 +
++						3 * u * u * t * q[2] +
++						3 * u * t * t * q[4] +
++						t * t * t * q[6]);
++				}
++				i += 7;
++			} else if (p[i] == svgtiny_PATH_CLOSE) {
++				TRACK(sx, sy);
++				i++;
++			} else {
++				break;
++			}
++		}
++#undef TRACK
++	}
++	for (i = 0; i < scratch.shape_count; i++) {
++		free(scratch.shape[i].path);
++		free(scratch.shape[i].text);
++		free(scratch.shape[i].text_track);
++	}
++	free(scratch.shape);
++	if (track != NULL && (at < 2 || !(*length > 0))) {
++		free(track);
++		return NULL;
++	}
++	*n = at;
++	return track;
++}
++
++/** A <textPath>, whose text runs along another element's outline. */
++static svgtiny_code
++svgtiny_parse_text_along(dom_element *node,
++		const struct svgtiny_parse_state *state,
++		struct svgtiny_text_pen *pen, unsigned int depth)
++{
++	struct svgtiny_text_pen own = *pen;
++	dom_string *attr = NULL, *name = NULL;
++	svgtiny_code code;
++	float length;
++
++	own.track = svgtiny_text_track(node, *state, &own.track_n, &length);
++	if (own.track == NULL)	/* nothing to run along: it is not drawn */
++		return svgtiny_OK;
++	own.start = 0;
++	own.x = own.y = 0;
++	own.chunk = true;
++	if (dom_string_create_interned((const uint8_t *) "textLength", 10,
++			&name) == DOM_NO_ERR) {
++		if (svgtiny_text_lengths(node, name, state->viewport_width,
++				state->font_size, &own.length, 1) == 0)
++			own.length = 0;
++		dom_string_unref(name);
++	}
++	if (dom_string_create_interned((const uint8_t *) "startOffset", 11,
++			&name) == DOM_NO_ERR) {
++		if (dom_element_get_attribute(node, name, &attr) !=
++				DOM_NO_ERR)
++			attr = NULL;
++		dom_string_unref(name);
++	}
++	if (attr != NULL) {
++		const char *s = dom_string_data(attr);
++		size_t len = dom_string_byte_length(attr);
++
++		while (len > 0 && (s[len - 1] == ' ' || s[len - 1] == '\n'))
++			len--;
++		if (len > 0 && s[len - 1] == '%')
++			own.start = strtof(s, NULL) / 100 * length;
++		else if (svgtiny_parse_length_font(s, len,
++				(int) state->viewport_width, state->font_size,
++				&own.start) == svgtiny_OK)
++			own.start *= sqrtf(fabsf(state->ctm.a * state->ctm.d -
++					state->ctm.b * state->ctm.c));
++		dom_string_unref(attr);
++	}
++	code = svgtiny_parse_text_content(node, *state, &own, depth);
++	free(own.track);
++	pen->space = own.space;
++	pen->down = own.down;
++	pen->chunk = true;
++	return code;
++}
++
+ /**
+  * Parse the contents of a <text>, <tspan>, <textPath> or <a> (VitaSurf).
+  *
+@@ -1722,13 +1930,17 @@ svgtiny_parse_text_content(dom_element *text,
+ 	inner.ctm = state.ctm;
+ 
+ 	nx = svgtiny_text_lengths(text, state.interned_x,
+-			state.viewport_width, state.font_size, x);
++			state.viewport_width, state.font_size, x,
++			SVGTINY_TEXT_LIST);
+ 	ny = svgtiny_text_lengths(text, state.interned_y,
+-			state.viewport_height, state.font_size, y);
++			state.viewport_height, state.font_size, y,
++			SVGTINY_TEXT_LIST);
+ 	ndx = svgtiny_text_lengths(text, state.interned_dx,
+-			state.viewport_width, state.font_size, dx);
++			state.viewport_width, state.font_size, dx,
++			SVGTINY_TEXT_LIST);
+ 	ndy = svgtiny_text_lengths(text, state.interned_dy,
+-			state.viewport_height, state.font_size, dy);
++			state.viewport_height, state.font_size, dy,
++			SVGTINY_TEXT_LIST);
+ 	n = nx > ny ? nx : ny;
+ 	n = ndx > n ? ndx : n;
+ 	n = ndy > n ? ndy : n;
+@@ -1742,8 +1954,10 @@ svgtiny_parse_text_content(dom_element *text,
+ 		pen->y = y[0];
+ 	if (ndx > 0)
+ 		pen->x += dx[0];
+-	if (ndy > 0)
++	if (ndy > 0) {
+ 		pen->y += dy[0];
++		pen->down += dy[0];
++	}
+ 
+ 	if (dom_node_get_first_child(text, &child) != DOM_NO_ERR)
+ 		child = NULL;
+@@ -1759,13 +1973,16 @@ svgtiny_parse_text_content(dom_element *text,
+ 				DOM_NO_ERR && s != NULL) {
+ 			if (dom_string_caseless_isequal(s,
+ 					state.interned_tspan) ||
+-			    dom_string_caseless_isequal(s,
+-					state.interned_textPath) ||
+ 			    dom_string_caseless_isequal(s,
+ 					state.interned_a))
+ 				code = svgtiny_parse_text_content(
+ 						(dom_element *) child, inner,
+ 						pen, depth + 1);
++			else if (dom_string_caseless_isequal(s,
++					state.interned_textPath))
++				code = svgtiny_parse_text_along(
++						(dom_element *) child, &inner,
++						pen, depth + 1);
+ 			dom_string_unref(s);
+ 		} else if ((nodetype == DOM_TEXT_NODE ||
+ 				nodetype == DOM_CDATA_SECTION_NODE) &&
+@@ -1805,8 +2022,10 @@ svgtiny_parse_text_content(dom_element *text,
+ 							pen->y = y[at];
+ 						if (at < ndx)
+ 							pen->x += dx[at];
+-						if (at < ndy)
++						if (at < ndy) {
+ 							pen->y += dy[at];
++							pen->down += dy[at];
++						}
+ 					}
+ 					at++;
+ 				}
+@@ -1835,7 +2054,7 @@ svgtiny_parse_text_content(dom_element *text,
+ static svgtiny_code
+ svgtiny_parse_text(dom_element *text, struct svgtiny_parse_state state)
+ {
+-	struct svgtiny_text_pen pen = { 0, 0, true, true, 0 };
++	struct svgtiny_text_pen pen = { .chunk = true, .space = true };
+ 	struct svgtiny_diagram *diagram = state.diagram;
+ 	svgtiny_code code;
+ 
+@@ -2733,6 +2952,7 @@ void svgtiny_free(struct svgtiny_diagram *svg)
+ 	for (i = 0; i != svg->shape_count; i++) {
+ 		free(svg->shape[i].path);
+ 		free(svg->shape[i].text);
++		free(svg->shape[i].text_track);
+ 	}
+ 
+ 	free(svg->shape);
+diff --git a/src/svgtiny_gradient.c b/src/svgtiny_gradient.c
+index 0c43e90..e70b64a 100644
+--- a/src/svgtiny_gradient.c
++++ b/src/svgtiny_gradient.c
+@@ -496,6 +496,7 @@ static void scratch_free(struct svgtiny_diagram *scratch)
+ 	for (i = 0; i < scratch->shape_count; i++) {
+ 		free(scratch->shape[i].path);
+ 		free(scratch->shape[i].text);
++		free(scratch->shape[i].text_track);
+ 	}
+ 	free(scratch->shape);
+ }

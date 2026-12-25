@@ -1,0 +1,752 @@
+diff --git a/src/parse/language.c b/src/parse/language.c
+index 4fa3d97..65e5571 100644
+--- a/src/parse/language.c
++++ b/src/parse/language.c
+@@ -141,6 +141,7 @@ static css_error parseProperty(css_language *c,
+  * the cascade runs; see deferDeclaration and css__language_compile_deferred.
+  */
+ #define CUSTOM_PROP_MAX_DEPTH 16
++#define CUSTOM_PROP_MAX_TOKENS 65536
+ 
+ static bool isCustomPropertyName(lwc_string *s)
+ {
+@@ -431,6 +432,8 @@ static bool vectorHasLightDark(const parserutils_vector *vector, int32_t ctx)
+ 	return false;
+ }
+ 
++static bool tokenIsVar(const css_token *t);
++
+ /**
+  * Hold a declaration over for the cascade (VitaSurf).
+  *
+@@ -537,6 +540,7 @@ static css_error deferDeclaration(css_rule *rule, lwc_string *property,
+ 	for (i = 0; i < (int32_t) n; i++) {
+ 		copyToken(&d->tokens[i], parserutils_vector_peek(vector,
+ 				ctx + i));
++		d->has_var = d->has_var || tokenIsVar(&d->tokens[i]);
+ 	}
+ 
+ 	rs->n_deferred++;
+@@ -622,7 +626,7 @@ css_error css__color_scheme_set(css_custom_map **map, lwc_string *value,
+ 	dark = dark && (prefer_dark || !light);
+ 	scheme_dark_met |= dark;
+ 	return css__custom_map_set(map, scheme_name,
+-			&scheme_word[dark ? 1 : 0], 1, 0, 0, false, false);
++			&scheme_word[dark ? 1 : 0], 1, 0, 0, false, false, false);
+ }
+ 
+ /* exported interface documented in language.h */
+@@ -652,6 +656,20 @@ static void substNote(css_language *c, uintptr_t what)
+ 		c->subst_over = true;
+ }
+ 
++/* how many variables of one element's that name each other are followed */
++#define CUSTOM_CHAIN_MAX 64
++
++/* the variables being replaced now, each named by the one before it, and the
++ * map they are of; NULL when none is (VitaSurf) */
++static struct custom_chain {
++	css_custom_map *map;
++	css_custom_entry *e[CUSTOM_CHAIN_MAX];
++	uint32_t n;
++} *custom_chain;
++
++static css_error customAsked(css_language *c, const css_custom_map *map,
++		lwc_string *name);
++
+ static css_error appendSubstituted(css_language *c, const css_token *tokens,
+ 		uint32_t n, parserutils_vector *out, int depth,
+ 		const css_custom_map *map)
+@@ -660,6 +678,15 @@ static css_error appendSubstituted(css_language *c, const css_token *tokens,
+ 
+ 	if (depth > CUSTOM_PROP_MAX_DEPTH)
+ 		return CSS_INVALID;
++	if (out != NULL && depth > 0) {
++		/* variables of variables, each more than once, soon come to
++		 * more than there is memory for */
++		size_t len = 0;
++
++		parserutils_vector_get_length(out, &len);
++		if (len > CUSTOM_PROP_MAX_TOKENS)
++			return CSS_INVALID;
++	}
+ 
+ 	for (i = 0; i < n; i++) {
+ 		const css_token *t = &tokens[i];
+@@ -754,6 +781,9 @@ static css_error appendSubstituted(css_language *c, const css_token *tokens,
+ 			continue;
+ 		}
+ 
++		error = customAsked(c, map, tokens[name_at].idata);
++		if (error != CSS_OK)
++			return error;
+ 		reg = findRegistered(c, tokens[name_at].idata);
+ 		if (reg != NULL && reg->inherits == false) {
+ 			/*
+@@ -1116,6 +1146,86 @@ css_error css__language_compile_deferred(css_language *c,
+ 	return CSS_OK;
+ }
+ 
++static css_error resolveCustom(css_language *c, css_custom_map *map,
++		css_custom_entry *e)
++{
++	struct custom_chain *chain = custom_chain;
++	parserutils_vector *out = NULL;
++	css_error error;
++	size_t len = 0;
++
++	if (chain->n == CUSTOM_CHAIN_MAX)
++		return css__custom_entry_give(map, e, NULL, 0);
++	if (parserutils_vector_create(sizeof(css_token), 16, &out) !=
++			PARSERUTILS_OK)
++		return CSS_NOMEM;
++	chain->e[chain->n++] = e;
++	e->var = CSS__CUSTOM_VAR_ASKED;
++	c->subst_n = 0;
++	c->subst_over = false;
++	error = appendSubstituted(c, e->tokens, e->n_tokens, out, 0, map);
++	chain->n--;
++	if (error == CSS_INVALID || (error == CSS_OK &&
++			e->var == CSS__CUSTOM_VAR_CYCLE)) {
++		error = css__custom_entry_give(map, e, NULL, 0);
++	} else if (error == CSS_OK) {
++		static const css_token nothing;
++
++		parserutils_vector_get_length(out, &len);
++		error = css__custom_entry_give(map, e, len > 0 ?
++				parserutils_vector_peek(out, 0) : &nothing,
++				(uint32_t) len);
++	}
++	parserutils_vector_destroy(out);
++	return error;
++}
++
++/**
++ * See to the value of a variable that one being replaced names (VitaSurf):
++ * it is replaced first if it waits. If it is being asked about already, they
++ * and what lies between are a cycle, and none of them has a value.
++ */
++static css_error customAsked(css_language *c, const css_custom_map *map,
++		lwc_string *name)
++{
++	struct custom_chain *chain = custom_chain;
++	css_custom_entry *of;
++	uint32_t i;
++
++	if (chain == NULL || map != chain->map)
++		return CSS_OK;
++	of = css__custom_map_own_entry(chain->map, name);
++	if (of == NULL || of->var == CSS__CUSTOM_VAR_NONE)
++		return CSS_OK;
++	if (of->var == CSS__CUSTOM_VAR_WAITS)
++		return resolveCustom(c, chain->map, of);
++	for (i = chain->n; i > 0; i--) {
++		chain->e[i - 1]->var = CSS__CUSTOM_VAR_CYCLE;
++		if (chain->e[i - 1] == of)
++			break;
++	}
++	return CSS_INVALID;
++}
++
++/* exported interface documented in parse/language.h */
++css_error css__language_resolve_customs(css_language *c, css_custom_map *map)
++{
++	struct custom_chain chain;
++	css_error error = CSS_OK;
++	uint32_t i;
++
++	chain.map = map;
++	chain.n = 0;
++	custom_chain = &chain;
++	for (i = 0; i < map->n_slots && error == CSS_OK; i++) {
++		if (map->slots[i].name != NULL &&
++				map->slots[i].var == CSS__CUSTOM_VAR_WAITS)
++			error = resolveCustom(c, map, &map->slots[i]);
++	}
++	custom_chain = NULL;
++	return error;
++}
++
+ css_error css__language_destroy(css_language *language)
+ {
+ 	uint32_t i;
+diff --git a/src/parse/language.h b/src/parse/language.h
+index 17d66c1..b1fcafc 100644
+--- a/src/parse/language.h
++++ b/src/parse/language.h
+@@ -159,6 +159,16 @@ css_error css__language_compile_deferred(css_language *c,
+ void css__language_subst_scope(const css_stylesheet *const *sheets,
+ 		uint32_t n, const struct css_custom_map *inherited);
+ 
++/**
++ * Replace the var()s in the values an element gives its variables, each by
++ * what it is for the element (VitaSurf). What inherits them inherits what
++ * they came to.
++ *
++ * \param map  the element's own map, not one it shares with its parent
++ */
++css_error css__language_resolve_customs(css_language *c,
++		struct css_custom_map *map);
++
+ css_error css__language_destroy(css_language *language);
+ 
+ /**
+diff --git a/src/parse/mq.c b/src/parse/mq.c
+index 25926b8..c472a10 100644
+--- a/src/parse/mq.c
++++ b/src/parse/mq.c
+@@ -34,6 +34,11 @@ static void css__mq_feature_destroy(css_mq_feature *feature)
+ 		lwc_string_unref(feature->name);
+ 		css__mq_value_destroy(&feature->value);
+ 		css__mq_value_destroy(&feature->value2);
++		for (uint32_t i = 0; i < feature->n_tokens; i++) {
++			if (feature->tokens[i].idata != NULL)
++				lwc_string_unref(feature->tokens[i].idata);
++		}
++		free(feature->tokens);
+ 		free(feature);
+ 	}
+ }
+@@ -672,6 +677,93 @@ static css_error mq_parse_general_enclosed(
+ 	return CSS_INVALID;
+ }
+ 
++/** Whether a token opens the style() of an @container (VitaSurf). */
++static bool mq_is_style(const css_token *token)
++{
++	return token != NULL && token->type == CSS_TOKEN_FUNCTION &&
++			token->idata != NULL &&
++			lwc_string_length(token->idata) == 5 &&
++			strncasecmp(lwc_string_data(token->idata), "style",
++				5) == 0;
++}
++
++/** Whether a token opens a part of a condition. */
++static bool mq_opens(const css_token *token)
++{
++	return token != NULL && (tokenIsChar(token, '(') ||
++			mq_is_style(token));
++}
++
++/**
++ * Parse what a style() asks of one custom property, its name or its name and
++ * a value, and the bracket that ends it (VitaSurf).
++ */
++static css_error mq_parse_style_feature(const parserutils_vector *vector,
++		int32_t *ctx, css_mq_feature **feature)
++{
++	const css_token *name = parserutils_vector_iterate(vector, ctx), *t;
++	css_mq_feature *f;
++	int32_t from, end;
++	int depth = 0;
++	uint32_t n;
++
++	consumeWhitespace(vector, ctx);
++	t = parserutils_vector_iterate(vector, ctx);
++	if (t == NULL || (!tokenIsChar(t, ')') && !tokenIsChar(t, ':')))
++		return CSS_INVALID;
++	from = end = *ctx;
++	if (tokenIsChar(t, ':')) {
++		consumeWhitespace(vector, ctx);
++		from = end = *ctx;
++		while ((t = parserutils_vector_iterate(vector, ctx)) != NULL) {
++			if (t->type == CSS_TOKEN_FUNCTION ||
++					tokenIsChar(t, '(') ||
++					tokenIsChar(t, '['))
++				depth++;
++			else if ((tokenIsChar(t, ')') || tokenIsChar(t, ']')) &&
++					depth-- == 0)
++				break;
++			if (t->type != CSS_TOKEN_S)
++				end = *ctx;
++		}
++		if (t == NULL || !tokenIsChar(t, ')'))
++			return CSS_INVALID;
++	}
++
++	f = calloc(1, sizeof(*f));
++	if (f == NULL)
++		return CSS_NOMEM;
++	f->style = true;
++	f->name = lwc_string_ref(name->idata);
++	f->op = CSS_MQ_FEATURE_OP_BOOL;
++	if (t != NULL && from != *ctx) {
++		f->op = CSS_MQ_FEATURE_OP_EQ;
++		n = (uint32_t) (end - from);
++		f->tokens = calloc(n > 0 ? n : 1, sizeof(css_token));
++		if (f->tokens == NULL) {
++			css__mq_feature_destroy(f);
++			return CSS_NOMEM;
++		}
++		for (; f->n_tokens < n; f->n_tokens++) {
++			css_token *d = &f->tokens[f->n_tokens];
++
++			*d = *(const css_token *) parserutils_vector_peek(
++					vector, from + f->n_tokens);
++			if (d->idata != NULL) {
++				lwc_string_ref(d->idata);
++				d->data.data = (uint8_t *) lwc_string_data(
++						d->idata);
++				d->data.len = lwc_string_length(d->idata);
++			} else {
++				d->data.data = NULL;
++				d->data.len = 0;
++			}
++		}
++	}
++	*feature = f;
++	return CSS_OK;
++}
++
+ static css_error mq_parse_media_in_parens(lwc_string **strings,
+ 		const parserutils_vector *vector, int32_t *ctx,
+ 		css_mq_cond_or_feature **cond_or_feature)
+@@ -690,7 +782,7 @@ static css_error mq_parse_media_in_parens(lwc_string **strings,
+ 	//	  IDENT | NUMBER | DIMENSION | RATIO -> feature
+ 
+ 	token = parserutils_vector_iterate(vector, ctx);
+-	if (token == NULL || tokenIsChar(token, '(') == false) {
++	if (!mq_opens(token)) {
+ 		return CSS_INVALID;
+ 	}
+ 
+@@ -703,7 +795,7 @@ static css_error mq_parse_media_in_parens(lwc_string **strings,
+ 
+ 	old_ctx = *ctx;
+ 
+-	if (tokenIsChar(token, '(') || (token->type == CSS_TOKEN_IDENT &&
++	if (mq_opens(token) || (token->type == CSS_TOKEN_IDENT &&
+ 			lwc_string_caseless_isequal(token->idata,
+ 				strings[NOT], &match) == lwc_error_ok &&
+ 			match)) {
+@@ -730,7 +822,14 @@ static css_error mq_parse_media_in_parens(lwc_string **strings,
+ 			token->type == CSS_TOKEN_NUMBER ||
+ 			token->type == CSS_TOKEN_DIMENSION) {
+ 		css_mq_feature *feature;
+-		error = mq_parse_media_feature(strings, vector, ctx, &feature);
++		if (token->type == CSS_TOKEN_IDENT && token->idata != NULL &&
++				lwc_string_length(token->idata) > 2 &&
++				memcmp(lwc_string_data(token->idata), "--",
++					2) == 0)
++			error = mq_parse_style_feature(vector, ctx, &feature);
++		else
++			error = mq_parse_media_feature(strings, vector, ctx,
++					&feature);
+ 		if (error == CSS_OK) {
+ 			if (feature->ratio) {
+ 				mq_value_ratio(&feature->value);
+@@ -780,7 +879,7 @@ static css_error mq_parse_condition(lwc_string **strings,
+ 
+ 	token = parserutils_vector_peek(vector, *ctx);
+ 	if (token == NULL ||
+-			(tokenIsChar(token, '(') == false &&
++			(mq_opens(token) == false &&
+ 			token->type != CSS_TOKEN_IDENT &&
+ 			lwc_string_caseless_isequal(token->idata,
+ 				strings[NOT], &match) != lwc_error_ok &&
+@@ -794,7 +893,7 @@ static css_error mq_parse_condition(lwc_string **strings,
+ 	}
+ 	memset(result, 0, sizeof(*result));
+ 
+-	if (tokenIsChar(token, '(') == false) {
++	if (mq_opens(token) == false) {
+ 		/* Must be "not" */
+ 		parserutils_vector_iterate(vector, ctx);
+ 		consumeWhitespace(vector, ctx);
+@@ -987,7 +1086,7 @@ static css_error mq_parse_media_query(lwc_string **strings,
+ 	token = parserutils_vector_peek(vector, *ctx);
+ 	if (token == NULL)
+ 		return CSS_INVALID;
+-	if (tokenIsChar(token, '(')) {
++	if (mq_opens(token)) {
+ 		is_condition = true;
+ 	} else if (token->type == CSS_TOKEN_IDENT &&
+ 			lwc_string_caseless_isequal(token->idata,
+@@ -999,7 +1098,7 @@ static css_error mq_parse_media_query(lwc_string **strings,
+ 		consumeWhitespace(vector, ctx);
+ 
+ 		token = parserutils_vector_peek(vector, *ctx);
+-		if (tokenIsChar(token, '(')) {
++		if (mq_opens(token)) {
+ 			is_condition = true;
+ 		}
+ 
+diff --git a/src/parse/mq.h b/src/parse/mq.h
+index d747590..dd0b611 100644
+--- a/src/parse/mq.h
++++ b/src/parse/mq.h
+@@ -53,6 +53,11 @@ typedef struct {
+ 	css_mq_value value;
+ 	css_mq_value value2;
+ 	bool ratio;	/* its numbers are of device pixels to one (VitaSurf) */
++	/* a custom property a style() asks about, and the value it is to
++	 * have, if one is given (VitaSurf) */
++	bool style;
++	uint32_t n_tokens;
++	struct css_token *tokens;
+ } css_mq_feature;
+ 
+ typedef struct css_mq_cond_or_feature css_mq_cond_or_feature;
+diff --git a/src/select/computed.c b/src/select/computed.c
+index cdc0986..570de76 100644
+--- a/src/select/computed.c
++++ b/src/select/computed.c
+@@ -4781,6 +4781,27 @@ bool css_computed_dark(const css_computed_style *style)
+ 	return style != NULL && css__color_scheme_dark(style->custom);
+ }
+ 
++/* exported internal interface documented in select/computed.h */
++bool css__computed_custom_is(const css_computed_style *style,
++		lwc_string *name, const css_token *tokens, uint32_t n)
++{
++	const css_custom_entry *ent = style != NULL && style->custom != NULL ?
++			css__custom_map_get(style->custom, name) : NULL;
++	char has[256], want[256];
++	size_t len = 0, wlen = 0;
++	bool space = false, wspace = false;
++
++	if (ent == NULL || ent->wide != CSS__CUSTOM_VALUE ||
++			!custom_emit(style, ent->tokens, ent->n_tokens, has,
++				sizeof(has), &len, &space, 0))
++		return false;
++	if (tokens == NULL)
++		return true;
++	return custom_emit(style, tokens, n, want, sizeof(want), &wlen,
++			&wspace, 0) && len == wlen && len <= sizeof(has) &&
++			memcmp(has, want, len) == 0;
++}
++
+ css_error css_computed_custom_property(const css_computed_style *style,
+ 		lwc_string *name, char *buffer, size_t buffer_length,
+ 		size_t *value_length)
+diff --git a/src/select/computed.h b/src/select/computed.h
+index a6faf8c..d1f07aa 100644
+--- a/src/select/computed.h
++++ b/src/select/computed.h
+@@ -19,6 +19,15 @@
+  * normal (VitaSurf; see select/properties/white_space.c). */
+ uint8_t css__white_space_resolved(uint8_t v);
+ 
++struct css_token;
++
++/**
++ * Whether a style has a custom property, and if tokens are given whether its
++ * value is theirs, each written out with its var()s replaced (VitaSurf).
++ */
++bool css__computed_custom_is(const css_computed_style *style,
++		lwc_string *name, const struct css_token *tokens, uint32_t n);
++
+ /**
+  * Take a new reference to a computed style
+  *
+diff --git a/src/select/custom.c b/src/select/custom.c
+index c0c89ac..a74339d 100644
+--- a/src/select/custom.c
++++ b/src/select/custom.c
+@@ -358,7 +358,7 @@ static css_error _grow_to(css_custom_map *map, uint32_t want)
+ css_error css__custom_map_set(css_custom_map **map, lwc_string *name,
+ 		css_token *tokens, uint32_t n_tokens,
+ 		uint32_t specificity, uint32_t rank, bool important,
+-		bool copy)
++		bool has_var, bool copy)
+ {
+ 	css_custom_entry *e;
+ 	struct css_custom_inline *inl = NULL;
+@@ -427,11 +427,42 @@ css_error css__custom_map_set(css_custom_map **map, lwc_string *name,
+ 	e->rank = rank;
+ 	e->important = important;
+ 	e->wide = css__custom_wide(e->tokens, n_tokens);
++	e->var = has_var ? CSS__CUSTOM_VAR_WAITS : CSS__CUSTOM_VAR_NONE;
+ 	(*map)->sig_valid = false;
+ 
+ 	return CSS_OK;
+ }
+ 
++/* exported interface documented in select/custom.h */
++css_error css__custom_entry_give(css_custom_map *map, css_custom_entry *e,
++		const css_token *tokens, uint32_t n)
++{
++	struct css_custom_inline *inl = _inline_get(tokens,
++			tokens != NULL ? n : 0);
++
++	if (inl == NULL)
++		return CSS_NOMEM;
++	_drop_tokens(e);
++	e->inl = inl;
++	e->key = inl->key;
++	e->tokens = inl->tokens;
++	e->n_tokens = inl->n;
++	/* a fallback may be initial, inherit and the like, and is then what
++	 * they say */
++	e->wide = tokens != NULL ? css__custom_wide(inl->tokens, inl->n) :
++			CSS__CUSTOM_INITIAL;
++	e->var = CSS__CUSTOM_VAR_NONE;
++	map->sig_valid = false;
++	return CSS_OK;
++}
++
++/* exported interface documented in select/custom.h */
++css_custom_entry *css__custom_map_own_entry(css_custom_map *map,
++		lwc_string *name)
++{
++	return _find_own(map, name);
++}
++
+ uint32_t css__custom_map_sig(css_custom_map *map)
+ {
+ 	uint32_t h, i;
+diff --git a/src/select/custom.h b/src/select/custom.h
+index 3322799..032b74f 100644
+--- a/src/select/custom.h
++++ b/src/select/custom.h
+@@ -43,6 +43,9 @@ typedef struct css_custom_entry {
+ 	struct css_custom_inline *inl;
+ 	uintptr_t key;
+ 	uint8_t wide;		/**< css__custom_wide() of its tokens */
++	/** its var()s are yet to be replaced by what they are for the element
++	 * that declares it (VitaSurf), enum css__custom_var */
++	uint8_t var;
+ } css_custom_entry;
+ 
+ typedef struct css_custom_map {
+@@ -74,6 +77,8 @@ void css__custom_map_unref(css_custom_map *map);
+  * \param rank         its importance, origin and layer as one number, the
+  *                     stronger greater
+  * \param important    whether it was declared !important
++ * \param has_var      whether its value has a var() in it, which
++ *                     css__language_resolve_customs is to replace
+  * \param copy         keep a copy of the tokens: a style attribute's
+  *                     sheet is freed once the element's style is
+  *                     selected, and the map outlives it
+@@ -81,7 +86,26 @@ void css__custom_map_unref(css_custom_map *map);
+ css_error css__custom_map_set(css_custom_map **map, lwc_string *name,
+ 		css_token *tokens, uint32_t n_tokens,
+ 		uint32_t specificity, uint32_t rank, bool important,
+-		bool copy);
++		bool has_var, bool copy);
++
++/** How far the var()s in an entry's value have come (VitaSurf). */
++enum css__custom_var {
++	CSS__CUSTOM_VAR_NONE = 0,	/**< none, or replaced */
++	CSS__CUSTOM_VAR_WAITS,
++	CSS__CUSTOM_VAR_ASKED,		/**< being replaced now */
++	CSS__CUSTOM_VAR_CYCLE		/**< and it comes to itself */
++};
++
++/**
++ * Give an entry of a map of the element's own the value its var()s make of it
++ * (VitaSurf), or, with \a tokens NULL, none at all, as an invalid one has.
++ */
++css_error css__custom_entry_give(css_custom_map *map, css_custom_entry *e,
++		const css_token *tokens, uint32_t n);
++
++/** A map's own entry of a name, not one it inherits, or NULL. */
++css_custom_entry *css__custom_map_own_entry(css_custom_map *map,
++		lwc_string *name);
+ 
+ /**
+  * Find a variable, in this element's map or an ancestor's.
+diff --git a/src/select/mq.h b/src/select/mq.h
+index 2afa962..99982b8 100644
+--- a/src/select/mq.h
++++ b/src/select/mq.h
+@@ -9,6 +9,7 @@
+ #ifndef css_select_mq_h_
+ #define css_select_mq_h_
+ 
++#include "select/computed.h"
+ #include "select/helpers.h"
+ #include "select/strings.h"
+ #include "select/unit.h"
+@@ -137,6 +138,10 @@ static inline bool mq_match_feature_eq_ident_op1(
+ 	}
+ }
+ 
++struct css_container_ctx;
++/** What a style() of an @container comes to (VitaSurf); below. */
++static inline mq_answer mq_match_style(const css_mq_feature *feat);
++
+ /**
+  * Match media query features.
+  *
+@@ -153,6 +158,9 @@ static inline mq_answer mq_match_feature(
+ {
+ 	bool match;
+ 
++	if (feat->style)
++		return mq_match_style(feat);
++
+ 	/* TODO: Use interned string for comparison. */
+ 	if ((lwc_string_isequal(feat->name,
+ 			str->width, &match) == lwc_error_ok &&
+@@ -493,6 +501,10 @@ struct css_container_ask {
+ 
+ struct css_container_ctx {
+ 	void *node;
++	/** what the element is in, which a style() asks about */
++	const css_computed_style *parent;
++	/** an @container's condition is being asked, not an @media's */
++	bool asking;
+ 	struct css_select_handler *handler;
+ 	void *pw;
+ 	unsigned n;
+@@ -501,6 +513,35 @@ struct css_container_ctx {
+ 
+ extern struct css_container_ctx *css__container_ctx;
+ 
++/* every element is a container for style(), so the nearest is what the
++ * element is in */
++static inline mq_answer mq_match_style(const css_mq_feature *feat)
++{
++	struct css_container_ctx *c = css__container_ctx;
++
++	if (c == NULL || !c->asking)
++		return MQ_UNKNOWN;
++	return css__computed_custom_is(c->parent, feat->name, feat->tokens,
++			feat->n_tokens) ? MQ_TRUE : MQ_FALSE;
++}
++
++/** Whether a condition asks about nothing but style()s, which need no
++ * container of a size (VitaSurf). */
++static inline bool mq_cond_of_style(const css_mq_cond *cond)
++{
++	uint32_t i;
++
++	for (i = 0; cond != NULL && i < cond->nparts; i++) {
++		const css_mq_cond_or_feature *p = cond->parts[i];
++
++		if (p != NULL && (p->type == CSS_MQ_FEATURE ?
++				!p->data.feat->style :
++				!mq_cond_of_style(p->data.cond)))
++			return false;
++	}
++	return cond != NULL;
++}
++
+ /** The size of the element's container of a name (NULL: the nearest). */
+ static inline uint8_t mq__container_size(lwc_string *name,
+ 		css_fixed *width, css_fixed *height)
+@@ -556,9 +597,15 @@ static inline bool mq_rule_good_for_media(
+ 		if (ancestor->type == CSS_RULE_MEDIA && m->container) {
+ 			/* against the element's container (VitaSurf) */
+ 			css_fixed w = 0, h = 0;
+-			uint8_t status = mq__container_size(
+-					m->container_name, &w, &h);
+-
++			uint8_t status = m->container_name == NULL &&
++					m->media != NULL &&
++					mq_cond_of_style(m->media->cond) ? 2 :
++					mq__container_size(m->container_name,
++						&w, &h);
++
++			if (css__container_ctx != NULL)
++				css__container_ctx->asking =
++						m->container_name == NULL;
+ 			if (status == 0) {
+ 				applies = false;
+ 			} else if (status == 1) {
+@@ -576,6 +623,8 @@ static inline bool mq_rule_good_for_media(
+ 				applies = mq__list_match(m->media,
+ 						unit_ctx, media, str);
+ 			}
++			if (css__container_ctx != NULL)
++				css__container_ctx->asking = false;
+ 			if (applies == false) {
+ 				break;
+ 			}
+diff --git a/src/select/select.c b/src/select/select.c
+index 336598f..0746efc 100644
+--- a/src/select/select.c
++++ b/src/select/select.c
+@@ -566,6 +566,39 @@ static void deferred_layers_back(css_select_state *state)
+ 	}
+ }
+ 
++/**
++ * Work out the variables the element and its pseudo-elements were given that
++ * are made of others (VitaSurf). They had been passed down as written, and a
++ * var() in one read the variables of whichever element used it: a dark
++ * section's --base changed the :root's "--main: var(--base)" for what is in
++ * the section, where it is the root's.
++ */
++static css_error resolve_customs(css_select_ctx *ctx, css_select_state *state)
++{
++	css_language *c = NULL;
++	css_error error = CSS_OK;
++	uint32_t i;
++
++	for (i = 0; i < state->n_deferred && c == NULL; i++) {
++		const css_deferred_match *m = &state->deferred[i];
++
++		if (m->decl->custom != NULL && m->decl->has_var &&
++				m->sheet != NULL)
++			c = m->sheet->parser_frontend;
++	}
++	if (c == NULL)
++		return CSS_OK;
++	if (state->custom != NULL && state->custom != ctx->parent_custom)
++		error = css__language_resolve_customs(c, state->custom);
++	for (i = 0; i < CSS_PSEUDO_ELEMENT_COUNT && error == CSS_OK; i++) {
++		if (state->pseudo_custom[i] != NULL &&
++				state->pseudo_custom[i] != state->custom)
++			error = css__language_resolve_customs(c,
++					state->pseudo_custom[i]);
++	}
++	return error;
++}
++
+ static css_error apply_deferred(css_select_ctx *ctx, css_select_state *state)
+ {
+ 	const css_stylesheet *registered[REGISTERED_SHEETS_MAX];
+@@ -618,7 +651,7 @@ static css_error apply_deferred(css_select_ctx *ctx, css_select_state *state)
+ 		error = css__custom_map_set(&state->custom, m->decl->custom,
+ 				m->decl->tokens, m->decl->n_tokens,
+ 				m->specificity, deferred_rank(m),
+-				m->decl->important,
++				m->decl->important, m->decl->has_var,
+ 				m->sheet != NULL && m->sheet->inline_style);
+ 		if (error != CSS_OK) {
+ 			return error;
+@@ -678,7 +711,7 @@ static css_error apply_deferred(css_select_ctx *ctx, css_select_state *state)
+ 		error = css__custom_map_set(pm, m->decl->custom,
+ 				m->decl->tokens, m->decl->n_tokens,
+ 				m->specificity, deferred_rank(m),
+-				m->decl->important,
++				m->decl->important, m->decl->has_var,
+ 				m->sheet != NULL && m->sheet->inline_style);
+ 		if (error != CSS_OK)
+ 			return error;
+@@ -686,6 +719,12 @@ static css_error apply_deferred(css_select_ctx *ctx, css_select_state *state)
+ 
+ 	subst_scope(ctx, registered);
+ 
++	result = resolve_customs(ctx, state);
++	if (result != CSS_OK) {
++		css__language_subst_scope(NULL, 0, NULL);
++		return result;
++	}
++
+ 	for (i = 0; i < state->n_deferred; i++) {
+ 		const css_deferred_match *m = &state->deferred[i];
+ 		css_style *style = NULL;
+@@ -3508,6 +3547,8 @@ static css_error select_style(css_select_ctx *ctx, void *node,
+ 	css_select_container_ctx.handler = handler;
+ 	css_select_container_ctx.pw = pw;
+ 	css_select_container_ctx.n = 0;
++	css_select_container_ctx.parent = ctx->parent_style;
++	css_select_container_ctx.asking = false;
+ 	css__container_ctx = &css_select_container_ctx;
+ 
+ 	/*
+diff --git a/src/stylesheet.h b/src/stylesheet.h
+index eab9fe6..bc59de5 100644
+--- a/src/stylesheet.h
++++ b/src/stylesheet.h
+@@ -179,6 +179,7 @@ typedef struct css_deferred_decl {
+ 	css_token *tokens;	/**< the value as written */
+ 	uint32_t n_tokens;
+ 	bool important;
++	bool has_var;		/**< a variable's value has a var() in it */
+ 	/** the length of its rule's bytecode once it was read, with
+ 	 * the value compiled for it from the root table, which places
+ 	 * it among the rule's other declarations (VitaSurf) */

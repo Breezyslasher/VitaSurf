@@ -116,7 +116,7 @@ watch(v, 'v');
 t('canPlayType mp4 avc1', v.canPlayType('video/mp4; codecs="avc1.4d401e, mp4a.40.2"'), 'probably');
 t('canPlayType mp4', v.canPlayType('video/mp4'), 'maybe');
 t('canPlayType hevc', v.canPlayType('video/mp4; codecs="hvc1.1.6.L93.B0"'), '');
-t('canPlayType webm', v.canPlayType('video/webm; codecs="vp9"'), '');
+t('canPlayType webm', /^(maybe|probably)$/.test(v.canPlayType('video/webm; codecs="vp9"')), true);
 t('canPlayType mp3', v.canPlayType('audio/mpeg'), 'maybe');
 t('networkState at first', v.networkState === 2 || v.networkState === 3, true);
 v.addEventListener('loadedmetadata', function () {
@@ -167,7 +167,7 @@ v.addEventListener('ended', function () {
 </script>''',
 
     '/sources': COMMON + r'''<video id=v muted autoplay>
-<source id=s1 src="/v.webm" type="video/webm; codecs=vp9">
+<source id=s1 src="/v.ogv" type='video/ogg; codecs="theora"'>
 <source id=s2 src="/missing.mp4" type="video/mp4">
 <source id=s3 src="/v.mp4" type="video/mp4">
 </video>
@@ -382,7 +382,7 @@ navigator.mediaCapabilities.decodingInfo({type: 'media-source', video: {contentT
   t('decodingInfo 720p', r.supported + ',' + r.smooth + ',' + r.powerEfficient, 'true,true,true');
 });
 navigator.mediaCapabilities.decodingInfo({type: 'file', video: {contentType: 'video/webm; codecs="vp9"', width: 640, height: 360, bitrate: 1000000, framerate: 30}}).then(function (r) {
-  t('decodingInfo vp9', r.supported, false);
+  t('decodingInfo vp9', r.supported, true);
 });
 navigator.mediaCapabilities.decodingInfo({type: 'file'}).catch(function (e) { t('decodingInfo with neither', e.name, 'TypeError'); });
 /* protected playback: only Clear Key, so a Widevine (or FairPlay,

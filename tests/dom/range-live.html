@@ -1,0 +1,132 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>Ranges that follow the tree, and the selection over them</title>
+<!--
+A Range kept the nodes and offsets it was given whatever happened to the tree,
+setStart past the end left the two the wrong way round, and most of Selection
+did nothing. Every expected value is Chrome's.
+-->
+<div id="box"></div>
+<iframe id="fr" srcdoc="<p id=q>frame</p>"></iframe>
+<script>
+var fails = 0, asked = 0;
+function eq(name, got, want){
+ asked++;
+ got = String(got); want = String(want);
+ if (got === want) console.log('PASS ' + name);
+ else { fails++; console.log('FAIL ' + name + ': got ' + got + ', want ' + want); }
+}
+var box = document.getElementById('box');
+function at(n){ return n === null ? 'null' : n.nodeType === 3 ? '"' + n.data + '"' : n.nodeType === 9 ? '#doc' : n.id || n.nodeName; }
+function show(r){ return at(r.startContainer) + ',' + r.startOffset + '-' + at(r.endContainer) + ',' + r.endOffset; }
+function fresh(html){ box.innerHTML = html; return box; }
+function range(a, ao, b, bo){ var r = document.createRange(); r.setStart(a, ao); r.setEnd(b, bo); return r; }
+function threw(f){ try { f(); return 'none'; } catch (e) { return e.name; } }
+
+(function(){
+ fresh('<p id=p1>one</p><p id=p2>two</p><p id=p3>three</p>');
+ var p = box.children, t = p[0].firstChild, u = p[2].firstChild, r = range(t, 1, u, 3), s = range(box, 1, box, 2),
+  k = range(p[1].firstChild, 1, p[1].firstChild, 2);
+ box.insertBefore(document.createElement('hr'), p[0]);
+ eq('a node put in before', show(s), 'box,2-box,3');
+ box.removeChild(document.getElementById('p2'));
+ eq('a node taken away', show(s) + ' ' + show(k) + ' ' + r, 'box,2-box,2 box,2-box,2 nethr');
+ t.insertData(0, 'ab');
+ eq('text put in', show(r), '"abone",3-"three",3');
+ t.deleteData(1, 3);
+ eq('text taken out', show(r), '"ae",1-"three",3');
+ u.splitText(1);
+ eq('text split', show(r), '"ae",1-"hree",2');
+ p = document.getElementById('p3');
+ p.normalize();
+ eq('and put together', show(r), '"ae",1-"three",3');
+ p.textContent = 'new';
+ eq('all of it replaced', show(r), '"ae",1-p3,0');
+ box.innerHTML = '';
+ eq('by innerHTML', show(r), 'box,0-box,0');
+})();
+(function(){
+ fresh('<p id=p1>one<b id=bb>bold</b>tail</p>');
+ var p = box.firstChild, b = p.childNodes[1], r = document.createRange();
+ r.setStart(p, 2); r.setEnd(p, 1);
+ eq('the end before the start', show(r), 'p1,1-p1,1');
+ r.selectNode(b); eq('selectNode', show(r), 'p1,1-p1,2');
+ r.selectNodeContents(b); eq('selectNodeContents', show(r), 'bb,0-bb,1');
+ r.setStartBefore(b); r.setEndAfter(p); eq('before and after', show(r), 'p1,1-box,1');
+ r = range(p.firstChild, 1, b.firstChild, 2);
+ eq('cloneContents', new XMLSerializer().serializeToString(r.cloneContents()).replace(/ xmlns="[^"]*"/g, ''),
+  'ne<b id="bb">bo</b>');
+ r.deleteContents();
+ eq('deleteContents', box.innerHTML + show(r), '<p id="p1">o<b id="bb">ld</b>tail</p>p1,1-p1,1');
+ r = range(b.firstChild, 1, p.lastChild, 2);
+ var f = r.extractContents();
+ eq('extractContents', f.textContent + ' ' + box.innerHTML, 'dta <p id="p1">o<b id="bb">l</b>il</p>');
+ r = range(p.lastChild, 1, p.lastChild, 1);
+ r.insertNode(document.createElement('i'));
+ eq('insertNode', box.innerHTML + show(r), '<p id="p1">o<b id="bb">l</b>i<i></i>l</p>"i",1-p1,4');
+ r = range(p, 1, p, 3);
+ r.surroundContents(document.createElement('u'));
+ eq('surroundContents', box.innerHTML, '<p id="p1">o<u><b id="bb">l</b>i</u><i></i>l</p>');
+ eq('and half of a node', threw(function(){ range(b.firstChild, 0, p, 3).surroundContents(document.createElement('u')); }),
+  'InvalidStateError');
+ r = range(p, 0, p, 2);
+ eq('comparisons', [r.comparePoint(p, 1), r.comparePoint(p, 3), r.isPointInRange(b, 0), r.intersectsNode(b),
+  r.intersectsNode(p.lastChild), r.compareBoundaryPoints(Range.START_TO_END, range(p, 1, p, 1))].join(),
+  '0,1,true,true,false,1');
+ eq('what is refused', [threw(function(){ r.setStart(p, 99); }), threw(function(){ r.selectNode(document); }),
+  threw(function(){ r.compareBoundaryPoints(7, r); }), threw(function(){ new StaticRange({}); }),
+  threw(function(){ r.setStart(p, -1); })].join(),
+  'IndexSizeError,InvalidNodeTypeError,NotSupportedError,TypeError,IndexSizeError');
+ eq('its shape', [Object.getOwnPropertyNames(r).length, r instanceof AbstractRange, Object.prototype.toString.call(r)].join(),
+  '0,true,[object Range]');
+})();
+(function(){
+ fresh('<p id=p1>first line</p><p id=p2>second</p>');
+ var s = getSelection(), t = box.firstChild.firstChild, u = box.lastChild.firstChild, r;
+ function sel(){ return at(s.anchorNode) + ',' + s.anchorOffset + '-' + at(s.focusNode) + ',' + s.focusOffset + ' ' +
+  s.type + ' ' + s.direction + ' ' + s.rangeCount; }
+ s.removeAllRanges();
+ eq('nothing selected', sel(), 'null,0-null,0 None none 0');
+ s.setBaseAndExtent(u, 3, t, 6);
+ eq('backwards', sel() + ' ' + show(s.getRangeAt(0)) + ' ' + JSON.stringify(String(s)),
+  '"second",3-"first line",6 Range backward 1 "first line",6-"second",3 "line\\n\\nsec"');
+ s.extend(u, 5); eq('extend', sel(), '"second",3-"second",5 Range forward 1');
+ s.collapse(t, 2); eq('collapse', sel(), '"first line",2-"first line",2 Caret none 1');
+ s.selectAllChildren(box); eq('selectAllChildren', sel() + ' ' + s.containsNode(t), 'box,0-box,2 Range forward 1 true');
+ s.collapseToEnd(); eq('collapseToEnd', sel(), 'box,2-box,2 Caret none 1');
+ r = document.createRange(); r.selectNode(box.firstChild);
+ s.addRange(r); eq('addRange when there is one', sel(), 'box,2-box,2 Caret none 1');
+ s.removeAllRanges(); s.addRange(r);
+ eq('the range itself', s.getRangeAt(0) === r, true);
+ r.setEnd(u, 1); eq('and it moves', sel(), 'box,0-"second",1 Range forward 1');
+ s.deleteFromDocument();
+ eq('deleteFromDocument', box.innerHTML + show(r), '<p id="p2">econd</p>box,0-box,0');
+ s.removeRange(r); eq('removeRange', s.rangeCount, 0);
+ u = box.firstChild.firstChild;
+ s.collapse(u, 0); s.modify('extend', 'forward', 'character'); s.modify('extend', 'forward', 'character');
+ eq('modify', String(s), 'ec');
+ eq('no such range', threw(function(){ s.getRangeAt(4); }), 'IndexSizeError');
+})();
+(function(){
+ var x = new DOMParser().parseFromString('<?go on?><!DOCTYPE r PUBLIC "a" "b"><r/>', 'text/xml'),
+  p = x.firstChild.cloneNode(), d = x.childNodes[1].cloneNode();
+ eq('copies of an instruction and a doctype', [p.target, p.data, d.name, d.publicId, d.systemId, d.parentNode].join(),
+  'go,on,r,a,b,');
+})();
+var told = 0;
+document.addEventListener('selectionchange', function(e){ told++; });
+window.addEventListener('load', function(){
+ var w = document.getElementById('fr').contentWindow, d = w.document, q = d.getElementById('q'), r = d.createRange();
+ r.setStart(q.firstChild, 2); r.setEnd(q.firstChild, 4);
+ q.firstChild.insertData(0, '__');
+ eq('one of a frame\'s, moved from here', r.startOffset + ' ' + r + ' ' + (r instanceof w.Range), '4 am true');
+ eq('a frame\'s selection is its own', w.getSelection() !== getSelection() && d.getSelection() === w.getSelection(), true);
+ told = 0;
+ fresh('<p>abc</p>');
+ getSelection().selectAllChildren(box); getSelection().collapseToStart();
+ setTimeout(function(){
+  eq('selectionchange, once', told, 1);
+  console.log(fails ? 'FAIL ' + fails + ' of ' + asked : 'PASS all ' + asked);
+ }, 100);
+});
+</script>

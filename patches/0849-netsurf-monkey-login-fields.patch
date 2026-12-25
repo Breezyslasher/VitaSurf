@@ -1,0 +1,63 @@
+diff --git a/frontends/monkey/browser.c b/frontends/monkey/browser.c
+index 5b2c2d1..9adb015 100644
+--- a/frontends/monkey/browser.c
++++ b/frontends/monkey/browser.c
+@@ -34,12 +34,21 @@
+ #include "netsurf/browser_window.h"
+ #include "desktop/browser_private.h"
+ #include "netsurf/plotters.h"
++#include "netsurf/content.h"
++#include "content/hlcache.h"
+ #include "html/html.h"
++#include "html/private.h"
++#include "html/box.h"
+ 
+ #include "monkey/output.h"
+ #include "monkey/browser.h"
+ #include "monkey/plot.h"
+ 
++/* vita/js/qjs.c (VitaSurf) */
++int vita_js_field(void *field, char **out);
++void vita_js_fill(void *field, const char *user, const char *password);
++bool vita_js_asks_login(struct browser_window *bw, const char *origin);
++
+ static uint32_t win_ctr = 0;
+ 
+ static struct gui_window *gw_ring = NULL;
+@@ -916,6 +925,36 @@ monkey_window_handle_command(int argc, char **argv)
+ 		}
+ 		r = html_page_drag(gw->bw, ph, touch, x, y);
+ 		moutf(MOUT_WINDOW, "DRAG WIN %s RESULT %u", argv[3], r);
++	} else if (strcmp(argv[1], "FIELD") == 0 && argc > 3) {
++		/* `WINDOW FIELD WIN` _%id%_ [_%user%_ _%password%_]: what the
++		 * focused field is, as the Vita's input asks before it keeps
++		 * a login or offers one, which the last two fill (VitaSurf) */
++		struct gui_window *gw = monkey_find_window_by_num(atoi(argv[3]));
++		struct hlcache_handle *h = gw != NULL ?
++				browser_window_get_content(gw->bw) : NULL;
++		html_content *html = h != NULL && content_get_type(h) ==
++				CONTENT_HTML ? (html_content *)
++				hlcache_handle_get_content(h) : NULL;
++		void *node = html != NULL &&
++				html->focus_type == HTML_FOCUS_TEXTAREA ?
++				html->focus_owner.textarea->node : NULL;
++		char *out[5];
++		int n, i;
++		bool asks;
++
++		if (argc > 5)
++			vita_js_fill(node, argv[4], argv[5]);
++		n = vita_js_field(node, out);
++		asks = gw != NULL && n == 5 &&
++				vita_js_asks_login(gw->bw, out[1]);
++		printf("WINDOW FIELD %d", n);
++		for (i = 0; i < n; i++) {
++			printf("|%s", out[i]);
++		}
++		printf("|%s\n", asks ? "asks" : "");
++		for (i = 0; i < n; i++) {
++			free(out[i]);
++		}
+ 	} else if (strcmp(argv[1], "PRIVATE") == 0) {
+ 		/* `WINDOW PRIVATE` _%ON|OFF%_: private browsing, as the
+ 		 * Vita's Start menu has it (VitaSurf) */

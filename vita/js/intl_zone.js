@@ -471,7 +471,7 @@ NV.__vitaIntlZone = function (N, P) {
 			if (this.final.useDaylight) {
 				var withYear = new Simple(this.final.raw, [0]);
 
-				for (var k in this.final)
+				for (var k in this.final) if (HAS.call(this.final, k))
 					if (k !== '_rules')
 						withYear[k] = this.final[k];
 				withYear.startYear = this.finalStartYear;

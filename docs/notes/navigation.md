@@ -37,6 +37,8 @@ A link the user follows does the same (patch 0513, `browser_window_find_target`,
 
 `tests/navigation/target-blank-test.sh`. A move to another fragment of the page that NetSurf makes itself (a link the user followed, the address bar, history) tells the page's script (`html_fragment_navigated` from `browser_window_navigate`, `js_fragment_navigated`, `NV.__vitaFragmentNavigated`, patch 0453): location reads the new address and hashchange fires, as when script moves it, and nothing fires where script moved it there already. NetSurf had scrolled and the page heard nothing, so `location.hash` stayed as it was and a hash router never moved (`tests/navigation/fragment-tap.html`).
 
+A finished page is put where its history entry says only while the view is still where the page was first put (patch 0817, `ready_sx` in `browser_window_content_done`): a new page's entry says the top, and a reader who had scrolled while a slow page loaded, or a load handler that had scrolled it, was thrown back there as the last picture came (`tests/dom/scroll-into-view.html`).
+
 A page loaded at an address with a fragment reads it in `location.href`, `location.hash` and `document.URL` (`page_fragment` in `qjs.c`, from the window's `frag_id`, which is the loading page's while one loads, else the shown page's): NetSurf keeps a page by its address without the fragment, so a page opened at `#section`, or a hash router's first route, read an empty `location.hash` (`tests/navigation/initial-fragment.html`, as the HTML standard has it).
 
 ## Script entries across realms
@@ -47,6 +49,17 @@ Script entries nest across realms: a frame's script entered from the page's runn
 
 A page's close that takes 250 ms or more logs where it went ("qjs: that close's N ms went to": saving its storage, its workers, timers, listeners, requests, node wrappers, cache entries and freeing its realm), as build 911's log had the Washington Post's close take 5522 ms between two lines with nothing to say which step, billed to the next page's boxes.
 
+A change of :hover, :active or :focus may leave one document and enter
+another, and `html_set_dynamic` restyles each chain in the page it is in
+(`html_content_of_node`). It had used the page of the new element for both, so
+the other document's boxes were built in the wrong tree's memory and freed
+with it. Known gap: the page's `document.activeElement` is not its iframe
+while something in the frame has the focus.
+
+Events sent from a task (`js_events_from_task`: the window's load, a picture's
+and a script's load and error) may have the page laid out for a script that
+measures; events from input still may not, as NetSurf is walking the boxes.
+
 ## Realms made when needed
 
 A document's script realm is made when something first needs it (`html_script_realm` in `html.c`, patch 0507): a script to run, an element with an inline handler (`element_has_handler` in `dom_event.c`), an iframe (whose load the page's waits for, which its realm sees to), a label, summary or popover button activated or a form submitted (the prelude does those), or another realm reaching its window (`content_thread_make` in `qjs.c`: `contentWindow`, `contentDocument`, `parent`, `top`, `frameElement`).
@@ -56,3 +69,76 @@ Every document had been given one as its first element was parsed: 43 of the 77 
 A realm made after the page's DOMContentLoaded or load starts at that readyState and its prelude's own listeners hear those events again (`fire_event`'s `catch_up`), with no page code yet to hear them and no second load for the iframe element. A blank or srcdoc frame's origin is its parent's as the parent's realm reckons it (`__vitaOriginKey`, `__vitaOriginOf` in `prelude.js`), so a srcdoc frame in a srcdoc frame is the top page's origin, where it had been opaque and its `top.x = ...` a SecurityError.
 
 `tests/js/lazy-realms.html`.
+
+## Windows script opens
+
+`window.open` makes a second top window, shown over the first, for a page the user has just touched; without that it gives null, as a pop-up blocker has it. It had given null always, so a sign-in window never opened, and neither did any button that opens one. An opened window's page is given its opener's runtime while the opener's page is there (`js_newthread` in `qjs.c`), so the two reach each other's windows as frames do; its frames follow their page's runtime, not the window's. `winView` in `prelude.js` is the one object a page sees another top window through, whatever page it shows: everything of a page of this origin, and of another's only what the standard lets through. A message from such a window has that object as its source. Before its first page comes a window is blank and of this origin: a document written into it becomes a page of a `blob:` address. `window.name` is the window's own and stays with it through its pages (`__vitaWinName`).
+
+A window is a `browser_window` with a number (`window_id`, `opener_id`, patch 0823) and a `gui_window` of its own; one is shown at a time (`fb_window_show`, `vita_window_front` in `vita_input.c`, where everything the input layer keeps is the shown one's). `window.close()` from script closes only one script opened, and L at the start of its history closes it too, back to its opener. There are four at most, with 48 MB of the heap free for another; with no room, and for `noopener`, the address opens in place, as a link to `_blank` does. An opened window left with nothing to show, a download's, closes itself. The Start menu's Windows list shows, makes and closes them. `tests/navigation/window-open-test.sh`, 15 answers of Chrome's; the menu and L have not been seen on hardware.
+
+## A page that is left
+
+A page is asked with `beforeunload` before a navigation or a move in the history begins (`browser_window_may_leave`), its frames too, and where one that the user has used wants it, the user is asked; staying changes nothing. As the next page commits, the page hears `pagehide` and then its document is hidden, with `visibilitychange` (`browser_window_page_left`, `js_page_leaving`, patch 0835), each page once and all of them within a second (`LEAVING_MS`). Its frames hear theirs as the navigation starts, as that is when they go here, where Chrome tells the page first; one taken out of the document hears them a turn later, as its scripts stop. `unload` is not sent, as Chrome no longer does. `pageshow` follows the load. `tests/navigation/leave-test.sh`.
+
+## Integrity
+
+A script or style sheet whose `integrity` does not hold fails, with its error event (`html_integrity_holds` in `html/page_policy.c`, asked as each fetch ends): the strongest kind of hash there is counts, and what another origin sent needs `crossorigin` besides. A fetch with one is rejected once its bytes are in. `tests/navigation/integrity-test.sh`.
+
+## Pages that refuse to be framed
+
+A page in a frame is not shown when its `Content-Security-Policy` has a `frame-ancestors` that does not name every page around it, or, with no such policy, when its `X-Frame-Options` is DENY or a SAMEORIGIN that does not hold (`browser_window_may_frame`, `desktop/frame_ancestors.c`, patch 0824). It is asked when the headers are there, before the page is made ready, and the frame gets an empty page of its own opaque origin and its `load` event, as Chrome's error page does. Several headers of one name must all allow it (`llcache_handle_get_header_n`), and two different X-Frame-Options refuse. The test's expected values are Chrome's (`tests/navigation/frame-options-test.sh`).
+
+## Sandboxed frames
+
+A frame's page runs script where its `sandbox` says `allow-scripts`, and without `allow-same-origin` it has an origin of its own (`thread_sandbox`, `jsthread.opaque`, a number no other realm but its workers has): code playgrounds, advertisements and widgets in such a frame had run nothing. Each frame's words are taken with those of the frames around it (`sandbox_within`). `store_origin` is NULL for such a page, so nothing is kept for it, and the prelude asks `NV.__vitaOpaque`: storage, `caches` and `document.cookie` throw a SecurityError, databases and locks refuse, `origin` is "null", and it and its page see each other as two sites do. `NV.__vitaSandbox` has the rest (`SANDBOX_*` in `qjs.c`): dialogs, windows and forms sent from script are refused without their word, and moving the top window through its cross-origin window. Not done: a link's target, a form in a page without script, moving a top window of the same origin, downloads, and a policy's `sandbox`.
+
+A srcdoc or blank frame's address is its parent's for cookies too (`cookie_address`), and a `blob:` page's origin is the one its address names (`jsthread.blob_maker`): both had empty cookies or storage and no `document.domain`. `tests/navigation/sandbox-test.sh`, Chrome's answers in `sandbox-expected.txt`.
+
+### Content-Security-Policy
+
+A page's policies are read from its headers when it is made and from `meta` elements as they go in (`content/csp.c` is the policy language, `html/page_policy.c` what asks it for a page; patch 0828). An `about:blank` or srcdoc frame has its parent's. Each policy has its say and one no is a no; each that says no sends its own `securitypolicyviolation` event, in a task of its own, under the directive for the kind of thing (`script-src-elem`) whichever directive decided. Nothing asks when a page has no policy.
+
+What is refused is asked for by the place that loads or runs it:
+
+- An address: `html_policy_url` gives back the address to fetch, moved to https: under `upgrade-insecure-requests`, or `blob:null/refused-by-policy`, whose fetch fails as a network's does, so each kind of element says what it says of any failed load. Scripts, style sheets, images, frames, fetch and XHR, sockets, event streams, media, fonts, workers, `base` and forms ask.
+- Text: `html_policy_inline`, for a script or style element, a handler attribute, a `javascript:` address, text made code and WebAssembly. A hash is worked out only when a policy has one.
+- `eval`, `Function` and their like go through `JS_SetEvalGate` in QuickJS (patch 0827). The prelude makes code too: it does so between `__vitaOwnCode(true)` and `(false)`, having asked itself.
+- A nonce is taken off its attribute as the element goes into a page with a header policy, and is read from `el.nonce` after that, as in Chrome.
+
+The browser's own doings are not the page's to refuse: the picture an inline `<svg>` is drawn from goes to the image code by a data: address (`own_picture`, patch 0836), and a worker's script is held to `worker-src` alone, not to `connect-src` as the fetch that brings it would be. Both had been refused at first, icons and claude.ai's security check with them. A refused picture is told of once, however often its boxes are made.
+
+Not done: `style` attributes (a page that refuses them shows them), what an `@import` or a module's imports ask for beyond their first, a redirect's second address, `sandbox`, `report-uri` and `report-to`, and `Content-Security-Policy-Report-Only`. `tests/navigation/csp-test.sh` holds the answers to Chrome's.
+
+The page's base address is the first `base` element's with an `href`, resolved against the document's own, and is worked out again when one goes in or its `href` changes (`html_update_base`); a relative `<base href="/app/">` had been passed over for everything the C side resolves, images and links among them. A `base` that is taken out is not noticed there, only by `document.baseURI`.
+
+## Private browsing
+
+The Windows list's "Private" begins a session of its own (`browser_windows_set_private`, patch 0846; `vita_private_set`): `urldb` puts its addresses, cookies and passwords aside for an empty database that is never saved (`urldb_set_private`), a page's storage goes to memory (`private_stores` in `qjs.c`, 8 MB), no fetched file or compiled script goes to the caches on the card (`from_private` in `llcache.c`, patch 0848), and the log says nothing until it ends, as a line may name an address. Only the windows made in it are listed. The others wait as a page being left does (`browser_window_scripts_frozen`), a load of theirs stopped and begun again after. Its end, from the same place or with its last window, destroys its windows and lets go of all it held. A fetch, and a realm, carry the session they were begun in (`from_private`, `is_private`) and neither give nor get cookies in the other, so an answer that comes late, or a page let go of later, leaves nothing. Downloads and saved images stay. Its toolbar has a colour of its own. `tests/navigation/private-test.sh`; not yet seen on hardware.
+
+A window's runtime was freed with the collection it had waiting still scheduled, and the browser crashed some five seconds after a window with script was closed; `js_destroyheap` is now the one place that frees it.
+
+A link to a part of a page counts as visited only once that part was gone to (`urldb_url_visited`, patch 0906), not for the page's having been: an article's own list of contents had looked read.
+
+## History
+
+A page's script keeps the entries of its own document: what it pushed, and the fragments it has been at, however it got to them (the history closure in `prelude.js`, `NV.__vitaFragment`), at most 50, each with where the page was scrolled to when it left. The window's history (`browser_history.c`) has one entry for each document, whose address follows the page's (`browser_window_set_script_url`). Back and forward ask the page first (`history_page_step`, `html_history_step`, `NV.__vitaHistoryStep`, patch 0914) and move the window's only when it has no step to take, so L in a single page app goes back in the app, where it had left the site. `history.go()` past either end is the window's (`browser_window_history_step`), a frame's too. `history.length` counts both.
+
+- A step fires popstate, puts the scroll back unless `scrollRestoration` is manual, and fires hashchange where only the fragment is another; a move to a fragment fires both too, as Chrome does. The first fragment link followed on a page had fired nothing: its new address was already the one `location.href` gave.
+- The browser's own back passes over an entry the user did nothing on before the page went on from it (`idle`), as Chrome's does, so a page cannot keep them; `history.back()` does not.
+- `location.replace`, and a page that sends itself on before its load event with nothing done by the user, take the entry of the page they leave (`BW_NAVIGATE_REPLACE`); one not shown yet hands on the place it was to have.
+- A reload is marked (`BW_NAVIGATE_RELOAD`), as an address with a fragment is otherwise a move to it, and keeps the fragment, `location.reload()` too. A fragment link on a page whose address has a query had fetched the page again.
+- Lost: what a page had pushed, once another document has taken its place; back to it loads its last address with nothing behind it but the page before.
+
+`tests/navigation/history-test.sh` (`WINDOW BACK WIN`, `WINDOW FORWARD WIN` in the harness), `tests/navigation/fragment-tap.html`.
+
+A script that runs for seconds holds the scheduler, and what the page before it left waits there to be freed. With less than 48 MB of the heap free, a retired runtime no thread is left in is freed from the interrupt poll, looked at twice a second (`heap_retired_rescue`): in the site test of 2026-12-24 The Washington Post ran out of memory in 7 s of script with The Verge's runtime still whole. `tests/navigation/retired-heap-test.sh`.
+
+## Frames with nothing to show (patch 0935)
+
+A frame whose page fails has an empty error page, with no background, so what is behind it shows: a blocked advert had had NetSurf's error form in the middle of the page (`fetch_about_query_fetcherror_handler`, told by a `frame` part). A frame with no page yet paints nothing (`browser_window_redraw`): it had filled everything it could reach with white, and an invisible frame over stripe.com hid it. A `src` of `javascript:` is a blank page of the frame's own that runs the address (`frame_script_page` in `frame_doc.c`) and writes the string it gives; the page's policy is asked as for an inline script. `tests/paint/failed-frames.html`, `tests/js/javascript-frames.html`.
+
+## Nodes moved between a page and its frame
+
+A node a page makes and puts into its frame's document keeps the page's prototypes, so the page's natives are asked about it. `node_window` in `qjs.c` finds the window whose document it is in now, for what reads a layout or a style and for what notes a change (`mark_tree_dirty`, `mark_attr_dirty`, `mark_text_dirty`); they had asked and marked the page, where it has no box. A page a node leaves for another's is built again whole (`left_other_page`), since the change of one child reads the node's box, which may be the new page's by then. `isConnected` is of whatever document the node is in.
+
+A STYLE stays in the list of the page that made it, for it may come back, but counts there only while it is in that page's document (`css_node_connected`). Airbnb makes one, `div { width: 1rem }`, for a hidden frame that tells it when the browser's font size changes, and the whole page was 16 pixels wide. A mutation observer of the page's on the frame's document is still told only of what the page's own nodes do. Patch 0941, `tests/css/styles-across-documents.html`, `tests/js/adopted-into-a-frame.html`.

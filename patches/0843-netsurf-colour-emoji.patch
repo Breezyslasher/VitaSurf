@@ -1,0 +1,735 @@
+diff --git a/frontends/framebuffer/Makefile b/frontends/framebuffer/Makefile
+index 588deb3..0738914 100644
+--- a/frontends/framebuffer/Makefile
++++ b/frontends/framebuffer/Makefile
+@@ -173,7 +173,7 @@ $(eval $(foreach V,$(filter FB_FONT_$(NETSURF_FB_FONTLIB)_%,$(.VARIABLES)),$(cal
+ 
+ # S_FRONTEND are sources purely for the framebuffer build
+ S_FRONTEND := gui.c framebuffer.c schedule.c bitmap.c fetch.c	\
+-	findfile.c corewindow.c local_history.c clipboard.c
++	findfile.c corewindow.c local_history.c clipboard.c emoji.c
+ 
+ # toolkit sources
+ S_FRAMEBUFFER_FBTK := fbtk.c event.c fill.c bitmap.c user.c window.c 	\
+diff --git a/frontends/framebuffer/emoji.c b/frontends/framebuffer/emoji.c
+new file mode 100644
+index 0000000..8fec94c
+--- /dev/null
++++ b/frontends/framebuffer/emoji.c
+@@ -0,0 +1,405 @@
++/*
++ * Colour emoji for the framebuffer frontend's text (VitaSurf).
++ *
++ * The pictures are Noto Color Emoji's, in resources/emoji.pak, which
++ * scripts/gen-emoji.py makes and describes. The list of what it has is read
++ * at the first character that may be an emoji and stays in memory, 150 KB;
++ * a picture is read and scaled when it is first drawn at a size, and kept
++ * while there is room.
++ *
++ * This file is part of VitaSurf, a PS Vita port of NetSurf.
++ * Licensed under the GNU General Public License version 2.
++ */
++
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++
++#include <webp/decode.h>
++
++#include "utils/filepath.h"
++#include "utils/log.h"
++#include "netsurf/utf8.h"
++#include "utils/utf8.h"
++
++#include "framebuffer/findfile.h"
++#include "framebuffer/emoji.h"
++
++/* the most a pack may say it has: its own list is 5427 of 11000 or so */
++#define EMOJI_ENTRIES 20000
++#define EMOJI_POOL 100000
++#define EMOJI_SIDE 256
++#define EMOJI_BYTES 65535
++
++/* pictures kept, scaled */
++#define EMOJI_KEPT 192
++#define EMOJI_KEPT_BYTES (1536 * 1024)
++/* the largest one is drawn at */
++#define EMOJI_LARGEST 512
++
++struct emoji_entry {
++	uint32_t first;
++	uint32_t others;
++	uint32_t at;
++	uint16_t n_others;
++	uint16_t bytes;
++};
++
++static struct {
++	bool tried;
++	FILE *f;
++	struct emoji_entry *entries;
++	uint32_t *pool;
++	uint32_t n_entries;
++	int side;
++	long blobs;
++	char buffer[8192];
++} pack;
++
++static struct {
++	uint32_t at;
++	int size;
++	uint32_t *pixels;
++	unsigned int used;
++} kept[EMOJI_KEPT];
++static size_t kept_bytes;
++static unsigned int kept_clock;
++
++/* the characters below U+10000 that are or start an emoji; with one of
++ * these bits in the top one is drawn as an emoji unless told otherwise, and
++ * the others as text (Unicode's Emoji_Presentation) */
++#define E 0x8000u
++static const uint16_t bmp[] = {
++	0x00a9, 0x00ae, 0x203c, 0x2049, 0x2122, 0x2139, 0x2194, 0x2195,
++	0x2196, 0x2197, 0x2198, 0x2199, 0x21a9, 0x21aa, 0x231a|E, 0x231b|E,
++	0x2328, 0x23cf, 0x23e9|E, 0x23ea|E, 0x23eb|E, 0x23ec|E, 0x23ed,
++	0x23ee, 0x23ef, 0x23f0|E, 0x23f1, 0x23f2, 0x23f3|E, 0x23f8, 0x23f9,
++	0x23fa, 0x24c2, 0x25aa, 0x25ab, 0x25b6, 0x25c0, 0x25fb, 0x25fc,
++	0x25fd|E, 0x25fe|E, 0x2600, 0x2601, 0x2602, 0x2603, 0x2604, 0x260e,
++	0x2611, 0x2614|E, 0x2615|E, 0x2618, 0x261d, 0x2620, 0x2622, 0x2623,
++	0x2626, 0x262a, 0x262e, 0x262f, 0x2638, 0x2639, 0x263a, 0x2640,
++	0x2642, 0x2648|E, 0x2649|E, 0x264a|E, 0x264b|E, 0x264c|E, 0x264d|E,
++	0x264e|E, 0x264f|E, 0x2650|E, 0x2651|E, 0x2652|E, 0x2653|E, 0x265f,
++	0x2660, 0x2663, 0x2665, 0x2666, 0x2668, 0x267b, 0x267e, 0x267f|E,
++	0x2692, 0x2693|E, 0x2694, 0x2695, 0x2696, 0x2697, 0x2699, 0x269b,
++	0x269c, 0x26a0, 0x26a1|E, 0x26a7, 0x26aa|E, 0x26ab|E, 0x26b0, 0x26b1,
++	0x26bd|E, 0x26be|E, 0x26c4|E, 0x26c5|E, 0x26c8, 0x26ce|E, 0x26cf,
++	0x26d1, 0x26d3, 0x26d4|E, 0x26e9, 0x26ea|E, 0x26f0, 0x26f1, 0x26f2|E,
++	0x26f3|E, 0x26f4, 0x26f5|E, 0x26f7, 0x26f8, 0x26f9, 0x26fa|E,
++	0x26fd|E, 0x2702, 0x2705|E, 0x2708, 0x2709, 0x270a|E, 0x270b|E,
++	0x270c, 0x270d, 0x270f, 0x2712, 0x2714, 0x2716, 0x271d, 0x2721,
++	0x2728|E, 0x2733, 0x2734, 0x2744, 0x2747, 0x274c|E, 0x274e|E,
++	0x2753|E, 0x2754|E, 0x2755|E, 0x2757|E, 0x2763, 0x2764, 0x2795|E,
++	0x2796|E, 0x2797|E, 0x27a1, 0x27b0|E, 0x27bf|E, 0x2934, 0x2935,
++	0x2b05, 0x2b06, 0x2b07, 0x2b1b|E, 0x2b1c|E, 0x2b50|E, 0x2b55|E,
++	0x3030, 0x303d, 0x3297, 0x3299
++};
++
++/** A character's row in the list above, or NULL. */
++static const uint16_t *emoji_bmp(uint32_t ucs4)
++{
++	size_t lo = 0, hi = sizeof(bmp) / sizeof(bmp[0]);
++
++	if (ucs4 >= 0x8000)
++		return NULL;
++	while (lo < hi) {
++		size_t mid = (lo + hi) / 2;
++		uint32_t c = bmp[mid] & ~E;
++
++		if (c == ucs4)
++			return &bmp[mid];
++		if (c < ucs4)
++			lo = mid + 1;
++		else
++			hi = mid;
++	}
++	return NULL;
++}
++
++/* exported interface documented in framebuffer/emoji.h */
++bool fb_emoji_maybe(uint32_t ucs4)
++{
++	if (ucs4 >= 0x1f000)
++		return ucs4 < 0x20000;
++	return ucs4 >= 0xa9 && emoji_bmp(ucs4) != NULL;
++}
++
++/** Read the pack's list, once. */
++static bool emoji_open(void)
++{
++	unsigned char head[16];
++	uint32_t n, pool, i;
++	char *path;
++
++	if (pack.tried)
++		return pack.f != NULL;
++	pack.tried = true;
++	path = filepath_find(respaths, "emoji.pak");
++	if (path == NULL)
++		return false;
++	pack.f = fopen(path, "rb");
++	free(path);
++	if (pack.f == NULL)
++		return false;
++	setvbuf(pack.f, pack.buffer, _IOFBF, sizeof(pack.buffer));
++	if (fread(head, 1, sizeof(head), pack.f) != sizeof(head) ||
++			memcmp(head, "VEMO", 4) != 0 || head[4] != 1 ||
++			head[5] != 0)
++		goto bad;
++	pack.side = head[6] | head[7] << 8;
++	memcpy(&n, head + 8, 4);
++	memcpy(&pool, head + 12, 4);
++	if (n == 0 || n > EMOJI_ENTRIES || pool > EMOJI_POOL ||
++			pack.side <= 0 || pack.side > EMOJI_SIDE)
++		goto bad;
++	pack.entries = malloc(n * sizeof(*pack.entries));
++	pack.pool = malloc((pool + 1) * sizeof(*pack.pool));
++	if (pack.entries == NULL || pack.pool == NULL ||
++			fread(pack.entries, sizeof(*pack.entries), n,
++				pack.f) != n ||
++			fread(pack.pool, sizeof(*pack.pool), pool, pack.f) !=
++				pool)
++		goto bad;
++	for (i = 0; i < n; i++) {
++		if (pack.entries[i].others > pool ||
++				pack.entries[i].n_others >
++					pool - pack.entries[i].others)
++			goto bad;
++	}
++	pack.n_entries = n;
++	pack.blobs = (long) (sizeof(head) + n * sizeof(*pack.entries) +
++			pool * sizeof(*pack.pool));
++	return true;
++bad:
++	NSLOG(netsurf, WARNING, "emoji.pak is not one this reads");
++	fclose(pack.f);
++	pack.f = NULL;
++	free(pack.entries);
++	free(pack.pool);
++	pack.entries = NULL;
++	pack.pool = NULL;
++	return false;
++}
++
++/** The next character of some text, and where the one after starts. */
++static uint32_t emoji_next(const char *s, size_t len, size_t *at)
++{
++	uint32_t c;
++
++	if (*at >= len)
++		return 0;
++	c = utf8_to_ucs4(s + *at, len - *at);
++	*at = utf8_next(s, len, *at);
++	return c;
++}
++
++/* exported interface documented in framebuffer/emoji.h */
++unsigned int fb_emoji_match(const char *s, size_t len, size_t *at,
++		uint32_t ucs4, bool drawn)
++{
++	size_t after = *at, first = *at;
++	uint32_t next = emoji_next(s, len, &after);
++	const uint16_t *row = emoji_bmp(ucs4);
++	uint32_t lo = 0, hi;
++
++	if (next == 0xfe0e)
++		return 0;	/* asked for as text */
++	if (!emoji_open())
++		return 0;
++	/* the first of those that start with it, the longest first */
++	hi = pack.n_entries;
++	while (lo < hi) {
++		uint32_t mid = (lo + hi) / 2;
++
++		if (pack.entries[mid].first < ucs4)
++			lo = mid + 1;
++		else
++			hi = mid;
++	}
++	if (next == 0xfe0f)
++		first = after;	/* asked for as an emoji */
++	for (; lo < pack.n_entries && pack.entries[lo].first == ucs4; lo++) {
++		const struct emoji_entry *e = &pack.entries[lo];
++		size_t end = first, was;
++		uint32_t k, c;
++
++		for (k = 0; k < e->n_others; k++) {
++			/* one may stand after any of them and says nothing */
++			do {
++				c = emoji_next(s, len, &end);
++			} while (c == 0xfe0f);
++			if (c != pack.pool[e->others + k])
++				break;
++		}
++		if (k < e->n_others)
++			continue;
++		if (e->n_others == 0 && next != 0xfe0f &&
++				(ucs4 < 0x80 || (row != NULL && drawn &&
++						(*row & E) == 0)))
++			return 0;	/* a letter unless told otherwise */
++		was = end;
++		if (emoji_next(s, len, &end) != 0xfe0f)
++			end = was;
++		*at = end;
++		return lo + 1;
++	}
++	return 0;
++}
++
++/* exported interface documented in framebuffer/emoji.h */
++int fb_emoji_advance(int px)
++{
++	/* 2550 of 2048 units, as in the font */
++	return (px * 2550 + 1024) / 2048;
++}
++
++/** Let the kept picture used longest ago go. */
++static void emoji_drop_oldest(void)
++{
++	int i, oldest = -1;
++
++	for (i = 0; i < EMOJI_KEPT; i++) {
++		if (kept[i].pixels != NULL && (oldest < 0 ||
++				kept[i].used < kept[oldest].used))
++			oldest = i;
++	}
++	if (oldest < 0)
++		return;
++	kept_bytes -= (size_t) kept[oldest].size * kept[oldest].size * 4;
++	free(kept[oldest].pixels);
++	kept[oldest].pixels = NULL;
++}
++
++/** A square picture at another size: bytes R G B A, not premultiplied. */
++static void emoji_scale(const uint8_t *from, int side, uint8_t *to, int size)
++{
++	int x, y, i, j, k;
++
++	for (y = 0; y < size; y++)
++	for (x = 0; x < size; x++) {
++		/* the part of the picture a pixel covers, or when it is
++		 * drawn larger the pixels round its middle, in 256ths */
++		int span = side > size ? side * 256 / size : 256;
++		int cx = (2 * x + 1) * side * 128 / size - span / 2;
++		int cy = (2 * y + 1) * side * 128 / size - span / 2;
++		unsigned int sum[4] = { 0, 0, 0, 0 }, all = 0;
++
++		for (j = cy >> 8; j * 256 < cy + span; j++) {
++			int hy = (j + 1) * 256 < cy + span ? (j + 1) * 256 :
++					cy + span;
++			int wy = hy - (j * 256 > cy ? j * 256 : cy);
++			int py = j < 0 ? 0 : j >= side ? side - 1 : j;
++
++			for (i = cx >> 8; i * 256 < cx + span; i++) {
++				int hx = (i + 1) * 256 < cx + span ?
++						(i + 1) * 256 : cx + span;
++				int wx = hx - (i * 256 > cx ? i * 256 : cx);
++				int px = i < 0 ? 0 : i >= side ? side - 1 : i;
++				const uint8_t *p = from + (py * side + px) * 4;
++				unsigned int w = (unsigned) (wx * wy) >> 8;
++
++				all += w;
++				sum[3] += w * p[3];
++				for (k = 0; k < 3; k++)
++					sum[k] += w * p[3] * p[k] / 255;
++			}
++		}
++		for (k = 0; k < 3; k++) {
++			unsigned int v = sum[3] == 0 ? 0 : (unsigned int)
++				((uint64_t) sum[k] * 255 / sum[3]);
++
++			to[k] = (uint8_t) (v > 255 ? 255 : v);
++		}
++		to[3] = (uint8_t) (all == 0 ? 0 : sum[3] / all);
++		to += 4;
++	}
++}
++
++/** Read and decode the picture at a place in the pack. */
++static uint8_t *emoji_read(uint32_t at, uint16_t bytes)
++{
++	uint8_t *raw, *rgba = NULL;
++	int w = 0, h = 0;
++
++	raw = malloc((size_t) bytes + 1);
++	if (raw == NULL)
++		return NULL;
++	if (fseek(pack.f, pack.blobs + (long) at, SEEK_SET) == 0 &&
++			fread(raw, 1, bytes, pack.f) == bytes &&
++			WebPGetInfo(raw, bytes, &w, &h) && w == pack.side &&
++			h == pack.side) {
++		size_t size = (size_t) w * h * 4;
++
++		rgba = malloc(size);
++		if (rgba != NULL && WebPDecodeRGBAInto(raw, bytes, rgba, size,
++				w * 4) == NULL) {
++			free(rgba);
++			rgba = NULL;
++		}
++	}
++	free(raw);
++	return rgba;
++}
++
++/* exported interface documented in framebuffer/emoji.h */
++const struct fb_emoji_picture *fb_emoji_picture(unsigned int number, int px)
++{
++	static struct fb_emoji_picture out;
++	const struct emoji_entry *e;
++	int size = (px * 1200 + 512) / 1024, i, slot = -1;
++	size_t bytes;
++	uint8_t *raw;
++
++	if (number == 0 || number > pack.n_entries || size <= 0)
++		return NULL;
++	if (size > EMOJI_LARGEST)
++		size = EMOJI_LARGEST;
++	e = &pack.entries[number - 1];
++	for (i = 0; i < EMOJI_KEPT; i++) {
++		if (kept[i].pixels == NULL) {
++			slot = i;
++		} else if (kept[i].at == e->at && kept[i].size == size) {
++			break;
++		}
++	}
++	if (i == EMOJI_KEPT) {
++		bytes = (size_t) size * size * 4;
++		raw = emoji_read(e->at, e->bytes);
++		if (raw == NULL)
++			return NULL;
++		while (kept_bytes > 0 && kept_bytes + bytes > EMOJI_KEPT_BYTES)
++			emoji_drop_oldest();
++		if (slot < 0)
++			emoji_drop_oldest();
++		for (i = 0; i < EMOJI_KEPT - 1 && kept[i].pixels != NULL; i++)
++			;
++		kept[i].pixels = malloc(bytes);
++		if (kept[i].pixels == NULL) {
++			free(raw);
++			return NULL;
++		}
++		emoji_scale(raw, pack.side, (uint8_t *) kept[i].pixels, size);
++		free(raw);
++		kept[i].at = e->at;
++		kept[i].size = size;
++		kept_bytes += bytes;
++	}
++	kept[i].used = ++kept_clock;
++	out.size = size;
++	out.left = (fb_emoji_advance(px) - size) / 2;
++	out.top = (px * 950 + 512) / 1024;
++	out.pixels = kept[i].pixels;
++	return &out;
++}
++
++/* exported interface documented in framebuffer/emoji.h */
++void fb_emoji_finalise(void)
++{
++	while (kept_bytes > 0)
++		emoji_drop_oldest();
++	if (pack.f != NULL)
++		fclose(pack.f);
++	free(pack.entries);
++	free(pack.pool);
++	memset(&pack, 0, sizeof(pack));
++}
+diff --git a/frontends/framebuffer/emoji.h b/frontends/framebuffer/emoji.h
+new file mode 100644
+index 0000000..f46b42c
+--- /dev/null
++++ b/frontends/framebuffer/emoji.h
+@@ -0,0 +1,70 @@
++/*
++ * Colour emoji for the framebuffer frontend's text (VitaSurf).
++ *
++ * This file is part of VitaSurf, a PS Vita port of NetSurf.
++ * Licensed under the GNU General Public License version 2.
++ */
++
++#ifndef FB_EMOJI_H
++#define FB_EMOJI_H
++
++#include <stdbool.h>
++#include <stddef.h>
++#include <stdint.h>
++
++/** The code point fb_next_glyph gives for an emoji. */
++#define FB_EMOJI_CHAR 0xFFFFFFFEu
++
++/**
++ * Whether a character may start an emoji, without opening the pack.
++ */
++bool fb_emoji_maybe(uint32_t ucs4);
++
++/**
++ * Whether a digit, a # or a * at a place in some text starts a keycap.
++ */
++static inline bool fb_emoji_keycap(const char *s, size_t len, size_t at)
++{
++	/* U+FE0F, or the keycap itself, straight after */
++	return at + 3 < len && ((unsigned char) s[at + 1] == 0xef ||
++			(unsigned char) s[at + 1] == 0xe2) &&
++		((unsigned char) s[at] <= '9') &&
++		(s[at] == '#' || s[at] == '*' || s[at] >= '0');
++}
++
++/**
++ * The emoji some text starts with.
++ *
++ * \param s     the text
++ * \param len   its length in bytes
++ * \param at    the end of its first character; moved past the emoji
++ * \param ucs4  its first character
++ * \param drawn whether a font has that character, which one that is text
++ *              unless told otherwise is then drawn from
++ * \return its number, from 1, or 0 for text
++ */
++unsigned int fb_emoji_match(const char *s, size_t len, size_t *at,
++		uint32_t ucs4, bool drawn);
++
++/** How far on what follows an emoji goes, at an em of px pixels. */
++int fb_emoji_advance(int px);
++
++/** An emoji's picture at a size. */
++struct fb_emoji_picture {
++	int size;		/**< it is square */
++	int left, top;		/**< from the pen, and up from the baseline */
++	const uint32_t *pixels;	/**< bytes R G B A, not premultiplied */
++};
++
++/**
++ * The picture of an emoji, good until the next call, or NULL.
++ *
++ * \param number  from fb_emoji_match
++ * \param px      the em, in pixels
++ */
++const struct fb_emoji_picture *fb_emoji_picture(unsigned int number, int px);
++
++/** Let the pack and its pictures go. */
++void fb_emoji_finalise(void);
++
++#endif
+diff --git a/frontends/framebuffer/font_freetype.c b/frontends/framebuffer/font_freetype.c
+index bd379d7..b3041d8 100644
+--- a/frontends/framebuffer/font_freetype.c
++++ b/frontends/framebuffer/font_freetype.c
+@@ -45,6 +45,7 @@
+ #include "framebuffer/gui.h"
+ #include "framebuffer/font.h"
+ #include "framebuffer/findfile.h"
++#include "framebuffer/emoji.h"
+ #include "utils/cjk_break.h"
+ 
+ #ifdef __vita__
+@@ -822,6 +823,7 @@ bool fb_font_finalise(void)
+ 
+         FTC_Manager_Done(ft_cmanager);
+         FT_Done_FreeType(library);
++	fb_emoji_finalise();
+ 
+ 	for (i = 0; i < FB_FACE_COUNT; i++) {
+ 		if (fb_faces[i] == NULL)
+@@ -1601,8 +1603,33 @@ static FT_UInt fb_next_glyph(fb_faceid_t *fb_face, FTC_FaceID face_id,
+ 	const struct fb_liga *e;
+ 	FT_UInt g;
+ 
+-	*ucs4 = fb_next_char(s, len, off);
+-	g = fb_glyph_for(fb_face, face_id, *ucs4);
++	{
++		size_t was = *off;
++
++		*ucs4 = fb_next_char(s, len, off);
++		g = fb_glyph_for(fb_face, face_id, *ucs4);
++		/* an emoji, of one character or many, is a picture
++		 * (VitaSurf) */
++		if (fb_emoji_maybe(*ucs4) || (*ucs4 < 0x3a &&
++				fb_emoji_keycap(s, len, was))) {
++			bool drawn = g != 0;
++			unsigned int n;
++
++			if (!drawn && *ucs4 < 0x10000 &&
++					fb_faces[FB_FACE_SANS_SERIF] != NULL) {
++				drawn = fb_glyph_for(
++					fb_faces[FB_FACE_SANS_SERIF],
++					(FTC_FaceID) fb_faces[
++						FB_FACE_SANS_SERIF],
++					*ucs4) != 0;
++			}
++			n = fb_emoji_match(s, len, off, *ucs4, drawn);
++			if (n != 0) {
++				*ucs4 = FB_EMOJI_CHAR;
++				return n;
++			}
++		}
++	}
+ 
+ 	if (fb_face->liga_read == false) {
+ 		fb_liga_load(fb_face, face_id);
+@@ -1691,7 +1718,7 @@ static bool fb_fallback(const plot_font_style_t *fstyle,
+ 	fb_faceid_t *web;
+ 	int from = 0;
+ 
+-	if (glyph != 0 || ucs4 == FB_LIGA_NO_CHAR || ucs4 < 0x20) {
++	if (glyph != 0 || ucs4 >= FB_EMOJI_CHAR || ucs4 < 0x20) {
+ 		return false;
+ 	}
+ 	*alt = *srec;
+@@ -1714,13 +1741,38 @@ static bool fb_fallback(const plot_font_style_t *fstyle,
+ 					other);
+ }
+ 
+-#ifdef __vita__
+-/** A style's em in whole pixels, for a system font (VitaSurf). */
++/** A style's em in whole pixels, for a system font or an emoji. */
+ static int fb_sys_px(const FTC_ScalerRec *srec)
+ {
+ 	return (srec->width * srec->x_res + 36 * 64) / (72 * 64);
+ }
+ 
++/**
++ * An emoji as a FreeType bitmap glyph, its pixels R G B A bytes, which is
++ * what pixel mode BGRA says here (VitaSurf). Good until the next call.
++ */
++static FT_Glyph fb_emoji_glyph(const FTC_ScalerRec *srec, unsigned int number)
++{
++	static FT_BitmapGlyphRec rec;
++	const struct fb_emoji_picture *p;
++
++	p = fb_emoji_picture(number, fb_sys_px(srec));
++	memset(&rec, 0, sizeof rec);
++	rec.root.format = FT_GLYPH_FORMAT_BITMAP;
++	rec.root.advance.x = (FT_Pos) fb_emoji_advance(fb_sys_px(srec)) << 16;
++	rec.bitmap.pixel_mode = FT_PIXEL_MODE_BGRA;
++	if (p != NULL) {
++		rec.left = p->left;
++		rec.top = p->top;
++		rec.bitmap.width = p->size;
++		rec.bitmap.rows = p->size;
++		rec.bitmap.pitch = p->size * 4;
++		rec.bitmap.buffer = (unsigned char *) p->pixels;
++	}
++	return (FT_Glyph) &rec;
++}
++
++#ifdef __vita__
+ /**
+  * A system font's character as a FreeType bitmap glyph, which is what the
+  * plotter draws (VitaSurf). Good until the next call.
+@@ -1754,7 +1806,7 @@ static FT_Glyph fb_sys_glyph(const plot_font_style_t *fstyle,
+ /** Whether no face had a character and a system font may (VitaSurf). */
+ static inline bool fb_wants_system(FT_UInt glyph, uint32_t ucs4)
+ {
+-	return glyph == 0 && ucs4 != FB_LIGA_NO_CHAR && ucs4 >= 0x80;
++	return glyph == 0 && ucs4 < FB_EMOJI_CHAR && ucs4 >= 0x80;
+ }
+ 
+ /** The advance of the next character of a run, fallen back if need be. */
+@@ -1765,6 +1817,9 @@ static int fb_run_advance(const plot_font_style_t *fstyle,
+ 	FTC_ScalerRec alt;
+ 	FT_UInt other;
+ 
++	if (ucs4 == FB_EMOJI_CHAR) {
++		return fb_emoji_advance(fb_sys_px(srec));
++	}
+ 	if (fb_fallback(fstyle, srec, glyph, ucs4, &alt, &other)) {
+ 		/* a row of its own; the one in hand was used last, so it is
+ 		 * not the one thrown out for it */
+@@ -1839,6 +1894,11 @@ static FT_Glyph fb_run_glyph(const plot_font_style_t *fstyle, const char *text,
+ 
+ 	glyph_index = fb_next_glyph(fb_face, srec.face_id, text, len, off,
+ 				    &ucs4);
++	if (ucs4 == FB_EMOJI_CHAR) {
++		/* a picture has no outline */
++		return (flags & FT_LOAD_RENDER) != 0 ?
++				fb_emoji_glyph(&srec, glyph_index) : NULL;
++	}
+ 	{
+ 		FTC_ScalerRec alt;
+ 		FT_UInt other;
+@@ -2057,12 +2117,14 @@ fb_font_width(const plot_font_style_t *fstyle,
+                 unsigned char c = (unsigned char) string[nxtchr];
+                 FT_UInt glyph;
+ 
+-                if (digit_w > 0 && c >= '0' && c <= '9') {
++                if (digit_w > 0 && c >= '0' && c <= '9' &&
++                                !fb_emoji_keycap(string, length, nxtchr)) {
+                         nxtchr++;
+                         *width += digit_w;
+                         continue;
+                 }
+-                if (fb_plain_char(fb_face, slot, c)) {
++                if (fb_plain_char(fb_face, slot, c) &&
++                                !fb_emoji_keycap(string, length, nxtchr)) {
+                         nxtchr++;
+                         if (slot->adv[c] >= 0) {
+                                 *width += slot->adv[c];
+@@ -2120,11 +2182,13 @@ fb_font_position(const plot_font_style_t *fstyle,
+                 unsigned char c = (unsigned char) string[nxtchr];
+                 FT_UInt glyph;
+ 
+-                if (digit_w > 0 && c >= '0' && c <= '9') {
++                if (digit_w > 0 && c >= '0' && c <= '9' &&
++                                !fb_emoji_keycap(string, length, nxtchr)) {
+                         ucs4 = c;
+                         after = nxtchr + 1;
+                         advance = digit_w;
+-                } else if (fb_plain_char(fb_face, slot, c)) {
++                } else if (fb_plain_char(fb_face, slot, c) &&
++                                !fb_emoji_keycap(string, length, nxtchr)) {
+                         ucs4 = c;
+                         after = nxtchr + 1;
+                         advance = slot->adv[c];
+@@ -2221,11 +2285,13 @@ fb_font_split(const plot_font_style_t *fstyle,
+                 unsigned char c = (unsigned char) string[nxtchr];
+                 FT_UInt glyph;
+ 
+-                if (digit_w > 0 && c >= '0' && c <= '9') {
++                if (digit_w > 0 && c >= '0' && c <= '9' &&
++                                !fb_emoji_keycap(string, length, nxtchr)) {
+                         ucs4 = c;
+                         after = nxtchr + 1;
+                         advance = digit_w;
+-                } else if (fb_plain_char(fb_face, slot, c)) {
++                } else if (fb_plain_char(fb_face, slot, c) &&
++                                !fb_emoji_keycap(string, length, nxtchr)) {
+                         ucs4 = c;
+                         after = nxtchr + 1;
+                         advance = slot->adv[c];
+diff --git a/frontends/framebuffer/framebuffer.c b/frontends/framebuffer/framebuffer.c
+index 5465c96..454f4d6 100644
+--- a/frontends/framebuffer/framebuffer.c
++++ b/frontends/framebuffer/framebuffer.c
+@@ -912,6 +912,31 @@ fb_plot_glyph_alpha(nsfb_bbox_t *loc, const FT_Bitmap *bm,
+ 	nsfb_plot_glyph8(nsfb, loc, buf, (int) bm->width, colour);
+ }
+ 
++/**
++ * An emoji's picture, as faint as its text's colour is (VitaSurf).
++ */
++static void fb_plot_emoji(const nsfb_bbox_t *loc, const FT_Bitmap *b,
++		unsigned int alpha)
++{
++	const nsfb_colour_t *px = (const void *) b->buffer;
++	nsfb_colour_t *faint = NULL;
++	size_t i, n = (size_t) b->width * b->rows;
++
++	if (n == 0)
++		return;
++	if (alpha < 255) {
++		faint = malloc(n * sizeof(*faint));
++		if (faint == NULL)
++			return;
++		for (i = 0; i < n; i++)
++			faint[i] = (px[i] & 0xffffff) |
++				(((px[i] >> 24) * alpha / 255) << 24);
++		px = faint;
++	}
++	nsfb_plot_bitmap(nsfb, loc, px, b->width, b->rows, b->width, true);
++	free(faint);
++}
++
+ /**
+  * Text plotting.
+  *
+@@ -974,7 +999,11 @@ framebuffer_plot_text(const struct redraw_context *ctx,
+ 			loc.y1 = loc.y0 + bglyph->bitmap.rows;
+ 
+ 			/* now, draw to our target surface */
+-			if (alpha < 255) {
++			if (bglyph->bitmap.pixel_mode ==
++					FT_PIXEL_MODE_BGRA) {
++			    /* an emoji, a picture (VitaSurf) */
++			    fb_plot_emoji(&loc, &bglyph->bitmap, alpha);
++			} else if (alpha < 255) {
+ 			    fb_plot_glyph_alpha(&loc, &bglyph->bitmap,
+ 						fstyle->foreground, alpha);
+ 			} else if (bglyph->bitmap.pixel_mode ==

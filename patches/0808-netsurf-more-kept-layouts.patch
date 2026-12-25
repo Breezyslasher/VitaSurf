@@ -1,0 +1,1560 @@
+diff --git a/content/handlers/html/box.h b/content/handlers/html/box.h
+index e36f66d..83a4689 100644
+--- a/content/handlers/html/box.h
++++ b/content/handlers/html/box.h
+@@ -388,7 +388,20 @@ struct box {
+ 	 */
+ 	uint32_t memo_pass;
+ 	int memo_in[7];
+-	int memo_out[6];
++	int memo_out[8];
++
++	/**
++	 * The same of the layout before that, of other inputs (VitaSurf):
++	 * a row's item is laid out at its content's height and then at its
++	 * line's, in every pass, and each had thrown the other away. What
++	 * is inside the item is the last one's, so a match gives the
++	 * item's own size alone, and memo_pending says that its insides
++	 * are still to be laid out for it (layout_item_memo_later).
++	 */
++	uint32_t memo2_pass;
++	int memo2_in[7];
++	int memo2_out[8];
++	bool memo_pending;
+ 
+ 	/**
+ 	 * A column flex item's content height as last measured, at which
+@@ -542,6 +555,12 @@ struct box {
+ 	 */
+ 	int space;
+ 
++	/**
++	 * The width of the text before a layout cut it into pieces
++	 * (CLONE), or UNKNOWN_WIDTH (VitaSurf; layout_text_join).
++	 */
++	int whole_width;
++
+ 	/**
+ 	 * Byte offset within a textual representation of this content.
+ 	 */
+diff --git a/content/handlers/html/box_construct.c b/content/handlers/html/box_construct.c
+index 1665dac..864b8d3 100644
+--- a/content/handlers/html/box_construct.c
++++ b/content/handlers/html/box_construct.c
+@@ -5375,19 +5375,81 @@ static void restyle_keep(html_content *c, css_select_results *old)
+ 	talloc_set_destructor(held, restyle_old_destructor);
+ }
+ 
+-static void restyle_remap_one(struct box *b, const css_select_results *old,
+-		const css_select_results *new)
++/**
++ * Give text on a first line its ::first-line style again, over its new one
++ * (VitaSurf): it had kept the one made from its old style, so a paragraph
++ * given another size or colour had its first line in the old.
++ */
++static void restyle_first_line(html_content *c, struct box *b,
++		const css_select_results *old, const css_select_results *new)
++{
++	const struct box *block = b->parent != NULL ? b->parent->parent : NULL;
++	const css_select_results *styles = block != NULL ? block->styles : NULL;
++
++	css_computed_style_destroy(b->first_line_style);
++	b->first_line_style = NULL;
++	if (styles == old)
++		styles = new;
++	if (styles == NULL || b->style == NULL ||
++			styles->styles[CSS_PSEUDO_ELEMENT_FIRST_LINE] == NULL)
++		return;
++	if (css_computed_style_compose(b->style,
++			styles->styles[CSS_PSEUDO_ELEMENT_FIRST_LINE],
++			&c->unit_len_ctx, &b->first_line_style) != CSS_OK)
++		b->first_line_style = NULL;
++}
++
++/**
++ * Give a box made for the layout alone, as a table around cells is, its
++ * blank style again, from what its parent now has (VitaSurf).
++ *
++ * The style is the box's own, to be released with it, and libcss keeps one
++ * copy of identical styles: where it was the element's old one as well, the
++ * box had been pointed at the element's new style, which was then released
++ * by a box that never held it, and freed under the others.
++ */
++static void restyle_owned(html_content *c, struct box *b)
++{
++	nscss_select_ctx ctx;
++	css_computed_style *style;
++
++	if (b->parent == NULL || b->parent->style == NULL)
++		return;
++
++	memset(&ctx, 0, sizeof(ctx));
++	ctx.ctx = c->select_ctx;
++	ctx.quirks = (c->quirks == DOM_DOCUMENT_QUIRKS_MODE_FULL);
++	ctx.base_url = c->base_url;
++	ctx.universal = c->universal;
++	ctx.html = c;
++
++	style = nscss_get_blank_style(&ctx, &c->unit_len_ctx,
++			b->parent->style);
++	if (style == NULL)
++		return;
++	css_computed_style_destroy(b->style);
++	b->style = style;
++}
++
++/** Point a box at an element's new styles where it has its old ones. */
++static void restyle_remap_one(html_content *c, struct box *b,
++		const css_select_results *old, const css_select_results *new)
+ {
+ 	int i;
+ 
++	if (b->flags & STYLE_OWNED) {
++		restyle_owned(c, b);
++		return;
++	}
++
+ 	for (i = 0; i < CSS_PSEUDO_ELEMENT_COUNT; i++) {
+ 		if (old->styles[i] == NULL)
+ 			continue;
+ 		if (b->style == old->styles[i])
+ 			b->style = new->styles[i];
+-		if (b->first_line_style == old->styles[i])
+-			b->first_line_style = new->styles[i];
+ 	}
++	if (b->first_line_style != NULL)
++		restyle_first_line(c, b, old, new);
+ }
+ 
+ /**
+@@ -5396,7 +5458,7 @@ static void restyle_remap_one(struct box *b, const css_select_results *old,
+  * boxes of the elements inside it, which may hold the very same style
+  * pointer, since libcss keeps one copy of identical styles.
+  */
+-static void restyle_remap(struct box *owner, struct box *b,
++static void restyle_remap(html_content *c, struct box *owner, struct box *b,
+ 		const css_select_results *old, const css_select_results *new)
+ {
+ 	for (; b != NULL; b = b->next) {
+@@ -5407,10 +5469,10 @@ static void restyle_remap(struct box *owner, struct box *b,
+ 				b = b->inline_end;
+ 			continue;
+ 		}
+-		restyle_remap_one(b, old, new);
++		restyle_remap_one(c, b, old, new);
+ 		if (b->list_marker != NULL)
+-			restyle_remap_one(b->list_marker, old, new);
+-		restyle_remap(owner, b->children, old, new);
++			restyle_remap_one(c, b->list_marker, old, new);
++		restyle_remap(c, owner, b->children, old, new);
+ 	}
+ }
+ 
+@@ -5800,7 +5862,7 @@ static void restyle_unmeasure_one(struct box *b)
+ {
+ 	b->max_width = UNKNOWN_MAX_WIDTH;
+ 	if (b->text != NULL && b->object == NULL) {
+-		b->width = UNKNOWN_WIDTH;
++		b->width = b->whole_width = UNKNOWN_WIDTH;
+ 		/* 0 is text with no space after it, which has none to
+ 		   measure; it had been given one, and an inline that ends
+ 		   without a space grew by a space's width at every restyle
+@@ -6200,15 +6262,15 @@ static enum box_restyle restyle_element(html_content *c, dom_node *n,
+ 	else
+ 		html_rebuilt_area_note(c, box);
+ 	/* the element's own box, then what it owns */
+-	restyle_remap_one(box, old, fresh);
++	restyle_remap_one(c, box, old, fresh);
+ 	if (box->list_marker != NULL)
+-		restyle_remap_one(box->list_marker, old, fresh);
++		restyle_remap_one(c, box->list_marker, old, fresh);
+ 	if (box->type == BOX_INLINE) {
+ 		struct box *b;
+ 
+ 		for (b = box->next; b != NULL; b = b->next) {
+ 			if (b == box->inline_end) {
+-				restyle_remap_one(b, old, fresh);
++				restyle_remap_one(c, b, old, fresh);
+ 				break;
+ 			}
+ 			if (b->node != NULL && b->node != n) {
+@@ -6217,10 +6279,10 @@ static enum box_restyle restyle_element(html_content *c, dom_node *n,
+ 					b = b->inline_end;
+ 				continue;
+ 			}
+-			restyle_remap_one(b, old, fresh);
++			restyle_remap_one(c, b, old, fresh);
+ 		}
+ 	} else {
+-		restyle_remap(box, box->children, old, fresh);
++		restyle_remap(c, box, box->children, old, fresh);
+ 	}
+ 	for (i = 0; i < CSS_PSEUDO_ELEMENT_COUNT; i++) {
+ 		if (box->style == old->styles[i])
+@@ -6389,6 +6451,19 @@ static bool text_child_quiet(html_content *c, dom_node *e, dom_node *child)
+ 	return quiet;
+ }
+ 
++/** Whether an element is an <img>, whose content is never drawn. */
++static bool box_node_is_img(dom_node *e)
++{
++	dom_string *name = NULL;
++	bool img;
++
++	if (dom_node_get_node_name(e, &name) != DOM_NO_ERR || name == NULL)
++		return false;
++	img = strcasecmp(dom_string_data(name), "IMG") == 0;
++	dom_string_unref(name);
++	return img;
++}
++
+ /* exported interface documented in html/box_construct.h */
+ bool box_child_quiet(html_content *c, dom_node *e, dom_node *child)
+ {
+@@ -6408,6 +6483,9 @@ bool box_child_quiet(html_content *c, dom_node *e, dom_node *child)
+ 		return true;
+ 	if (nscss_children_ordered(e))
+ 		return false;
++	/* what is in an <img> is never drawn (box_image) */
++	if (box_node_is_img(e))
++		return box_for_node(child) == NULL;
+ 	if (type == DOM_TEXT_NODE) {
+ 		/* put in, white space alone, where it makes no box */
+ 		if (dom_node_get_parent_node(child, &parent) != DOM_NO_ERR)
+diff --git a/content/handlers/html/box_manipulate.c b/content/handlers/html/box_manipulate.c
+index 72eb690..8f5191c 100644
+--- a/content/handlers/html/box_manipulate.c
++++ b/content/handlers/html/box_manipulate.c
+@@ -63,6 +63,11 @@ static int box_talloc_destructor(struct box *b)
+ 		b->styles = NULL;
+ 	}
+ 
++	if (b->first_line_style != NULL) {
++		css_computed_style_destroy(b->first_line_style);
++		b->first_line_style = NULL;
++	}
++
+ 	if (b->href != NULL)
+ 		nsurl_unref(b->href);
+ 
+@@ -213,6 +218,9 @@ box_create(css_select_results *styles,
+ 	box->memo_pass = 0;
+ 	box->minmax_pass = 0;
+ 	box->walk_pass = 0;
++	box->whole_width = UNKNOWN_WIDTH;
++	box->memo2_pass = 0;
++	box->memo_pending = false;
+ 	box->walk_dx = box->walk_dy = 0;
+ 	box->z_rank = 0;
+ 	box->z_gen = 0;
+@@ -297,16 +305,11 @@ void box_free(struct box *box)
+ void box_free_box(struct box *box)
+ {
+ 	if (!(box->flags & CLONE)) {
++		/* its styles and scrollbars go with box_talloc_destructor():
++		 * freed here as well, a style lost a reference another box
++		 * held, and was freed under it (VitaSurf) */
+ 		if (box->gadget)
+ 			form_free_control(box->gadget);
+-		if (box->scroll_x != NULL)
+-			scrollbar_destroy(box->scroll_x);
+-		if (box->scroll_y != NULL)
+-			scrollbar_destroy(box->scroll_y);
+-		if (box->styles != NULL)
+-			css_select_results_destroy(box->styles);
+-		if (box->first_line_style != NULL)
+-			css_computed_style_destroy(box->first_line_style);
+ 	}
+ 
+ 	talloc_free(box);
+diff --git a/content/handlers/html/box_special.c b/content/handlers/html/box_special.c
+index e6dfe4b..6eeab0a 100644
+--- a/content/handlers/html/box_special.c
++++ b/content/handlers/html/box_special.c
+@@ -1215,6 +1215,11 @@ box_image(dom_node *n,
+ 	css_unit wunit = CSS_UNIT_PX;
+ 	css_unit hunit = CSS_UNIT_PX;
+ 
++	/* nothing a script puts in an <img> is drawn (VitaSurf): a run of
++	 * text in one was given a box layout never gave a width, which the
++	 * walk after it stops the program at */
++	*convert_children = false;
++
+ 	if (box->style && ns_computed_display(box->style,
+ 			box_is_root(n)) == CSS_DISPLAY_NONE)
+ 		return true;
+diff --git a/content/handlers/html/html.c b/content/handlers/html/html.c
+index 591d010..aa92d84 100644
+--- a/content/handlers/html/html.c
++++ b/content/handlers/html/html.c
+@@ -1564,9 +1564,13 @@ static bool html_fetches_settled(html_content *htmlc)
+ 	if (htmlc->base.active == 0)
+ 		return true;
+ 	/* nor do async scripts still coming hold DOMContentLoaded and the
+-	 * boxes, only the load (VitaSurf) */
++	 * boxes, only the load (VitaSurf), nor the pictures of boxes a
++	 * geometry read built during the parse: apple.com's deferred
++	 * scripts waited for 23 of those, and the last to come told no
++	 * one, so its load never ended */
+ 	return htmlc->base.active <= html_css_unused_in_flight(htmlc) +
+-			html_script_async_in_flight(htmlc);
++			html_script_async_in_flight(htmlc) +
++			html_object_in_flight(htmlc);
+ }
+ 
+ /* Exported interface documented in html_internal.h */
+diff --git a/content/handlers/html/layout.c b/content/handlers/html/layout.c
+index 6e3eb55..ba3b59a 100644
+--- a/content/handlers/html/layout.c
++++ b/content/handlers/html/layout.c
+@@ -81,6 +81,51 @@
+ /* see layout_item_memo_hit (VitaSurf) */
+ static uint32_t layout_pass;
+ static bool layout_running;
++static bool layout_memo_hit(struct box *b, const int in[7]);
++static bool layout_memo_stands(const struct box *b, uint32_t pass, bool *cross);
++
++/**
++ * Put the pieces a layout cut text into for its lines back together, from
++ * a box on (VitaSurf).
++ *
++ * The pieces had stayed, each fitted to the new lines, with a width that
++ * was worked out from the whole's: a word on a piece of its own missed the
++ * end of a line by the pixel its measuring lost, and one paragraph in
++ * twenty made narrower or wider was a line taller than the same one laid
++ * out afresh. A run whose width and text are as they were is not laid out
++ * at all (layout_inline_kept), so what is laid out here is cut anew.
++ */
++static void layout_text_join(struct box *b)
++{
++	struct box *last, *piece, *next;
++
++	for (; b != NULL; b = b->next) {
++		if (b->next == NULL || !(b->next->flags & CLONE) ||
++				(b->flags & CLONE))
++			continue;
++		for (last = b->next; last->next != NULL &&
++				(last->next->flags & CLONE); last = last->next)
++			;
++		b->length = (size_t) (last->text + last->length - b->text);
++		b->space = last->space;
++		b->width = b->whole_width;
++		b->flags &= ~MEASURED;
++		if (b->width != UNKNOWN_WIDTH)
++			b->flags |= MEASURED;
++		next = last->next;
++		for (piece = b->next; piece != next; ) {
++			struct box *gone = piece;
++
++			piece = piece->next;
++			talloc_free(gone);
++		}
++		b->next = next;
++		if (next != NULL)
++			next->prev = b;
++		else
++			b->parent->last = b;
++	}
++}
+ 
+ /** Note that a box's widths were worked out now: in this pass, or, out
+  * of one, before the next (VitaSurf). */
+@@ -1556,6 +1601,7 @@ layout_minmax_inline_container(struct box *inline_container,
+ 	if (inline_container->max_width != UNKNOWN_MAX_WIDTH)
+ 		return;
+ 	layout_minmax_stamp(inline_container);
++	layout_text_join(inline_container->children);
+ 
+ 	*has_height = false;
+ 
+@@ -3832,6 +3878,13 @@ layout_text_box_split(html_content *content,
+ 	if (!c2)
+ 		return false;
+ 	c2->flags |= CLONE;
++	/* what it needs of the first line it is not on is its own */
++	c2->first_line_style = NULL;
++	if (!(split_box->flags & CLONE) && (c2->next == NULL ||
++			!(c2->next->flags & CLONE)))
++		split_box->whole_width = (split_box->flags & MEASURED) &&
++				!(split_box->flags & FIRST_LINE) ?
++				split_box->width : UNKNOWN_WIDTH;
+ 
+ 	/* Set remaining text in c2 */
+ 	c2->text += used_length;
+@@ -4035,7 +4088,15 @@ static bool layout_float(struct box *b, int width, html_content *content)
+ 	       b->type == BOX_INLINE_BLOCK ||
+ 	       b->type == BOX_FLEX ||
+ 	       b->type == BOX_INLINE_FLEX);
++	int in[7];
++
+ 	layout_float_find_dimensions(&content->unit_len_ctx, width, b->style, b);
++	layout_item_memo_inputs(b, width, in);
++	if (layout_memo_hit(b, in))
++		return true;
++	/* not before: one that is kept keeps the floats in it (VitaSurf) */
++	b->float_children = NULL;
++	b->cached_place_below_level = 0;
+ 	/* a floated flex or grid container is laid out as one, not as a
+ 	 * block (VitaSurf): GitHub's "Less [squares] More" legend floats
+ 	 * right with d-flex, and its squares came out in a column */
+@@ -4057,8 +4118,10 @@ static bool layout_float(struct box *b, int width, html_content *content)
+ 		if (b->margin[BOTTOM] == AUTO)
+ 			b->margin[BOTTOM] = 0;
+ 	} else {
+-		return layout_block_context(b, -1, content);
++		if (!layout_block_context(b, -1, content))
++			return false;
+ 	}
++	layout_item_memo_note(b, in);
+ 	return true;
+ }
+ 
+@@ -5151,8 +5214,6 @@ layout_line(struct box *first,
+ 			NSLOG(layout, DEBUG,  "float %p", b);
+ 
+ 			d = b->children;
+-			d->float_children = 0;
+-			d->cached_place_below_level = 0;
+ 			b->float_container = d->float_container = cont;
+ 
+ 			if (!layout_float(d, *width, content))
+@@ -5756,6 +5817,9 @@ static bool layout_inline_container(struct box *inline_container, int width,
+ 					CSS_PSEUDO_ELEMENT_FIRST_LINE];
+ 	}
+ 
++	/* cut for these lines, not where the last ones were cut */
++	layout_text_join(inline_container->children);
++
+ 	for (c = inline_container->children; c; ) {
+ 
+ 		NSLOG(layout, DEBUG, "c %p", c);
+@@ -5780,7 +5844,14 @@ static bool layout_inline_container(struct box *inline_container, int width,
+ 			struct box *b;
+ 			int y0 = 0;
+ 
+-			for (b = c; b != NULL && b != next; b = b->next) {
++			struct box *stop = next;
++
++			/* whole again, to be cut where the first line's
++			 * own style ends it */
++			while (stop != NULL && (stop->flags & CLONE))
++				stop = stop->next;
++			layout_text_join(c);
++			for (b = c; b != NULL && b != stop; b = b->next) {
+ 				if (b->type != BOX_TEXT || b->style == NULL)
+ 					continue;
+ 				if (b->first_line_style == NULL &&
+@@ -5795,6 +5866,8 @@ static bool layout_inline_container(struct box *inline_container, int width,
+ 					continue;
+ 				b->flags |= FIRST_LINE;
+ 				b->flags &= ~MEASURED;
++				b->width = UNKNOWN_WIDTH;
++				b->space = b->space != 0 ? UNKNOWN_WIDTH : 0;
+ 			}
+ 			curwidth = inline_container->width;
+ 			if (!layout_line(c, &curwidth, &y0, cx, cy, cont,
+@@ -5805,6 +5878,9 @@ static bool layout_inline_container(struct box *inline_container, int width,
+ 			for (b = next; b != NULL; b = b->next) {
+ 				if (b->flags & FIRST_LINE) {
+ 					b->flags &= ~(FIRST_LINE | MEASURED);
++					b->width = UNKNOWN_WIDTH;
++					b->space = b->space != 0 ?
++							UNKNOWN_WIDTH : 0;
+ 				}
+ 			}
+ 		}
+@@ -5931,6 +6007,77 @@ static bool layout_box_all_empty(const struct box *box, int depth)
+ 	return true;
+ }
+ 
++/** Lay out a block or flex container in flow that has a formatting context
++ * of its own, unless its last layout stands (VitaSurf). */
++static bool layout_in_flow(struct box *box, int viewport_height,
++		html_content *content)
++{
++	int in[7], margin[4], i;
++
++	layout_item_memo_inputs(box, viewport_height, in);
++	/* a block's margins are from what is around it, and stay; a flex
++	 * container's layout reads its own again */
++	for (i = 0; i < 4; i++)
++		margin[i] = box->margin[i];
++	if (layout_memo_hit(box, in)) {
++		for (i = 0; i < 4 && box->type != BOX_FLEX; i++)
++			box->margin[i] = margin[i];
++		return true;
++	}
++	if (box->type == BOX_FLEX) {
++		if (!layout_flex(box, box->width, content))
++			return false;
++	} else {
++		layout_block_context(box, viewport_height, content);
++	}
++	layout_item_memo_note(box, in);
++	return true;
++}
++
++/** Lay out a table in flow, unless its last layout stands (VitaSurf). */
++static bool layout_table_kept(struct box *box, int available_width,
++		html_content *content)
++{
++	int in[7];
++
++	/* what it was before is no input: its layout finds its size */
++	box->width = box->height = AUTO;
++	layout_item_memo_inputs(box, available_width, in);
++	if (layout_memo_hit(box, in))
++		return true;
++	if (!layout_table(box, available_width, content))
++		return false;
++	layout_item_memo_note(box, in);
++	return true;
++}
++
++/**
++ * Lay out a run of lines, unless its last layout stands (VitaSurf): with
++ * no float in the block it is in before it or in it, its lines depend on
++ * its width and its parent's style alone.
++ */
++static bool layout_inline_kept(struct box *box, struct box *block, int cx,
++		int cy, html_content *content)
++{
++	bool alone = block->float_children == NULL;
++	bool cross;
++	int in[7];
++
++	box->height = AUTO;
++	layout_item_memo_inputs(box, box->width, in);
++	/* the parent's style is how its lines are set */
++	if (alone && (!layout_memo_stands(box, box->memo_pass, &cross) ||
++			!cross || box->parent->minmax_pass <= box->memo_pass) &&
++			layout_memo_hit(box, in))
++		return true;
++	box->memo_pass = 0;
++	if (!layout_inline_container(box, box->width, block, cx, cy, content))
++		return false;
++	if (alone && block->float_children == NULL)
++		layout_item_memo_note(box, in);
++	return true;
++}
++
+ /* Documented in layout_internal.h */
+ bool layout_block_context_single(
+ 		struct box *block,
+@@ -6161,8 +6308,8 @@ bool layout_block_context_single(
+ 						x1;
+ 				}
+ 			}
+-			if (!layout_table(box, box->parent->width - lm - rm,
+-					content))
++			if (!layout_table_kept(box, box->parent->width - lm -
++					rm, content))
+ 				return false;
+ 			layout_solve_width(box, box->parent->width, box->width,
+ 					lm, rm, -1, -1);
+@@ -6232,14 +6379,8 @@ bool layout_block_context_single(
+ 				  lh__box_is_multicol(box) ||
+ 				  box_vertical(box) != 0))) {
+ 
+-			if (box->type == BOX_FLEX) {
+-				if (!layout_flex(box, box->width, content)) {
+-					return false;
+-				}
+-			} else {
+-				layout_block_context(box,
+-						viewport_height, content);
+-			}
++			if (!layout_in_flow(box, viewport_height, content))
++				return false;
+ 
+ 			cy += box->padding[TOP];
+ 
+@@ -6270,8 +6411,7 @@ bool layout_block_context_single(
+ 
+ 		} else if (box->type == BOX_INLINE_CONTAINER) {
+ 			box->width = box->parent->width;
+-			if (!layout_inline_container(box, box->width, block,
+-					cx, cy, content))
++			if (!layout_inline_kept(box, block, cx, cy, content))
+ 				return false;
+ 
+ 		} else if (box->type == BOX_TABLE) {
+@@ -6887,45 +7027,99 @@ void layout_item_memo_inputs(const struct box *b, int available_width,
+ 	in[6] = given ? layout_flex_given_height : 0;
+ }
+ 
+-bool layout_item_memo_hit(struct box *b, int available_width)
++/**
++ * What a kept layout gave the item itself, which its container may have
++ * set otherwise since (its height back to auto as it finds its items'
++ * sizes again, a stretch, an auto margin); what is inside it only its own
++ * layout changes.
++ */
++static void layout_item_memo_give(struct box *b, const int out[8])
+ {
+-	int in[7];
++	b->width = out[0];
++	b->height = out[1];
++	b->margin[TOP] = out[2];
++	b->margin[RIGHT] = out[3];
++	b->margin[BOTTOM] = out[4];
++	b->margin[LEFT] = out[5];
++	/* with the room its scrollbars took */
++	b->padding[RIGHT] = out[6];
++	b->padding[BOTTOM] = out[7];
++	/* the stretch it was given is taken, as layout_flex takes it */
++	if (b == layout_flex_given_box) {
++		layout_flex_given_box = NULL;
++		layout_flex_given_main = false;
++	}
++}
++
++/** Whether what was kept of a box in an earlier layout pass, or this one,
++ * is what its layout would still give (see layout_item_memo_hit). */
++static bool layout_memo_stands(const struct box *b, uint32_t pass, bool *cross)
++{
++	*cross = pass != layout_pass;
++	return pass != 0 && (!*cross || (layout_memo_cross &&
++			b->max_width != UNKNOWN_MAX_WIDTH &&
++			b->minmax_pass <= pass));
++}
+ 
+-	bool cross = false;
++/* exported interface documented in layout_internal.h */
++bool layout_item_memo_later(struct box *b, int available_width)
++{
++	int in[7];
++	bool cross;
+ 
+ 	if (!layout_memo_on())
+ 		return false;
+-	if (b->memo_pass != layout_pass) {
+-		/* an earlier pass's, kept while nothing under it changed */
+-		if (!layout_memo_cross || b->memo_pass == 0 ||
+-				b->max_width == UNKNOWN_MAX_WIDTH ||
+-				b->minmax_pass > b->memo_pass)
+-			return false;
+-		cross = true;
++	layout_item_memo_inputs(b, available_width, in);
++	if (layout_memo_stands(b, b->memo2_pass, &cross) &&
++			memcmp(in, b->memo2_in, sizeof(in)) == 0) {
++		b->memo2_pass = layout_pass;
++		b->memo_pending = true;
++		if (cross)
++			vitasurf_layout_memo_kept++;
++		layout_item_memo_give(b, b->memo2_out);
++		return true;
++	}
++	/* laid out now, which makes the one kept the one before */
++	if (layout_memo_stands(b, b->memo_pass, &cross)) {
++		memcpy(b->memo2_in, b->memo_in, sizeof(b->memo2_in));
++		memcpy(b->memo2_out, b->memo_out, sizeof(b->memo2_out));
++		b->memo2_pass = layout_pass;
+ 	}
++	return false;
++}
++
++/* exported interface documented in layout_internal.h */
++bool layout_item_memo_hit(struct box *b, int available_width)
++{
++	int in[7];
++
+ 	layout_item_memo_inputs(b, available_width, in);
+-	if (memcmp(in, b->memo_in, sizeof(in)) != 0)
++	return layout_memo_hit(b, in);
++}
++
++/**
++ * Whether a box about to be laid out with these inputs keeps what it has
++ * (see above), and its own size given back when it does. Besides flex and
++ * grid items, floats, inline-blocks, positioned boxes, blocks with a
++ * formatting context of their own, tables, and runs of text with no float
++ * beside them (VitaSurf): only items had been, so a change anywhere had
++ * every line of every other box broken again.
++ */
++static bool layout_memo_hit(struct box *b, const int in[7])
++{
++	bool cross;
++
++	if (!layout_memo_on() || !layout_memo_stands(b, b->memo_pass, &cross))
++		return false;
++	if (memcmp(in, b->memo_in, sizeof(b->memo_in)) != 0)
+ 		return false;
+ 	if (cross) {
+ 		layout_memo_undo_walk(b);
+ 		b->memo_pass = layout_pass;
+ 		vitasurf_layout_memo_kept++;
+ 	}
+-	/* what that layout gave the item itself, which its container may
+-	 * have set otherwise since (its height back to auto as it finds
+-	 * its items' sizes again, a stretch, an auto margin); what is
+-	 * inside it only its own layout changes */
+-	b->width = b->memo_out[0];
+-	b->height = b->memo_out[1];
+-	b->margin[TOP] = b->memo_out[2];
+-	b->margin[RIGHT] = b->memo_out[3];
+-	b->margin[BOTTOM] = b->memo_out[4];
+-	b->margin[LEFT] = b->memo_out[5];
+-	/* the stretch it was given is taken, as layout_flex takes it */
+-	if (b == layout_flex_given_box) {
+-		layout_flex_given_box = NULL;
+-		layout_flex_given_main = false;
+-	}
++	b->memo_pending = false;
++	layout_item_memo_give(b, b->memo_out);
+ 	return true;
+ }
+ 
+@@ -6960,7 +7154,10 @@ void layout_item_memo_note(struct box *b, const int in[7])
+ 	b->memo_out[3] = b->margin[RIGHT];
+ 	b->memo_out[4] = b->margin[BOTTOM];
+ 	b->memo_out[5] = b->margin[LEFT];
++	b->memo_out[6] = b->padding[RIGHT];
++	b->memo_out[7] = b->padding[BOTTOM];
+ 	b->memo_pass = layout_pass;
++	b->memo_pending = false;
+ }
+ 
+ /**
+@@ -6977,6 +7174,216 @@ static inline bool layout_abs_cb_padded(const struct box *cb)
+ 		cb->type == BOX_INLINE_FLEX;
+ }
+ 
++/** Where an absolutely positioned box is put in the space it has */
++enum layout_abs_place {
++	ABS_PLACE_NONE = 0,	/**< alignment asks for nothing */
++	ABS_PLACE_START,
++	ABS_PLACE_CENTER,
++	ABS_PLACE_END
++};
++
++/**
++ * What a box's own justify-self or align-self asks (VitaSurf).
++ *
++ * \param box         an absolutely positioned box
++ * \param horizontal  true for justify-self
++ * \param rtl         its containing block's text runs from the right
++ */
++static enum layout_abs_place
++layout_abs_self(const struct box *box, bool horizontal, bool rtl)
++{
++	if (horizontal) {
++		switch (css_computed_justify_self(box->style)) {
++		case CSS_JUSTIFY_SELF_FLEX_START:
++		case CSS_JUSTIFY_SELF_BASELINE:
++			return rtl ? ABS_PLACE_END : ABS_PLACE_START;
++		case CSS_JUSTIFY_SELF_FLEX_END:
++			return rtl ? ABS_PLACE_START : ABS_PLACE_END;
++		case CSS_JUSTIFY_SELF_CENTER:
++			return ABS_PLACE_CENTER;
++		default:
++			return ABS_PLACE_NONE;
++		}
++	}
++	switch (css_computed_align_self(box->style)) {
++	case CSS_ALIGN_SELF_FLEX_START:
++	case CSS_ALIGN_SELF_BASELINE:
++		return ABS_PLACE_START;
++	case CSS_ALIGN_SELF_FLEX_END:
++		return ABS_PLACE_END;
++	case CSS_ALIGN_SELF_CENTER:
++		return ABS_PLACE_CENTER;
++	default:
++		return ABS_PLACE_NONE;
++	}
++}
++
++/**
++ * The space an absolutely positioned box's static position is in, and where
++ * in it the box goes (VitaSurf).
++ *
++ * In a flex or grid container it is where the box would be as the
++ * container's only item (Flexbox 4.1, Grid 9.2), which is known only when
++ * both have their sizes: it is worked out here from the container and not
++ * left in the box's x and y, where the last layout's place for it was taken
++ * for its static position in the next.
++ *
++ * \param box         an absolutely positioned box
++ * \param cb          its containing block, its size not yet widened
++ * \param horizontal  the axis asked for
++ * \param start       updated to where the space begins, from the parent
++ * \param size        updated to its size
++ * \return  where in the space the box goes
++ */
++static enum layout_abs_place
++layout_abs_static(const struct box *box, const struct box *cb,
++		bool horizontal, int *start, int *size)
++{
++	const struct box *parent = box->parent;
++	enum layout_abs_place place = ABS_PLACE_START;
++	bool rtl, flip;
++
++	*start = horizontal ? box->x : box->y;
++	*size = 0;
++	if (parent == NULL || parent->style == NULL)
++		return place;
++
++	rtl = css_computed_direction(parent->style) == CSS_DIRECTION_RTL;
++	if (parent->type != BOX_FLEX && parent->type != BOX_INLINE_FLEX) {
++		/* in a block, the line it would have been on */
++		if (parent->type != BOX_BLOCK &&
++				parent->type != BOX_INLINE_BLOCK)
++			return place;
++		place = layout_abs_self(box, horizontal, rtl);
++		/* in right-to-left text it is from the right */
++		if (place == ABS_PLACE_NONE)
++			place = horizontal && rtl ?
++					ABS_PLACE_END : ABS_PLACE_START;
++		if (horizontal && place != ABS_PLACE_START) {
++			*start = parent->padding[LEFT];
++			*size = parent->width;
++		}
++		return place;
++	}
++
++	if (horizontal) {
++		*start = parent->padding[LEFT];
++		*size = parent->width;
++	} else {
++		*start = parent->padding[TOP];
++		*size = parent->height;
++	}
++
++	if (parent->flags & GRID_CONTAINER) {
++		if (parent == cb) {
++			/* the area of a grid it is positioned in runs to the
++			 * grid's padding edges */
++			*start = 0;
++			*size += horizontal ?
++				parent->padding[LEFT] + parent->padding[RIGHT] :
++				parent->padding[TOP] + parent->padding[BOTTOM];
++		}
++		if (horizontal) {
++			switch (lh__box_justify_self(parent, box)) {
++			case CSS_JUSTIFY_SELF_CENTER:
++				return ABS_PLACE_CENTER;
++			case CSS_JUSTIFY_SELF_FLEX_END:
++				return rtl ? ABS_PLACE_START : ABS_PLACE_END;
++			default:
++				return rtl ? ABS_PLACE_END : ABS_PLACE_START;
++			}
++		}
++		switch (lh__box_align_self(parent, box)) {
++		case CSS_ALIGN_SELF_CENTER:
++			return ABS_PLACE_CENTER;
++		case CSS_ALIGN_SELF_FLEX_END:
++			return ABS_PLACE_END;
++		default:
++			return ABS_PLACE_START;
++		}
++	}
++
++	if (lh__flex_main_is_horizontal(parent) == horizontal) {
++		bool rev = lh__flex_direction_reversed(parent);
++
++		flip = rev != (horizontal && rtl);
++		switch (css_computed_justify_content(parent->style)) {
++		case CSS_JUSTIFY_CONTENT_CENTER:
++		case CSS_JUSTIFY_CONTENT_SPACE_AROUND:
++		case CSS_JUSTIFY_CONTENT_SPACE_EVENLY:
++			return ABS_PLACE_CENTER;
++		case CSS_JUSTIFY_CONTENT_FLEX_END:
++			place = ABS_PLACE_END;
++			break;
++		case CSS_JUSTIFY_CONTENT_START:
++			flip = horizontal && rtl;
++			break;
++		case CSS_JUSTIFY_CONTENT_END:
++			flip = horizontal && rtl;
++			place = ABS_PLACE_END;
++			break;
++		default:
++			break;
++		}
++	} else {
++		flip = (css_computed_flex_wrap(parent->style) ==
++				CSS_FLEX_WRAP_WRAP_REVERSE) !=
++				(horizontal && rtl);
++		switch (lh__box_align_self(parent, box)) {
++		case CSS_ALIGN_SELF_CENTER:
++			return ABS_PLACE_CENTER;
++		case CSS_ALIGN_SELF_FLEX_END:
++			place = ABS_PLACE_END;
++			break;
++		default:
++			break;
++		}
++	}
++	if (flip)
++		place = place == ABS_PLACE_START ?
++				ABS_PLACE_END : ABS_PLACE_START;
++	return place;
++}
++
++/**
++ * How far from its start inset a box is put between its insets (VitaSurf).
++ *
++ * One too large for the room between them keeps within the containing block
++ * where it can, and starts at its start where it cannot (CSS Positioned
++ * Layout 3, 4.4).
++ *
++ * \param place  what its alignment asks
++ * \param start  its start inset
++ * \param end    its end inset
++ * \param space  what it leaves of the room between them, or less than 0
++ */
++static int layout_abs_overflow(enum layout_abs_place place, int start,
++		int end, int space)
++{
++	int off = 0;
++
++	if (place == ABS_PLACE_CENTER)
++		off = space / 2;
++	else if (place == ABS_PLACE_END)
++		off = space;
++	if (space < 0) {
++		/* off the end, then off the start, of the block */
++		if (start + off > start + space + end)
++			off = space + end;
++		if (off < -start)
++			off = -start;
++	}
++	return off;
++}
++
++/** How far into a space of a size a box of another goes (VitaSurf) */
++static int layout_abs_into(enum layout_abs_place place, int size, int outer)
++{
++	if (place == ABS_PLACE_CENTER)
++		return (size - outer) / 2;
++	return place == ABS_PLACE_END ? size - outer : 0;
++}
++
+ /**
+  * Layout and position an absolutely positioned box.
+  *
+@@ -7001,6 +7408,11 @@ layout_absolute(struct box *box,
+ 	struct box_border *border = box->border;
+ 	int available_width;
+ 	int space;
++	int size_x, size_y;
++	enum layout_abs_place place_x, place_y, own;
++	bool rtl = containing_block->style != NULL &&
++			css_computed_direction(containing_block->style) ==
++			CSS_DIRECTION_RTL;
+ 
+ 	assert(box->type == BOX_BLOCK || box->type == BOX_TABLE ||
+ 			box->type == BOX_INLINE_BLOCK ||
+@@ -7009,9 +7421,13 @@ layout_absolute(struct box *box,
+ 
+ 	/* The static position is where the box would be if it was not
+ 	 * absolutely positioned. The x and y are filled in by
+-	 * layout_block_context(). */
+-	static_left = cx + box->x;
+-	static_top = cy + box->y;
++	 * layout_block_context(), or come from a flex or grid container. */
++	place_x = layout_abs_static(box, containing_block, true,
++			&static_left, &size_x);
++	place_y = layout_abs_static(box, containing_block, false,
++			&static_top, &size_y);
++	static_left += cx;
++	static_top += cy;
+ 	/* and kept, for laying the box out again on its own (VitaSurf) */
+ 	box->static_x = box->x;
+ 	box->static_y = box->y;
+@@ -7058,8 +7474,20 @@ layout_absolute(struct box *box,
+ 			margin[LEFT] = 0;
+ 		if (margin[RIGHT] == AUTO)
+ 			margin[RIGHT] = 0;
+-		left = static_left;
+ 
++		/* the room is what its static position leaves of the
++		 * containing block, on the side it grows to, or on the
++		 * nearer side twice (VitaSurf): a menu opened near the
++		 * right edge had been as wide as the whole block */
++		if (place_x == ABS_PLACE_START) {
++			available_width -= static_left;
++		} else if (place_x == ABS_PLACE_END) {
++			available_width = static_left + size_x;
++		} else {
++			int mid = 2 * static_left + size_x;
++
++			available_width = min(mid, 2 * available_width - mid);
++		}
+ 		width = min(max(box->min_width, available_width),
+ 			box->max_width);
+ 		width -= box->margin[LEFT] + box->border[LEFT].width +
+@@ -7069,12 +7497,49 @@ layout_absolute(struct box *box,
+ 		/* Adjust for {min|max}-width */
+ 		if (max_width >= 0 && width > max_width) width = max_width;
+ 		if (width < min_width) width = min_width;
++		left = static_left + layout_abs_into(place_x, size_x,
++				margin[LEFT] + border[LEFT].width +
++				padding[LEFT] + width + padding[RIGHT] +
++				border[RIGHT].width + margin[RIGHT]);
+ 
+ 		right = containing_block->width -
+ 			left -
+ 			margin[LEFT] - border[LEFT].width - padding[LEFT] -
+ 			width -
+ 			padding[RIGHT] - border[RIGHT].width - margin[RIGHT];
++	} else if (left != AUTO && right != AUTO &&
++			(own = layout_abs_self(box, true, rtl)) !=
++			ABS_PLACE_NONE) {
++		/* justify-self places it between the two, as wide as what
++		 * is in it where it has no width (CSS Box Alignment 6.1)
++		 * (VitaSurf); an auto margin takes the space first */
++		bool auto_l = margin[LEFT] == AUTO, auto_r = margin[RIGHT] == AUTO;
++		int area = containing_block->width - left - right;
++		int edges;
++
++		if (auto_l)
++			margin[LEFT] = 0;
++		if (auto_r)
++			margin[RIGHT] = 0;
++		edges = margin[LEFT] + border[LEFT].width + padding[LEFT] +
++				padding[RIGHT] + border[RIGHT].width +
++				margin[RIGHT];
++		if (width == AUTO) {
++			width = min(max(box->min_width, area),
++					box->max_width) - edges;
++		}
++		if (max_width >= 0 && width > max_width) width = max_width;
++		if (width < min_width) width = min_width;
++		space = area - edges - width;
++		if (space > 0 && (auto_l || auto_r)) {
++			if (auto_l)
++				margin[LEFT] = auto_r ? space / 2 : space;
++			if (auto_r)
++				margin[RIGHT] = space - (auto_l ?
++						margin[LEFT] : 0);
++		} else {
++			left += layout_abs_overflow(own, left, right, space);
++		}
+ 	} else if (left != AUTO && width != AUTO && right != AUTO) {
+ 
+ 		/* Adjust for {min|max}-width */
+@@ -7087,8 +7552,8 @@ layout_absolute(struct box *box,
+ 					padding[LEFT] - width - padding[RIGHT] -
+ 					border[RIGHT].width - right;
+ 			if (space < 0) {
+-				margin[LEFT] = 0;
+-				margin[RIGHT] = space;
++				margin[LEFT] = rtl ? space : 0;
++				margin[RIGHT] = rtl ? 0 : space;
+ 			} else {
+ 				margin[LEFT] = margin[RIGHT] = space / 2;
+ 			}
+@@ -7104,6 +7569,14 @@ layout_absolute(struct box *box,
+ 					border[LEFT].width -
+ 					padding[LEFT] - width - padding[RIGHT] -
+ 					border[RIGHT].width - right;
++		} else if (rtl) {
++			/* too much is said, and right-to-left text keeps
++			 * right (VitaSurf) */
++			left = containing_block->width -
++					margin[LEFT] - border[LEFT].width -
++					padding[LEFT] - width - padding[RIGHT] -
++					border[RIGHT].width - margin[RIGHT] -
++					right;
+ 		} else {
+ 			right = containing_block->width -
+ 					left - margin[LEFT] -
+@@ -7145,7 +7618,11 @@ layout_absolute(struct box *box,
+ 			if (min_width >  0 && width < min_width)
+ 				width = min_width;
+ 
+-			left = static_left;
++			left = static_left + layout_abs_into(place_x, size_x,
++					margin[LEFT] + border[LEFT].width +
++					padding[LEFT] + width +
++					padding[RIGHT] + border[RIGHT].width +
++					margin[RIGHT]);
+ 			right = containing_block->width -
+ 					left - margin[LEFT] -
+ 					border[LEFT].width -
+@@ -7220,6 +7697,11 @@ layout_absolute(struct box *box,
+ 	      padding[RIGHT], border[RIGHT].width, margin[RIGHT], right,
+ 	      containing_block->width);
+ 
++	/* align-self between a top and a bottom leaves it its content's
++	 * height (VitaSurf) */
++	own = top != AUTO && bottom != AUTO ?
++			layout_abs_self(box, false, false) : ABS_PLACE_NONE;
++
+ 	box->x = left + margin[LEFT] + border[LEFT].width - cx;
+ 	if (layout_abs_cb_padded(containing_block)) {
+ 		/* Block-level ancestor => reset container's width */
+@@ -7248,6 +7730,7 @@ layout_absolute(struct box *box,
+ 		 */
+ 		box->flags &= ~ABS_HEIGHT;
+ 		if (height == AUTO && top != AUTO && bottom != AUTO &&
++				own == ABS_PLACE_NONE &&
+ 				containing_block->height != AUTO) {
+ 			int h = containing_block->height - top - bottom -
+ 					(margin[TOP] == AUTO ? 0 : margin[TOP]) -
+@@ -7261,7 +7744,18 @@ layout_absolute(struct box *box,
+ 					box, containing_block);
+ 			box->flags |= ABS_HEIGHT;
+ 		}
+-		laid = layout_block_context(box, -1, content);
++		{
++			int in[7];
++
++			layout_item_memo_inputs(box, width, in);
++			in[5] = (box->flags & ABS_HEIGHT) != 0 ? 4 : 3;
++			laid = layout_memo_hit(box, in);
++			if (!laid) {
++				laid = layout_block_context(box, -1, content);
++				if (laid)
++					layout_item_memo_note(box, in);
++			}
++		}
+ 		box->flags &= ~ABS_HEIGHT;
+ 		if (!laid)
+ 			return false;
+@@ -7289,6 +7783,7 @@ layout_absolute(struct box *box,
+ 		 * Bubble Card button's icon sat at its top.
+ 		 */
+ 		if (height == AUTO && top != AUTO && bottom != AUTO &&
++				own == ABS_PLACE_NONE &&
+ 				containing_block->height != AUTO) {
+ 			int h = containing_block->height - top - bottom -
+ 					(margin[TOP] == AUTO ? 0 : margin[TOP]) -
+@@ -7300,7 +7795,17 @@ layout_absolute(struct box *box,
+ 			layout_flex_given_box = box;
+ 			layout_flex_given_height = h > 0 ? h : 0;
+ 		}
+-		flexed = layout_flex(box, width, content);
++		{
++			int in[7];
++
++			layout_item_memo_inputs(box, width, in);
++			flexed = layout_memo_hit(box, in);
++			if (!flexed) {
++				flexed = layout_flex(box, width, content);
++				if (flexed)
++					layout_item_memo_note(box, in);
++			}
++		}
+ 		layout_flex_given_box = NULL;
+ 		if (!flexed)
+ 			return false;
+@@ -7315,16 +7820,41 @@ layout_absolute(struct box *box,
+ 	      containing_block->height);
+ 
+ 	if (top == AUTO && height == AUTO && bottom == AUTO) {
+-		top = static_top;
+ 		height = box->height;
+ 		if (margin[TOP] == AUTO)
+ 			margin[TOP] = 0;
+ 		if (margin[BOTTOM] == AUTO)
+ 			margin[BOTTOM] = 0;
++		top = static_top + layout_abs_into(place_y, size_y,
++				margin[TOP] + border[TOP].width +
++				padding[TOP] + height + padding[BOTTOM] +
++				border[BOTTOM].width + margin[BOTTOM]);
+ 		bottom = containing_block->height -
+ 				top - margin[TOP] - border[TOP].width -
+ 				padding[TOP] - height - padding[BOTTOM] -
+ 				border[BOTTOM].width - margin[BOTTOM];
++	} else if (own != ABS_PLACE_NONE) {
++		bool auto_t = margin[TOP] == AUTO, auto_b = margin[BOTTOM] == AUTO;
++
++		if (auto_t)
++			margin[TOP] = 0;
++		if (auto_b)
++			margin[BOTTOM] = 0;
++		if (height == AUTO)
++			height = box->height;
++		space = containing_block->height - top - bottom -
++				margin[TOP] - border[TOP].width -
++				padding[TOP] - height - padding[BOTTOM] -
++				border[BOTTOM].width - margin[BOTTOM];
++		if (space > 0 && (auto_t || auto_b)) {
++			if (auto_t)
++				margin[TOP] = auto_b ? space / 2 : space;
++			if (auto_b)
++				margin[BOTTOM] = space - (auto_t ?
++						margin[TOP] : 0);
++		} else {
++			top += layout_abs_overflow(own, top, bottom, space);
++		}
+ 	} else if (top != AUTO && height != AUTO && bottom != AUTO) {
+ 		if (margin[TOP] == AUTO && margin[BOTTOM] == AUTO) {
+ 			space = containing_block->height -
+@@ -7364,7 +7894,11 @@ layout_absolute(struct box *box,
+ 					padding[BOTTOM] - border[BOTTOM].width -
+ 					margin[BOTTOM] - bottom;
+ 		} else if (top == AUTO && height != AUTO && bottom == AUTO) {
+-			top = static_top;
++			top = static_top + layout_abs_into(place_y, size_y,
++					margin[TOP] + border[TOP].width +
++					padding[TOP] + height +
++					padding[BOTTOM] + border[BOTTOM].width +
++					margin[BOTTOM]);
+ 			bottom = containing_block->height -
+ 					top - margin[TOP] - border[TOP].width -
+ 					padding[TOP] - height -
+@@ -8939,6 +9473,61 @@ static bool layout_document_once(html_content *content, int width,
+ 
+ #ifndef __vita__
+ /* every box's place and size, for VITASURF_LAYOUT_MEMO_CHECK */
++/* what the checker keeps of each box, to name the first that differs */
++static int (*layout_check_kept)[20];
++static size_t layout_check_n, layout_check_room;
++static int layout_check_mode;	/* 1 keeping, 2 comparing */
++static int layout_check_told;
++
++static void layout_check_box(const struct box *b, const int v[20])
++{
++	static const char *names[20] = { "x", "y", "width", "height",
++		"margin-top", "margin-right", "margin-bottom", "margin-left",
++		"padding-top", "padding-right", "padding-bottom",
++		"padding-left", "border-top", "border-right",
++		"border-bottom", "border-left", "descendant-x0",
++		"descendant-y0", "descendant-x1", "descendant-y1" };
++	size_t at = layout_check_n++;
++	int i;
++
++	if (layout_check_mode == 1) {
++		if (at >= layout_check_room) {
++			layout_check_room = layout_check_room ?
++					layout_check_room * 2 : 1024;
++			layout_check_kept = realloc(layout_check_kept,
++					layout_check_room * sizeof(v[0]) * 20);
++			if (layout_check_kept == NULL)
++				abort();
++		}
++		memcpy(layout_check_kept[at], v, sizeof(v[0]) * 20);
++		return;
++	}
++	for (i = 0; i < 20; i++) {
++		if (layout_check_kept[at][i] != v[i]) {
++			const struct box *p;
++
++			fprintf(stderr, "memo-check: %s was %d, is %d:",
++					names[i], layout_check_kept[at][i],
++					v[i]);
++			for (p = b; p != NULL; p = p->parent) {
++				dom_string *name = NULL;
++
++				if (p->node != NULL)
++					dom_node_get_node_name(p->node, &name);
++				fprintf(stderr, " < %s(%d)", name != NULL ?
++						dom_string_data(name) : "-",
++						(int) p->type);
++				if (name != NULL)
++					dom_string_unref(name);
++			}
++			fprintf(stderr, "\n");
++			if (++layout_check_told >= 12)
++				layout_check_mode = 0;
++			return;
++		}
++	}
++}
++
+ static uint64_t layout_geometry_hash(const struct box *b, uint64_t h)
+ {
+ 	const struct box *c;
+@@ -8952,6 +9541,8 @@ static uint64_t layout_geometry_hash(const struct box *b, uint64_t h)
+ 	}
+ 	v[16] = b->descendant_x0; v[17] = b->descendant_y0;
+ 	v[18] = b->descendant_x1; v[19] = b->descendant_y1;
++	if (layout_check_mode != 0)
++		layout_check_box(b, v);
+ 	for (i = 0; i < 20; i++)
+ 		h = (h ^ (uint32_t) v[i]) * 1099511628211ull;
+ 	for (c = b->children; c != NULL; c = c->next)
+@@ -8979,13 +9570,23 @@ bool layout_document(html_content *content, int width, int height)
+ 		layout_memo_mode = getenv("VITASURF_MEMO_CHECK_PLAIN") ==
+ 				NULL;
+ 		ok = layout_document_once(content, width, height);
++		layout_check_mode = 1;
++		layout_check_n = 0;
+ 		h1 = layout_geometry_hash(content->layout, 14695981039346656037ull);
++		layout_check_mode = 0;
+ 		kept = vitasurf_layout_memo_kept - kept;
+ 		layout_memo_mode = 0;
+ 		ok = layout_document_once(content, width, height) && ok;
+ 		h0 = layout_geometry_hash(content->layout, 14695981039346656037ull);
+ 		ok = layout_document_once(content, width, height) && ok;
+ 		h2 = layout_geometry_hash(content->layout, 14695981039346656037ull);
++		if (h0 == h2 && h1 != h2) {
++			layout_check_mode = 2;
++			layout_check_told = 0;
++			layout_check_n = 0;
++			(void) layout_geometry_hash(content->layout, 0);
++			layout_check_mode = 0;
++		}
+ 		fprintf(stderr, "memo-check: %s (%u kept from an earlier "
+ 				"pass)\n", h0 != h2 ? "unstable" :
+ 				h1 == h2 ? "same" : "DIFFERENT", kept);
+diff --git a/content/handlers/html/layout_flex.c b/content/handlers/html/layout_flex.c
+index 742aa51..cfe87b2 100644
+--- a/content/handlers/html/layout_flex.c
++++ b/content/handlers/html/layout_flex.c
+@@ -250,18 +250,30 @@ static enum box_side layout_flex__main_end_side(
+  * \param[in] available_width  Available width for item in pixels
+  * \return true on success false on failure
+  */
++static bool layout_flex_item_now(const struct flex_ctx *ctx, struct box *b,
++		int available_width);
++
+ static bool layout_flex_item(
+ 		const struct flex_ctx *ctx,
+ 		const struct flex_item_data *item,
+ 		int available_width)
+ {
+-	bool success;
+ 	struct box *b = item->box;
+-	int in[7];
+ 
+ 	/* laid out with these inputs already this pass (VitaSurf) */
+-	if (layout_item_memo_hit(b, available_width))
++	if (layout_item_memo_hit(b, available_width) ||
++			layout_item_memo_later(b, available_width))
+ 		return true;
++	return layout_flex_item_now(ctx, b, available_width);
++}
++
++/** Lay an item out, whatever was kept of it (VitaSurf). */
++static bool layout_flex_item_now(const struct flex_ctx *ctx, struct box *b,
++		int available_width)
++{
++	bool success;
++	int in[7];
++
+ 	layout_item_memo_inputs(b, available_width, in);
+ 
+ 	switch (b->type) {
+@@ -293,6 +305,52 @@ static bool layout_flex_item(
+ 	return success;
+ }
+ 
++/**
++ * Lay out the insides of an item that was given its size from a kept
++ * layout and has not been laid out since (VitaSurf): as it was asked for
++ * then, its container's own size with it, and the item's size and place
++ * put back after.
++ */
++static bool layout_flex__settle(const struct flex_ctx *ctx, struct box *b)
++{
++	struct box *parent = b->parent, *given = layout_flex_given_box;
++	int x = b->x, y = b->y, w = b->width, h = b->height;
++	int margin[4], pw = 0, ph = 0, given_h = layout_flex_given_height, i;
++	bool given_main = layout_flex_given_main, ok;
++
++	if (!b->memo_pending)
++		return true;
++	b->memo_pending = false;
++	for (i = 0; i < 4; i++)
++		margin[i] = b->margin[i];
++	b->width = b->memo2_in[1];
++	b->height = b->memo2_in[2];
++	if (parent != NULL) {
++		pw = parent->width;
++		ph = parent->height;
++		parent->width = b->memo2_in[3];
++		parent->height = b->memo2_in[4];
++	}
++	layout_flex_given_box = b->memo2_in[5] != 0 ? b : NULL;
++	layout_flex_given_main = b->memo2_in[5] == 2;
++	layout_flex_given_height = b->memo2_in[6];
++	ok = layout_flex_item_now(ctx, b, b->memo2_in[0]);
++	layout_flex_given_box = given;
++	layout_flex_given_main = given_main;
++	layout_flex_given_height = given_h;
++	if (parent != NULL) {
++		parent->width = pw;
++		parent->height = ph;
++	}
++	b->x = x;
++	b->y = y;
++	b->width = w;
++	b->height = h;
++	for (i = 0; i < 4; i++)
++		b->margin[i] = margin[i];
++	return ok;
++}
++
+ static inline bool layout_flex__auto_minimum(
+ 		const struct flex_ctx *ctx,
+ 		const struct box *b);
+@@ -482,6 +540,8 @@ static inline bool layout_flex__base_and_main_sizes(
+ 		if (ctx->horizontal == false) {
+ 			/* a content basis is the content's height, not the
+ 			 * height the item's style gives it (VitaSurf) */
++			if (content_h < 0 && !layout_flex__settle(ctx, b))
++				return false;
+ 			item->base_size = content_h >= 0 ? content_h :
+ 					layout_flex__content_height(b);
+ 		} else if (item->basis == CSS_FLEX_BASIS_MIN_CONTENT) {
+@@ -525,9 +585,14 @@ static inline bool layout_flex__base_and_main_sizes(
+ 				 * by side in a single row, else the widest
+ 				 * (VitaSurf): one of width 160px holding
+ 				 * nothing kept its 160 in a 60px row */
++				/* not an <img> whose picture is still to
++				 * come (VitaSurf): it has no children, and
++				 * could shrink to nothing until it came */
+ 				if ((b->type == BOX_BLOCK ||
+ 						b->type == BOX_FLEX) &&
+-						b->object == NULL) {
++						b->object == NULL &&
++						!(b->flags & (IS_REPLACED |
++							REPLACE_DIM))) {
+ 					int least = 0;
+ 					bool sum = b->type == BOX_FLEX &&
+ 						!(b->flags & GRID_CONTAINER) &&
+@@ -599,6 +664,8 @@ static inline bool layout_flex__base_and_main_sizes(
+ 			 * the item's style gives it (Flexbox 4.5) (VitaSurf):
+ 			 * an empty item of height 90px in a column could not
+ 			 * shrink or be based below 90 */
++			if (content_h < 0 && !layout_flex__settle(ctx, b))
++				return false;
+ 			item->auto_min = min(item->content_main,
+ 					(content_h >= 0 ? content_h :
+ 					 layout_flex__content_height(b)) +
+@@ -1669,42 +1736,11 @@ static bool layout_flex__place_line_items_main(
+ 					 lh__delta_outer_main(ctx->flex, b));
+ 		}
+ 
++		/* where an absolutely positioned one goes, layout_absolute
++		 * works out when its size and the container's are known */
+ 		*box_pos_main = main_pos + lh__non_auto_margin(b, main_start) +
+ 				extra_pre + b->border[main_start].width;
+ 
+-		if (lh__box_is_absolute(b)) {
+-			/* its static position is where it would be as the
+-			 * container's sole item (Flexbox 4.1) (VitaSurf): it
+-			 * had been put at the running position, so centred it
+-			 * began at the middle rather than straddling it */
+-			int size = lh__box_size_main(ctx->horizontal,
+-					ctx->flex);
+-			int outer = box_size_main +
+-					lh__delta_outer_main(ctx->flex, b);
+-			int room, off = 0;
+-
+-			if (size == AUTO || size < 0)
+-				size = line->used_main_size;
+-			room = size - outer;
+-			switch (layout_flex__justify(ctx)) {
+-			case CSS_JUSTIFY_CONTENT_FLEX_END:
+-				off = room;
+-				break;
+-			case CSS_JUSTIFY_CONTENT_CENTER:
+-			case CSS_JUSTIFY_CONTENT_SPACE_AROUND:
+-			case CSS_JUSTIFY_CONTENT_SPACE_EVENLY:
+-				off = room / 2;
+-				break;
+-			default:
+-				break;
+-			}
+-			if (ctx->main_reversed)
+-				off = room - off;
+-			*box_pos_main = ctx->flex->padding[main_start] + off +
+-					lh__non_auto_margin(b, main_start) +
+-					b->border[main_start].width;
+-		}
+-
+ 		if (!lh__box_is_absolute(b)) {
+ 			int cross_size;
+ 			int box_size_cross = lh__box_size_cross(
+@@ -2308,7 +2344,10 @@ bool layout_flex(struct box *flex, int available_width,
+ 				flex->height : flex->width);
+ 	}
+ 
++	/* the insides of the items whose size alone was read (VitaSurf) */
+ 	success = true;
++	for (size_t i = 0; i < ctx->item.count && success; i++)
++		success = layout_flex__settle(ctx, ctx->item.data[i].box);
+ 
+ cleanup:
+ 	layout_flex_ctx__destroy(ctx);
+diff --git a/content/handlers/html/layout_internal.h b/content/handlers/html/layout_internal.h
+index 24a00c4..4565747 100644
+--- a/content/handlers/html/layout_internal.h
++++ b/content/handlers/html/layout_internal.h
+@@ -616,6 +616,16 @@ void layout_measure_note(struct box *b, int width, int h);
+  */
+ bool layout_item_memo_hit(struct box *b, int available_width);
+ 
++/**
++ * Give an item the size a layout before its last had with these inputs
++ * (VitaSurf), its insides left as the last one put them: they are laid
++ * out for it if nothing lays the item out again (memo_pending), by the
++ * container that asked, before it reads them or is done. When there is
++ * none, the last layout becomes the one before, and the item is to be
++ * laid out.
++ */
++bool layout_item_memo_later(struct box *b, int available_width);
++
+ /**
+  * Note what a flex or grid item was just laid out with and what that
+  * gave; in holds the inputs layout_item_memo_inputs took before it.
+diff --git a/content/handlers/html/object.c b/content/handlers/html/object.c
+index 8237b3c..aed827d 100644
+--- a/content/handlers/html/object.c
++++ b/content/handlers/html/object.c
+@@ -1420,6 +1420,30 @@ html_fetch_object_role(html_content *c,
+ 	return true;
+ }
+ 
++/** Whether an object is one its page counts as being fetched. */
++static bool object_in_flight(const struct content_html_object *o)
++{
++	return o->box != NULL && o->content != NULL &&
++			content_get_status(o->content) != CONTENT_STATUS_DONE;
++}
++
++/* exported interface documented in html/object.h */
++unsigned int html_object_in_flight(html_content *c)
++{
++	const struct content_html_object *o;
++	unsigned int n = 0, i;
++
++	for (o = c->object_list; o != NULL; o = o->next)
++		if (object_in_flight(o))
++			n++;
++	/* and those set aside for the next boxes to take back */
++	for (i = 0; c->reuse_slots != NULL && i <= c->reuse_mask; i++)
++		for (o = c->reuse_slots[i]; o != NULL; o = o->reuse_next)
++			if (!o->reused && object_in_flight(o))
++				n++;
++	return n;
++}
++
+ /* exported interface documented in html/object.h */
+ int html_object_set_src(html_content *c, struct box *box, nsurl *url)
+ {
+diff --git a/content/handlers/html/object.h b/content/handlers/html/object.h
+index 57d1f37..d7e2fe1 100644
+--- a/content/handlers/html/object.h
++++ b/content/handlers/html/object.h
+@@ -57,6 +57,12 @@ bool html_fetch_object(struct html_content *c, struct nsurl *url, struct box *bo
+  */
+ bool html_fetch_object_lazy(struct html_content *c, struct nsurl *url, struct box *box, content_type permitted_types);
+ 
++/**
++ * How many of a page's objects are still being fetched (VitaSurf): what
++ * they add to its count of fetches.
++ */
++unsigned int html_object_in_flight(struct html_content *c);
++
+ /**
+  * Show another image in a box that has one, for a script that changed
+  * an <img>'s src (VitaSurf). The old image goes at once and the new one
+diff --git a/content/handlers/html/webfont.c b/content/handlers/html/webfont.c
+index 951d039..4c26eb1 100644
+--- a/content/handlers/html/webfont.c
++++ b/content/handlers/html/webfont.c
+@@ -345,7 +345,7 @@ static void webfont_unmeasure_one(struct box *b, const char *family)
+ 			b->width == UNKNOWN_WIDTH ||
+ 			!webfont_style_names(b->style, family))
+ 		return;
+-	b->width = UNKNOWN_WIDTH;
++	b->width = b->whole_width = UNKNOWN_WIDTH;
+ 	b->max_width = UNKNOWN_MAX_WIDTH;
+ 	if (b->space != 0)
+ 		b->space = UNKNOWN_WIDTH;

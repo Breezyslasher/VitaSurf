@@ -1,0 +1,44 @@
+<!DOCTYPE html><meta charset=utf-8><title>Text its background is seen through, and text with a soft shadow</title>
+<!-- background-clip: text on blocks and inline elements, and text-shadow
+     with a blur.
+     The points and colours are Chrome's. -->
+<!-- painted: 69,53=#92006c 27,62=#df0020 15,57=#f5000a 51,22=#b4004c 60,28=#a3005c 74,22=#890075
+  38,29=#cb0034 85,33=#750089 37,69=#cd0032 14,33=#f70008 70,68=#90006e 87,20=#72008e
+  179,22=#000000 165,18=#000000 180,103=#000000 215,67=#8c0074 182,69=#d0002e 255,58=#3900c6
+  202,65=#a60058 200,29=#000000 233,56=#660098 277,67=#0c00f4 171,63=#e80018 166,33=#000000
+  338,29=#cb0034 374,22=#890075 316,30=#f3000c 392,31=#00aa00 327,22=#df0020 438,34=#00aa00
+  358,33=#a70059 415,34=#00aa00 401,22=#00aa00 425,27=#00aa00 436,21=#00aa00 314,17=#f70008
+  478,33=#e0001f 498,40=#ba0044 508,31=#a80057 517,41=#970068 507,46=#aa0056 678,33=#00aa00
+  657,30=#00aa00 646,34=#00aa00 615,28=#00aa00 623,35=#00aa00 716,22=#00aa00 699,24=#00aa00
+  709,30=#00aa00 667,25=#00aa00 619,17=#00aa00 639,22=#00aa00 691,35=#00aa00 847,38=#ad7ed0
+  873,24=#987ee5 771,11=#f57e87 769,24=#f57e88 869,42=#987ee5 839,28=#b57ec7 829,33=#bd7ebf
+  859,35=#a27eda 806,20=#d47ea8 35,142=#fefefe 62,148=#fefefe 57,161=#cc0000 37,209=#fefefe
+  45,173=#fdfdfd 90,154=#cc0000 16,196=#cc0000 29,190=#cc0000 16,154=#cc0000 85,186=#fefefe
+  38,182=#fdfdfd 138,154=#cc0000 223,175=#ebebff 203,172=#e8e8ff 207,144=#eeeeff 236,195=#fefeff
+  175,175=#f3f3ff 180,140=#e8e8ff 232,206=#fcfcff 182,199=#000000 233,145=#ececff 164,157=#000000
+  165,189=#000000 233,181=#fafaff 361,163=#000000 320,155=#000000 347,152=#000000 328,194=#000000
+  339,189=#000000 370,196=#000000 378,152=#000000 386,160=#000000 319,186=#000000 355,194=#000000
+  316,198=#000000 330,147=#000000 494,170=#fff7f7 470,150=#ffbdbd 559,167=#fff4f4 523,143=#ffe8e8
+  523,171=#fffafa 462,169=#fffafa 460,142=#fff3f3 484,140=#fffbfb 540,143=#fffefe 491,158=#ffcdcd
+  504,140=#fffdfd 515,163=#ffc6c6 689,207=#222222 622,180=#222222 744,176=#222222 619,218=#222222
+  720,223=#222222 659,220=#222222 738,239=#222222 660,180=#222222 711,144=#222222 697,156=#222222
+  638,245=#222222 641,204=#222222 766,154=#f0000e 866,153=#0f00f0 770,165=#e70018 784,155=#c80037
+  846,152=#3b00c3 805,153=#980067 823,154=#700090 816,163=#800080 794,164=#b1004d 816,146=#7f007f
+  855,160=#2800d8 -->
+<style>
+body{margin:0;background:#fff;font:bold 30px/34px "DejaVu Sans"}
+.g{position:absolute;width:140px;height:110px}
+.t{background:linear-gradient(90deg,#f00,#00f);-webkit-background-clip:text;background-clip:text;color:transparent}
+</style>
+<div class=g style="left:10px;top:10px"><div class=t>Block text</div></div>
+<div class=g style="left:160px;top:10px">Has <span class=t>span in</span> it</div>
+<div class=g style="left:310px;top:10px"><h1 class=t style="font-size:30px;margin:0">In <i>it</i> <b style="color:#0a0">not</b></h1></div>
+<div class=g style="left:460px;top:10px"><div class=t style="-webkit-text-fill-color:transparent;color:#000;padding:10px;border:2px solid #000">Fill</div></div>
+<div class=g style="left:610px;top:10px"><div class=t style="background-image:none;background-color:#0a0">Colour</div></div>
+<div class=g style="left:760px;top:10px"><div class=t style="opacity:.5;transform:rotate(10deg)">Turned</div></div>
+<div class=g style="left:10px;top:140px;text-shadow:3px 3px 4px #000;color:#c00">Shadow text</div>
+<div class=g style="left:160px;top:140px;text-shadow:0 0 10px #00f">Glow text</div>
+<div class=g style="left:310px;top:140px;text-shadow:2px 2px 0 #0a0">Hard text</div>
+<div class=g style="left:460px;top:140px;text-shadow:0 0 6px rgba(255,0,0,.6);color:#fff">White</div>
+<div class=g style="left:610px;top:140px;background:#222;color:#fff;text-shadow:0 2px 4px #0ff">Dark</div>
+<div class=g style="left:760px;top:140px"><a href=# class=t style="display:inline-block">Link in</a></div>

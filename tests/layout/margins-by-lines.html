@@ -1,0 +1,169 @@
+<!DOCTYPE html>
+<!-- Margins of blocks that lines of text are beside, of empty ones, and of
+     what is in a block of a min-height; and where an absolutely positioned
+     box is after them (VitaSurf). A paragraph after a line had its margin
+     put above the line, the last one's below was lost where its parent
+     began with a line, one of a block of min-height: 100vh went below the
+     block as well, and a menu after a paragraph was on its margin.
+     Expected: every line PASS, the values Chrome's, to 3 pixels, leaving out how wide text is. -->
+<html><head><meta charset="utf-8"><title>Margins next to lines of text</title><style>
+body { margin: 0; font: 14px/20px "DejaVu Sans" }
+.g0 p { margin:0 0 9px }
+.g0 .h { height:30px }
+.g0 input { display:block;margin:0 0 5px;width:20px;height:20px }
+.g1 p { margin:0 0 9px }
+.g2 { display:flow-root;position:relative;width:300px }
+.g2 .a { position:absolute }
+.g2 .p { margin-bottom:21px }
+.g3 { width:300px;display:flow-root }
+.g3 .e { margin-top:15px;margin-bottom:9px }
+.g3 i { display:inline-block;width:9px;height:20px;vertical-align:top }
+.g4 { width:300px;display:flow-root }
+.g4 p { margin:0 0 9px }
+.g5 { width:300px;display:flow-root }
+.g5 .e { margin-top:15px;margin-bottom:9px }
+.g5 .a { position:absolute }
+.g5 i { display:inline-block;width:9px;height:20px;vertical-align:top }
+.own { display: flow-root; width: 300px }
+</style></head><body>
+<section class="g0 own"><div>t<p>x</p></div><div id=a>a</div><div><p>x</p></div><div id=b>b</div><div><b>t</b><p>x</p></div><div id=c>c</div><div class=h>t<p></p></div><div id=d>d</div><div>t<input></div><div id=e>e</div><div><input></div><div id=f>f</div><div>t<div>u<p>x</p></div></div><div id=g>g</div><div style="min-height:10px">t<p>x</p></div><div id=h>h</div></section>
+<section class="g1 own"><div id=q>t<p id=w>x</p></div><div id=a>a</div><div id=r><i id=i>k</i><p id=u>x</p><p id=v>x</p></div><div id=b>a</div><div id=s>t<p id=z>x</p>t</div><div id=c>a</div></section>
+<section class=g2><div class=p>x</div><div class=a>y</div></section>
+<section class=g2><div class=p>x</div><div class=a>y</div>tx</section>
+<section class=g2><div class=p>x</div><div class=a>y</div><div>t</div></section>
+<section class=g2><div class=p>x</div><div class=a>y</div><div style="margin-top:30px">t</div></section>
+<section class=g2><div class=p>x</div><div class=a style="margin-top:9px">y</div><div style="padding-top:2px">t</div></section>
+<section class=g2><div class=p><div class=p>x</div></div><div class=a>y</div><div style="padding-top:2px">t</div></section>
+<section class=g2><div style="margin-top:9px"><div class=a>y</div><div style="margin-top:21px">t</div></div></section>
+<section class=g2><div class=p></div><div class=a>y</div>tx</section>
+<section class=g2><div class=p style="margin-top:4px"></div><div class=a>y</div><div style="margin-top:44px">t</div></section>
+<section class=g2><div><div class=p>x</div><div class=a>y</div></div></section>
+<section class=g2><div><div class=p>x</div><div><div class=a>y</div>x</div></div></section>
+<section class=g3><div><div class=e></div></div></section>
+<section class=g3>t<div><div class=e></div></div></section>
+<section class=g3><div>t<div class=e></div></div></section>
+<section class=g3><div>t<div><div class=e></div></div></div>u</section>
+<section class=g3><div><b>t</b><div class=e></div></div>u</section>
+<section class=g3><div style="padding-bottom:4px"><div class=e></div></div></section>
+<section class=g3>t<div style="padding-bottom:4px"><div class=e></div></div></section>
+<section class=g3><p style="margin:0">t</p><div style="padding-bottom:4px;border-bottom:1px solid"><div class=e></div></div></section>
+<section class=g3><div style="padding-bottom:4px">t<div class=e></div></div></section>
+<section class=g3><div style="padding-bottom:4px"><div>t</div><div class=e></div></div></section>
+<section class=g3><div style="height:0;min-height:27px">t<div><div class=e></div></div><i></i></div>u</section>
+<section class=g3><div style="height:0">t<div class=e></div>v</div>u</section>
+<section class=g3><div style="min-height:50px">t<div class=e></div></div>u</section>
+<section class=g3><div>t<div class=e></div>v</div>u</section>
+<section class=g3><div style="padding-bottom:4px">t<div><div class=e></div></div></div>u</section>
+<section class=g3><div style="padding-top:4px"><div class=e></div></div>u</section>
+<section class=g3><div style="padding-top:4px">t<div class=e></div></div>u</section>
+<section class=g3><div style="padding-bottom:4px"><div style="padding-top:2px"></div><div class=e></div></div>u</section>
+<section class=g4><div style="min-height:50px">t<p>p</p></div>u</section>
+<section class=g4><div style="min-height:45px">t<p>p</p></div>u</section>
+<section class=g4><div style="min-height:40px">t<p>p</p></div>u</section>
+<section class=g4><div style="min-height:41px"><p>t</p><p>p</p></div>u</section>
+<section class=g4><div style="min-height:50px"><p>t</p><p>p</p></div>u</section>
+<section class=g4><div style="min-height:50px;margin-bottom:12px"><p>t</p><p>p</p></div>u</section>
+<section class=g4><div style="min-height:50px;margin-bottom:3px"><p>t</p></div>u</section>
+<section class=g4><div style="min-height:50px;margin-bottom:-3px"><p>t</p></div>u</section>
+<section class=g4><div style="min-height:50px"><div><p>t</p></div></div><div style="margin-top:4px">u</div></section>
+<section class=g4><div style="min-height:50px"></div><div style="margin-top:4px">u</div></section>
+<section class=g4><div style="min-height:50px;margin-top:5px;margin-bottom:6px"></div><div style="margin-top:4px">u</div></section>
+<section class=g4><div style="min-height:50px"><p></p></div>u</section>
+<section class=g4><div style="min-height:50px"><p style="margin-top:7px"></p></div>u</section>
+<section class=g4 style="min-height:60px"><p>t</p></section>
+<section class=g4><div style="max-height:30px"><p>t</p><p>s</p></div>u</section>
+<section class=g4><div style="max-height:20px"><p>t</p></div>u</section>
+<section class=g4><div style="height:20px"><p>t</p></div>u</section>
+<section class=g5><div>b<div><div class=a>x</div><div class=e></div></div></div>u</section>
+<section class=g5><div>b<div><div class=e></div></div></div><i></i></section>
+<section class=g5><div>b<div><div class=e></div></div></div></section>
+<section class=g5><div style="min-height:27px"><i></i><div>b<div><div class=e></div></div></div><i></i></div></section>
+<section class=g5><div>t<div>b<div><div class=e></div></div></div><i></i></div></section>
+<section class=g5><div><i></i><div>b<div style="margin-top:0"><div class=e></div></div></div>u</div></section>
+<section class=g5><div>t<div>b<div class=e></div></div>u</div></section>
+<section class=g5><div>t<div>b<div class=e></div></div></div></section>
+<section class=g5>t<div style="display:flow-root"><p style="float:left;clear:both;margin:20px 0 0">x</p><div style="overflow:hidden;padding-top:3px">x</div></div></section>
+<section class=g5><div class=e style="display:table"><div class=e></div>x</div>u</section>
+<section class=g5><div class=e style="display:flow-root"><div style="float:left;clear:both">x</div><div style="display:table">x</div></div>u</section>
+<script>
+function boxes(s) {
+  var o = s.getBoundingClientRect();
+  return [[s.offsetWidth, s.offsetHeight]].concat([].map.call(s.querySelectorAll(':not(br):not(span)'), function (e) {
+    var r = e.getBoundingClientRect();
+    return [r.x - o.x, r.y - o.y, r.width, r.height].map(Math.round);
+  }));
+}
+var want = [
+[[300,517],[0,0,300,40],[0,20,300,20],[0,49,300,20],[0,69,300,20],[0,69,300,20],[0,98,300,20],[0,118,300,40],[0,120,7,16],[0,138,300,20],[0,167,300,20],[0,187,300,30],[0,207,300,0],[0,217,300,20],[0,237,300,46],[0,257,28,26],[0,288,300,20],[0,308,300,26],[0,308,28,26],[0,339,300,20],[0,359,300,60],[0,379,300,40],[0,399,300,20],[0,428,300,20],[0,448,300,40],[0,468,300,20],[0,497,300,20]],
+[[300,256],[0,0,300,40],[0,20,300,20],[0,49,300,20],[0,69,300,69],[0,71,8,16],[0,89,300,20],[0,118,300,20],[0,147,300,20],[0,167,300,69],[0,187,300,20],[0,236,300,20]],
+[[300,41],[0,0,300,20],[0,41,8,20]],
+[[300,61],[0,0,300,20],[0,41,8,20]],
+[[300,61],[0,0,300,20],[0,41,8,20],[0,41,300,20]],
+[[300,70],[0,0,300,20],[0,41,8,20],[0,50,300,20]],
+[[300,63],[0,0,300,20],[0,50,8,20],[0,41,300,22]],
+[[300,63],[0,0,300,20],[0,0,300,20],[0,41,8,20],[0,41,300,22]],
+[[300,41],[0,21,300,20],[0,21,8,20],[0,21,300,20]],
+[[300,41],[0,0,300,0],[0,21,8,20]],
+[[300,64],[0,4,300,0],[0,21,8,20],[0,44,300,20]],
+[[300,41],[0,0,300,20],[0,0,300,20],[0,41,8,20]],
+[[300,61],[0,0,300,61],[0,0,300,20],[0,41,300,20],[0,41,8,20]],
+[[300,15],[0,15,300,0],[0,15,300,0]],
+[[300,35],[0,35,300,0],[0,35,300,0]],
+[[300,35],[0,0,300,20],[0,35,300,0]],
+[[300,55],[0,0,300,20],[0,35,300,0],[0,35,300,0]],
+[[300,55],[0,0,300,20],[0,2,7,16],[0,35,300,0]],
+[[300,19],[0,15,300,4],[0,15,300,0]],
+[[300,39],[0,35,300,4],[0,35,300,0]],
+[[300,40],[0,0,300,20],[0,35,300,5],[0,35,300,0]],
+[[300,39],[0,0,300,39],[0,35,300,0]],
+[[300,39],[0,0,300,39],[0,0,300,20],[0,35,300,0]],
+[[300,47],[0,0,300,27],[0,35,300,0],[0,35,300,0],[0,35,9,20]],
+[[300,20],[0,0,300,0],[0,35,300,0]],
+[[300,70],[0,0,300,50],[0,35,300,0]],
+[[300,75],[0,0,300,55],[0,35,300,0]],
+[[300,59],[0,0,300,39],[0,35,300,0],[0,35,300,0]],
+[[300,39],[0,0,300,4],[0,19,300,0]],
+[[300,59],[0,0,300,24],[0,39,300,0]],
+[[300,41],[0,0,300,21],[0,0,300,2],[0,17,300,0]],
+[[300,70],[0,0,300,50],[0,20,300,20]],
+[[300,65],[0,0,300,45],[0,20,300,20]],
+[[300,69],[0,0,300,40],[0,20,300,20]],
+[[300,78],[0,0,300,49],[0,0,300,20],[0,29,300,20]],
+[[300,70],[0,0,300,50],[0,0,300,20],[0,29,300,20]],
+[[300,82],[0,0,300,50],[0,0,300,20],[0,29,300,20]],
+[[300,73],[0,0,300,50],[0,0,300,20]],
+[[300,67],[0,0,300,50],[0,0,300,20]],
+[[300,74],[0,0,300,50],[0,0,300,20],[0,0,300,20],[0,54,300,20]],
+[[300,74],[0,0,300,50],[0,54,300,20]],
+[[300,81],[0,5,300,50],[0,61,300,20]],
+[[300,79],[0,9,300,50],[0,9,300,0]],
+[[300,79],[0,9,300,50],[0,9,300,0]],
+[[300,60],[0,0,300,20]],
+[[300,50],[0,0,300,30],[0,0,300,20],[0,29,300,20]],
+[[300,49],[0,0,300,20],[0,0,300,20]],
+[[300,40],[0,0,300,20],[0,0,300,20]],
+[[300,55],[0,0,300,20],[0,35,300,0],[0,35,8,20],[0,35,300,0]],
+[[300,55],[0,0,300,20],[0,35,300,0],[0,35,300,0],[0,35,9,20]],
+[[300,35],[0,0,300,20],[0,35,300,0],[0,35,300,0]],
+[[300,75],[0,0,300,75],[0,0,9,20],[0,20,300,20],[0,55,300,0],[0,55,300,0],[0,55,9,20]],
+[[300,75],[0,0,300,75],[0,20,300,20],[0,55,300,0],[0,55,300,0],[0,55,9,20]],
+[[300,75],[0,0,300,75],[0,0,9,20],[0,20,300,20],[0,55,300,0],[0,55,300,0]],
+[[300,75],[0,0,300,75],[0,20,300,20],[0,55,300,0]],
+[[300,55],[0,0,300,40],[0,20,300,20],[0,55,300,0]],
+[[300,60],[0,20,300,40],[0,40,8,20],[8,20,292,23]],
+[[300,79],[0,15,8,35],[0,30,8,0]],
+[[300,64],[0,15,300,20],[0,15,8,20],[8,15,8,20]]
+];
+addEventListener('load', function () {
+  [].forEach.call(document.querySelectorAll('section'), function (s, i) {
+    var got = boxes(s), w = want[i], ok = got.length == w.length;
+    for (var j = 0; ok && j < w.length; j++)
+      for (var k = 0; k < w[j].length; k++)
+        /* across, only what is no text's width */
+        if ((w[j].length == 2 || k == 1 || k == 3 || (k == 2 && w[j][2] >= 40)) &&
+            Math.abs(got[j][k] - w[j][k]) > 3) ok = false;
+    console.log((ok ? 'PASS ' : 'FAIL ') + i + ' ' + s.innerHTML.slice(0, 90) +
+      (ok ? '' : ': ' + JSON.stringify(got) + ' not ' + JSON.stringify(w)));
+  });
+});
+</script></body></html>

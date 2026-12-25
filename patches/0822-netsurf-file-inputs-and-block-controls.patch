@@ -1,0 +1,429 @@
+diff --git a/content/handlers/html/box_special.c b/content/handlers/html/box_special.c
+index 7bca4f2..e9272a8 100644
+--- a/content/handlers/html/box_special.c
++++ b/content/handlers/html/box_special.c
+@@ -1403,11 +1403,6 @@ box_input(dom_node *n,
+ 		if (box_input_text(content, box, n) == false)
+ 			goto no_memory;
+ 
+-	} else if (dom_string_caseless_lwc_isequal(type, corestring_lwc_file)) {
+-		if (box->type != BOX_BLOCK) {
+-			box->type = BOX_INLINE_BLOCK;
+-		}
+-
+ 	} else if (dom_string_caseless_lwc_isequal(type,
+ 			corestring_lwc_hidden)) {
+ 		/* no box for hidden inputs */
+@@ -1419,7 +1414,8 @@ box_input(dom_node *n,
+ 				corestring_lwc_radio))) {
+ 
+ 	} else if (gadget->type == GADGET_RANGE ||
+-			gadget->type == GADGET_COLOR) {
++			gadget->type == GADGET_COLOR ||
++			gadget->type == GADGET_FILE) {
+ 		/* drawn by the redraw, as a checkbox is (VitaSurf) */
+ 
+ 	} else if (dom_string_caseless_lwc_isequal(type,
+diff --git a/content/handlers/html/html.c b/content/handlers/html/html.c
+index 489a4d2..d94fa17 100644
+--- a/content/handlers/html/html.c
++++ b/content/handlers/html/html.c
+@@ -3987,6 +3987,24 @@ static void html__set_file_gadget_filename(struct content *c,
+ 	html__redraw_a_box(html, file_box);
+ }
+ 
++/* exported interface documented in html/private.h */
++void html_file_label_set(html_content *html, dom_node *node, const char *text)
++{
++	char *copy = text != NULL ? strdup(text) : NULL, *old = NULL;
++	struct box *box;
++
++	if (dom_node_set_user_data(node,
++			corestring_dom___ns_key_file_name_node_data, copy,
++			html__dom_user_data_handler, &old) != DOM_NO_ERR) {
++		free(copy);
++		return;
++	}
++	free(old);
++	box = box_for_node(node);
++	if (box != NULL)
++		html__redraw_a_box(html, box);
++}
++
+ void html_set_file_gadget_filename(struct hlcache_handle *hl,
+ 	struct form_control *gadget, const char *fn)
+ {
+diff --git a/content/handlers/html/interaction.c b/content/handlers/html/interaction.c
+index 48212e6..fba4cb1 100644
+--- a/content/handlers/html/interaction.c
++++ b/content/handlers/html/interaction.c
+@@ -2522,6 +2522,15 @@ mouse_action_drag_none(html_content *html,
+ 				fire_generic_dom_event(corestring_dom_change,
+ 						       cn, true, false);
+ 			}
++		} else if (clicked && mas.gadget.control != NULL &&
++			   mas.gadget.control->type == GADGET_FILE &&
++			   mas.gadget.control->node != NULL &&
++			   !mas.gadget.control->disabled &&
++			   html_script_realm(html)) {
++			/* a file input asks for files (VitaSurf), as script
++			 * has them */
++			js_activate(html->jsthread,
++				    mas.gadget.control->node, x, y);
+ 		} else if (clicked && mas.node != NULL &&
+ 			   mas.gadget.control == NULL &&
+ 			   mas.link.url == NULL &&
+diff --git a/content/handlers/html/layout.c b/content/handlers/html/layout.c
+index e82e94a..f9ceafa 100644
+--- a/content/handlers/html/layout.c
++++ b/content/handlers/html/layout.c
+@@ -248,10 +248,20 @@ static int layout_ratio_only_width(struct box *box, int available_width)
+ }
+ 
+ 
++/** Whether a box is a control drawn whole at a size of its own (VitaSurf). */
++static bool layout_gadget_sized(const struct box *box)
++{
++	return box->gadget != NULL && (box->gadget->type == GADGET_RANGE ||
++			box->gadget->type == GADGET_COLOR ||
++			box->gadget->type == GADGET_FILE);
++}
++
++
+ /**
+- * A slider's or a colour well's content size when its width or height is
+- * auto, as Chrome gives them (VitaSurf): a range 129 by 16, a colour
+- * well's swatch 6 by 10 inside its border and padding.
++ * A slider's, a colour well's or a file input's content size when its width
++ * or height is auto, as Chrome gives them (VitaSurf): a range 129 by 16, a
++ * colour well's swatch 6 by 10 inside its border and padding, a file input
++ * 19 of its font's size by a line and a button's edges.
+  */
+ static int
+ layout_gadget_natural(const struct box *box, const css_unit_ctx *ctx,
+@@ -260,6 +270,15 @@ layout_gadget_natural(const struct box *box, const css_unit_ctx *ctx,
+ 	int px = box->gadget->type == GADGET_RANGE ?
+ 		(width ? 129 : 16) : (width ? 6 : 10);
+ 
++	if (box->gadget->type == GADGET_FILE) {
++		if (box->style == NULL)
++			return width ? 253 : 21;
++		return FIXTOINT(css_unit_len2device_px(box->style, ctx,
++				width ? INTTOFIX(19) : FLTTOFIX(1.15),
++				CSS_UNIT_EM)) + (width ? 0 :
++				FIXTOINT(css_unit_css2device_px(INTTOFIX(6),
++						ctx->device_dpi)));
++	}
+ 	return FIXTOINT(css_unit_css2device_px(INTTOFIX(px),
+ 			ctx->device_dpi));
+ }
+@@ -1691,9 +1710,7 @@ layout_minmax_line(struct box *first,
+ 			if (0 < width + fixed)
+ 				width += fixed;
+ 
+-		} else if (b->gadget != NULL &&
+-				(b->gadget->type == GADGET_RANGE ||
+-				 b->gadget->type == GADGET_COLOR)) {
++		} else if (layout_gadget_sized(b)) {
+ 			/* a slider's and a colour well's own widths, Chrome's
+ 			 * (VitaSurf) */
+ 			if (width == AUTO)
+@@ -2039,7 +2056,8 @@ static void layout_minmax_block(
+ 			wtype != CSS_WIDTH_SET) {
+ 		/* box shrinks to fit; need minimum width */
+ 		block->flags |= NEED_MIN;
+-	} else if (block->type == BOX_TABLE_CELL) {
++	} else if (block->type == BOX_TABLE_CELL ||
++			(block->gadget != NULL && wtype != CSS_WIDTH_SET)) {
+ 		/* box shrinks to fit; need minimum width */
+ 		block->flags |= NEED_MIN;
+ 	} else if (block->parent && (block->parent->flags & NEED_MIN) &&
+@@ -2053,7 +2071,6 @@ static void layout_minmax_block(
+ 
+ 	if (block->gadget && (block->gadget->type == GADGET_TEXTBOX ||
+ 			block->gadget->type == GADGET_PASSWORD ||
+-			block->gadget->type == GADGET_FILE ||
+ 			block->gadget->type == GADGET_TEXTAREA) &&
+ 			block->style && wtype == CSS_WIDTH_AUTO) {
+ 		css_fixed size = INTTOFIX(10);
+@@ -2065,8 +2082,7 @@ static void layout_minmax_block(
+ 		block->flags |= HAS_HEIGHT;
+ 	}
+ 
+-	if (block->gadget && (block->gadget->type == GADGET_RANGE ||
+-			block->gadget->type == GADGET_COLOR) &&
++	if (layout_gadget_sized(block) &&
+ 			block->style && wtype == CSS_WIDTH_AUTO) {
+ 		/* a slider's and a colour well's own widths, Chrome's
+ 		 * (VitaSurf): the well's 50px is its border box */
+@@ -3129,6 +3145,28 @@ layout_block_find_dimensions(const css_unit_ctx *unit_len_ctx,
+ 			style, &width, &height, &max_width, &min_width,
+ 			&max_height, &min_height, margin, padding, border);
+ 
++	/* a form control is as wide as it would be in a line, not as wide as
++	 * its container, when it is a block (VitaSurf): browsers lay it out
++	 * so, and `input { display: block }` had stretched every checkbox,
++	 * field and button across the page */
++	if (width == AUTO && box->gadget != NULL &&
++			box->gadget->type != GADGET_HIDDEN &&
++			!lh__box_is_absolute(box)) {
++		int mbp = padding[LEFT] + padding[RIGHT] + border[LEFT].width +
++				border[RIGHT].width +
++				(margin[LEFT] == AUTO ? 0 : margin[LEFT]) +
++				(margin[RIGHT] == AUTO ? 0 : margin[RIGHT]);
++
++		width = lh__intrinsic_width(box, CSS_WIDTH_FIT_CONTENT,
++				available_width, mbp);
++	}
++	if (height == AUTO && box->gadget != NULL &&
++			box->gadget->type == GADGET_TEXTAREA) {
++		/* four lines, as in a line */
++		height = FIXTOINT(css_unit_len2device_px(style, unit_len_ctx,
++				INTTOFIX(4), CSS_UNIT_EM));
++	}
++
+ 	if (layout_has_intrinsic(box)) {
+ 		/* block-level replaced element, see 10.3.4 and 10.6.2 */
+ 		layout_get_object_dimensions(box, &width, &height,
+@@ -4192,7 +4230,6 @@ layout_float_find_dimensions(
+ 				layout_ratio_only_width(box, available_width));
+ 	} else if (box->gadget && (box->gadget->type == GADGET_TEXTBOX ||
+ 			box->gadget->type == GADGET_PASSWORD ||
+-			box->gadget->type == GADGET_FILE ||
+ 			box->gadget->type == GADGET_TEXTAREA)) {
+ 		css_fixed size = 0;
+ 		css_unit unit = CSS_UNIT_EM;
+@@ -4202,21 +4239,13 @@ layout_float_find_dimensions(
+ 		assert(box->style);
+ 
+ 		if (box->gadget->type == GADGET_TEXTBOX ||
+-				box->gadget->type == GADGET_PASSWORD ||
+-				box->gadget->type == GADGET_FILE) {
++				box->gadget->type == GADGET_PASSWORD) {
+ 			if (width == AUTO) {
+ 				size = INTTOFIX(10);
+ 				width = FIXTOINT(css_unit_len2device_px(
+ 						box->style, unit_len_ctx,
+ 						size, unit));
+ 			}
+-			if (box->gadget->type == GADGET_FILE &&
+-					height == AUTO) {
+-				size = FLTTOFIX(1.5);
+-				height = FIXTOINT(css_unit_len2device_px(
+-						box->style, unit_len_ctx,
+-						size, unit));
+-			}
+ 		}
+ 		if (box->gadget->type == GADGET_TEXTAREA) {
+ 			if (width == AUTO) {
+@@ -5281,9 +5310,7 @@ layout_line(struct box *first,
+ 
+ 			/* We reformat the iframe browser window to new
+ 			 * dimensions in pass 2 */
+-		} else if (b->gadget != NULL &&
+-				(b->gadget->type == GADGET_RANGE ||
+-				 b->gadget->type == GADGET_COLOR)) {
++		} else if (layout_gadget_sized(b)) {
+ 			/* a slider's and a colour well's own sizes (VitaSurf) */
+ 			if (b->width == AUTO)
+ 				b->width = layout_gadget_natural(b,
+@@ -6365,8 +6392,7 @@ bool layout_block_context_single(
+ 	}
+ 
+ 	/* a slider's and a colour well's own heights (VitaSurf) */
+-	if (block->gadget && (block->gadget->type == GADGET_RANGE ||
+-			block->gadget->type == GADGET_COLOR) &&
++	if (layout_gadget_sized(block) &&
+ 			block->height == AUTO)
+ 		block->height = layout_gadget_natural(block,
+ 				&content->unit_len_ctx, false);
+diff --git a/content/handlers/html/private.h b/content/handlers/html/private.h
+index 0544e31..b22bacc 100644
+--- a/content/handlers/html/private.h
++++ b/content/handlers/html/private.h
+@@ -1284,4 +1284,12 @@ void html_control_state_changed(struct dom_node *node);
+  * like), or NULL for any other (VitaSurf) */
+ const char *html_input_format_hint(dom_node *node);
+ 
++/**
++ * What a file input says beside its button (VitaSurf).
++ *
++ * \param node  the input
++ * \param text  the names of the files chosen, or NULL for none
++ */
++void html_file_label_set(html_content *html, dom_node *node, const char *text);
++
+ #endif
+diff --git a/content/handlers/html/redraw.c b/content/handlers/html/redraw.c
+index a26d450..82dd14e 100644
+--- a/content/handlers/html/redraw.c
++++ b/content/handlers/html/redraw.c
+@@ -745,57 +745,119 @@ static bool html_redraw_radio(int x, int y, int width, int height,
+ 
+ 
+ /**
+- * Plot a file upload input.
++ * Draw one line of a file input's text, cut with dots where it is too long
++ * (VitaSurf).
+  *
+- * \param  x	     left coordinate
+- * \param  y	     top coordinate
+- * \param  width     dimensions of input
+- * \param  height    dimensions of input
+- * \param  box	     box of input
+- * \param  scale     scale for redraw
++ * \param used  how wide it came to
++ */
++static bool html_redraw_file_text(const plot_font_style_t *fstyle, int x,
++		int y, int room, const char *text, int *used,
++		const struct redraw_context *ctx)
++{
++	size_t len = strlen(text), at = len;
++	int width = 0, dots = 0;
++
++	*used = 0;
++	if (guit->layout->width(fstyle, text, len, &width) != NSERROR_OK)
++		return false;
++	if (width > room) {
++		if (guit->layout->width(fstyle, "...", 3, &dots) != NSERROR_OK ||
++				dots > room ||
++				guit->layout->position(fstyle, text, len,
++					room - dots, &at, &width) != NSERROR_OK)
++			return true;
++		while (at > 0 && width > room - dots) {
++			at = utf8_prev(text, at);
++			guit->layout->width(fstyle, text, at, &width);
++		}
++		if (ctx->plot->text(ctx, fstyle, x + width, y, "...", 3) !=
++				NSERROR_OK)
++			return false;
++	}
++	*used = width + (at < len ? dots : 0);
++	return at == 0 || ctx->plot->text(ctx, fstyle, x, y, text, at) ==
++			NSERROR_OK;
++}
++
++
++/**
++ * Draw a file input as Chrome does: a button and, beside it, the name of
++ * what was chosen (VitaSurf). NetSurf had asked for a file to be dropped.
++ *
++ * \param  x	   left coordinate
++ * \param  y	   top coordinate
++ * \param  width   dimension
++ * \param  height  dimension
++ * \param  box	   box of input
++ * \param  scale   scale for redraw
+  * \param  background_colour  current background colour
+- * \param  unit_len_ctx   Length conversion context
+- * \param  ctx	     current redraw context
++ * \param  unit_len_ctx  Length conversion context
++ * \param  ctx      current redraw context
+  * \return true if successful, false otherwise
+  */
+-
+ static bool html_redraw_file(int x, int y, int width, int height,
+ 		struct box *box, float scale, colour background_colour,
+ 		const css_unit_ctx *unit_len_ctx,
+ 		const struct redraw_context *ctx)
+ {
+-	int text_width;
+-	const char *text;
+-	size_t length;
++	plot_style_t face = { .fill_type = PLOT_OP_TYPE_SOLID,
++			      .fill_colour = 0xefefef };
++	plot_style_t edge = { .stroke_type = PLOT_OP_TYPE_SOLID,
++			      .stroke_width = plot_style_int_to_fixed(1),
++			      .stroke_colour = 0x767676 };
+ 	plot_font_style_t fstyle;
+-	nserror res;
++	const char *text = NULL;
++	bool several = false;
++	struct rect rect;
++	int wide = 0, pad = 8 * scale, base = y + height * 0.72;
+ 
+ 	font_plot_style_from_css(unit_len_ctx, box->style, &fstyle);
+ 	fstyle.background = background_colour;
++	if (box->gadget->node != NULL) {
++		dom_string *multiple = NULL;
+ 
+-	if (box->gadget->value) {
+-		text = box->gadget->value;
+-	} else {
+-		text = messages_get("Form_Drop");
+-	}
+-	length = strlen(text);
+-
+-	res = guit->layout->width(&fstyle, text, length, &text_width);
+-	if (res != NSERROR_OK) {
+-		return false;
+-	}
+-	text_width *= scale;
+-	if (width < text_width + 8) {
+-		x = x + width - text_width - 4;
+-	} else {
+-		x = x + 4;
++		if (dom_string_create_interned((const uint8_t *) "multiple", 8,
++				&multiple) == DOM_NO_ERR) {
++			dom_element_has_attribute((dom_element *)
++					box->gadget->node, multiple, &several);
++			dom_string_unref(multiple);
++		}
++		if (dom_node_get_user_data((dom_node *) box->gadget->node,
++				corestring_dom___ns_key_file_name_node_data,
++				&text) != DOM_NO_ERR)
++			text = NULL;
+ 	}
++	{
++		const char *label = several ? "Choose Files" : "Choose File";
++		plot_font_style_t bstyle = fstyle;
+ 
+-	res = ctx->plot->text(ctx, &fstyle, x, y + height * 0.75, text, length);
+-	if (res != NSERROR_OK) {
+-		return false;
++		if (guit->layout->width(&fstyle, label, strlen(label),
++				&wide) != NSERROR_OK)
++			return false;
++		rect.x0 = x;
++		rect.y0 = y;
++		rect.x1 = x + wide + 2 * pad;
++		rect.y1 = y + height;
++		if (rect.x1 > x + width)
++			rect.x1 = x + width;
++		if (ctx->plot->rectangle(ctx, &face, &rect) != NSERROR_OK)
++			return false;
++		rect.x1--;
++		rect.y1--;
++		if (ctx->plot->rectangle(ctx, &edge, &rect) != NSERROR_OK)
++			return false;
++		bstyle.background = 0xefefef;
++		bstyle.foreground = box->gadget->disabled ? 0xa9a9a9 : 0;
++		if (!html_redraw_file_text(&bstyle, x + pad, base,
++				rect.x1 - x - pad, label, &wide, ctx))
++			return false;
+ 	}
+-	return true;
++	x += wide + 2 * pad + (int) (4 * scale);
++	width -= wide + 2 * pad + (int) (4 * scale);
++	if (text == NULL)
++		text = "No file chosen";
++	return width <= 0 || html_redraw_file_text(&fstyle, x, base, width,
++			text, &wide, ctx);
+ }
+ 
+ 
+diff --git a/resources/default.css b/resources/default.css
+index 6330cf3..db67da7 100644
+--- a/resources/default.css
++++ b/resources/default.css
+@@ -138,8 +138,8 @@ input[type=range] { width: 129px; height: 16px; margin: 2px;
+ 	color: #101010; }
+ input[type=color] { width: 50px; height: 27px; border: 1px solid #767676;
+ 	padding: 1px 2px; background-color: #efefef; }
+-input[type=file] { background-color: #d9d9d9; color: #000; font-style: italic;
+-	border: 2px inset #d9d9d9; padding: 1px 2px; }
++input[type=file] { background-color: transparent; color: #000;
++	border: none; padding: 0; }
+ input[align=left] { float: left; }
+ input[align=right] { float: right; }
+ 

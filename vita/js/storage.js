@@ -89,11 +89,13 @@ function loaded(){
 NV.__vitaStoreFlush = function(){
  if (timer !== null) { clearTimeout(timer); timer = null; }
  flush();
+ if (sessionDirty) {
+  sessionDirty = false;
+  NV.__vitaSessionSave(JSON.stringify(sessionData));
+ }
 };
 /* a page being left must not lose the last few hundred milliseconds */
 W.addEventListener('pagehide', flush);
-W.addEventListener('beforeunload', flush);
-W.addEventListener('unload', flush);
 
 /*
  * objectStoreNames and indexNames are DOMStringLists: an array to read,
@@ -150,7 +152,7 @@ function encode(value){
   }
   if (typeof v === 'bigint') return { $: 'bigint', v: v.toString() };
   if (typeof v === 'function' || typeof v === 'symbol') {
-   throw new DOMException('cannot be cloned', 'DataCloneError');
+   throw new REAL.DOMException('cannot be cloned', 'DataCloneError');
   }
   /* found by a Map, where indexOf made a deep value quadratic */
   var at = seen.get(v);
@@ -164,9 +166,8 @@ function encode(value){
   } else if (brand(v) === 'RegExp') {
    enc = { $: 'regexp', s: v.source, f: v.flags };
   } else if (brand(v) === 'Blob' || brand(v) === 'File') {
-   /* a Blob's bytes are not reachable synchronously here, so it is
-      stored as its text, which is what a page that stores one wants */
-   enc = { $: 'blob', t: v.type || '', v: v._t === undefined ? '' : String(v._t) };
+   enc = { $: 'blob', t: v.type || '', u: bytesToString(v._u) };
+   if (brand(v) === 'File') { enc.n = v.name; enc.m = v.lastModified; }
   } else if (brand(v) === 'ArrayBuffer') {
    enc = { $: 'ab', v: bytesToString(new Uint8Array(v)) };
   } else if (ArrayBuffer.isView(v)) {
@@ -206,7 +207,10 @@ function decode(packed){
     v = keyHooks ? keyHooks.unpack(take(e.v)) : null; built[i] = v; return v;
    case 'regexp': v = new RegExp(e.s, e.f); built[i] = v; return v;
    case 'blob':
-    v = typeof Blob === 'function' ? new Blob([e.v], { type: e.t }) : e.v;
+    /* v is the text one was once stored as */
+    v = e.u === undefined ? [e.v] : [stringToBytes(e.u)];
+    v = e.n === undefined ? new REAL.Blob(v, { type: e.t }) :
+        new REAL.File(v, e.n, { type: e.t, lastModified: e.m });
     built[i] = v; return v;
    case 'ab': v = stringToBytes(e.v).buffer; built[i] = v; return v;
    case 'view': {
@@ -287,13 +291,13 @@ function platformBrand(v, b){
   try { p = Object.getPrototypeOf(v); } catch (e) { p = undefined; }
   if (p === Object.prototype || p === null) return b;
  }
- if (typeof W.DOMException === 'function' && v instanceof W.DOMException)
+ if (typeof REAL.DOMException === 'function' && v instanceof REAL.DOMException)
   return 'DOMException';
- if (typeof W.ImageData === 'function' && v instanceof W.ImageData)
+ if (typeof REAL.ImageData === 'function' && v instanceof REAL.ImageData)
   return 'ImageData';
  if (v === W || v === W.location || v === W.navigator) return 'Window';
  for (i = 0; i < CLONE_REFUSED.length; i++) {
-  var C = W[CLONE_REFUSED[i]];
+  var C = REAL[CLONE_REFUSED[i]];
   if (typeof C === 'function' && C.prototype && v instanceof C)
    return CLONE_REFUSED[i];
  }
@@ -303,14 +307,17 @@ function platformBrand(v, b){
  return b;
 }
 function cloneFail(what){
- throw new DOMException(what + ' could not be cloned.', 'DataCloneError');
+ throw new REAL.DOMException(what === 'MessagePort' ?
+  'A MessagePort could not be cloned because it was not transferred.' :
+  what + ' could not be cloned.', 'DataCloneError');
 }
 var ownKeyCount = typeof NV.__vitaOwnKeyCount === 'function' ?
  NV.__vitaOwnKeyCount : null;
 var plainObject = typeof NV.__vitaPlainObject === 'function' ?
  NV.__vitaPlainObject : null;
-function clone(value){
- var seen = new Map(), hasOwn = Object.prototype.hasOwnProperty,
+/* given: what each thing a transfer list hands over has become, a Map */
+function clone(value, given){
+ var seen = given || new Map(), hasOwn = Object.prototype.hasOwnProperty,
   isEnum = Object.prototype.propertyIsEnumerable;
  function copyArray(v){
   var c = new Array(v.length), k, i;
@@ -370,11 +377,15 @@ function clone(value){
   if (keyHooks && keyHooks.is(v)) {
    c = keyHooks.unpack(keyHooks.pack(v)); seen.set(v, c); return c;
   }
+  if ((b === 'ImageBitmap' || b === 'OffscreenCanvas') && v.__vsCanvas) {
+   if (!NV.__vitaCanvasClone) NV.__vitaRunUnit('canvas', 'a clone');
+   b = 'Canvas';
+  }
   switch (b) {
-  case 'Boolean': c = Object(Boolean.prototype.valueOf.call(v)); break;
-  case 'Number': c = Object(Number.prototype.valueOf.call(v)); break;
-  case 'String': c = Object(String.prototype.valueOf.call(v)); break;
-  case 'BigInt': c = Object(BigInt.prototype.valueOf.call(v)); break;
+  case 'Boolean': c = toObj(Boolean.prototype.valueOf.call(v)); break;
+  case 'Number': c = toObj(Number.prototype.valueOf.call(v)); break;
+  case 'String': c = toObj(String.prototype.valueOf.call(v)); break;
+  case 'BigInt': c = toObj(BigInt.prototype.valueOf.call(v)); break;
   case 'Date': c = new Date(Date.prototype.getTime.call(v)); break;
   case 'RegExp': c = new RegExp(v.source, v.flags); break;
   case 'ArrayBuffer': c = v.slice(0); break;
@@ -387,17 +398,29 @@ function clone(value){
    Set.prototype.forEach.call(v, function(item){ c.add(walk(item)); });
    return c;
   case 'Blob':
-   c = new W.Blob([v], { type: v.type }); break;
+   c = new REAL.Blob([v], { type: v.type }); break;
   case 'File':
-   c = new W.File([v], v.name, { type: v.type, lastModified: v.lastModified }); break;
+   c = new REAL.File([v], v.name, { type: v.type, lastModified: v.lastModified }); break;
+  case 'Canvas':
+   c = NV.__vitaCanvasClone(v, false);
+   if (c === undefined) cloneFail(Object.prototype.toString.call(v).slice(8, -1));
+   break;
   case 'ImageData':
-   c = new W.ImageData(new Uint8ClampedArray(v.data), v.width, v.height); break;
+   c = new REAL.ImageData(new Uint8ClampedArray(v.data), v.width, v.height); break;
+  case 'DOMRect': case 'DOMRectReadOnly':
+   c = new REAL[b](v.x, v.y, v.width, v.height); break;
+  case 'DOMPoint': case 'DOMPointReadOnly':
+   c = new REAL[b](v.x, v.y, v.z, v.w); break;
+  case 'DOMMatrix': case 'DOMMatrixReadOnly':
+   c = new REAL[b](v.is2D ? [v.a, v.b, v.c, v.d, v.e, v.f] : arrayFrom(v.toFloat64Array())); break;
+  case 'DOMQuad':
+   c = REAL.DOMQuad.fromQuad(v); break;
   case 'DOMException':
-   c = new W.DOMException(v.message, v.name); break;
+   c = new REAL.DOMException(v.message, v.name); break;
   case 'Error':
    /* the standard's own error types keep theirs; any other is an Error */
    k = CLONE_ERRORS[v.name] ? v.name : 'Error';
-   c = new W[k](v.message === undefined ? undefined : String(v.message));
+   c = new REAL[k](v.message === undefined ? undefined : String(v.message));
    if (typeof v.stack === 'string') {
     try { Object.defineProperty(c, 'stack', { value: v.stack, writable: true,
      configurable: true }); } catch (e) {}
@@ -418,7 +441,7 @@ function clone(value){
     var buf = seen.has(v.buffer) ? seen.get(v.buffer) : v.buffer.slice(0);
     seen.set(v.buffer, buf);
     c = b === 'DataView' ? new DataView(buf, v.byteOffset, v.byteLength)
-                         : new (W[b] || v.constructor)(buf, v.byteOffset, v.length);
+                         : new (REAL[b] || v.constructor)(buf, v.byteOffset, v.length);
     break;
    }
    /* an ordinary object, whatever its class; a platform object or one
@@ -435,10 +458,43 @@ function clone(value){
  return walk(value);
 }
 
+/*
+ * A copy with what a transfer list names handed over (VitaSurf): an
+ * ArrayBuffer's bytes, a port's connection and a canvas's or a picture's
+ * pixels are the copy's, and the one given has nothing left. make is
+ * what makes a port, another realm's where it goes to one. Gives {data, ports}.
+ */
+function cloneFor(value, transfer, make){
+ var given, ports = [], list;
+ if (transfer !== undefined && transfer !== null && typeof transfer === 'object') {
+  list = typeof transfer[Symbol.iterator] === 'function' ? transfer : transfer.transfer;
+  if (list !== undefined && list !== null) list = arrayFrom(list);
+ }
+ if (!list || !list.length) return { data: clone(value), ports: ports };
+ given = new Map();
+ list.forEach(function(t, i){
+  var n;
+  if (given.has(t)) throw new REAL.DOMException('Value at index ' + i +
+   ' is a duplicate of an earlier one.', 'DataCloneError');
+  if (t && t.__vsPort) { n = NV.__vitaPortMove([t], make)[0]; ports.push(n); }
+  else if (t instanceof ArrayBuffer || brand(t) === 'ArrayBuffer') {
+   if (t.detached) throw new REAL.DOMException('An ArrayBuffer is detached and could not be cloned.',
+    'DataCloneError');
+   n = ArrayBuffer.prototype.transfer.call(t);
+  } else if (NV.__vitaCanvasClone || (t && t.__vsCanvas)) {
+   if (!NV.__vitaCanvasClone) NV.__vitaRunUnit('canvas', 'a transfer');
+   n = NV.__vitaCanvasClone(t, true);
+  }
+  if (n !== undefined) given.set(t, n);
+ });
+ return { data: clone(value, given), ports: ports };
+}
+NV.__vitaCloneFor = cloneFor;
+
 W.structuredClone = function(value){
  if (arguments.length < 1)
   throw new TypeError("Failed to execute 'structuredClone' on 'Window': 1 argument required, but only 0 present.");
- return clone(value);
+ return cloneFor(value, arguments[1]).data;
 };
 
 /* ------------------------------------------------------------- Storage */
@@ -512,22 +568,34 @@ method('getItem', 1, function(k){
 method('setItem', 2, function(k, v){
  var b = backingOf(this, 'setItem'), key = String(k),
   old = this.getItem(key), val = String(v);
+ if (old === val) return;
+ if (b.n === undefined) {
+  b.n = 0;
+  Object.keys(b.d).forEach(function(k){ b.n += k.length + b.d[k].length; });
+ }
+ var more = val.length + (old === null ? key.length : -old.length);
+ if (more > 0 && b.n + more > QUOTA) throw new REAL.DOMException(
+  "Failed to execute 'setItem' on 'Storage': Setting the value of '" + key +
+  "' exceeded the quota.", 'QuotaExceededError');
+ b.n += more;
  b.d[key] = val;
- if (b.p) touch();
- fireStorage(key, old, val);
+ changed(b, key, old, val);
 });
 method('removeItem', 1, function(k){
  var b = backingOf(this, 'removeItem'), key = String(k),
   old = this.getItem(key);
+ if (old === null) return;
  delete b.d[key];
- if (b.p) touch();
- if (old !== null) fireStorage(key, old, null);
+ if (b.n !== undefined) b.n -= key.length + old.length;
+ changed(b, key, old, null);
 });
 method('clear', 0, function(){
  var b = backingOf(this, 'clear');
- Object.keys(b.d).forEach(function(k){ delete b.d[k]; });
- if (b.p) touch();
- fireStorage(null, null, null);
+ var keys = Object.keys(b.d);
+ if (!keys.length) return;
+ keys.forEach(function(k){ delete b.d[k]; });
+ b.n = 0;
+ changed(b, null, null, null);
 });
 method('key', 1, function(i){
  var keys = Object.keys(backingOf(this, 'key').d);
@@ -541,19 +609,36 @@ Object.defineProperty(Storage.prototype, 'length', {
 Object.defineProperty(Storage.prototype, 'constructor', { value: Storage,
  writable: true, configurable: true });
 
-/* The storage event. A real browser sends it to other tabs; there is one
-   page here, so it goes to this one, which is what a page listening for
-   it to keep two views in step is doing. */
-function fireStorage(key, oldValue, newValue){
- if (typeof StorageEvent !== 'function' && typeof Event !== 'function') return;
- try {
-  var e = uaEvent(new Event('storage'));
-  e.key = key; e.oldValue = oldValue; e.newValue = newValue;
-  e.url = W.location ? String(W.location.href) : '';
-  e.storageArea = W.localStorage;
-  W.dispatchEvent(e);
- } catch (err) { /* nothing listening is not a failure */ }
+/* what one origin may keep in each, in characters */
+var QUOTA = 4 * 1024 * 1024;
+/*
+ * A change is told to the other pages and frames of the origin that are
+ * open, which have it at once and hear a storage event of it; the page that
+ * made it does not. It had gone to that page alone (VitaSurf), and the
+ * others kept what they had read.
+ */
+var sessionData = null, sessionDirty = false;
+function changed(b, key, oldValue, newValue){
+ if (b.p) touch(); else sessionDirty = true;
+ if (NV.__vitaStoreTell) NV.__vitaStoreTell(!b.p, key, oldValue, newValue,
+  W.location ? String(W.location.href) : '');
 }
+NV.__vitaStoreHeard = function(session, key, oldValue, newValue, url){
+ var d = session ? sessionData : store && store.local;
+ if (d) {
+  if (key === null) Object.keys(d).forEach(function(k){ delete d[k]; });
+  else if (newValue === null) delete d[key];
+  else d[key] = newValue;
+  /* the page may have put a localStorage of its own on the window */
+  var b = STORAGE.get(session ? sessionStore : localStore);
+  if (b) b.n = undefined;
+ }
+ setTimeout(function(){
+  W.dispatchEvent(uaEvent(new REAL.StorageEvent('storage', { key: key,
+   oldValue: oldValue, newValue: newValue, url: url,
+   storageArea: session ? W.sessionStorage : W.localStorage })));
+ }, 0);
+};
 
 W.Storage = Storage;
 /* The store is kept here, not on the window: it was window._ls, and Home
@@ -568,14 +653,47 @@ Object.defineProperty(W, 'localStorage', {
   return localStore;
  }
 });
-W.sessionStorage = makeStorage({}, false);	/* by design, not persisted */
+/* and what the window has for this origin, for as long as it is open */
+var sessionStore = null;
+Object.defineProperty(W, 'sessionStorage', {
+ configurable: true,
+ get: function(){
+  if (!sessionStore) {
+   var got = null;
+   try { got = JSON.parse(NV.__vitaSessionLoad()); } catch (e) { /* none */ }
+   sessionData = got && typeof got === 'object' ? got : {};
+   sessionStore = makeStorage(sessionData, false);
+  }
+  return sessionStore;
+ }
+});
 
 /* IndexedDB is a unit of its own (idb.js), run the first time a page
    uses it; these are what it shares with the rest of this file */
 NV.__vitaIdbNeeds = { readStore: readStore, touch: touch, encode: encode,
  decode: decode, stringList: stringList, uaEvent: uaEvent,
- EventTarget: W.EventTarget };
+ EventTarget: REAL.EventTarget };
 /* and so is the Cache API (cache.js), there on secure contexts alone */
-if (W.isSecureContext)
+if (W.isSecureContext && !NV.__vitaOpaque)
  NV.__vitaCacheNeeds = { readStore: readStore, touch: touch };
+/* a page whose sandbox gives it an origin of its own has no store */
+if (NV.__vitaOpaque) (function(){
+ function none(on, name, iface, says){
+  var d = Object.getOwnPropertyDescriptor(on, name) || {};
+  function no(what){
+   throw new REAL.DOMException('Failed to ' + what + " the '" + name + "' property " +
+    (what === 'set' ? 'on' : 'from') + " '" + iface + "': " + (says ||
+    'The document is sandboxed and') + " lacks the 'allow-same-origin' flag.",
+    'SecurityError');
+  }
+  Object.defineProperty(on, name, { configurable: true,
+   enumerable: d.enumerable !== false, get: function(){ return no('read'); },
+   set: iface === 'Document' ? function(){ no('set'); } : undefined });
+ }
+ none(W, 'localStorage', 'Window');
+ none(W, 'sessionStorage', 'Window');
+ if (W.isSecureContext) none(W, 'caches', 'Window',
+  'Cache storage is disabled because the context is sandboxed and');
+ none(W.document, 'cookie', 'Document');
+})();
 })();

@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<!-- Floats after a positioned block in a line, under a line they do not fit on, and lines under floats; margins above what clears; and widths with a negative margin.
+     Expected: every line PASS, the values Chrome's, to 0 pixels, leaving out how wide text is. -->
+<html><head><meta charset="utf-8"><title>Floats after positioned boxes and under lines, and what clears them</title><style>
+body { margin: 0; font: 14px/20px "DejaVu Sans" }
+.g0 { width:100px;margin:0 0 10px;display:flow-root }
+.g0 .a { position:absolute }
+.g0 .f { float:left;width:30px;height:12px }
+.g0 .r { float:right;width:80px;height:10px }
+.g0 i { display:inline-block;width:30px;height:30px;vertical-align:top }
+.g0 .b { display:inline-block;width:30px;height:30px;vertical-align:baseline }
+.g0 .w { width:90px }
+.g0 .c { clear:both }
+.g0 .d { margin:14px 0;height:20px }
+.g0 .x { display:flex;margin:14px 0;height:20px }
+.g0 .t { margin:14px 0;border-spacing:0 }
+.g0 .t td { padding:0;height:20px;width:20px }
+.g0 .k { position:absolute;margin-left:-20px }
+.g0 .k div { width:13px;height:13px }
+.own { display: flow-root; width: 300px }
+</style></head><body>
+<section class=g0><i></i><div class=a>y</div><div class=f></div></section>
+<section class=g0><div>x</div><i></i><div class=a>y</div><div class=f></div><i></i></section>
+<section class=g0><i></i><div class=a>y</div><div class=f style="float:right"></div></section>
+<section class=g0><i></i><div class=a>y</div><div class="f c"></div><i></i></section>
+<section class=g0><b class=b></b><b class=b></b><div class=r></div></section>
+<section class=g0><b class=b></b><b class=b></b><div class=r></div><div class=f></div><i class=w></i></section>
+<section class=g0><b class=b></b><div class="f c" style="width:80px"></div><div class=r></div></section>
+<section class=g0><div class=f style="height:50px"></div><div class=f style="float:right;height:20px"></div><i style="width:60px"></i></section>
+<section class=g0><div class=f style="height:20px"></div><div class=f style="float:right;height:50px"></div><i style="width:60px"></i></section>
+<section class=g0><div class=f style="height:23px"></div><i class=w></i><i></i></section>
+<section class=g0><div class=f style="height:30px;width:50px"></div><div class=d></div><div class="d c"></div><p></p></section>
+<section class=g0><div class=f style="height:30px;width:50px"></div><table class="t c"><tr><td></table><table class="t c"><tr><td></table></section>
+<section class=g0><div class=f style="height:30px;width:50px"></div><div class=d></div><table class="t c"><tr><td></table></section>
+<section class=g0><div class=f style="height:30px;width:50px"></div><div class=d></div><div class="x c"></div><div class=d></div></section>
+<section class=g0><div class=f style="height:30px;width:50px"></div><div class=d></div><div class="d c" style="margin-top:30px"></div><div class=d></div></section>
+<section class=g0 style="padding-left:20px"><div class=k><div></div></div></section>
+<section class=g0 style="padding-left:20px"><div class=k style="width:max-content"><div></div></div></section>
+<section class=g0 style="padding-left:20px"><div style="float:left;margin-left:-20px"><div style="width:13px;height:13px"></div></div></section>
+<script>
+function boxes(s) {
+  var o = s.getBoundingClientRect();
+  return [[s.offsetWidth, s.offsetHeight]].concat([].map.call(s.querySelectorAll(':not(br):not(span)'), function (e) {
+    var r = e.getBoundingClientRect();
+    return [r.x - o.x, r.y - o.y, r.width, r.height].map(Math.round);
+  }));
+}
+var want = [
+[[100,30],[30,0,30,30],[0,30,8,20],[0,0,30,12]],
+[[100,50],[0,0,100,20],[30,20,30,30],[0,50,8,20],[0,20,30,12],[60,20,30,30]],
+[[100,30],[0,0,30,30],[0,30,8,20],[70,0,30,12]],
+[[100,30],[30,0,30,30],[0,30,8,20],[0,0,30,12],[60,0,30,30]],
+[[100,45],[0,0,30,30],[30,0,30,30],[20,35,80,10]],
+[[100,87],[0,0,30,30],[30,0,30,30],[20,35,80,10],[0,45,30,12],[0,57,90,30]],
+[[100,57],[0,0,30,30],[0,35,80,12],[20,47,80,10]],
+[[100,50],[0,0,30,50],[70,0,30,20],[30,20,60,30]],
+[[100,50],[0,0,30,20],[70,0,30,50],[0,20,60,30]],
+[[100,83],[0,0,30,23],[0,23,90,30],[0,53,30,30]],
+[[100,82],[0,0,50,30],[0,14,100,20],[0,48,100,20],[0,82,100,0]],
+[[100,98],[0,0,50,30],[0,30,20,20],[0,30,20,20],[0,30,20,20],[0,30,20,20],[0,64,20,20],[0,64,20,20],[0,64,20,20],[0,64,20,20]],
+[[100,82],[0,0,50,30],[0,14,100,20],[0,48,20,20],[0,48,20,20],[0,48,20,20],[0,48,20,20]],
+[[100,116],[0,0,50,30],[0,14,100,20],[0,48,100,20],[0,82,100,20]],
+[[100,132],[0,0,50,30],[0,14,100,20],[0,64,100,20],[0,98,100,20]],
+[[120,0],[0,0,13,13],[0,0,13,13]],
+[[120,0],[0,0,13,13],[0,0,13,13]],
+[[120,13],[0,0,13,13],[0,0,13,13]]
+];
+addEventListener('load', function () {
+  [].forEach.call(document.querySelectorAll('section'), function (s, i) {
+    var got = boxes(s), w = want[i], ok = got.length == w.length;
+    for (var j = 0; ok && j < w.length; j++)
+      for (var k = 0; k < w[j].length; k++)
+        /* across, only what is no text's width */
+        if ((w[j].length == 2 || k == 1 || k == 3 || (k == 2 && w[j][2] >= 40)) &&
+            Math.abs(got[j][k] - w[j][k]) > 0) ok = false;
+    console.log((ok ? 'PASS ' : 'FAIL ') + i + ' ' + s.innerHTML.slice(0, 90) +
+      (ok ? '' : ': ' + JSON.stringify(got) + ' not ' + JSON.stringify(w)));
+  });
+});
+</script></body></html>

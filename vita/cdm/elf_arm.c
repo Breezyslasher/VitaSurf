@@ -99,6 +99,8 @@ struct elf_sym {
 #define R_ARM_IRELATIVE 160
 
 #define FILE_MAX (64u << 20)
+#define SPAN_MAX (64u << 20)	/* the addresses a module may cover */
+#define SHN_ABS 0xfff1u
 #define MODULES_MAX 4
 
 /* an import nothing answers: what its stub logs */
@@ -136,7 +138,8 @@ struct elf_module {
 	struct seg segs[SEGS_MAX];
 	struct elf_phdr *phdr;
 	int phnum;
-	const char *strtab;
+	const char *strtab;	/* strsz bytes, the last of them 0 */
+	uint32_t strsz;
 	const uint8_t *symtab;	/* struct elf_sym, read with memcpy */
 	uint32_t nsyms;
 	uintptr_t init, fini, init_array, fini_array;
@@ -599,9 +602,47 @@ static void wr32(uintptr_t a, uint32_t v)
 	memcpy((void *)a, &v, 4);
 }
 
+/* whether n bytes at a are the module's and there to be read: laid out a
+ * segment at a time, there is nothing between the segments */
 static bool in_module(const struct elf_module *m, uintptr_t a, size_t n)
 {
-	return a >= m->lo && a <= m->hi && n <= m->hi - a;
+	int i;
+
+	if (a < m->lo || a > m->hi || n > m->hi - a)
+		return false;
+	if (!m->segmented)
+		return true;
+	for (i = 0; i < m->nsegs; i++) {
+		const struct seg *g = &m->segs[i];
+
+		if (a >= g->addr && a - g->addr <= g->size &&
+		    n <= g->size - (a - g->addr))
+			return true;
+	}
+	return false;
+}
+
+/* whether a is an address in the module's code */
+static bool in_code(const struct elf_module *m, uintptr_t a)
+{
+	int i;
+
+	a &= ~(uintptr_t)1;	/* Thumb's bit */
+	for (i = 0; i < m->phnum; i++) {
+		const struct elf_phdr *ph = &m->phdr[i];
+
+		if (ph->type == PT_LOAD && (ph->flags & 1u) != 0 &&
+		    a >= m->base + ph->vaddr &&
+		    a - (m->base + ph->vaddr) < ph->memsz)
+			return true;
+	}
+	return false;
+}
+
+/* a string of the string table, "" for one past it */
+static const char *str_at(const struct elf_module *m, uint32_t off)
+{
+	return off < m->strsz ? m->strtab + off : "";
 }
 
 static void sym_at(const struct elf_module *m, uint32_t i, struct elf_sym *s)
@@ -612,28 +653,42 @@ static void sym_at(const struct elf_module *m, uint32_t i, struct elf_sym *s)
 static const char *sym_name(const struct elf_module *m,
 			    const struct elf_sym *s)
 {
-	return m->strtab + s->name;
+	return str_at(m, s->name);
 }
 
-/* how many symbols a GNU hash table covers */
-static uint32_t gnu_hash_count(uintptr_t h)
+/* a word of the module, *ok false for one outside it */
+static uint32_t rd32_in(const struct elf_module *m, uint64_t a, bool *ok)
 {
-	uint32_t nbuckets = rd32(h), symoffset = rd32(h + 4);
-	uint32_t bloom_size = rd32(h + 8), i, max = 0;
-	uintptr_t buckets = h + 16 + (uintptr_t)bloom_size * 4;
-	uintptr_t chain = buckets + (uintptr_t)nbuckets * 4;
+	if (a > UINTPTR_MAX || !in_module(m, (uintptr_t)a, 4)) {
+		*ok = false;
+		return 0;
+	}
+	return rd32((uintptr_t)a);
+}
 
-	for (i = 0; i < nbuckets; i++) {
-		uint32_t b = rd32(buckets + (uintptr_t)i * 4);
+/* how many symbols a GNU hash table covers, 0 for one that runs past the
+ * module */
+static uint32_t gnu_hash_count(const struct elf_module *m, uint64_t h)
+{
+	bool ok = true;
+	uint32_t nbuckets = rd32_in(m, h, &ok);
+	uint32_t symoffset = rd32_in(m, h + 4, &ok);
+	uint32_t bloom_size = rd32_in(m, h + 8, &ok), i, max = 0;
+	uint64_t buckets = h + 16 + (uint64_t)bloom_size * 4;
+	uint64_t chain = buckets + (uint64_t)nbuckets * 4;
+
+	for (i = 0; ok && i < nbuckets; i++) {
+		uint32_t b = rd32_in(m, buckets + (uint64_t)i * 4, &ok);
 
 		if (b > max)
 			max = b;
 	}
 	if (max < symoffset)
-		return symoffset;
-	while (!(rd32(chain + (uintptr_t)(max - symoffset) * 4) & 1u))
+		return ok ? symoffset : 0;
+	while (ok && !(rd32_in(m, chain + (uint64_t)(max - symoffset) * 4,
+			       &ok) & 1u))
 		max++;
-	return max + 1;
+	return ok ? max + 1 : 0;
 }
 
 /* ---- imports ---- */
@@ -680,6 +735,8 @@ static uintptr_t symbol_value(struct elf_module *m, uint32_t i,
 	}
 	sym_at(m, i, &s);
 	type = s.info & 15;
+	if (s.shndx == SHN_ABS)
+		return s.value;
 	if (s.shndx != 0)
 		return m->base + s.value;
 	name = sym_name(m, &s);
@@ -698,7 +755,9 @@ static uintptr_t symbol_value(struct elf_module *m, uint32_t i,
 	if (type == STT_FUNC || type == 0)
 		return (uintptr_t)make_stub(m, i);
 	if (m->data_of[i] == NULL)
-		m->data_of[i] = calloc(1, 256);
+		m->data_of[i] = calloc(1, s.size > 256 && s.size < (1u << 20) ?
+				       s.size : 256);
+	*ok = m->data_of[i] != NULL;
 	return (uintptr_t)m->data_of[i];
 }
 
@@ -738,13 +797,19 @@ static bool relocate(struct elf_module *m, uintptr_t rel, uint32_t size,
 		uint32_t off = rd32(at), info = rd32(at + 4);
 		uint32_t type = info & 0xffu, sym = info >> 8;
 		uintptr_t p = m->base + off, v;
-		bool ok;
+		bool ok = true;
 
 		if (type == R_ARM_NONE)
 			continue;
 		if (!in_module(m, p, 4)) {
 			snprintf(err, errlen, "a relocation outside the module "
 				 "(0x%08x)", (unsigned int)off);
+			return false;
+		}
+		if (sym >= m->nsyms) {
+			snprintf(err, errlen, "a relocation of symbol %u, past "
+				 "its %u", (unsigned int)sym,
+				 (unsigned int)m->nsyms);
 			return false;
 		}
 		switch (type) {
@@ -772,6 +837,11 @@ static bool relocate(struct elf_module *m, uintptr_t rel, uint32_t size,
 			uint32_t (*fn)(uint32_t) = (uint32_t (*)(uint32_t))
 				(m->base + rd32(p));
 
+			if (!in_code(m, (uintptr_t)fn)) {
+				snprintf(err, errlen, "an ifunc's resolver "
+					 "outside its code");
+				return false;
+			}
 			wr32(p, fn(HWCAP_ARM));
 			break;
 		}
@@ -809,6 +879,11 @@ static bool relocate(struct elf_module *m, uintptr_t rel, uint32_t size,
 		default:
 			snprintf(err, errlen, "a relocation of type %u, which "
 				 "this loader does not do", (unsigned int)type);
+			return false;
+		}
+		if (!ok) {
+			snprintf(err, errlen, "no memory for one of its "
+				 "imports");
 			return false;
 		}
 	}
@@ -944,6 +1019,7 @@ struct elf_module *elf_load(const char *path, elf_resolver resolve,
 	bool segmented;
 	uint32_t lo = 0xffffffffu, hi = 0, i;
 	uintptr_t dyn = 0, rel = 0, jmprel = 0, relr = 0, hash = 0, gnuhash = 0;
+	uint32_t ndyn = 0, k;
 	uint32_t relsz = 0, pltrelsz = 0, relrsz = 0, pltrel = DT_REL;
 	const char *base_name;
 	int slot = -1;
@@ -1009,15 +1085,25 @@ struct elf_module *elf_load(const char *path, elf_resolver resolve,
 			(unsigned int)(ph->filesz >> 10),
 			(ph->flags & 4) ? "r" : "-", (ph->flags & 2) ? "w" : "-",
 			(ph->flags & 1) ? "x" : "-");
+		if (ph->memsz > SPAN_MAX || ph->vaddr > 0xffffffffu - ph->memsz) {
+			snprintf(err, errlen, "a segment runs past any address");
+			goto fail;
+		}
 		if (ph->vaddr < lo)
 			lo = ph->vaddr;
 		if (ph->vaddr + ph->memsz > hi)
 			hi = ph->vaddr + ph->memsz;
-		if (ph->align > maxalign && ph->align <= 65536)
+		if (ph->align > maxalign && ph->align <= 65536 &&
+		    (ph->align & (ph->align - 1)) == 0)
 			maxalign = ph->align;
 	}
 	if (hi <= lo) {
 		snprintf(err, errlen, "it has nothing to load");
+		goto fail;
+	}
+	if (hi - lo > SPAN_MAX) {
+		snprintf(err, errlen, "it spans %u MB of addresses",
+			 (unsigned int)((hi - lo) >> 20));
 		goto fail;
 	}
 	lo &= ~0xfffu;
@@ -1056,6 +1142,18 @@ struct elf_module *elf_load(const char *path, elf_resolver resolve,
 	for (i = 0; i < eh.phnum; i++) {
 		struct elf_phdr *ph = &m->phdr[i];
 
+		/* what the other headers name is in a segment, or is not
+		 * read */
+		if ((ph->type == PT_DYNAMIC || ph->type == PT_TLS ||
+		     ph->type == PT_ARM_EXIDX) &&
+		    (!in_module(m, m->base + ph->vaddr,
+				ph->type == PT_TLS ? ph->filesz : ph->memsz) ||
+		     ph->filesz > ph->memsz)) {
+			snprintf(err, errlen, "a program header (type 0x%x) "
+				 "names what is not in it",
+				 (unsigned int)ph->type);
+			goto fail;
+		}
 		switch (ph->type) {
 		case PT_LOAD:
 			memcpy((void *)(m->base + ph->vaddr), file + ph->offset,
@@ -1063,12 +1161,21 @@ struct elf_module *elf_load(const char *path, elf_resolver resolve,
 			break;
 		case PT_DYNAMIC:
 			dyn = m->base + ph->vaddr;
+			ndyn = ph->memsz / 8;
 			break;
 		case PT_TLS:
 			m->tls_image = (const uint8_t *)(m->base + ph->vaddr);
 			m->tls_filesz = ph->filesz;
 			m->tls_memsz = ph->memsz;
 			m->tls_align = ph->align ? ph->align : 4;
+			if (ph->memsz > (1u << 20) || m->tls_align > 65536 ||
+			    (m->tls_align & (m->tls_align - 1)) != 0) {
+				snprintf(err, errlen, "its thread-local memory "
+					 "is not as expected (%u bytes at %u)",
+					 (unsigned int)ph->memsz,
+					 (unsigned int)ph->align);
+				goto fail;
+			}
 			break;
 		case PT_ARM_EXIDX:
 			m->exidx = m->base + ph->vaddr;
@@ -1084,14 +1191,16 @@ struct elf_module *elf_load(const char *path, elf_resolver resolve,
 		snprintf(err, errlen, "it has no dynamic section");
 		goto fail;
 	}
-	for (;; dyn += 8) {
-		uint32_t tag = rd32(dyn), val = rd32(dyn + 4);
+	for (k = 0; k < ndyn; k++) {
+		uint32_t tag = rd32(dyn + (uintptr_t)k * 8);
+		uint32_t val = rd32(dyn + (uintptr_t)k * 8 + 4);
 		uintptr_t a = m->base + val;
 
 		if (tag == DT_NULL)
 			break;
 		switch (tag) {
 		case DT_STRTAB: m->strtab = (const char *)a; break;
+		case DT_STRSZ: m->strsz = val; break;
 		case DT_SYMTAB: m->symtab = (const uint8_t *)a; break;
 		case DT_HASH: hash = a; break;
 		case DT_GNU_HASH: gnuhash = a; break;
@@ -1127,6 +1236,26 @@ struct elf_module *elf_load(const char *path, elf_resolver resolve,
 		snprintf(err, errlen, "it has no symbol table");
 		goto fail;
 	}
+	if (m->strsz == 0 || !in_module(m, (uintptr_t)m->strtab, m->strsz) ||
+	    m->strtab[m->strsz - 1] != '\0') {
+		snprintf(err, errlen, "its string table is not readable");
+		goto fail;
+	}
+	if ((rel != 0 && !in_module(m, rel, relsz)) ||
+	    (jmprel != 0 && !in_module(m, jmprel, pltrelsz)) ||
+	    (relr != 0 && !in_module(m, relr, relrsz))) {
+		snprintf(err, errlen, "its relocations run past it");
+		goto fail;
+	}
+	if ((m->init_count != 0 &&
+	     !in_module(m, m->init_array, (size_t)m->init_count * 4)) ||
+	    (m->fini_count != 0 &&
+	     !in_module(m, m->fini_array, (size_t)m->fini_count * 4)) ||
+	    (m->init != 0 && !in_code(m, m->init)) ||
+	    (m->fini != 0 && !in_code(m, m->fini))) {
+		snprintf(err, errlen, "its initialisers are not in it");
+		goto fail;
+	}
 	if (pltrel != DT_REL) {
 		snprintf(err, errlen, "its PLT relocations are not REL");
 		goto fail;
@@ -1134,42 +1263,40 @@ struct elf_module *elf_load(const char *path, elf_resolver resolve,
 	/* the libraries it was linked against, whose functions the
 	 * resolver stands in for */
 	{
-		uintptr_t d = m->base;
 		char libs[112];
 		size_t at = 0;
 
 		libs[0] = '\0';
-		for (i = 0; m->phdr != NULL && i < (uint32_t)m->phnum; i++)
-			if (m->phdr[i].type == PT_DYNAMIC)
-				d = m->base + m->phdr[i].vaddr;
-		for (;; d += 8) {
-			uint32_t tag = rd32(d), val = rd32(d + 4);
+		for (k = 0; k < ndyn; k++) {
+			uint32_t tag = rd32(dyn + (uintptr_t)k * 8);
+			uint32_t val = rd32(dyn + (uintptr_t)k * 8 + 4);
 
 			if (tag == DT_NULL)
 				break;
 			if (tag == DT_NEEDED && at + 2 < sizeof(libs)) {
 				int w = snprintf(libs + at, sizeof(libs) - at,
 						 "%s%s", at ? " " : "",
-						 m->strtab + val);
+						 str_at(m, val));
 				if (w > 0)
 					at += (size_t)w;
 				if (at >= sizeof(libs))
 					at = sizeof(libs) - 1;
 			} else if (tag == DT_SONAME) {
 				cdm_log("cdm: its name for itself is %s",
-					m->strtab + val);
+					str_at(m, val));
 			}
 		}
 		cdm_log("cdm: it was linked against %s", at ? libs : "nothing");
 	}
 	if (gnuhash != 0)
-		m->nsyms = gnu_hash_count(gnuhash);
+		m->nsyms = gnu_hash_count(m, gnuhash);
 	else if (hash != 0)
-		m->nsyms = rd32(hash + 4);
+		m->nsyms = in_module(m, hash, 8) ? rd32(hash + 4) : 0;
 	else if ((uintptr_t)m->strtab > (uintptr_t)m->symtab)
 		m->nsyms = (uint32_t)(((uintptr_t)m->strtab -
 				       (uintptr_t)m->symtab) / 16);
-	if (m->nsyms == 0 || m->nsyms > 1000000) {
+	if (m->nsyms == 0 || m->nsyms > 1000000 ||
+	    !in_module(m, (uintptr_t)m->symtab, (size_t)m->nsyms * 16)) {
 		snprintf(err, errlen, "its symbol table's size is not known");
 		goto fail;
 	}
@@ -1248,8 +1375,15 @@ struct elf_module *elf_load(const char *path, elf_resolver resolve,
 		for (i = 0; i < m->init_count; i++) {
 			uint32_t f = rd32(m->init_array + (uintptr_t)i * 4);
 
-			if (f != 0 && f != 0xffffffffu)
-				((init_fn)(uintptr_t)f)(1, argv, envp);
+			if (f == 0 || f == 0xffffffffu)
+				continue;
+			if (!in_code(m, f)) {
+				cdm_log("cdm: initialiser %u is at 0x%08x, "
+					"outside its code; not run",
+					(unsigned int)i, (unsigned int)f);
+				continue;
+			}
+			((init_fn)(uintptr_t)f)(1, argv, envp);
 		}
 	}
 	cdm_log("cdm: its %u initialisers ran", m->init_count +
@@ -1275,7 +1409,8 @@ void *elf_symbol(struct elf_module *m, const char *name)
 		struct elf_sym s;
 
 		sym_at(m, i, &s);
-		if (s.shndx != 0 && strcmp(sym_name(m, &s), name) == 0)
+		if (s.shndx != 0 && strcmp(sym_name(m, &s), name) == 0 &&
+		    in_module(m, m->base + s.value, 1))
 			return (void *)(m->base + s.value);
 	}
 	return NULL;
@@ -1290,7 +1425,7 @@ void elf_unload(struct elf_module *m)
 	for (i = m->fini_count; i > 0; i--) {
 		uint32_t f = rd32(m->fini_array + (uintptr_t)(i - 1) * 4);
 
-		if (f != 0 && f != 0xffffffffu)
+		if (f != 0 && f != 0xffffffffu && in_code(m, f))
 			((void (*)(void))(uintptr_t)f)();
 	}
 	if (m->fini != 0)
@@ -1379,5 +1514,5 @@ void *elf_tls_get(uint32_t module, uint32_t offset)
 		memset(block + m->tls_filesz, 0, m->tls_memsz - m->tls_filesz);
 		pthread_setspecific(m->tls_key, block);
 	}
-	return block + offset;
+	return offset <= m->tls_memsz ? block + offset : NULL;
 }

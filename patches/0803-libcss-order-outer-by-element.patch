@@ -1,0 +1,272 @@
+diff --git a/include/libcss/stylesheet.h b/include/libcss/stylesheet.h
+index a976ca8..b6e0718 100644
+--- a/include/libcss/stylesheet.h
++++ b/include/libcss/stylesheet.h
+@@ -447,6 +447,16 @@ css_error css_stylesheet_has_outer_subjects(const css_stylesheet *sheet,
+ 		css_dynamic_key **keys, uint32_t *n, uint32_t *alloc,
+ 		bool *any);
+ 
++/** An element, for css_stylesheet_order_outer_subjects: NULL for a name
++ * or an id it does not say, and for the root's parent. */
++typedef struct css_order_element {
++	lwc_string *name;
++	lwc_string *id;
++	lwc_string **classes;
++	uint32_t n_classes;
++	const struct css_order_element *parent;
++} css_order_element;
++
+ /**
+  * The keys of what the rules that read a compound's siblings left of a
+  * descendant or child combinator can style (VitaSurf;
+@@ -454,11 +464,12 @@ css_error css_stylesheet_has_outer_subjects(const css_stylesheet *sheet,
+  * class, its element name or an attribute, as
+  * css_stylesheet_has_outer_subjects keys them; *any set when a subject
+  * has none. For what a child put in among such siblings can restyle under
+- * them.
++ * them: with e, one of them, only the rules whose compound that reads its
++ * siblings e can match, by name, id and classes, its ancestors' with it.
+  */
+ css_error css_stylesheet_order_outer_subjects(const css_stylesheet *sheet,
+-		css_dynamic_key **keys, uint32_t *n, uint32_t *alloc,
+-		bool *any);
++		const css_order_element *e, css_dynamic_key **keys,
++		uint32_t *n, uint32_t *alloc, bool *any);
+ 
+ /**
+  * As css_stylesheet_has_outer_subjects, for the rules alone whose :has()
+diff --git a/src/stylesheet.c b/src/stylesheet.c
+index 972f22a..56e0a06 100644
+--- a/src/stylesheet.c
++++ b/src/stylesheet.c
+@@ -266,6 +266,8 @@ css_error css_stylesheet_destroy(css_stylesheet *sheet)
+ 
+ 	free(sheet->reach_index);
+ 	sheet->reach_index = NULL;
++	free(sheet->oo_index);
++	sheet->oo_index = NULL;
+ 	free(sheet->ho_index);
+ 	sheet->ho_index = NULL;
+ 	free(sheet->kf_index);
+@@ -3802,6 +3804,10 @@ void css__stylesheet_reach_forget(css_stylesheet *sheet)
+ 	sheet->ho_index = NULL;
+ 	sheet->ho_n = 0;
+ 	sheet->ho_built = false;
++	free(sheet->oo_index);
++	sheet->oo_index = NULL;
++	sheet->oo_n = 0;
++	sheet->oo_built = false;
+ 	free(sheet->kf_index);
+ 	sheet->kf_index = NULL;
+ 	sheet->kf_n = 0;
+@@ -4242,15 +4248,110 @@ static bool ho_walk(const css_stylesheet *sheet,
+ 	return true;
+ }
+ 
+-/** Walk a list of rules for css_stylesheet_order_outer_subjects; false
+- * once any is set. */
+-static bool oo_rules(const css_rule *rule, css_dynamic_key **keys,
+-		uint32_t *n, uint32_t *alloc, bool *any)
++/** Whether an element can match a compound, by the name, id and classes
++ * the compound asks for; what else it asks is taken to hold. */
++static bool oo_compound_fits(const css_selector *sel,
++		const css_order_element *e)
++{
++	const css_selector_detail *d = &sel->data;
++	bool same;
++	uint32_t i;
++
++	for (;; d++) {
++		const char *name = lwc_string_data(d->qname.name);
++
++		same = true;
++		if (d->negate) {
++			/* :not() of it: may hold */
++		} else if (d->type == CSS_SELECTOR_ELEMENT) {
++			if (strcmp(name, "*") != 0 && e->name != NULL &&
++					lwc_string_caseless_isequal(
++						d->qname.name, e->name,
++						&same) != lwc_error_ok)
++				same = true;
++		} else if (d->type == CSS_SELECTOR_ID) {
++			if (e->id == NULL)
++				same = false;
++			else if (lwc_string_caseless_isequal(d->qname.name,
++					e->id, &same) != lwc_error_ok)
++				same = true;
++		} else if (d->type == CSS_SELECTOR_CLASS) {
++			same = false;
++			for (i = 0; i < e->n_classes && !same; i++) {
++				if (lwc_string_caseless_isequal(d->qname.name,
++						e->classes[i], &same) !=
++						lwc_error_ok)
++					same = true;
++			}
++		}
++		if (!same)
++			return false;
++		if (d->next == 0)
++			break;
++	}
++	return true;
++}
++
++/** Whether an element can match a compound and what is left of it, by its
++ * own and its ancestors' names, ids and classes. */
++static bool oo_chain_fits(const css_selector *sel, const css_order_element *e)
++{
++	const css_order_element *up;
++
++	if (!oo_compound_fits(sel, e))
++		return false;
++	for (;;) {
++		const css_selector *left = sel->combinator;
++
++		if (left == NULL || sel->data.cross)
++			return true;
++		switch (sel->data.comb) {
++		case CSS_COMBINATOR_PARENT:
++			return e->parent != NULL &&
++					oo_chain_fits(left, e->parent);
++		case CSS_COMBINATOR_ANCESTOR:
++			for (up = e->parent; up != NULL; up = up->parent)
++				if (oo_chain_fits(left, up))
++					return true;
++			return false;
++		default:
++			/* an earlier sibling, which is not known: it may
++			 * match, and what is left of it is asked of the
++			 * ancestors they share */
++			sel = left;
++			break;
++		}
++	}
++}
++
++/** Whether a selector has, left of a descendant or child combinator, a
++ * compound that reads its siblings, and that e can match if given. */
++static bool oo_selector(const css_selector *sel, const css_order_element *e)
++{
++	const css_selector *at, *prev = sel;
++	bool deep = false;
++
++	for (at = sel->combinator; at != NULL; prev = at, at = at->combinator) {
++		if (prev->data.comb != CSS_COMBINATOR_SIBLING &&
++				prev->data.comb !=
++					CSS_COMBINATOR_GENERIC_SIBLING)
++			deep = true;
++		if (deep && reach_reads_order(at, 0) &&
++				(e == NULL || oo_chain_fits(at, e)))
++			return true;
++	}
++	return false;
++}
++
++/** The order-outer index's entries of a list of rules, nested ones too;
++ * false for want of memory. */
++static bool oo_index_rules(css_stylesheet *sheet, const css_rule *rule,
++		uint32_t *alloc)
+ {
+ 	for (; rule != NULL; rule = rule->next) {
+ 		if (rule->type == CSS_RULE_MEDIA) {
+-			if (!oo_rules(((const css_rule_media *) rule)->
+-					first_child, keys, n, alloc, any))
++			if (!oo_index_rules(sheet, ((const css_rule_media *)
++					rule)->first_child, alloc))
+ 				return false;
+ 			continue;
+ 		}
+@@ -4260,25 +4361,22 @@ static bool oo_rules(const css_rule *rule, css_dynamic_key **keys,
+ 			uint32_t i;
+ 
+ 			for (i = 0; i < rule->items; i++) {
+-				const css_selector *sel = r->selectors[i];
+-				const css_selector *at, *prev = sel;
+-				bool deep = false, outer = false;
++				if (!oo_selector(r->selectors[i], NULL))
++					continue;
++				if (sheet->oo_n == *alloc) {
++					uint32_t want = *alloc ? *alloc * 2 :
++							64;
++					const css_selector **x = realloc(
++						(void *) sheet->oo_index,
++						want * sizeof(*x));
+ 
+-				for (at = sel->combinator; at != NULL &&
+-						!outer; prev = at,
+-						at = at->combinator) {
+-					if (prev->data.comb !=
+-						CSS_COMBINATOR_SIBLING &&
+-					    prev->data.comb !=
+-						CSS_COMBINATOR_GENERIC_SIBLING)
+-						deep = true;
+-					outer = deep &&
+-						reach_reads_order(at, 0);
++					if (x == NULL)
++						return false;
++					sheet->oo_index = x;
++					*alloc = want;
+ 				}
+-				if (!outer || rs_subject(sel, keys, n, alloc))
+-					continue;
+-				*any = true;
+-				return false;
++				sheet->oo_index[sheet->oo_n++] =
++						r->selectors[i];
+ 			}
+ 		}
+ 	}
+@@ -4287,14 +4385,36 @@ static bool oo_rules(const css_rule *rule, css_dynamic_key **keys,
+ 
+ /* exported function documented in libcss/stylesheet.h */
+ css_error css_stylesheet_order_outer_subjects(const css_stylesheet *sheet,
+-		css_dynamic_key **keys, uint32_t *n, uint32_t *alloc, bool *any)
++		const css_order_element *e, css_dynamic_key **keys,
++		uint32_t *n, uint32_t *alloc, bool *any)
+ {
++	css_stylesheet *s = (css_stylesheet *) sheet;
++	uint32_t i, ia = 0;
++
+ 	if (sheet == NULL || keys == NULL || n == NULL || alloc == NULL ||
+ 			any == NULL)
+ 		return CSS_BADPARM;
+ 	if ((sheet->has_shape & CSS_HAS_SHAPE_ORDER_OUTER) == 0)
+ 		return CSS_OK;
+-	(void) oo_rules(sheet->rule_list, keys, n, alloc, any);
++	if (!s->oo_built) {
++		free(s->oo_index);
++		s->oo_index = NULL;
++		s->oo_n = 0;
++		if (!oo_index_rules(s, s->rule_list, &ia)) {
++			s->oo_n = 0;
++			*any = true;
++			return CSS_OK;
++		}
++		s->oo_built = true;
++	}
++	for (i = 0; i < s->oo_n; i++) {
++		if (e != NULL && !oo_selector(s->oo_index[i], e))
++			continue;
++		if (!rs_subject(s->oo_index[i], keys, n, alloc)) {
++			*any = true;
++			break;
++		}
++	}
+ 	return CSS_OK;
+ }
+ 
+diff --git a/src/stylesheet.h b/src/stylesheet.h
+index dbdc486..3362033 100644
+--- a/src/stylesheet.h
++++ b/src/stylesheet.h
+@@ -372,6 +372,10 @@ struct css_stylesheet {
+ 	const struct css_selector **ho_index;
+ 	uint32_t ho_n;
+ 	bool ho_built;
++	/* and those css_stylesheet_order_outer_subjects goes by (VitaSurf) */
++	const css_selector **oo_index;
++	uint32_t oo_n;
++	bool oo_built;
+ 
+ 	/* the sheet's own @keyframes rules, its media blocks' too, in
+ 	 * order, which css__stylesheet_find_keyframes_rule looks through;

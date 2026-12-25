@@ -1,0 +1,50 @@
+<!DOCTYPE html><meta charset=utf-8><title>Where the shapes of an svg are</title>
+<!-- getBoundingClientRect, getClientRects, getCTM, getBBox and the computed
+     transform of shapes inside an inline svg, moved by attributes and by the
+     page's rules (VitaSurf). Every rectangle was empty, and a rule's transform
+     was not in any of them. The answers are Chrome's. -->
+<style>body{margin:0}svg{position:absolute}#s{left:20px;top:30px;width:200px;height:200px;border:3px solid;padding:5px}#q{left:0;top:0;width:200px;height:200px}
+.a{transform:rotate(90deg);transform-origin:50px 50px}.b{transform:translate(10px,20px) scale(2)}.c{transform:rotate(90deg);transform-origin:center;transform-box:fill-box}.d{transform:rotate(90deg);transform-origin:center}.e{transform:translate(50%,10%)}.f{transform:translate(50%,10%);transform-box:fill-box}</style>
+<svg viewBox="0 0 100 100" id=s><g id=g><rect id=a x=10 y=10 width=20 height=10 /><rect id=b x=40 y=10 width=20 height=10 stroke=red stroke-width=4 /><line id=c x1=10 y1=50 x2=60 y2=50 stroke=red stroke-width=4 /><path id=e d="M10 70 L60 90" stroke=red stroke-width=4 fill=none /><circle id=f cx=80 cy=80 r=10 stroke=red stroke-width=4 /></g><g id=h></g><defs><rect id=i width=10 height=10 /></defs><rect id=j width=10 height=10 style="display:none"/><use id=k href="#i" x=5 y=5 /><rect id=l transform="rotate(45 80 20)" x=70 y=10 width=20 height=20 /><rect id=m x=5 y=95 width=0 height=0 /></svg>
+<svg viewBox="0 0 100 100" id=q><g id=G><rect id=A class=a x=10 y=10 width=20 height=10 /><rect id=B class=b x=10 y=10 width=20 height=10 /><rect id=C class=c x=10 y=10 width=20 height=10 /><rect id=D class=d x=10 y=10 width=20 height=10 /><rect id=E class=e x=10 y=10 width=20 height=10 /><rect id=F class=f x=10 y=10 width=20 height=10 /><rect id=H transform="translate(5 5)" x=10 y=10 width=20 height=10 /></g></svg>
+<script type="text/plain" id=want>
+s 20,30,216,216 1
+g 48,58,160,160 1
+a 48,58,40,20 1
+b 108,58,40,20 1
+c 48,138,100,0 1
+e 48,178,100,40 1
+f 168,178,40,40 1
+h 28,38,0,0 1
+i 0,0,0,0 0
+j 0,0,0,0 0
+k 38,48,20,20 1
+l 159.7,49.7,56.6,56.6 1
+m 38,228,0,0 1
+A 0,2,-2,0,200,0 | matrix(0, 1, -1, 0, 0, 0) | 50px 50px | 160,20,20,40
+B 4,0,0,4,20,40 | matrix(2, 0, 0, 2, 10, 20) | 0px 0px | 60,80,80,40
+C 0,2,-2,0,70,-10 | matrix(0, 1, -1, 0, 0, 0) | 10px 5px | 30,10,20,40
+D 0,2,-2,0,200,0 | matrix(0, 1, -1, 0, 0, 0) | 50px 50px | 160,20,20,40
+E 2,0,0,2,100,20 | matrix(1, 0, 0, 1, 50, 10) | 0px 0px | 120,40,40,20
+F 2,0,0,2,20,2 | matrix(1, 0, 0, 1, 10, 1) | 0px 0px | 40,22,40,20
+H 2,0,0,2,10,10 | matrix(1, 0, 0, 1, 5, 5) | 0px 0px | 30,30,40,20
+G 15,5,75,55
+</script>
+<script>
+function r1(v){return Math.round(v*10)/10;}
+function answers(){
+ var o=[];
+ 's,g,a,b,c,e,f,h,i,j,k,l,m'.split(',').forEach(function(i){
+  var e=document.getElementById(i),r=e.getBoundingClientRect();
+  o.push(i+' '+[r.left,r.top,r.width,r.height].map(r1)+' '+e.getClientRects().length);});
+ 'ABCDEFH'.split('').forEach(function(i){
+  var e=document.getElementById(i),m=e.getCTM(),cs=getComputedStyle(e),r=e.getBoundingClientRect();
+  o.push(i+' '+[m.a,m.b,m.c,m.d,m.e,m.f].map(r1)+' | '+cs.transform+' | '+cs.transformOrigin+' | '+[r.left,r.top,r.width,r.height].map(r1));});
+ var b=document.getElementById('G').getBBox();
+ o.push('G '+[b.x,b.y,b.width,b.height].map(r1));
+ return o;}
+onload=function(){
+ var got=answers(),want=document.getElementById('want').textContent.trim().split('\n');
+ want.forEach(function(w,i){console.log(got[i]===w?'PASS '+w:'FAIL '+got[i]+', want '+w);});
+};
+</script>

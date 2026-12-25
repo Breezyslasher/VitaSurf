@@ -1,0 +1,32 @@
+diff --git a/content/handlers/html/layout.c b/content/handlers/html/layout.c
+index 968554f..61e6a32 100644
+--- a/content/handlers/html/layout.c
++++ b/content/handlers/html/layout.c
+@@ -11110,9 +11110,8 @@ layout_get_box_bbox(
+ 			css_unit ounit = CSS_UNIT_PX;
+ 			int reach;
+ 
+-			css_computed_outline_width(box->style, &olen, &ounit);
+-			reach = FIXTOINT(css_unit_len2device_px(box->style,
+-					unit_len_ctx, olen, ounit));
++			css_computed_outline_width_px(box->style, unit_len_ctx,
++					-1, &reach);
+ 			if (css_computed_outline_offset(box->style, &olen,
+ 					&ounit) == CSS_OUTLINE_OFFSET_SET)
+ 				reach += FIXTOINT(css_unit_len2device_px(
+diff --git a/content/handlers/html/redraw.c b/content/handlers/html/redraw.c
+index d3fbc48..1e1ec65 100644
+--- a/content/handlers/html/redraw.c
++++ b/content/handlers/html/redraw.c
+@@ -12611,9 +12611,8 @@ static bool html_redraw_outline(const html_content *html,
+ 
+ 	if (style == CSS_BORDER_STYLE_NONE || style == CSS_BORDER_STYLE_INHERIT)
+ 		return true;
+-	css_computed_outline_width(box->style, &len, &unit);
+-	ow = FIXTOINT(css_unit_len2device_px(box->style, &html->unit_len_ctx,
+-			len, unit)) * scale;
++	css_computed_outline_width_px(box->style, &html->unit_len_ctx, -1, &ow);
++	ow = ow * scale;
+ 	if (css_computed_outline_color(box->style, &col) !=
+ 			CSS_OUTLINE_COLOR_COLOR)
+ 		css_computed_color(box->style, &col);

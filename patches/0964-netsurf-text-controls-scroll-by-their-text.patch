@@ -1,0 +1,219 @@
+diff --git a/content/handlers/html/box_textarea.c b/content/handlers/html/box_textarea.c
+index 67f4096..dd5bf57 100644
+--- a/content/handlers/html/box_textarea.c
++++ b/content/handlers/html/box_textarea.c
+@@ -263,6 +263,11 @@ static void box_textarea_callback(void *data, struct textarea_msg *msg)
+ 		}
+ 		break;
+ 
++	case TEXTAREA_MSG_SCROLLED:
++		if (html->jsthread != NULL && box != NULL && box->node != NULL)
++			js_box_scrolled(html->jsthread, box->node);
++		break;
++
+ 	case TEXTAREA_MSG_TEXT_MODIFIED:
+ 		form_gadget_update_value(gadget,
+ 					 strndup(msg->data.modified.text,
+diff --git a/content/handlers/html/layout.c b/content/handlers/html/layout.c
+index 61e6a32..b250933 100644
+--- a/content/handlers/html/layout.c
++++ b/content/handlers/html/layout.c
+@@ -8859,6 +8859,15 @@ bool layout_block_context_single(
+ 		font_plot_style_from_css(&content->unit_len_ctx,
+ 				block->style, &fstyle);
+ 		fstyle.background = NS_TRANSPARENT;
++		/* one the page hides the overflow of has no scrollbar, as a
++		 * page that makes its box as tall as the text means it to */
++		textarea_set_lines(block->gadget->data.text.ta,
++				line_height(&content->unit_len_ctx,
++						block->style),
++				box_overflow_y(block) == CSS_OVERFLOW_HIDDEN ||
++				box_overflow_y(block) == CSS_OVERFLOW_CLIP ||
++				css_computed_scrollbar_width(block->style) ==
++						CSS_SCROLLBAR_WIDTH_NONE);
+ 		textarea_set_layout(block->gadget->data.text.ta,
+ 				&fstyle, ta_width, ta_height,
+ 				block->padding[TOP], block->padding[RIGHT],
+@@ -11622,6 +11631,14 @@ static void layout_end_margin(const css_unit_ctx *unit_len_ctx,
+ 	css_unit unit = CSS_UNIT_PX;
+ 	int x1, y1, mr = 0;
+ 
++	/* lines have no style of their own (VitaSurf): what is after the last
++	 * of a box's text is its padding */
++	if (child->type == BOX_INLINE_CONTAINER) {
++		y1 = child->y + child->height + box->padding[BOTTOM];
++		if (acc->descendant_y1 < y1)
++			acc->descendant_y1 = y1;
++		return;
++	}
+ 	if (child->style == NULL || lh__box_is_absolute(child) ||
+ 			child->type == BOX_FLOAT_LEFT ||
+ 			child->type == BOX_FLOAT_RIGHT ||
+diff --git a/desktop/textarea.c b/desktop/textarea.c
+index e2dd717..75e9fe3 100644
+--- a/desktop/textarea.c
++++ b/desktop/textarea.c
+@@ -44,6 +44,12 @@
+ #define CARET_COLOR 0x0000FF
+ #define TA_ALLOC_STEP 512
+ 
++/* the room a textarea's scrollbars have: none where the page hides them, and
++ * they then only keep where it is scrolled to (VitaSurf) */
++static const int textarea_bar_room = SCROLLBAR_WIDTH;
++#undef SCROLLBAR_WIDTH
++#define SCROLLBAR_WIDTH (ta->bars_hidden ? 0 : textarea_bar_room)
++
+ static plot_style_t pstyle_stroke_caret = {
+ 	.stroke_type = PLOT_OP_TYPE_SOLID,
+ 	.stroke_colour = CARET_COLOR,
+@@ -96,6 +102,9 @@ struct textarea {
+ 	struct scrollbar *bar_y;	/**< Vertical scroll. */
+ 
+ 	unsigned int flags;		/**< Textarea flags */
++	bool bars_hidden;		/**< No scrollbar shows (VitaSurf) */
++	int page_line_height;		/**< Lines' height in px as the page
++					 *   has it, or 0 (VitaSurf) */
+ 	int vis_width;			/**< Visible width, in pixels */
+ 	int vis_height;			/**< Visible height, in pixels */
+ 
+@@ -737,6 +746,9 @@ static void textarea_scrollbar_callback(void *client_data,
+ 
+ 		ta->callback(ta->data, &msg);
+ 
++		msg.type = TEXTAREA_MSG_SCROLLED;
++		ta->callback(ta->data, &msg);
++
+ 		if (!(ta->flags & TEXTAREA_INTERNAL_CARET) &&
+ 				ta->sel_start < 0 &&
+ 				ta->caret_pos.byte_off >= 0) {
+@@ -1801,18 +1813,25 @@ static bool textarea_drag_end(struct textarea *ta, browser_mouse_state mouse,
+  */
+ static void textarea_setup_text_offsets(struct textarea *ta)
+ {
+-	int text_y_offset, text_y_offset_baseline;
++	int text_y_offset, text_y_offset_baseline, lead = 0;
+ 
+ 	ta->line_height = FIXTOINT(FMUL(FLTTOFIX(1.3), FDIV(FMUL(
+ 			nscss_screen_dpi, FDIV(INTTOFIX(ta->fstyle.size),
+ 			INTTOFIX(PLOT_STYLE_SCALE))), F_72)));
++	if (ta->page_line_height > 0 && (ta->flags & TEXTAREA_MULTILINE)) {
++		/* half of what it adds goes above the text */
++		lead = (ta->page_line_height - ta->line_height) / 2;
++	}
+ 
+ 	text_y_offset = text_y_offset_baseline = ta->border_width;
+ 	if (ta->flags & TEXTAREA_MULTILINE) {
+ 		/* Multiline textarea */
+ 		text_y_offset += ta->pad_top;
+ 		text_y_offset_baseline +=
+-				(ta->line_height * 3 + 2) / 4 + ta->pad_top;
++				(ta->line_height * 3 + 2) / 4 + ta->pad_top +
++				lead;
++		if (ta->page_line_height > 0)
++			ta->line_height = ta->page_line_height;
+ 	} else {
+ 		/* Single line text area; text is vertically centered */
+ 		int vis_height = ta->vis_height - 2 * ta->border_width;
+@@ -1875,6 +1894,8 @@ struct textarea *textarea_create(const textarea_flags flags,
+ 	ret->data = data;
+ 
+ 	ret->flags = flags;
++	ret->bars_hidden = false;
++	ret->page_line_height = 0;
+ 	ret->vis_width = setup->width;
+ 	ret->vis_height = setup->height;
+ 
+@@ -2428,7 +2449,7 @@ void textarea_redraw(struct textarea *ta, int x, int y, colour bg, float scale,
+ 
+ 	ctx->plot->clip(ctx, clip);
+ 
+-	if (ta->bar_x != NULL) {
++	if (ta->bar_x != NULL && !ta->bars_hidden) {
+ 		scrollbar_redraw(ta->bar_x,
+ 				x / scale + ta->border_width,
+ 				y / scale + ta->vis_height - ta->border_width -
+@@ -2436,7 +2457,7 @@ void textarea_redraw(struct textarea *ta, int x, int y, colour bg, float scale,
+ 				clip, scale, ctx);
+ 	}
+ 
+-	if (ta->bar_y != NULL) {
++	if (ta->bar_y != NULL && !ta->bars_hidden) {
+ 		scrollbar_redraw(ta->bar_y,
+ 				x / scale + ta->vis_width - ta->border_width -
+ 						SCROLLBAR_WIDTH,
+@@ -3332,6 +3353,30 @@ void textarea_set_dimensions(struct textarea *ta, int width, int height)
+ }
+ 
+ 
++/* exported interface, documented in textarea.h */
++void textarea_set_lines(struct textarea *ta, int line_height, bool hide_bars)
++{
++	ta->page_line_height = line_height;
++	ta->bars_hidden = hide_bars;
++}
++
++
++/* exported interface, documented in textarea.h */
++void textarea_get_extent(const struct textarea *ta, int *width, int *height)
++{
++	*width = ta->h_extent;
++	*height = ta->v_extent;
++}
++
++
++/* exported interface, documented in textarea.h */
++void textarea_get_scroll(const struct textarea *ta, int *x, int *y)
++{
++	*x = ta->scroll_x;
++	*y = ta->scroll_y;
++}
++
++
+ /* exported interface, documented in textarea.h */
+ void textarea_set_layout(
+ 		struct textarea *ta,
+diff --git a/desktop/textarea.h b/desktop/textarea.h
+index 82e0de9..da07846 100644
+--- a/desktop/textarea.h
++++ b/desktop/textarea.h
+@@ -64,7 +64,8 @@ typedef enum {
+ 	TEXTAREA_MSG_SELECTION_REPORT,	/**< Textarea text selection presence */
+ 	TEXTAREA_MSG_REDRAW_REQUEST,	/**< Textarea redraw request */
+ 	TEXTAREA_MSG_CARET_UPDATE,	/**< Textarea caret */
+-	TEXTAREA_MSG_TEXT_MODIFIED	/**< Textarea text modified */
++	TEXTAREA_MSG_TEXT_MODIFIED,	/**< Textarea text modified */
++	TEXTAREA_MSG_SCROLLED		/**< Its text moved (VitaSurf) */
+ } textarea_msg_type;
+ 
+ 
+@@ -315,6 +316,30 @@ void textarea_get_dimensions(struct textarea *ta, int *width, int *height);
+ void textarea_set_dimensions(struct textarea *ta, int width, int height);
+ 
+ 
++/**
++ * Say how tall a textarea's lines are and whether its scrollbars show, before
++ * its layout is set (VitaSurf).
++ *
++ * \param ta		textarea widget
++ * \param line_height	of a line in px, or 0 for the font's own
++ * \param hide_bars	true for no scrollbars; it scrolls all the same
++ */
++void textarea_set_lines(struct textarea *ta, int line_height, bool hide_bars);
++
++
++/**
++ * Get the size of a textarea's text with the padding round it, as it was
++ * last laid out (VitaSurf).
++ */
++void textarea_get_extent(const struct textarea *ta, int *width, int *height);
++
++
++/**
++ * Get where a textarea is scrolled to (VitaSurf); textarea_scroll() moves it.
++ */
++void textarea_get_scroll(const struct textarea *ta, int *x, int *y);
++
++
+ /**
+  * Set the dimensions and padding of a textarea.
+  *

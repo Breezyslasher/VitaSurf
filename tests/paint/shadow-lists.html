@@ -1,0 +1,32 @@
+<!DOCTYPE html><meta charset=utf-8><title>Lists of shadows</title>
+<!-- Every shadow of a list is drawn, the first on top, and mixed one by one.
+     The points and colours are Chrome's. -->
+<!-- painted: 70,85=#eeeeee 104,87=#eeeeee 131,90=#ff0000 26,87=#000000 69,34=#0000ff 131,60=#ff0000
+  48,76=#eeeeee 26,30=#000000 78,70=#eeeeee 109,101=#ff0000 136,37=#0000ff 76,96=#eeeeee
+  188,45=#ff0000 278,43=#0000ff 232,82=#eeeeee 198,86=#eeeeee 249,71=#eeeeee 263,102=#ff0000
+  191,77=#0000ff 216,33=#fefefe 209,98=#0000ff 289,39=#fcfcfc 241,49=#eeeeee 202,68=#eeeeee
+  417,116=#fcfcfc 386,75=#eeeeee 349,65=#eeeeee 389,93=#cc0000 442,91=#fefefe 377,63=#eeeeee
+  377,96=#cc0000 419,55=#eeeeee 434,41=#fefefe 397,64=#eeeeee 361,34=#fcfcfc 400,50=#eeeeee
+  514,46=#eeeeee 569,90=#eeeeee 488,52=#ff0000 531,51=#eeeeee 513,96=#eeeeee 547,92=#eeeeee
+  581,59=#ff0000 480,96=#0000ff 544,48=#eeeeee 519,67=#eeeeee 574,110=#0000ff 495,29=#0000ff
+  706,106=#3f7fbf 672,106=#3f7fbf 714,31=#3f7fbf 700,95=#eeeeee 738,35=#3f7fbf 713,74=#eeeeee
+  702,63=#eeeeee 687,106=#3f7fbf 738,90=#3f7fbf 666,46=#eeeeee 667,75=#eeeeee 713,58=#eeeeee
+  863,35=#00aaaa 798,44=#eeeeee 822,91=#eeeeee 855,64=#eeeeee 807,104=#00aaaa 869,83=#eeeeee
+  817,36=#00aaaa 802,57=#eeeeee 877,67=#eeeeee 811,77=#eeeeee 841,80=#eeeeee 815,62=#eeeeee
+  84,171=#eeeeee 118,219=#eeeeee 102,200=#eeeeee 72,227=#eeeeee 122,181=#eeeeee 77,196=#eeeeee
+  43,228=#eeeeee 74,181=#eeeeee 45,173=#eeeeee 118,198=#eeeeee 85,225=#eeeeee 92,182=#eeeeee
+  238,216=#eeeeee 223,175=#eeeeee 273,219=#eeeeee 236,195=#eeeeee 289,160=#00ff00 290,190=#00ff00
+  264,190=#eeeeee 281,201=#ff0000 222,213=#eeeeee 258,163=#0000ff 232,206=#eeeeee 245,227=#eeeeee -->
+
+<style>body{margin:0}.g{position:absolute;width:90px;height:60px;background:#eee}
+@keyframes k{from{box-shadow:0 0 0 2px red,0 0 0 4px blue,0 10px 10px #000}to{box-shadow:0 0 0 10px red,0 0 0 20px blue,0 0 0 25px lime}}
+@keyframes m{from{box-shadow:none}to{box-shadow:0 0 0 10px red,0 0 0 20px blue,0 0 0 24px lime}}</style>
+<div class=g style="left:40px;top:40px;box-shadow:0 0 0 4px red,0 0 0 8px blue,0 0 0 12px lime,0 0 0 16px #000"></div>
+<div class=g style="left:190px;top:40px;box-shadow:0 0 #0000,0 0 #0000,0 0 0 4px red,inset 0 0 0 6px blue,0 8px 8px 4px #000"></div>
+<div class=g style="left:340px;top:40px;border-radius:20px;box-shadow:inset 0 2px 0 #fff,inset 0 -8px 0 #c00,inset 0 -16px 0 #0c0,0 6px 12px #000"></div>
+<div class=g style="left:490px;top:40px;animation:k 2s linear -1s paused both"></div>
+<div class=g style="left:640px;top:40px;animation:m 2s linear -1s paused both"></div>
+<style>.o{box-shadow:0 0 0 4px red,0 0 0 8px blue,0 0 0 12px lime}.o.p{box-shadow:0 0 0 6px #0aa}.o.q{box-shadow:none}</style>
+<div class="g o p" style="left:790px;top:40px"></div>
+<div class="g o q" style="left:40px;top:170px"></div>
+<div class=o style="position:absolute;left:190px;top:170px"><div class=g style="box-shadow:inherit;position:static">inh</div></div>

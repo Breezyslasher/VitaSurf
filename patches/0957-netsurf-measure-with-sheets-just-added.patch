@@ -1,0 +1,636 @@
+diff --git a/content/handlers/html/box_construct.c b/content/handlers/html/box_construct.c
+index 0dddbd1..9fdf507 100644
+--- a/content/handlers/html/box_construct.c
++++ b/content/handlers/html/box_construct.c
+@@ -4514,9 +4514,8 @@ static bool show_block_container(const struct box *b)
+ static bool show_hide_allowed(const html_content *c)
+ {
+ 	return c->layout != NULL && c->bctx != NULL && !c->reflowing &&
+-			!c->base.locked && c->box_conversion_context == NULL &&
+-			(c->base.status == CONTENT_STATUS_READY ||
+-			 c->base.status == CONTENT_STATUS_DONE) &&
++			c->box_conversion_context == NULL &&
++			html_is_laid_out(c) &&
+ 			c->drag_type == HTML_DRAG_NONE &&
+ 			c->selection_type == HTML_SELECTION_NONE &&
+ 			(c->focus_type == HTML_FOCUS_SELF ||
+@@ -8343,12 +8342,30 @@ static enum box_restyle box_child_settle_all(html_content *c, dom_node *e)
+ 	return res;
+ }
+ 
++/* the elements a batch moved whose old boxes went before their having been
++ * taken out was come to; compared, not held, until the batch is done */
++#define MOVED_BOXES_MAX 64
++static const dom_node *moved_boxes[MOVED_BOXES_MAX];
++static unsigned n_moved_boxes;
++
++static bool box_was_moved(const dom_node *n)
++{
++	unsigned i;
++
++	for (i = 0; i < n_moved_boxes; i++) {
++		if (moved_boxes[i] == n)
++			return true;
++	}
++	return false;
++}
++
+ /* exported interface documented in html/box_construct.h */
+ enum box_restyle box_child_settle(html_content *c, bool discard)
+ {
+ 	enum box_restyle res = BOX_RESTYLE_SAME, r;
+ 	unsigned i, j;
+ 
++	n_moved_boxes = 0;
+ 	if (neighbours_over && !discard) {
+ 		restyle_why = "more children put in among siblings a selector "
+ 				"reads than may be restyled in place";
+@@ -8488,11 +8505,16 @@ static bool box_child_taken(html_content *c, dom_node *e, dom_node *child,
+ 					CSS_POSITION_ABSOLUTE &&
+ 				box_for_node(e)->parent == b->prev)
+ 			op = box_for_node(e);	/* after its line */
+-		if (op == NULL || op != box_for_node(e)) {
++		if (op != box_for_node(e) && box_was_moved(child)) {
++			/* gone already, and these are where it went */
++			b = NULL;
++		} else if (op == NULL || op != box_for_node(e)) {
+ 			child_why_set(child, "was taken out, and its boxes are "
+ 					"not in its parent's");
+ 			return false;
+ 		}
++	}
++	if (b != NULL) {
+ 		if (b->counts_at != NULL && b->counts_after != NULL ?
+ 				counts_matter(c, child, b->next,
+ 					b->counts_after, b->counts_at) :
+@@ -8562,7 +8584,7 @@ static bool node_inside(html_content *c, dom_node *n, dom_node *anc)
+  * children, nothing there counts on it, and nothing in it lives on its
+  * own (a frame).
+  */
+-static bool box_child_unplace(html_content *c, dom_node *child)
++static bool box_child_unplace(html_content *c, dom_node *child, bool noted)
+ {
+ 	struct box *b = box_for_node(child), *op;
+ 	unsigned count = 0;
+@@ -8573,7 +8595,7 @@ static bool box_child_unplace(html_content *c, dom_node *child)
+ 		return false;
+ 	for (op = b->parent; op != NULL && op->node == NULL; op = op->parent)
+ 		;
+-	if (op == NULL || nscss_children_order(op->node) != 0)
++	if (op == NULL || (!noted && nscss_children_order(op->node) != 0))
+ 		return false;
+ 	if (rebuild_block_unsettled(b, &count))
+ 		return false;
+@@ -8583,6 +8605,40 @@ static bool box_child_unplace(html_content *c, dom_node *child)
+ 	return true;
+ }
+ 
++/**
++ * Take out the old boxes of what a script moved into an element that is to
++ * be built now (VitaSurf): put round a block of the page, a new element was
++ * built with the block in it while the block's boxes were where it had been,
++ * and the page was built again once the batch came to its having been taken
++ * out from there, which is noted after. Those are remembered until the batch
++ * is done, for that (box_child_taken).
++ */
++static bool box_moved_unplace(html_content *c, dom_node *in, unsigned depth)
++{
++	dom_node *n = NULL, *next;
++	bool ok = true;
++
++	if (depth > 256 || composed_first_child(c, in, &n) != DOM_NO_ERR)
++		return depth <= 256;
++	while (n != NULL && ok) {
++		if (box_for_node(n) == NULL) {
++			ok = box_moved_unplace(c, n, depth + 1);
++		} else if (n_moved_boxes == MOVED_BOXES_MAX ||
++				!box_child_unplace(c, n, true)) {
++			ok = false;
++		} else {
++			moved_boxes[n_moved_boxes++] = n;
++		}
++		if (composed_next_sibling(c, n, &next) != DOM_NO_ERR)
++			next = NULL;
++		dom_node_unref(n);
++		n = next;
++	}
++	if (n != NULL)
++		dom_node_unref(n);
++	return ok;
++}
++
+ /** Why box_child_build last left a child to the block around it, and
+  * which child, for the log (VitaSurf): "no block around the change in
+  * <BODY>" was all build 812's log said for 22 rebuilds. */
+@@ -8968,7 +9024,7 @@ bool box_child_build(html_content *c, dom_node *e, dom_node *child,
+ 			}
+ 		}
+ 		/* moved here, with its boxes where it was */
+-		if (!box_child_unplace(c, child)) {
++		if (!box_child_unplace(c, child, false)) {
+ 			child_why_set(child, "has boxes already, where it was "
+ 					"before it was moved");
+ 			return false;
+@@ -9005,6 +9061,12 @@ bool box_child_build(html_content *c, dom_node *e, dom_node *child,
+ 	}
+ 	/* built as an element that has just been shown is: nothing is
+ 	 * changed when that cannot be done safely */
++	if (!box_moved_unplace(c, child, 0)) {
++		css_select_results_destroy(fresh);
++		child_why_set(child, "has something moved into it whose boxes "
++				"could not be taken out of where it was");
++		return false;
++	}
+ 	at = box_counts_before(c, child);
+ 	built = rebuild_show(c, child, fresh, at);
+ 	css_select_results_destroy(fresh);
+diff --git a/content/handlers/html/css.c b/content/handlers/html/css.c
+index c5f0cbf..2a06307 100644
+--- a/content/handlers/html/css.c
++++ b/content/handlers/html/css.c
+@@ -350,6 +350,33 @@ static void html_css_release_retired(html_content *c)
+ 	c->retired_count = 0;
+ }
+ 
++/** Destroy the sheets no selection context holds any more (VitaSurf). */
++static void html_css_free_parked(html_content *c)
++{
++	html_css_free_owned(c->parked_sheets, c->parked_count);
++	c->parked_sheets = NULL;
++	c->parked_count = 0;
++}
++
++/** Let go of a sheet parsed for an early context, now or, where the page's
++ * own context is one and may hold it, after that (VitaSurf). */
++static void html_css_park(html_content *c, css_stylesheet *sheet)
++{
++	css_stylesheet **grown;
++
++	if (!c->select_ctx_early) {
++		css_stylesheet_destroy(sheet);
++		return;
++	}
++	grown = realloc(c->parked_sheets,
++			sizeof(*grown) * (c->parked_count + 1));
++	/* better kept for good than freed under the context */
++	if (grown == NULL)
++		return;
++	c->parked_sheets = grown;
++	c->parked_sheets[c->parked_count++] = sheet;
++}
++
+ /**
+  * A sheet a <style>'s new text has replaced: kept while a selection
+  * context may hold it, since one is only made again when the page has
+@@ -535,6 +562,43 @@ static bool html_css_restyle_changed(html_content *c, css_select_ctx *old,
+ 	return true;
+ }
+ 
++/** Whether what joined or left the cascade between two contexts can style
++ * only elements with one of its keys (VitaSurf). */
++static bool html_css_change_is_keyed(css_select_ctx *old,
++		css_select_ctx *fresh)
++{
++	const css_dynamic_key **keys = NULL;
++	unsigned n_keys = 0, alloc = 0, n_sheets = 0;
++	uint32_t n_old = 0, n_new = 0;
++	const char *why = NULL;
++	bool fonts = false, ok;
++
++	if (css_select_ctx_count_sheets(old, &n_old) != CSS_OK ||
++			css_select_ctx_count_sheets(fresh, &n_new) != CSS_OK)
++		return false;
++	ok = ctx_keys_of_change(fresh, n_new, old, n_old, &keys, &n_keys,
++				&alloc, &n_sheets, &fonts, &why) &&
++			ctx_keys_of_change(old, n_old, fresh, n_new, &keys,
++				&n_keys, &alloc, &n_sheets, &fonts, &why);
++	free(keys);
++	return ok;
++}
++
++/** Whether a sheet the page uses is still to come (VitaSurf). */
++static bool html_css_any_to_come(html_content *c)
++{
++	unsigned int i;
++
++	for (i = STYLESHEET_START; i < c->stylesheet_count; i++) {
++		struct html_stylesheet *s = &c->stylesheets[i];
++
++		if ((s->modified || html_css_in_flight(s)) &&
++				!html_css_sheet_unused(c, s))
++			return true;
++	}
++	return false;
++}
++
+ /**
+  * Rebuild the selection context and the boxes after a stylesheet that
+  * arrived once the page was already converted (VitaSurf).
+@@ -544,7 +608,7 @@ static void html_css_late_rebuild(void *pw)
+ 	html_content *c = pw;
+ 	css_select_ctx *fresh = NULL, *old;
+ 	unsigned int gen;
+-	bool in_place;
++	bool in_place, trying = false;
+ 	nserror err;
+ 
+ 	/* boxes laid out during the parse are built again from the sheets
+@@ -559,7 +623,16 @@ static void html_css_late_rebuild(void *pw)
+ 	if (c->base.active != 0 && !c->cascade_changed &&
+ 			c->late_css_retries++ < 100) {
+ 		guit->misc->schedule(200, html_css_late_rebuild, c);
+-		return;
++		/* what is still loading may be pictures alone, and what
++		 * only some elements can match is theirs now, where the
++		 * page went without it for up to 20 s; tried once for
++		 * each change of the sheets (VitaSurf) */
++		if (c->late_css_tried == c->css_generation ||
++				c->box_conversion_context != NULL ||
++				html_css_any_to_come(c))
++			return;
++		c->late_css_tried = c->css_generation;
++		trying = true;
+ 	}
+ 	/* twenty seconds on, with something still loading -- bbc.com
+ 	 * was still fetching images -- the page is styled with what it
+@@ -577,6 +650,10 @@ static void html_css_late_rebuild(void *pw)
+ 	if (html_css_new_selection_context(c, &fresh) != NSERROR_OK) {
+ 		return;
+ 	}
++	if (trying && !html_css_change_is_keyed(c->select_ctx, fresh)) {
++		css_select_ctx_destroy(fresh);
++		return;
++	}
+ 	old = c->select_ctx;
+ 	c->select_ctx = fresh;
+ 	c->select_ctx_gen = gen;
+@@ -584,6 +661,8 @@ static void html_css_late_rebuild(void *pw)
+ 	css_select_ctx_destroy(old);
+ 	/* nothing holds the sheets the old context did now */
+ 	html_css_release_retired(c);
++	c->select_ctx_early = false;
++	html_css_free_parked(c);
+ 	if (in_place)
+ 		return;
+ 
+@@ -1226,6 +1305,9 @@ bool html_select_ctx_current(html_content *c)
+ 	html_css_check_connected(c);
+ 	if (c->select_ctx == NULL || c->select_ctx_gen != c->css_generation)
+ 		return false;
++	/* made of the sheets as they are, converted or not */
++	if (c->select_ctx_early)
++		return true;
+ 	for (i = STYLESHEET_START; i < c->stylesheet_count; i++) {
+ 		const struct html_stylesheet *s = &c->stylesheets[i];
+ 
+@@ -1341,6 +1423,36 @@ void html_css_cascade_flush(html_content *c)
+ 	html_css_late_rebuild(c);
+ }
+ 
++/* exported function documented in html/css.h */
++bool html_css_flush_sheets(html_content *c)
++{
++	css_stylesheet **owned;
++	css_select_ctx *fresh, *old;
++	unsigned int n_owned;
++	bool in_place;
++
++	if (c->select_ctx == NULL || c->layout == NULL || c->aborted ||
++			c->layout_provisional || c->reflowing ||
++			c->box_conversion_context != NULL ||
++			html_select_ctx_current(c))
++		return true;
++	fresh = html_select_ctx_take(c, &owned, &n_owned);
++	if (fresh == NULL)
++		return true;
++	old = c->select_ctx;
++	c->select_ctx = fresh;
++	c->select_ctx_gen = c->css_generation;
++	in_place = html_css_restyle_changed(c, old, fresh);
++	css_select_ctx_destroy(old);
++	html_css_release_retired(c);
++	html_css_free_parked(c);
++	/* and what the new one holds of its own goes after it */
++	c->select_ctx_early = true;
++	c->parked_sheets = owned;
++	c->parked_count = n_owned;
++	return in_place;
++}
++
+ /* exported function documented in html/css.h */
+ void html_css_link_disabled(html_content *c, dom_node *node, bool disabled)
+ {
+@@ -1927,9 +2039,9 @@ struct html_early_sheet {
+ 	bool used;
+ };
+ 
+-static void early_sheet_free(struct html_early_sheet *e)
++static void early_sheet_free(html_content *c, struct html_early_sheet *e)
+ {
+-	css_stylesheet_destroy(e->sheet);
++	html_css_park(c, e->sheet);
+ 	free(e->text);
+ 	dom_node_unref(e->node);
+ 	nsurl_unref(e->base);
+@@ -1953,9 +2065,9 @@ static css_stylesheet *early_sheet(html_content *c, struct dom_node *node,
+ 			e->used = true;
+ 			return e->sheet;
+ 		}
+-		/* its text changed: no context holds the old sheet, as the
+-		 * last one was dropped before this build */
+-		early_sheet_free(e);
++		/* its text changed: no early context holds the old sheet, as
++		 * the last one was dropped before this build */
++		early_sheet_free(c, e);
+ 		c->early_cache[k] = c->early_cache[--c->early_cache_n];
+ 		break;
+ 	}
+@@ -2063,7 +2175,8 @@ void html_css_early_cache_free(struct html_content *c)
+ 	nscss_withdraw_offers(c);
+ 
+ 	for (k = 0; k < c->early_cache_n; k++)
+-		early_sheet_free(&c->early_cache[k]);
++		early_sheet_free(c, &c->early_cache[k]);
++	html_css_free_parked(c);
+ 	free(c->early_cache);
+ 	c->early_cache = NULL;
+ 	c->early_cache_n = c->early_cache_alloc = 0;
+@@ -2302,7 +2415,7 @@ html_css_build_selection_context(html_content *c,
+ 				k++;
+ 				continue;
+ 			}
+-			early_sheet_free(&c->early_cache[k]);
++			early_sheet_free(c, &c->early_cache[k]);
+ 			c->early_cache[k] = c->early_cache[--c->early_cache_n];
+ 		}
+ 	}
+diff --git a/content/handlers/html/css.h b/content/handlers/html/css.h
+index 4fa2ded..13a987f 100644
+--- a/content/handlers/html/css.h
++++ b/content/handlers/html/css.h
+@@ -109,6 +109,16 @@ void html_css_sheet_state(struct html_content *c, struct dom_node *node,
+  */
+ void html_css_cascade_flush(struct html_content *c);
+ 
++/**
++ * Style the page with the sheets as they are now, for a script about to read
++ * a size (VitaSurf): a STYLE added or written since is parsed here, where the
++ * page's own conversion of it comes from the scheduler. A menu or a cookie
++ * banner adds its STYLE and its elements and measures them in one go.
++ *
++ * \return false if the page has to be built again for it
++ */
++bool html_css_flush_sheets(struct html_content *c);
++
+ /**
+  * The document's media, its viewport among them, may have changed
+  * (VitaSurf): sheets whose media attribute answers another way join the
+diff --git a/content/handlers/html/html.c b/content/handlers/html/html.c
+index efd3a9d..0ae4424 100644
+--- a/content/handlers/html/html.c
++++ b/content/handlers/html/html.c
+@@ -874,6 +874,25 @@ css_select_ctx *html_select_ctx_for(html_content *c, void *const *scopes,
+ 	return c->early_select_ctx;
+ }
+ 
++/* exported function documented in html/private.h */
++css_select_ctx *html_select_ctx_take(html_content *c,
++		css_stylesheet ***owned, unsigned int *n_owned)
++{
++	css_select_ctx *ctx;
++
++	if (html_select_ctx_current(c) || html_select_ctx_now(c) == NULL ||
++			c->early_select_ctx == NULL)
++		return NULL;
++	ctx = c->early_select_ctx;
++	*owned = c->early_owned;
++	*n_owned = c->early_n_owned;
++	c->early_select_ctx = NULL;
++	c->early_owned = NULL;
++	c->early_n_owned = 0;
++	html_drop_early_select_ctx(c);
++	return ctx;
++}
++
+ /* exported function documented in html/html_internal.h */
+ void html_finish_conversion(html_content *htmlc)
+ {
+@@ -2058,7 +2077,8 @@ bool html_layout_during_parse(html_content *htmlc)
+ 		},
+ 	};
+ 
+-	if (htmlc->aborted || htmlc->conversion_begun ||
++	if (htmlc->aborted || (htmlc->conversion_begun &&
++	     !html_layout_waits_for_sheets(htmlc)) ||
+ 	    htmlc->parser == NULL || htmlc->box_conversion_context != NULL ||
+ 	    htmlc->ready_deferred)
+ 		return false;
+@@ -2109,9 +2129,18 @@ bool html_layout_during_parse(html_content *htmlc)
+ 	return htmlc->layout != NULL;
+ }
+ 
++/* exported interface documented in html/private.h */
++bool html_layout_waits_for_sheets(html_content *htmlc)
++{
++	return htmlc->conversion_begun && htmlc->select_ctx == NULL &&
++			htmlc->box_conversion_context == NULL &&
++			(htmlc->layout == NULL || htmlc->layout_provisional) &&
++			html_can_begin_conversion(htmlc) == false;
++}
++
+ bool html_layout_early(html_content *htmlc)
+ {
+-	if (htmlc->layout != NULL) {
++	if (htmlc->layout != NULL && !htmlc->layout_provisional) {
+ 		return true;
+ 	}
+ 	/* still parsing, gone, or already waiting to be made ready */
+@@ -2303,9 +2332,14 @@ html_begin_conversion_inner(html_content *htmlc)
+ 	/* the document is interactive before its deferred scripts run, as
+ 	 * the HTML standard's "the end" has it (VitaSurf) */
+ 	if (htmlc->jsthread != NULL) {
++		/* these handlers may lay the page out as a deferred script
++		 * may: one that builds and measures is a cookie banner */
++		bool was = js_events_from_task(true);
++
+ 		js_fire_event(htmlc->jsthread, "readystatechange",
+ 			      htmlc->document,
+ 			      (struct dom_node *) htmlc->document);
++		js_events_from_task(was);
+ 	}
+ 
+ 	/* complete script execution, including deferred scripts */
+@@ -2322,9 +2356,12 @@ html_begin_conversion_inner(html_content *htmlc)
+ 	 */
+ 	htmlc->dcl_fired = true;
+ 	if (htmlc->jsthread != NULL) {
++		bool was = js_events_from_task(true);
++
+ 		js_fire_event(htmlc->jsthread, "DOMContentLoaded",
+ 			      htmlc->document,
+ 			      (struct dom_node *) htmlc->document);
++		js_events_from_task(was);
+ 	}
+ 
+ 	if (html_conversion_prepare(htmlc) == false) {
+@@ -3734,6 +3771,7 @@ static void html_destroy(struct content *c)
+ 		css_select_ctx_destroy(html->select_ctx);
+ 		html->select_ctx = NULL;
+ 	}
++	html->select_ctx_early = false;
+ 	html_drop_early_select_ctx(html);
+ 	html_css_early_cache_free(html);
+ 
+@@ -5401,14 +5439,27 @@ static bool html_reflow_now(html_content *c)
+ {
+ 	uint64_t t0 = 0, t1 = 0;
+ 
+-	if (c->layout == NULL || c->reflowing || c->base.locked ||
++	if (c->layout == NULL || c->reflowing ||
+ 			c->box_conversion_context != NULL ||
+-			(c->base.status != CONTENT_STATUS_READY &&
+-			 c->base.status != CONTENT_STATUS_DONE))
++			!html_is_laid_out(c))
+ 		return false;
+ 	nsu_getmonotonic_ms(&t0);
+-	content__reformat(&c->base, false, c->base.available_width,
+-			c->base.available_height);
++	if (c->ready_deferred) {
++		/* no window has it yet, to be told */
++		unsigned w = 0, h = 0;
++		union content_msg_data dims = {
++			.getdims = {
++				.viewport_width = &w,
++				.viewport_height = &h,
++			},
++		};
++
++		content_broadcast(&c->base, CONTENT_MSG_GETDIMS, &dims);
++		html_reformat(&c->base, (int) w, (int) h);
++	} else {
++		content__reformat(&c->base, false, c->base.available_width,
++				c->base.available_height);
++	}
+ 	nsu_getmonotonic_ms(&t1);
+ 	html_reflow_ms_last = (unsigned) (t1 - t0);
+ 	c->restyle_built = false;
+@@ -8999,6 +9050,22 @@ static enum box_restyle html_math_restyle_text(html_content *c,
+ 	return r;
+ }
+ 
++/** Whether a canvas's box takes a side from its natural size, or its ratio;
++ * what holds it is measured again if so (VitaSurf). */
++static bool html_canvas_sizes(struct box *box)
++{
++	css_fixed v = 0;
++	css_unit u = CSS_UNIT_PX;
++
++	if (box->style == NULL || (css_computed_width(box->style, &v, &u) ==
++			CSS_WIDTH_SET && css_computed_height(box->style, &v,
++			&u) == CSS_HEIGHT_SET))
++		return false;
++	for (; box != NULL; box = box->parent)
++		box->max_width = UNKNOWN_MAX_WIDTH;
++	return true;
++}
++
+ /** An outer <svg>'s attributes that change only what it paints, not its
+  * size (VitaSurf); a class or a style is restyled as any element's is. */
+ static bool html_svg_attr_paints(const char *name)
+@@ -9577,9 +9644,8 @@ static bool html_restyle_attrs_batch(html_content *c,
+ 
+ 	why[0] = '\0';
+ 	if (c->layout == NULL || c->bctx == NULL || c->reflowing ||
+-			c->base.locked || c->box_conversion_context != NULL ||
+-			(c->base.status != CONTENT_STATUS_READY &&
+-			 c->base.status != CONTENT_STATUS_DONE))
++			c->box_conversion_context != NULL ||
++			!html_is_laid_out(c))
+ 		return false;
+ 	area_was = html_restyle_area_begin(&area);
+ 	nsu_getmonotonic_ms(&t_start);
+@@ -10296,6 +10362,21 @@ content_done:
+ 				strcasecmp(name, "vspace") == 0 ||
+ 				strcasecmp(name, "align") == 0))
+ 			special = false;
++		/* A canvas's are its natural size, which layout reads from
++		 * the element where its style leaves a side to it: docker.com
++		 * makes one and gives it its size, and the page was built
++		 * again (VitaSurf). */
++		if (tag != NULL && strcasecmp(dom_string_data(tag),
++				"CANVAS") == 0 &&
++				(strcasecmp(name, "width") == 0 ||
++				 strcasecmp(name, "height") == 0)) {
++			special = false;
++			if (box != NULL && html_canvas_sizes(box)) {
++				abs_only = false;
++				if (res < BOX_RESTYLE_REFLOW)
++					res = BOX_RESTYLE_REFLOW;
++			}
++		}
+ 		/* a link's attributes box construction does not read
+ 		 * (box_a reads its href, name and target): The Verge's page
+ 		 * was built again for a rel (VitaSurf) */
+diff --git a/content/handlers/html/private.h b/content/handlers/html/private.h
+index f0517cd..5a883e6 100644
+--- a/content/handlers/html/private.h
++++ b/content/handlers/html/private.h
+@@ -357,6 +357,16 @@ typedef struct html_content {
+ 	size_t early_base_size[4];
+ 	/** retries of the rebuild a late stylesheet asks for (VitaSurf) */
+ 	unsigned late_css_retries;
++	/** the css_generation a late sheet was tried at while the page was
++	 * still loading (VitaSurf) */
++	unsigned int late_css_tried;
++	/** select_ctx was made for a layout read before the sheets it holds
++	 * were converted, from their texts (VitaSurf); see
++	 * html_css_flush_sheets */
++	bool select_ctx_early;
++	/** sheets let go of that it may hold, destroyed after it */
++	struct css_stylesheet **parked_sheets;
++	unsigned int parked_count;
+ 	/** a sheet the page has was switched on or off, or its media came to
+ 	 * match or not: a size read next is of the page styled again
+ 	 * (VitaSurf) */
+@@ -975,6 +985,26 @@ eturn true if the content now has a layout
+  */
+ bool html_layout_early(html_content *htmlc);
+ 
++/**
++ * Whether the page is laid out and may be again (VitaSurf): it is shown, or
++ * will be from the scheduler, a script having read a size before. The
++ * conversion the latter is in keeps the content locked.
++ */
++static inline bool html_is_laid_out(const html_content *c)
++{
++	return c->ready_deferred || (!c->base.locked &&
++			(c->base.status == CONTENT_STATUS_READY ||
++			 c->base.status == CONTENT_STATUS_DONE));
++}
++
++/**
++ * Whether the parse has finished and the page's boxes wait for a style sheet
++ * still to come (VitaSurf), one a script put in as it finished among them: a
++ * layout read then is of the page with the sheets as they are, as during the
++ * parse.
++ */
++bool html_layout_waits_for_sheets(html_content *htmlc);
++
+ /**
+  * Lay out the document as parsed so far for a script's geometry read
+  * during the parse (VitaSurf). The boxes are marked provisional, built
+@@ -1306,6 +1336,14 @@ css_select_ctx *html_select_ctx_early(html_content *c);
+  */
+ css_select_ctx *html_select_ctx_now(html_content *c);
+ 
++/**
++ * The same, for good (VitaSurf): one made from the sheets as they are, and
++ * what it alone holds of them, to be destroyed after it. NULL where the
++ * page's own is up to date.
++ */
++css_select_ctx *html_select_ctx_take(html_content *c,
++		struct css_stylesheet ***owned, unsigned int *n_owned);
++
+ /**
+  * The same for a style read of elements in the given trees (VitaSurf):
+  * the sheets of the shadow roots not named are left out, as they cannot

@@ -1,0 +1,36 @@
+<!DOCTYPE html><meta charset=utf-8><title>Background pictures in rounded boxes</title>
+<!-- Pictures and drawings behind boxes with round corners: tiled, over all of
+     the box, spaced, under a border and mixed with the colour.
+     The points and colours are Chrome's. -->
+<!-- painted: 70,85=#ffcc00 149,26=#cc3333 131,90=#cc3333 26,87=#ffcc00 130,43=#cc3333 131,60=#cc3333
+  48,39=#cc3333 48,76=#cc3333 20,48=#cc3333 78,70=#cc3333 76,96=#cc3333 87,63=#cc3333
+  188,45=#cc3333 278,43=#cc3333 180,55=#ffcc00 232,82=#cc3333 198,86=#cc3333 286,95=#cc3333
+  168,61=#ffcc00 249,71=#cc3333 263,102=#cc3333 191,77=#ffcc00 296,78=#cc3333 253,36=#cc3333
+  349,65=#cc3333 315,38=#cc3333 350,81=#ffcc00 367,101=#cc3333 409,39=#ffcc00 419,55=#cc3333
+  336,82=#cc3333 397,64=#cc3333 361,34=#cc3333 337,56=#cc3333 400,50=#cc3333 366,62=#cc3333
+  514,46=#cc3333 569,90=#cc3333 595,57=#ffcc00 488,52=#ffcc00 586,22=#cc3333 469,118=#3366cc
+  531,51=#cc3333 498,16=#7a1e1e 513,96=#cc3333 493,40=#cc3333 581,59=#cc3333 480,96=#cc3333
+  714,31=#cc3333 700,95=#cc3333 613,53=#ffcc00 738,35=#cc3333 621,118=#3366cc 713,74=#ffcc00
+  619,31=#cc3333 738,90=#ffcc00 713,58=#ffcc00 693,47=#cc3333 630,75=#ffcc00 649,67=#cc3333
+  863,35=#6d331c 798,44=#6d331c 822,91=#88cc00 855,64=#6d331c 869,83=#6d331c 817,36=#6d331c
+  802,57=#6d331c 877,67=#6d331c 790,80=#6d331c 811,77=#88cc00 841,80=#88cc00 815,62=#88cc00
+  84,171=#3366cc 54,151=#3366cc 98,164=#3366cc 33,175=#ffcc00 66,141=#ffcc00 122,181=#3366cc
+  139,184=#3366cc 77,196=#3366cc 25,149=#ffcc00 43,156=#3366cc 33,141=#ffcc00 122,155=#3366cc
+  177,168=#ffcc00 181,145=#3366cc 291,140=#3366cc 203,172=#3366cc 207,144=#3366cc 289,160=#ffcc00
+  216,151=#3366cc 169,150=#ffcc00 290,190=#3366cc 264,190=#3366cc 281,201=#3366cc 258,163=#ffcc00
+  312,158=#3366cc 398,170=#3366cc 414,186=#ffcc00 369,147=#3366cc 362,170=#3366cc 336,161=#3366cc
+  449,150=#3366cc 365,186=#3366cc 345,190=#ffcc00 318,149=#3366cc 420,156=#3366cc 366,159=#3366cc
+  579,141=#3366cc 526,144=#3366cc 570,169=#3366cc 558,154=#00aa00 479,157=#ffcc00 493,160=#ffcc00
+  490,185=#ffcc00 589,154=#ffcc00 506,198=#1e3d7a 469,195=#3366cc 534,178=#3366cc 520,162=#3366cc
+  647,159=#3366cc 622,180=#ffcc00 744,176=#ffcc00 711,144=#3366cc 613,164=#ffcc00 706,169=#ffcc00
+  717,178=#ffcc00 747,140=#3366cc 621,147=#ffcc00 626,160=#ffcc00 713,193=#ffcc00 726,153=#ffcc00
+  835,173=#88cc00 870,157=#1c666d 760,159=#3366cc 815,177=#88cc00 836,145=#1c666d 851,185=#88cc00
+  760,144=#3366cc 795,185=#1c666d 766,169=#3366cc 789,158=#1c666d 840,162=#88cc00 830,188=#88cc00 -->
+<style>body{font:0/0 a;margin:10px;background:#fff}div{display:inline-block;width:100px;height:80px;margin:3px;border-radius:30px;}
+.s{background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='40' height='40'%3E%3Crect width='40' height='40' fill='%23c33'/%3E%3Ccircle cx='20' cy='20' r='10' fill='%23fc0'/%3E%3C/svg%3E")}
+.p{}</style><body><script>
+var c=document.createElement('canvas');c.width=c.height=40;var x=c.getContext('2d');x.fillStyle='#36c';x.fillRect(0,0,40,40);x.fillStyle='#fc0';x.fillRect(10,10,20,20);
+var u='url('+c.toDataURL()+')';
+var st=['','background-size:cover','background-repeat:no-repeat;background-size:100% 100%','background-repeat:space','background-size:cover;border:6px solid rgba(0,0,0,.4)','background-size:cover;background-clip:padding-box;border:6px solid #0a0','background-size:cover;border-radius:50%','background-size:cover;background-color:#8f8;background-blend-mode:multiply'];
+['s','p'].forEach(function(k){st.forEach(function(s){var d=document.createElement('div');d.className=k;d.style.cssText=s;if(k=='p')d.style.backgroundImage=u;document.body.appendChild(d)});document.body.appendChild(document.createElement('br'))});
+</script>

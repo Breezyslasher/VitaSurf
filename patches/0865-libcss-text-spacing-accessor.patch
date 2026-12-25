@@ -1,0 +1,61 @@
+diff --git a/include/libcss/computed.h b/include/libcss/computed.h
+index 92c9d16..ad26f1f 100644
+--- a/include/libcss/computed.h
++++ b/include/libcss/computed.h
+@@ -966,6 +966,15 @@ uint8_t css_computed_row_gap_px(
+ 		const css_unit_ctx *unit_ctx,
+ 		int available_px,
+ 		int *px_out);
++/**
++ * letter-spacing, or word-spacing, in device pixels and parts of one (VitaSurf),
++ * a calc() worked out, or nothing where it is normal.
++ */
++css_fixed css_computed_text_spacing(
++		const css_computed_style *style,
++		const css_unit_ctx *unit_ctx,
++		bool word);
++
+ uint8_t css_computed_letter_spacing_px(
+ 		const css_computed_style *style,
+ 		const css_unit_ctx *unit_ctx,
+diff --git a/src/select/computed.c b/src/select/computed.c
+index 4ed829c..643ec76 100644
+--- a/src/select/computed.c
++++ b/src/select/computed.c
+@@ -2152,6 +2152,36 @@ bool css_computed_expr_px(
+ 			CSS_UNIT_CALC, px_out);
+ }
+ 
++/* exported function documented in public libcss/computed.h */
++css_fixed css_computed_text_spacing(
++		const css_computed_style *style,
++		const css_unit_ctx *unit_ctx,
++		bool word)
++{
++	css_fixed_or_calc value = { .value = 0 };
++	css_unit unit = CSS_UNIT_PX;
++
++	if (word) {
++		if (get_word_spacing(style, &value, &unit) !=
++				CSS_WORD_SPACING_SET)
++			return 0;
++	} else if (get_letter_spacing(style, &value, &unit) !=
++			CSS_LETTER_SPACING_SET) {
++		return 0;
++	}
++	if (unit == CSS_UNIT_CALC) {
++		if (css_calculator_calculate(style->calc, unit_ctx, 0,
++				value.calc, style, &unit, &value.value) !=
++				CSS_OK)
++			return 0;
++		/* it gives CSS pixels */
++		unit = CSS_UNIT_PX;
++	}
++	return value.value == 0 ? 0 :
++			css_unit_len2device_px(style, unit_ctx, value.value,
++					unit);
++}
++
+ /* The px accessors below are the only way to read a property whose computed
+  * value may be a calc() expression: resolving one needs both the client unit
+  * context and the containing block size, neither of which the plain accessors

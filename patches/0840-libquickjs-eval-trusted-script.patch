@@ -1,0 +1,65 @@
+diff --git a/quickjs.c b/quickjs.c
+index f15925f..ec03476 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -648,6 +648,8 @@ struct JSContext {
+                              const char *filename, int line, int flags, int scope_idx);
+     /* VitaSurf: whether text may be made code, or NULL for always */
+     JSEvalGate *eval_gate;
++    /* VitaSurf: an object's text as code, or NULL when none has any */
++    JSEvalCodeOf *eval_code_of;
+     void *user_opaque;
+ };
+ 
+@@ -43651,6 +43653,12 @@ void JS_SetEvalGate(JSContext *ctx, JSEvalGate *gate)
+     ctx->eval_gate = gate;
+ }
+ 
++/* VitaSurf */
++void JS_SetEvalCodeOf(JSContext *ctx, JSEvalCodeOf *code_of)
++{
++    ctx->eval_code_of = code_of;
++}
++
+ static JSValue JS_EvalObject(JSContext *ctx, JSValueConst this_obj,
+                              JSValueConst val, int flags, int scope_idx)
+ {
+@@ -43658,8 +43666,22 @@ static JSValue JS_EvalObject(JSContext *ctx, JSValueConst this_obj,
+     const char *str;
+     size_t len;
+ 
+-    if (!JS_IsString(val))
++    if (!JS_IsString(val)) {
++        /* the specification's HostGetCodeForEval (VitaSurf) */
++        if (JS_IsObject(val) && ctx->eval_code_of) {
++            JSValue code = ctx->eval_code_of(ctx, val);
++
++            if (JS_IsException(code))
++                return code;
++            if (JS_IsString(code)) {
++                ret = JS_EvalObject(ctx, this_obj, code, flags, scope_idx);
++                JS_FreeValue(ctx, code);
++                return ret;
++            }
++            JS_FreeValue(ctx, code);
++        }
+         return js_dup(val);
++    }
+     str = JS_ToCStringLen(ctx, &len, val);
+     if (!str)
+         return JS_EXCEPTION;
+diff --git a/quickjs.h b/quickjs.h
+index 3b78875..0c6e754 100644
+--- a/quickjs.h
++++ b/quickjs.h
+@@ -1273,6 +1273,10 @@ typedef int JSModuleCheckSupportedImportAttributes(JSContext *ctx, void *opaque,
+ typedef bool JSEvalGate(JSContext *ctx, const char *text, size_t len,
+                         char *why, size_t why_size);
+ JS_EXTERN void JS_SetEvalGate(JSContext *ctx, JSEvalGate *gate);
++/* VitaSurf: the text eval runs for an object that stands for code, as a
++   TrustedScript does, or undefined for any other, which eval gives back */
++typedef JSValue JSEvalCodeOf(JSContext *ctx, JSValueConst obj);
++JS_EXTERN void JS_SetEvalCodeOf(JSContext *ctx, JSEvalCodeOf *code_of);
+ 
+ JS_EXTERN void JS_SetModuleLoaderFunc(JSRuntime *rt,
+                                       JSModuleNormalizeFunc *module_normalize,

@@ -36,7 +36,7 @@
  */
 (function(){
 var W=window;
-/* 334 interfaces, parents first */
+/* 339 interfaces, parents first */
 var TABLE=`AbortController|Object|c|0|1|
 EventTarget|Object|c|0|1|
 AbortSignal|EventTarget|i|0|1|
@@ -47,6 +47,7 @@ AnimationEffect|Object|i|0|1|
 AnimationTimeline|Object|i|0|1|
 Event|Object|r|1|1|NONE=0,CAPTURING_PHASE=1,AT_TARGET=2,BUBBLING_PHASE=3
 AnimationEvent|Event|r|1|1|
+AnimationPlaybackEvent|Event|r|1|1|
 Node|EventTarget|i|0|1|ELEMENT_NODE=1,ATTRIBUTE_NODE=2,TEXT_NODE=3,CDATA_SECTION_NODE=4,ENTITY_REFERENCE_NODE=5,ENTITY_NODE=6,PROCESSING_INSTRUCTION_NODE=7,COMMENT_NODE=8,DOCUMENT_NODE=9,DOCUMENT_TYPE_NODE=10,DOCUMENT_FRAGMENT_NODE=11,NOTATION_NODE=12,DOCUMENT_POSITION_DISCONNECTED=1,DOCUMENT_POSITION_PRECEDING=2,DOCUMENT_POSITION_FOLLOWING=4,DOCUMENT_POSITION_CONTAINS=8,DOCUMENT_POSITION_CONTAINED_BY=16,DOCUMENT_POSITION_IMPLEMENTATION_SPECIFIC=32
 Attr|Node|i|0|1|
 Element|Node|i|0|1|
@@ -67,6 +68,20 @@ CSSGroupingRule|CSSRule|i|0|1|
 CSSConditionRule|CSSGroupingRule|i|0|1|
 CSSImportRule|CSSRule|i|0|1|
 CSSKeyframesRule|CSSRule|i|0|1|
+CSSKeyframeRule|CSSRule|i|0|1|
+CSSNestedDeclarations|CSSRule|i|0|1|
+CSSPropertyRule|CSSRule|i|0|1|
+CSSCounterStyleRule|CSSRule|i|0|1|
+CSSViewTransitionRule|CSSRule|i|0|1|
+CSSFontFeatureValuesRule|CSSRule|i|0|1|
+CSSFontPaletteValuesRule|CSSRule|i|0|1|
+CSSPositionTryRule|CSSRule|i|0|1|
+CSSMarginRule|CSSRule|i|0|1|
+CSSLayerStatementRule|CSSRule|i|0|1|
+CSSLayerBlockRule|CSSGroupingRule|i|0|1|
+CSSScopeRule|CSSGroupingRule|i|0|1|
+CSSStartingStyleRule|CSSGroupingRule|i|0|1|
+CSSContainerRule|CSSConditionRule|i|0|1|
 CSSMediaRule|CSSConditionRule|i|0|1|
 CSSNamespaceRule|CSSRule|i|0|1|
 CSSPageRule|CSSGroupingRule|i|0|1|
@@ -90,6 +105,8 @@ UIEvent|Event|r|1|1|
 CompositionEvent|UIEvent|r|1|1|
 ContentVisibilityAutoStateChangeEvent|Event|r|1|1|
 CountQueuingStrategy|Object|r|1|1|
+CompressionStream|Object|r|1|1|
+DecompressionStream|Object|r|1|1|
 CustomElementRegistry|Object|i|0|1|
 CustomEvent|Event|r|1|1|
 CustomStateSet|Object|i|0|1|
@@ -228,6 +245,26 @@ IntersectionObserverEntry|Object|i|0|1|
 KeyboardEvent|UIEvent|r|1|1|DOM_KEY_LOCATION_STANDARD=0,DOM_KEY_LOCATION_LEFT=1,DOM_KEY_LOCATION_RIGHT=2,DOM_KEY_LOCATION_NUMPAD=3
 KeyframeEffect|AnimationEffect|r|1|1|
 Location|Object|i|0|1|
+Geolocation|Object|i|0|1|
+GeolocationPosition|Object|i|0|1|
+GeolocationCoordinates|Object|i|0|1|
+GeolocationPositionError|Object|i|0|1|PERMISSION_DENIED=1,POSITION_UNAVAILABLE=2,TIMEOUT=3
+CredentialsContainer|Object|i|0|1|
+Credential|Object|i|0|1|
+MediaDevices|EventTarget|i|0|1|
+MediaDeviceInfo|Object|i|0|1|
+InputDeviceInfo|MediaDeviceInfo|i|0|1|
+WakeLock|Object|i|0|1|
+WakeLockSentinel|EventTarget|i|0|1|
+CookieStore|EventTarget|i|0|1|
+CookieChangeEvent|Event|r|1|1|
+NetworkInformation|EventTarget|i|0|1|
+SpeechSynthesis|EventTarget|i|0|1|
+SpeechSynthesisUtterance|EventTarget|c|0|1|
+SpeechSynthesisVoice|Object|i|0|1|
+SpeechSynthesisEvent|Event|r|2|1|
+SpeechSynthesisErrorEvent|SpeechSynthesisEvent|r|2|1|
+MathMLElement|Element|i|0|1|
 MediaError|Object|i|0|1|MEDIA_ERR_ABORTED=1,MEDIA_ERR_NETWORK=2,MEDIA_ERR_DECODE=3,MEDIA_ERR_SRC_NOT_SUPPORTED=4
 MediaList|Object|i|0|1|
 MediaQueryList|EventTarget|i|0|1|
@@ -401,6 +438,7 @@ TextEvent|UIEvent|i|0|1|
 TextMetrics|Object|i|0|1|
 TextTrack|EventTarget|i|0|1|
 TextTrackCue|EventTarget|i|0|1|
+VTTCue|TextTrackCue|r|3|1|
 TextTrackCueList|Object|i|0|1|
 TextTrackList|EventTarget|i|0|1|
 TimeRanges|Object|i|0|1|
@@ -481,7 +519,12 @@ MediaKeys|Object|i|0|1|
 MediaKeySession|EventTarget|i|0|1|
 MediaKeyStatusMap|Object|i|0|1|
 MediaKeyMessageEvent|Event|r|2|1|
-MediaEncryptedEvent|Event|r|1|1|`;
+MediaEncryptedEvent|Event|r|1|1|
+LockManager|Object|i|0|1|
+Lock|Object|i|0|1|
+MediaSource|EventTarget|r|0|1|
+SourceBuffer|EventTarget|i|0|1|
+SourceBufferList|EventTarget|i|0|1|`;
 var NODEP=W.Node&&W.Node.prototype;
 var fromPrelude=NV.__vitaFromPrelude||function(){return false;};
 var SHAPE=NV.__vitaShapeInterfaces;
@@ -542,15 +585,56 @@ var ST={win:W,done:Object.create(null),orig:ORIG,claimed:[],nodeP:NODEP,
  'Promise','Date','RegExp','String','Number','Boolean','Symbol','BigInt',
  'ArrayBuffer','DataView','Uint8Array','Proxy'].forEach(function(n){
  var c=globalThis[n];if(c&&c.prototype)ST.claimed.push(c.prototype);});
-/* parents WebIDL puts between interfaces this prelude has: they carry
-   nothing of their own here, and are what the chain passes through */
-['AnimationTimeline','CSSConditionRule'].forEach(function(n){
- if(typeof W[n]!=='function')W[n]=function(){};});
 SHAPE(TABLE,ST);
 /* the interfaces of a unit that has run since (lazy.js) */
 if(Object.keys(ST.later).length)
  Object.defineProperty(NV,'__vitaShapeLater',{value:function(){
   if(Object.keys(ST.later).length)SHAPE(TABLE,ST,true);}});
+/* what the browser's own code says REAL.X for (natives-open.js), taken from
+   the window before a page has it, or as the unit that makes it has run */
+var OWNED=(
+ 'AbortController AbortSignal AnimationEvent AnimationPlaybackEvent Attr '+
+ 'BeforeUnloadEvent Blob CSSFontFaceRule CSSGroupingRule '+
+ 'CSSKeyframesRule CSSMediaRule CSSRule CSSRuleList CSSStyleDeclaration '+
+ 'CSSStyleRule CSSStyleSheet CaretPosition CharacterData ClipboardEvent '+
+ 'CloseEvent CompositionEvent CookieChangeEvent Crypto '+
+ 'CustomElementRegistry DOMException DOMImplementation DOMMatrix '+
+ 'DOMMatrixReadOnly DOMParser DOMPoint DOMPointReadOnly DOMQuad DOMRect '+
+ 'DOMRectReadOnly DOMStringList DataTransfer DataTransferItem '+
+ 'DataTransferItemList Document Element ErrorEvent Event EventTarget '+
+ 'File FileList FocusEvent FontFace FormData FormDataEvent Gamepad '+
+ 'GamepadButton GamepadEvent GeolocationPositionError HTMLElement '+
+ 'HTMLMediaElement HTMLOptionsCollection HTMLScriptElement '+
+ 'HTMLUnknownElement HashChangeEvent Headers History Image ImageData '+
+ 'InputEvent IntersectionObserver KeyboardEvent Location Lock '+
+ 'MediaDeviceInfo MediaError MediaList MediaQueryList '+
+ 'MediaQueryListEvent MediaSource MessageChannel MessageEvent '+
+ 'MessagePort MimeTypeArray MouseEvent MutationObserver MutationRecord '+
+ 'Navigator Node Notification PageTransitionEvent PerformanceObserver '+
+ 'PluginArray PointerEvent PopStateEvent ProgressEvent '+
+ 'PromiseRejectionEvent QuotaExceededError RadioNodeList Range Request '+
+ 'Response SVGGraphicsElement SVGUnitTypes SecurityPolicyViolationEvent '+
+ 'Selection ShadowRoot SharedWorker SourceBuffer SourceBufferList '+
+ 'SpeechSynthesisErrorEvent SpeechSynthesisEvent '+
+ 'SpeechSynthesisUtterance Storage StorageEvent StyleSheetList '+
+ 'SubmitEvent TextDecoder TextEncoder TimeRanges ToggleEvent Touch '+
+ 'TouchEvent TouchList TrackEvent TransitionEvent UIEvent URL '+
+ 'URLSearchParams WebSocket WheelEvent Window Worker XMLDocument '+
+ 'XMLHttpRequest XMLSerializer XPathEvaluator XPathResult'+
+ ' Object Array Function String Number Boolean Symbol Date RegExp Error'+
+ ' EvalError RangeError ReferenceError SyntaxError TypeError URIError'+
+ ' Promise Proxy Reflect Map Set WeakMap WeakSet WeakRef'+
+ ' FinalizationRegistry Math JSON ArrayBuffer DataView Int8Array'+
+ ' Uint8Array Uint8ClampedArray Int32Array Uint32Array Float32Array'+
+ ' Float64Array BigInt').split(' ');
+Object.defineProperty(NV,'__vitaKeepReal',{value:function(names){
+ var lazy=NV.__vitaIsLazy;
+ (names||OWNED).forEach(function(n){
+  if(names&&OWNED.indexOf(n)<0||typeof lazy==='function'&&lazy(W,n))return;
+  var d=Object.getOwnPropertyDescriptor(W,n);
+  if(d&&d.value)Object.defineProperty(REAL,n,{value:d.value,writable:true,
+   configurable:true});});}});
+NV.__vitaKeepReal();
 /* the same interface under its old name, as in a browser */
 if(W.MutationObserver)define(W,'WebKitMutationObserver',{value:W.MutationObserver,
  writable:true,enumerable:false,configurable:true});
@@ -576,4 +660,6 @@ try{delete W.FileReaderSync;}catch(e){}
 if(!W.crossOriginIsolated)try{delete W.SharedArrayBuffer;}catch(e){}
 /* the prototype every el.dataset is made with (prelude.js) */
 if(W.DOMStringMap)NV.__vitaDatasetProto=W.DOMStringMap.prototype;
+/* and the DOM's own methods, now that they are what they will be */
+ownMethods();
 })();

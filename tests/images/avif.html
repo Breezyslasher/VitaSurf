@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<title>AVIF pictures</title>
+<body>
+<script>
+/* Files avifenc wrote from one drawing: 4:2:0, 4:4:4, limited range with
+ * BT.709, grey, 10 bits, alpha, alpha multiplied in, turned, turned and
+ * mirrored, a grid of four, and one in layers. The colours are Chrome's at
+ * six places, l709's the standard's own, of which Chrome falls 12 short in
+ * blue; within 6 passes, as rounding differs. */
+var FILES = [
+ ['a420', 128, 128, 'ff0001ff 00ff01ff 0100fdff ffffffff 000000ff 642a5dff'],
+ ['y444', 128, 128, 'ff0000ff 00ff02ff 0000fdff ffffffff 000000ff 65285cff'],
+ ['l709', 128, 128, 'ff0100ff 01ff03ff 0100ffff ffffffff 000000ff 652a55ff'],
+ ['gray', 128, 128, '4d4d4dff 959595ff 1d1d1dff ffffffff 000000ff 414141ff'],
+ ['d10', 128, 128, 'ff0000ff 00ff00ff 0001fdff fdfffdff 000000ff 63295cff'],
+ ['alpha', 128, 128, 'ff000530 00ff01d0 0500ff30 ffffff80 000000c8 662b5e64'],
+ ['alphap', 128, 128, 'ff000030 00ff02d0 0005ff30 ffffff80 000000c8 61295e64'],
+ ['rot1', 101, 127, '00ff01ff d20633ff ff0001ff ffffffff 0100fdff d365e2ff'],
+ ['both3', 101, 127, 'ff0001ff 2c05daff 00ff01ff ffffffff 000000ff 2a625fff'],
+ ['grid', 128, 128, 'ff0001ff 00ff01ff 0100fdff ffffffff 000000ff 642a5dff'],
+ ['prog', 128, 128, 'ff0001ff 00ff01ff 0100fdff ffffffff 000000ff 65285cff'],
+];
+var PLACES = [[24, 24], [104, 20], [24, 96], [64, 64], [100, 96], [50, 20]], left = FILES.length;
+function ok(name, good, got) { console.log((good ? 'PASS ' : 'FAIL ') + name + (good ? '' : ': ' + got)); }
+function hex(d) { return Array.prototype.map.call(d, function(v) { return ('0' + v.toString(16)).slice(-2); }).join(''); }
+function over(got, want) {
+ var a = parseInt(want.slice(6), 16), worst = 0;
+ for (var i = 0; i < 8; i += 2) {
+  var d = Math.abs(parseInt(got.substr(i, 2), 16) - parseInt(want.substr(i, 2), 16));
+  /* what is hardly there may be any colour */
+  worst = Math.max(worst, i < 6 ? d * a / 255 : d);
+ }
+ return worst;
+}
+FILES.forEach(function(f) {
+ var i = new Image();
+ i.onload = function() {
+  ok(f[0] + ' size', i.naturalWidth === f[1] && i.naturalHeight === f[2], i.naturalWidth + 'x' + i.naturalHeight);
+  var c = document.createElement('canvas'), x;
+  c.width = f[1]; c.height = f[2];
+  x = c.getContext('2d');
+  x.drawImage(i, 0, 0);
+  var want = f[3].split(' ');
+  var got = PLACES.map(function(p) { return p[0] < f[1] && p[1] < f[2] ? hex(x.getImageData(p[0], p[1], 1, 1).data) : ''; });
+  ok(f[0] + ' colours', got.every(function(g, k) { return g === '' || over(g, want[k]) <= 6; }), got.join(' ') + ' for ' + f[3]);
+  if (!--left) rest();
+ };
+ i.onerror = function() { ok(f[0], false, 'refused'); if (!--left) rest(); };
+ i.src = 'avif/' + f[0] + '.avif';
+});
+function rest() {
+ /* files with a head and nothing in them, and a type that is wrong */
+ var bad = [['avif', 'AAAAHGZ0eXBhdmlmAAAAAGF2aWZtaWYxbWlhZg=='], ['png', 'iVBORw0KGgoAAAANSUhEUg=='],
+  ['jpeg', '/9j/4AAQSkZJRgABAQ=='], ['gif', 'R0lGODlhAQ==']], n = bad.length;
+ bad.forEach(function(b) {
+  var i = new Image();
+  i.onload = function() { ok('an empty ' + b[0] + ' is refused', false, 'loaded'); if (!--n) wrong(); };
+  i.onerror = function() { ok('an empty ' + b[0] + ' is refused', true); if (!--n) wrong(); };
+  i.src = 'data:image/' + b[0] + ';base64,' + b[1];
+ });
+}
+function wrong() {
+ var x = new XMLHttpRequest();
+ x.open('GET', 'avif/gray.avif');
+ x.responseType = 'arraybuffer';
+ x.onerror = last;
+ x.onload = function() {
+  var i = new Image();
+  i.onload = function() { ok('an AVIF called a JPEG', i.naturalWidth === 128, i.naturalWidth); last(); };
+  i.onerror = function() { ok('an AVIF called a JPEG', false, 'refused'); last(); };
+  i.src = URL.createObjectURL(new Blob([x.response], { type: 'image/jpeg' }));
+ };
+ x.send();
+}
+function last() {
+ /* VitaSurf's own choice, where Chrome takes the AVIF: it is slower here */
+ if (!/VitaSurf|NetSurf/.test(navigator.userAgent)) { console.log('done'); return; }
+ document.body.insertAdjacentHTML('beforeend', '<picture><source type="image/avif" srcset="avif/y444.avif">' +
+  '<img src="avif/a420.avif"></picture>');
+ var i = document.querySelector('picture img');
+ i.onload = function() { ok('a page\'s other picture is taken', /a420/.test(i.currentSrc), i.currentSrc); console.log('done'); };
+}
+</script>

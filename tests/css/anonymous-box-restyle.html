@@ -1,0 +1,34 @@
+<!DOCTYPE html>
+<title>Restyling an element with boxes made for its layout alone</title>
+<!-- The table made around a cell has a blank style of its own, the same as its
+     parent's where that sets nothing. Restyling the parent had pointed the
+     table at the parent's new style, which the table then released as its
+     own: memory was damaged by the time the page closed, so this test is also
+     that the browser ends well. -->
+<style>
+body { margin: 0; font: 14px sans-serif }
+.row { display: flex }
+.cell { display: table-cell; width: 40px; height: 10px; background: #ddd }
+</style>
+<div id=r></div>
+<script>
+var n = 0, bad = 0;
+function go() {
+  var row = document.createElement('div'), s, i;
+  row.className = 'row';
+  row.innerHTML = '<span><div class=cell></div><div class=cell></div></span><span><div class=cell></div></span>';
+  r.appendChild(row);
+  bad += r.offsetHeight != 10;
+  s = row.firstChild;
+  for (i = 0; i < 4; i++) {
+    s.style.color = 'rgb(' + n + ',' + i + ',1)';
+    bad += s.offsetWidth != 80;
+    s.style.letterSpacing = i + 'px';
+    bad += s.offsetWidth != 80;
+  }
+  row.remove();
+  if (++n < 20) setTimeout(go, 5);
+  else console.log(bad ? 'FAIL ' + bad + ' sizes' : 'PASS');
+}
+setTimeout(go, 50);
+</script>

@@ -1,0 +1,436 @@
+diff --git a/content/fetch.c b/content/fetch.c
+index 84031e6..519ddbf 100644
+--- a/content/fetch.c
++++ b/content/fetch.c
+@@ -531,6 +531,22 @@ void fetch_pump(void)
+ #endif
+ }
+ 
++/* exported interface documented in content/fetch.h */
++bool fetch_wait(struct fetch *f)
++{
++#ifdef WITH_CURL
++	if (f->local) {
++		return false;
++	}
++	if (!f->fetch_is_active && !fetch_dispatch_job(f)) {
++		return false;
++	}
++	return fetch_curl_wait(f->fetcher_handle);
++#else
++	return false;
++#endif
++}
++
+ /* exported interface documented in content/fetch.h */
+ nserror fetcher_init(void)
+ {
+@@ -747,6 +763,20 @@ fetch_start(nsurl *url,
+ 	fetch->no_cors = (meta & FETCH_META_NO_CORS) != 0;
+ 	fetch->dest = (meta >> FETCH_META_DEST) & 0x0f;
+ 	fetch->unsafe_method = (post_urlenc != NULL || post_multipart != NULL);
++	{
++		int i;
++
++		for (i = 0; headers != NULL && headers[i] != NULL; i++) {
++			const char *m = headers[i];
++
++			if (strncmp(m, FETCH_METHOD_HEADER,
++					SLEN(FETCH_METHOD_HEADER)) != 0)
++				continue;
++			m += SLEN(FETCH_METHOD_HEADER);
++			fetch->unsafe_method = strcmp(m, "HEAD") != 0 &&
++					strcmp(m, "OPTIONS") != 0;
++		}
++	}
+ 	fetch->post_len = post_urlenc != NULL ? post_len : 0;
+ 	fetch->p = p;
+ 	fetch->host = nsurl_get_component(url, NSURL_HOST);
+diff --git a/content/fetch.h b/content/fetch.h
+index 3a2dd21..f66bed3 100644
+--- a/content/fetch.h
++++ b/content/fetch.h
+@@ -419,4 +419,23 @@ nserror fetch_fdset(fd_set *read_fd_set, fd_set *write_fd_set, fd_set *except_fd
+  */
+ void fetch_pump(void);
+ 
++/**
++ * What a header given to fetch_start begins with that is the request's
++ * method (VitaSurf): for one that is neither GET nor a body's POST. A page
++ * cannot give a header of that name.
++ */
++#define FETCH_METHOD_HEADER ":method:"
++
++/**
++ * Go on with one fetch, and hand on what comes of it and of no other
++ * (VitaSurf): a synchronous XMLHttpRequest, called again and again until its
++ * callback has said that it ended.
++ *
++ * \param f  The fetch, which is started if it waits for a slot, and which may
++ *           be gone when this returns true
++ * \return false where it cannot: inside a fetcher's callback, or for a
++ *         scheme that is not fetched over the network
++ */
++bool fetch_wait(struct fetch *f);
++
+ #endif
+diff --git a/content/fetchers/curl.c b/content/fetchers/curl.c
+index ffb6e6c..af4731d 100644
+--- a/content/fetchers/curl.c
++++ b/content/fetchers/curl.c
+@@ -345,6 +345,7 @@ struct curl_fetch_info {
+ 	bool deliver_listed;	/**< on deliver_fetches */
+ 	bool deliver_paused;	/**< the thread paused it for room */
+ 	struct curl_held *deliver;	/**< taken from held, to hand on */
++	char *method;		/**< other than GET and a form's POST, or NULL */
+ 	struct curl_fetch_info *deliver_next;
+ };
+ 
+@@ -872,6 +873,7 @@ static struct curl_fetch_info *fetch_alloc(void)
+ 	fetch->deliver_listed = false;
+ 	fetch->deliver_paused = false;
+ 	fetch->deliver = NULL;
++	fetch->method = NULL;
+ 	fetch->deliver_next = NULL;
+ 
+ 	return fetch;
+@@ -1024,6 +1026,16 @@ fetch_curl_setup(struct fetch *parent_fetch,
+ 
+ 	/* And add any headers specified by the caller */
+ 	for (i = 0; headers[i] != NULL; i++) {
++		/* the method, which is no header (VitaSurf) */
++		if (strncmp(headers[i], FETCH_METHOD_HEADER,
++				SLEN(FETCH_METHOD_HEADER)) == 0) {
++			free(fetch->method);
++			fetch->method = strdup(headers[i] +
++					SLEN(FETCH_METHOD_HEADER));
++			if (fetch->method == NULL)
++				goto failed;
++			continue;
++		}
+ 		APPEND(fetch->headers, headers[i]);
+ 	}
+ 
+@@ -1036,6 +1048,7 @@ failed:
+ 	nsurl_unref(fetch->url);
+ 	fetch_curl_free_postdata(fetch->postdata);
+ 	curl_slist_free_all(fetch->headers);
++	free(fetch->method);
+ 	free(fetch);
+ 	return NULL;
+ }
+@@ -1622,6 +1635,11 @@ static CURLcode fetch_curl_set_postdata(struct curl_fetch_info *f)
+ 		return code;					\
+ 	}
+ 
++	/* set again each time, as the handle is reused: a HEAD's answer has
++	 * no body to wait for (VitaSurf) */
++	SETOPT(CURLOPT_NOBODY, 0L);
++	SETOPT(CURLOPT_CUSTOMREQUEST, f->method);
++
+ 	switch (f->postdata->type) {
+ 	case FETCH_POSTDATA_NONE:
+ 		SETOPT(CURLOPT_POSTFIELDS, NULL);
+@@ -1650,6 +1668,9 @@ static CURLcode fetch_curl_set_postdata(struct curl_fetch_info *f)
+ 		SETOPT(NSCURL_POSTDATA_CURLOPT, f->curl_postdata);
+ 		break;
+ 	}
++	if (f->method != NULL && strcmp(f->method, "HEAD") == 0) {
++		SETOPT(CURLOPT_NOBODY, 1L);
++	}
+ 	return code;
+ }
+ 
+@@ -2269,6 +2290,7 @@ static void fetch_curl_free_now(struct curl_fetch_info *f)
+ 	free(f->location);
+ 	free(f->cookie_string);
+ 	free(f->realm);
++	free(f->method);
+ 	if (f->headers) {
+ 		curl_slist_free_all(f->headers);
+ 	}
+@@ -3492,6 +3514,38 @@ static void fetch_curl_net_take(void)
+ 	}
+ }
+ 
++/* hand on what one fetch, off deliver_fetches now, has of it */
++static void fetch_curl_net_deliver_fetch(struct curl_fetch_info *f)
++{
++	bool paused = f->deliver_paused;
++
++	f->deliver_next = NULL;
++	f->deliver_listed = false;
++	f->deliver_paused = false;
++	while (f->deliver != NULL) {
++		struct curl_held *h = f->deliver;
++
++		f->deliver = h->next;
++		if (!fetch_curl_deliver_one(f, h)) {
++			/* the rest is not wanted */
++			while (f->deliver != NULL) {
++				struct curl_held *x = f->deliver;
++
++				f->deliver = x->next;
++				free(x->cap);
++				free(x);
++			}
++		}
++		free(h->cap);
++		free(h);
++	}
++	if (paused) {
++		/* stopped or not: a stopped one is let go on to
++		 * end, as its next chunk is refused */
++		fetch_curl_net_ask(f, NET_UNPAUSE);
++	}
++}
++
+ /*
+  * Hand on what was taken from the network thread, then let the
+  * transfers it paused for room go on (VitaSurf).
+@@ -3500,37 +3554,37 @@ static void fetch_curl_net_deliver(void)
+ {
+ 	while (deliver_fetches != NULL) {
+ 		struct curl_fetch_info *f = deliver_fetches;
+-		bool paused = f->deliver_paused;
+ 
+ 		deliver_fetches = f->deliver_next;
+ 		if (deliver_fetches == NULL) {
+ 			deliver_fetches_tail = NULL;
+ 		}
+-		f->deliver_next = NULL;
+-		f->deliver_listed = false;
+-		f->deliver_paused = false;
+-		while (f->deliver != NULL) {
+-			struct curl_held *h = f->deliver;
+-
+-			f->deliver = h->next;
+-			if (!fetch_curl_deliver_one(f, h)) {
+-				/* the rest is not wanted */
+-				while (f->deliver != NULL) {
+-					struct curl_held *x = f->deliver;
+-
+-					f->deliver = x->next;
+-					free(x->cap);
+-					free(x);
+-				}
+-			}
+-			free(h->cap);
+-			free(h);
+-		}
+-		if (paused) {
+-			/* stopped or not: a stopped one is let go on to
+-			 * end, as its next chunk is refused */
+-			fetch_curl_net_ask(f, NET_UNPAUSE);
++		fetch_curl_net_deliver_fetch(f);
++	}
++}
++
++/* hand on what one fetch, off held_fetches now, holds */
++static void fetch_curl_flush_fetch(struct curl_fetch_info *f)
++{
++	bool paused = f->held_paused;
++
++	f->held_listed = false;
++	f->held_paused = false;
++	while (f->held != NULL) {
++		struct curl_held *h = f->held;
++
++		f->held = h->next;
++		if (f->held == NULL) {
++			f->held_tail = NULL;
+ 		}
++		curl_held_bytes -= h->len;
++		(void)fetch_curl_deliver_one(f, h);
++		free(h->cap);
++		free(h);
++	}
++	if (paused && f->curl_handle != NULL && !f->abort &&
++	    !f->stopped) {
++		curl_easy_pause(f->curl_handle, CURLPAUSE_CONT);
+ 	}
+ }
+ 
+@@ -3549,28 +3603,94 @@ static void fetch_curl_flush_held(void)
+ 	}
+ 	while (held_fetches != NULL) {
+ 		struct curl_fetch_info *f = held_fetches;
+-		bool paused = f->held_paused;
+ 
+ 		held_fetches = f->held_next;
+-		f->held_listed = false;
+-		f->held_paused = false;
+-		while (f->held != NULL) {
+-			struct curl_held *h = f->held;
++		fetch_curl_flush_fetch(f);
++	}
++}
+ 
+-			f->held = h->next;
+-			if (f->held == NULL) {
+-				f->held_tail = NULL;
+-			}
+-			curl_held_bytes -= h->len;
+-			(void)fetch_curl_deliver_one(f, h);
+-			free(h->cap);
+-			free(h);
++/* take a fetch off a list through held_next, deliver_next or done_next,
++ * whichever is at an offset in it; whether it was there */
++static bool fetch_curl_unlist(struct curl_fetch_info **list,
++		struct curl_fetch_info **tail, size_t next,
++		struct curl_fetch_info *f)
++{
++	struct curl_fetch_info **pp = list, *prev = NULL;
++
++#define NEXT(x) ((struct curl_fetch_info **)(void *)((char *)(x) + next))
++	while (*pp != NULL && *pp != f) {
++		prev = *pp;
++		pp = NEXT(*pp);
++	}
++	if (*pp == NULL)
++		return false;
++	*pp = *NEXT(f);
++	*NEXT(f) = NULL;
++#undef NEXT
++	if (tail != NULL && *tail == f)
++		*tail = prev;
++
++	return true;
++}
++
++/* exported interface documented in content/fetchers/curl.h */
++bool fetch_curl_wait(void *vf)
++{
++	struct curl_fetch_info *f = vf;
++
++	if (inside_curl || fetch_curl_multi == NULL)
++		return false;
++
++	fetch_curl_pump();
++
++	inside_curl = true;
++#ifdef FETCH_CURL_RESOLVE
++	if (f->resolving) {
++		int r = fetch_curl_resolve_try(f);
++
++		if (r != 0)
++			fetch_curl_resolve_unlink(f);
++		if (r < 0)
++			fetch_curl_done(f, CURLE_COULDNT_RESOLVE_HOST);
++		inside_curl = false;
++		return true;
++	}
++#endif
++	if (net_threaded) {
++		fetch_curl_net_take();
++		if (f->deliver_listed) {
++			fetch_curl_unlist(&deliver_fetches,
++					&deliver_fetches_tail,
++					offsetof(struct curl_fetch_info,
++						deliver_next), f);
++			fetch_curl_net_deliver_fetch(f);
+ 		}
+-		if (paused && f->curl_handle != NULL && !f->abort &&
+-		    !f->stopped) {
+-			curl_easy_pause(f->curl_handle, CURLPAUSE_CONT);
++		if (f->done_where == 2 &&
++		    fetch_curl_unlist(&ready_fetches, &ready_fetches_tail,
++				offsetof(struct curl_fetch_info, done_next),
++				f)) {
++			f->done_where = 0;
++			f->done_pending = false;
++			fetch_curl_done(f, f->done_result);
++		}
++	} else {
++		if (f->held_listed) {
++			fetch_curl_unlist(&held_fetches, NULL,
++					offsetof(struct curl_fetch_info,
++						held_next), f);
++			fetch_curl_flush_fetch(f);
++		}
++		if (f->done_pending &&
++		    fetch_curl_unlist(&done_fetches, &done_fetches_tail,
++				offsetof(struct curl_fetch_info, done_next),
++				f)) {
++			f->done_pending = false;
++			fetch_curl_done(f, f->done_result);
+ 		}
+ 	}
++	inside_curl = false;
++
++	return true;
+ }
+ 
+ /*
+diff --git a/content/fetchers/curl.h b/content/fetchers/curl.h
+index 68e3075..50fb8a8 100644
+--- a/content/fetchers/curl.h
++++ b/content/fetchers/curl.h
+@@ -57,6 +57,16 @@ bool fetch_curl_pump(void);
+  */
+ bool fetch_curl_pump_tick(void);
+ 
++/**
++ * Let transfers run, and hand on what has come for one fetch alone
++ * (VitaSurf), for a script that waits for it. See fetch_wait.
++ *
++ * \param vf  The fetcher's own fetch, which may have ended and be gone
++ *            when this returns true
++ * \return false inside a fetcher's callback, where it cannot
++ */
++bool fetch_curl_wait(void *vf);
++
+ /**
+  * A copy of the handle every fetch starts from, with the CA bundle,
+  * proxy, user agent and timeouts already set (VitaSurf). For the one
+diff --git a/utils/filepath.c b/utils/filepath.c
+index 0af1554..694eb20 100644
+--- a/utils/filepath.c
++++ b/utils/filepath.c
+@@ -275,14 +275,16 @@ expand_path(const char *path, int pathlen)
+ 			if (envv == NULL) {
+ 				memmove(exp + cstart,
+ 					exp + cloop + 1,
+-					explen - cloop - 1);
+-				explen -= replen;
++					explen - cloop);
++				explen -= replen + 1;
+ 			} else {
+ 				char *tmp;
+ 				envlen = strlen(envv);
+-				/* not made smaller before the rest is moved
+-				 * down, which was read past its end
+-				 * (VitaSurf) */
++				/* not made smaller before the rest, and the
++				 * NUL after it, is moved down. explen is what
++				 * strlen would give throughout: it had come to
++				 * count the NUL, and a second ${} was read
++				 * past its end (VitaSurf) */
+ 				tmp = envlen > replen ? realloc(exp,
+ 						explen + envlen - replen) : exp;
+ 				if (tmp == NULL) {
+@@ -292,18 +294,20 @@ expand_path(const char *path, int pathlen)
+ 				exp = tmp;
+ 				memmove(exp + cstart + envlen,
+ 					exp + cloop + 1,
+-					explen - cloop - 1);
++					explen - cloop);
+ 				memmove(exp + cstart, envv, envlen);
+-				explen += envlen - replen;
++				explen += envlen - replen - 1;
+ 			}
+-			cloop -= replen;
++			/* on from what came of it */
++			cloop = cstart + (envv != NULL ? envlen : 0);
+ 			cstart = -1;
++			continue;
+ 		}
+ 
+ 		cloop++;
+ 	}
+ 
+-	if (explen == 1) {
++	if (explen == 0) {
+ 		free(exp);
+ 		exp = NULL;
+ 	}

@@ -109,10 +109,13 @@ static const char *const when_text[] = {
 
 enum setting {
 	SET_JAVASCRIPT,
+	SET_JIT,
 	SET_IMAGES,
 	SET_DARK_MODE,
+	SET_ANIMATIONS,
 	SET_PHONE_LAYOUT,
 	SET_MOBILE_SITES,
+	SET_LOGINS,
 	SET_CACHE,
 	SET_PUMP,
 	SET_RCVBUF,
@@ -146,6 +149,11 @@ static const struct setting_info settings[SET_COUNT] = {
 		VITA_FLAG_COUNT, false,
 		"Run the scripts pages carry. Most sites need them to work: "
 		"menus, logins, video and every web app." },
+	[SET_JIT] = { CAT_PAGES, "Machine code for scripts", WHEN_RESTART,
+		VITA_FLAG_JIT, false,
+		"An experiment: make a script's busiest loops ARM code. It "
+		"helps scripts that work mostly on numbers and few others. "
+		"Turn it off if a page goes wrong." },
 	[SET_IMAGES] = { CAT_PAGES, "Images", WHEN_NEW_PAGES,
 		VITA_FLAG_COUNT, false,
 		"Fetch and show pictures and CSS background images. Off "
@@ -153,7 +161,13 @@ static const struct setting_info settings[SET_COUNT] = {
 	[SET_DARK_MODE] = { CAT_PAGES, "Dark mode", WHEN_NEW_PAGES,
 		VITA_FLAG_COUNT, false,
 		"Ask pages for their dark theme, where they have one "
-		"(prefers-color-scheme), and draw these menus dark." },
+		"(prefers-color-scheme), and draw the browser dark." },
+	[SET_ANIMATIONS] = { CAT_PAGES, "Animations", WHEN_NEW_PAGES,
+		VITA_FLAG_COUNT, false,
+		"Draw the frames of a page's animations and transitions. Off "
+		"shows each where it ends, and asks pages to move less "
+		"(prefers-reduced-motion), which leaves more time for the "
+		"rest." },
 	[SET_PHONE_LAYOUT] = { CAT_PAGES, "Phone layouts", WHEN_NEW_PAGES,
 		VITA_FLAG_COUNT, false,
 		"Lay out a page that asks for the device's width as a phone "
@@ -165,6 +179,12 @@ static const struct setting_info settings[SET_COUNT] = {
 		"choose their mobile site from a list of phone browsers "
 		"(YouTube, Wikipedia) send it. Sites take VitaSurf for "
 		"Chrome while it is on." },
+	[SET_LOGINS] = { CAT_PAGES, "Save passwords and entries", WHEN_NOW,
+		VITA_FLAG_NO_LOGINS, true,
+		"Offer to save the logins you use, and remember the names and "
+		"addresses you type, for the next form. They are kept on the "
+		"card, encrypted for this console. The Start menu's Tools has "
+		"the list." },
 	[SET_ADBLOCK] = { CAT_NETWORK, "Block ads and trackers", WHEN_RESTART,
 		VITA_FLAG_NO_ADBLOCK, false,
 		"Refuse connections to known advertising, analytics and "
@@ -271,6 +291,8 @@ static bool value_of(enum setting s)
 		return nsoption_bool(foreground_images);
 	case SET_DARK_MODE:
 		return nsoption_bool(prefer_dark_mode);
+	case SET_ANIMATIONS:
+		return nsoption_bool(css_animations);
 	case SET_PHONE_LAYOUT:
 		return nsoption_int(device_scale) != 100;
 	case SET_MOBILE_SITES:
@@ -308,6 +330,9 @@ static void change(enum setting s)
 		break;
 	case SET_DARK_MODE:
 		nsoption_set_bool(prefer_dark_mode, on);
+		break;
+	case SET_ANIMATIONS:
+		nsoption_set_bool(css_animations, on);
 		break;
 	case SET_PHONE_LAYOUT:
 		/* a page takes it as it is created (content_viewport_factor) */
@@ -366,6 +391,7 @@ static void make_again(void *unused)
 		window = NULL;
 	}
 	vita_menu_restyle();
+	vitasurf_apply_theme();
 	if (open && build()) {
 		fbtk_set_zorder(window, INT_MIN);
 		fbtk_set_mapping(window, true);

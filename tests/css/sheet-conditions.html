@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<!-- A sheet's media attribute is a media query list, and a sheet can be
+     switched off. The attribute was searched for the words screen and all, so
+     a sheet for "(min-width: 500px)" styled nothing and one for "screen and
+     (max-width: 500px)", or "all and (-ms-high-contrast: none)", styled every
+     page, firefox.com's among them. disabled, on a sheet or its element, did
+     nothing. A variable declared on :root by a sheet that does not apply was
+     read all the same. The expected lines are Chrome's. -->
+<meta charset=utf-8><title>Sheet conditions</title>
+<style>body{margin:0}#w{width:10px}#v{width:var(--no,20px)}</style>
+<style media="(max-width:500px)">body{--a:1}:root{--no:90px}</style><style media="(min-width:500px)">body{--b:1}</style><style media="screen and (max-width:500px)">body{--c:1}</style><style media="print">body{--d:1}</style><style media="(foo)">body{--e:1}</style><style media="all and (-ms-high-contrast:none)">body{--f:1}</style>
+<link rel=stylesheet media="(max-width:500px)" href="data:text/css,body{--g:1}"><link rel=stylesheet media="(min-width:500px)" href="data:text/css,body{--h:1}"><link rel=stylesheet media="screen and (max-width:500px)" href="data:text/css,body{--i:1}">
+<style media="not print">body{--j:1}</style><style media="print, (min-width:300px)">body{--k:1}</style><style media="tty">body{--l:1}</style>
+<style media="only screen">body{--m:1}</style><style media=",">body{--n:1}</style><style media="  ">body{--o:1}</style><style media="SCREEN">body{--p:1}</style><style media="(prefers-color-scheme:dark)">body{--q:1}</style>
+<style id=s1>body{--A:1}#w{width:30px}</style><style id=s2>body{--B:1}</style>
+<link id=l1 rel=stylesheet href="data:text/css,body{--C:1}"><link id=l2 rel=stylesheet href="data:text/css,body{--D:1}"><link id=l3 disabled rel=stylesheet href="data:text/css,body{--E:1}"><link id=l4 rel=stylesheet href="data:text/css,body{--G:1}">
+<body><div id=w></div><div id=v></div><iframe id=f style="width:200px;height:50px;border:0" srcdoc="<style media='(min-width:300px)'>body{color:rgb(1,2,3)}</style><body>x"></iframe>
+<script>
+var out=[],want=["lists .b.....h.jk.m.op.","20","all and (-ms-high-contrast: none) 000","not all and (-ms-high-contrast: none) 000","(foo) 000","(foo: bar) or (min-width: 1px) 111","not (foo: bar) 000","(foo:bar) and (min-width:1px) 000","(-webkit-min-device-pixel-ratio: 0) 111","all and (-moz-images-in-menus:0) 000","screen and (min-width:0\\0) 000","(foo(1)) 000","not (min-width: foo) 000","(min-width) 000","(color) 111","not (prefers-contrast: more) 111","not ((foo:bar) and (min-width:1px)) 000","not ((foo:bar) and (max-width:1px)) 111","not (min-width:9999px) 111","not screen and (foo:bar) 000","screen, (foo:bar) 111","start ABCD..G","true,true","30","s1.sheet .BCD..G","10","s2 ..CD..G","l1.sheet ...D..G","l2 ......G","true,,true,false","back AB....G","30","adopt print AB....G","adopt screen AB...FG","adopt off AB....G","l4 attribute AB.....","later AB.DE.G","s2.media A..DE.G","mediaText AB.DE.G","print|screen","(max-width:3px)|(max-width: 3px)","attribute A..DE.G","append AB.DE.G","(max-width: 3px), screen","delete A..DE.G","NotFoundError","put AB.DE.G","[] 0","rgb(0, 0, 0)","rgb(1, 2, 3)"]
+;
+function log(s){out.push(String(s));}
+function $(x){return document.getElementById(x);}
+var c=getComputedStyle(document.body);
+function show(n,set){log(n+' '+set.split('').map(function(x){return c.getPropertyValue('--'+x)?x:'.';}).join(''));}
+function big(n){show(n,'ABCDEFG');}
+var Q=["all and (-ms-high-contrast: none)", "not all and (-ms-high-contrast: none)", "(foo)", "(foo: bar) or (min-width: 1px)", "not (foo: bar)", "(foo:bar) and (min-width:1px)", "(-webkit-min-device-pixel-ratio: 0)", "all and (-moz-images-in-menus:0)", "screen and (min-width:0\\0)", "(foo(1))", "not (min-width: foo)", "(min-width)", "(color)", "not (prefers-contrast: more)", "not ((foo:bar) and (min-width:1px))", "not ((foo:bar) and (max-width:1px))", "not (min-width:9999px)", "not screen and (foo:bar)", "screen, (foo:bar)"];
+onload=function(){setTimeout(function(){
+ show('lists','abcdefghijklmnopq');log($('v').offsetWidth);
+ Q.forEach(function(s){var st=document.createElement('style');st.textContent='@media '+s+'{body{--x:1}}';document.head.append(st);
+  var a=c.getPropertyValue('--x');st.remove();
+  var l=document.createElement('style');l.media=s;l.textContent='body{--y:1}';document.head.append(l);
+  var b=c.getPropertyValue('--y');l.remove();
+  log(s+' '+(a?1:0)+(b?1:0)+(matchMedia(s).matches?1:0));});
+ big('start');log([l3.disabled,l3.sheet===null]);log($('w').offsetWidth);
+ s1.sheet.disabled=true;big('s1.sheet');log($('w').offsetWidth);
+ s2.disabled=true;big('s2');l1.sheet.disabled=true;big('l1.sheet');l2.disabled=true;big('l2');
+ log([s2.sheet.disabled,l2.sheet,l2.hasAttribute('disabled'),s2.hasAttribute('disabled')]);
+ s1.sheet.disabled=false;s2.disabled=false;big('back');log($('w').offsetWidth);
+ var k=new CSSStyleSheet({media:'print'});k.replaceSync('body{--F:1}');document.adoptedStyleSheets=[k];big('adopt print');
+ k.media.mediaText='screen';big('adopt screen');k.disabled=true;big('adopt off');
+ l4.setAttribute('disabled','');big('l4 attribute');l4.removeAttribute('disabled');l3.disabled=false;l2.disabled=false;
+ setTimeout(function(){
+  big('later');s2.media='print';big('s2.media');s2.sheet.media.mediaText='screen';big('mediaText');
+  log(s2.media+'|'+s2.sheet.media.mediaText);s2.media='(max-width:3px)';log(s2.media+'|'+s2.sheet.media.mediaText);big('attribute');
+  s2.sheet.media.appendMedium('screen');big('append');log(s2.sheet.media.mediaText);s2.sheet.media.deleteMedium('screen');big('delete');
+  try{s2.sheet.media.deleteMedium('tv');}catch(e){log(e.name);}
+  s2.sheet.media='all';big('put');s2.removeAttribute('media');log('['+s2.sheet.media.mediaText+'] '+s2.sheet.media.length);
+  var d=$('f').contentDocument,w=$('f').contentWindow;
+  log(w.getComputedStyle(d.body).color);$('f').style.width='400px';$('f').offsetWidth;
+  setTimeout(function(){log(w.getComputedStyle(d.body).color);
+   for(var i=0;i<Math.max(out.length,want.length);i++)
+    console.log((out[i]===want[i]?'PASS ':'FAIL ')+out[i]+(out[i]===want[i]?'':', Chrome: '+want[i]));
+ },300);
+ },400);},300);};
+</script>

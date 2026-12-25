@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<!-- A legend's top margin does nothing, and its bottom one is a part of it: what is after it begins below both, or below the border, and its own margin adds to that.
+     Expected: every line PASS, the values Chrome's, to 0 pixels, leaving out how wide text is. -->
+<html><head><meta charset="utf-8"><title>A legend's margins</title><style>
+body { margin: 0; font: 14px/20px "DejaVu Sans" }
+.g0 { width:200px;margin:0 0 10px;display:flow-root }
+.g0 fieldset { margin:0;padding:4px;border:1px solid }
+.g0 .o { border:0 }
+.g0 legend { padding:0;height:20px;width:30px }
+.g0 .m { margin:8px 0;height:10px;display:block }
+.own { display: flow-root; width: 300px }
+</style></head><body>
+<section class=g0><fieldset><legend style="margin-bottom:5px"></legend><div class=m></div></fieldset></section>
+<section class=g0><fieldset class=o><legend style="margin-bottom:5px"></legend><div class=m></div></fieldset></section>
+<section class=g0><fieldset><legend style="margin-bottom:-5px"></legend><div class=m></div></fieldset></section>
+<section class=g0><fieldset><legend style="margin-top:6px"></legend><div class=m></div></fieldset></section>
+<section class=g0><fieldset><legend style="margin-top:-6px"></legend><div class=m></div></fieldset></section>
+<section class=g0><fieldset style="border-top-width:40px"><legend></legend><div class=m></div></fieldset></section>
+<section class=g0><fieldset style="border-top-width:40px"><legend style="margin-bottom:12px"></legend><div class=m></div></fieldset></section>
+<section class=g0><fieldset style="border-top-width:40px"><legend style="margin-bottom:30px"></legend><div class=m></div></fieldset></section>
+<section class=g0><fieldset style="border-top-width:40px"><legend style="margin-top:12px"></legend><div class=m></div></fieldset></section>
+<section class=g0><fieldset><legend style="margin-bottom:5px"></legend></fieldset></section>
+<section class=g0><fieldset><legend style="margin-bottom:5px"></legend><div style="float:left;width:20px;height:20px"></div></fieldset></section>
+<section class=g0><fieldset><legend style="margin:5px 0"></legend><i style="display:inline-block;vertical-align:top;width:20px;height:20px"></i></fieldset></section>
+<section class=g0><fieldset style="height:60px"><legend style="margin-bottom:5px"></legend><div class=m></div></fieldset></section>
+<script>
+function boxes(s) {
+  var o = s.getBoundingClientRect();
+  return [[s.offsetWidth, s.offsetHeight]].concat([].map.call(s.querySelectorAll(':not(br):not(span)'), function (e) {
+    var r = e.getBoundingClientRect();
+    return [r.x - o.x, r.y - o.y, r.width, r.height].map(Math.round);
+  }));
+}
+var want = [
+[[200,60],[0,0,200,60],[5,0,30,20],[5,37,190,10]],
+[[200,59],[0,0,200,59],[4,0,30,20],[4,37,192,10]],
+[[200,50],[0,0,200,50],[5,0,30,20],[5,27,190,10]],
+[[200,55],[0,0,200,55],[5,0,30,20],[5,32,190,10]],
+[[200,55],[0,0,200,55],[5,0,30,20],[5,32,190,10]],
+[[200,75],[0,0,200,75],[5,10,30,20],[5,52,190,10]],
+[[200,77],[0,0,200,77],[5,10,30,20],[5,54,190,10]],
+[[200,95],[0,0,200,95],[5,10,30,20],[5,72,190,10]],
+[[200,75],[0,0,200,75],[5,10,30,20],[5,52,190,10]],
+[[200,34],[0,0,200,34],[5,0,30,20]],
+[[200,54],[0,0,200,54],[5,0,30,20],[5,29,20,20]],
+[[200,54],[0,0,200,54],[5,0,30,20],[5,29,20,20]],
+[[200,70],[0,0,200,70],[5,0,30,20],[5,37,190,10]]
+];
+addEventListener('load', function () {
+  [].forEach.call(document.querySelectorAll('section'), function (s, i) {
+    var got = boxes(s), w = want[i], ok = got.length == w.length;
+    for (var j = 0; ok && j < w.length; j++)
+      for (var k = 0; k < w[j].length; k++)
+        /* across, only what is no text's width */
+        if ((w[j].length == 2 || k == 1 || k == 3 || (k == 2 && w[j][2] >= 40)) &&
+            Math.abs(got[j][k] - w[j][k]) > 0) ok = false;
+    console.log((ok ? 'PASS ' : 'FAIL ') + i + ' ' + s.innerHTML.slice(0, 90) +
+      (ok ? '' : ': ' + JSON.stringify(got) + ' not ' + JSON.stringify(w)));
+  });
+});
+</script></body></html>

@@ -1,0 +1,73 @@
+diff --git a/content/handlers/html/box_construct.c b/content/handlers/html/box_construct.c
+index 7da830e..ce1c289 100644
+--- a/content/handlers/html/box_construct.c
++++ b/content/handlers/html/box_construct.c
+@@ -5515,6 +5515,35 @@ static void hide_unlink_gadgets(struct box *b)
+ 	}
+ }
+ 
++/**
++ * Take the floats that are no longer in the tree off the lists of the boxes
++ * round them (VitaSurf). A float is on its block formatting context's list,
++ * which a layout makes again only where it lays that block out: a carousel's
++ * slides built again on their own were freed with its window still listing
++ * the old ones, and the next layout walked them.
++ *
++ * \param pb  what the boxes were taken out of
++ */
++static void hide_unlink_floats(html_content *c, struct box *pb)
++{
++	struct box **at, *top;
++
++	for (; pb != NULL; pb = pb->parent) {
++		for (at = &pb->float_children; *at != NULL; ) {
++			for (top = *at; top->parent != NULL; top = top->parent)
++				;
++			if (top == c->layout) {
++				at = &(*at)->next_float;
++			} else {
++				struct box *gone = *at;
++
++				*at = gone->next_float;
++				gone->next_float = NULL;
++			}
++		}
++	}
++}
++
+ /**
+  * Take an inline-level element that has just been hidden out of the line
+  * it is in (VitaSurf): an atomic one's box (inline-block, inline-flex, a
+@@ -5621,6 +5650,7 @@ static bool box_hide_inline(html_content *c, struct box *box)
+ 	for (b = box; b != NULL; b = b->next)
+ 		b->parent = NULL;
+ 
++	hide_unlink_floats(c, pb);
+ 	for (; pb != NULL; pb = pb->parent)
+ 		pb->max_width = UNKNOWN_MAX_WIDTH;
+ 	return true;
+@@ -5710,6 +5740,7 @@ static bool box_hide_element(html_content *c, struct box *box)
+ 	html_clear_box_nodes(box);
+ 	box->parent = NULL;
+ 
++	hide_unlink_floats(c, pb);
+ 	for (; pb != NULL; pb = pb->parent)
+ 		pb->max_width = UNKNOWN_MAX_WIDTH;
+ 	return true;
+diff --git a/content/handlers/html/layout.c b/content/handlers/html/layout.c
+index b250933..cb39fe4 100644
+--- a/content/handlers/html/layout.c
++++ b/content/handlers/html/layout.c
+@@ -8590,6 +8590,12 @@ bool layout_block_context_single(
+ 		NSLOG(layout, DEBUG,  "box %p, cx %i, cy %i, width %i",
+ 				box, cx, cy, box->width);
+ 
++		/* what floats in it is on this block's list. One that had a
++		 * context of its own, before its overflow became visible, had
++		 * kept its own list of them too, which outlived them
++		 * (VitaSurf) */
++		box->float_children = NULL;
++
+ 		/* Layout (except tables). */
+ 		if (box->object) {
+ 			if (!layout_block_object(box))

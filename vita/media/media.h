@@ -74,6 +74,10 @@ struct media_packet {
 	int64_t offset;		/**< where it is in the resource */
 	uint32_t size;		/**< its bytes */
 	bool key;		/**< a random access point */
+	uint32_t end_trim;	/**< samples at its end that are not heard */
+	/** its bytes, where the demuxer has them, until it is asked for the
+	 * next; else NULL, and they are read from offset */
+	const uint8_t *data;
 };
 
 /**

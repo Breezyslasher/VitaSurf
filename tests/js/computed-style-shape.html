@@ -1,0 +1,35 @@
+<!DOCTYPE html><title>computed style shape</title>
+<style>#a{color:red;width:100px;margin:3px;--v:7}</style>
+<div id=a style="_height:1px">t</div><pre id=out></pre>
+<script>
+/* getComputedStyle looks to a script as a browser's does: an anti-adblock
+   script that finds otherwise takes it for a blocker's doing. */
+var bad=[],a=document.getElementById('a'),g=window.getComputedStyle;
+function is(n,got,want){if(got!==want)bad.push(n+' is '+got+', not '+want);}
+function throws(n,f,name){try{f();bad.push(n+' did not throw');}catch(e){is(n,e.name,name);}}
+is('name',g.name,'getComputedStyle');is('length',g.length,1);
+is('prototype','prototype' in g,false);
+is('native',/\[native code\]/.test(String(g)),true);
+throws('no element',function(){g();},'TypeError');
+throws('a text node',function(){g(a.firstChild);},'TypeError');
+throws('new',function(){new g(a);},'TypeError');
+var cs=g(a);
+is('tag',Object.prototype.toString.call(cs),'[object CSSStyleDeclaration]');
+is('proto',Object.getPrototypeOf(cs),CSSStyleDeclaration.prototype);
+is('method',cs.getPropertyValue,CSSStyleDeclaration.prototype.getPropertyValue);
+is('method name',cs.getPropertyValue.name,'getPropertyValue');
+is('color',cs.color,'rgb(255, 0, 0)');is('dashed',cs['margin-left'],'3px');
+is('getPropertyValue',cs.getPropertyValue('margin-left'),'3px');
+is('custom',cs.getPropertyValue('--v'),'7');is('width',cs.width,'100px');
+is('length of list',cs.length>50,true);is('item',cs.item(0).length>0,true);
+is('cssText',cs.cssText,'');
+throws('assigning',function(){cs.color='blue';},'NoModificationAllowedError');
+throws('setProperty',function(){cs.setProperty('color','blue');},'NoModificationAllowedError');
+throws('removeProperty',function(){cs.removeProperty('color');},'NoModificationAllowedError');
+is('unchanged',g(a).color,'rgb(255, 0, 0)');
+a.style.color='blue';is('element style still writes',g(a).color,'rgb(0, 0, 255)');
+var d=g(document.createElement('div'));
+is('detached length',d.length,0);is('detached value',d.color,'');
+var line=bad.length?'FAIL '+bad.join('; '):'PASS computed style shape';
+document.getElementById('out').textContent=line;console.log(line);
+</script>

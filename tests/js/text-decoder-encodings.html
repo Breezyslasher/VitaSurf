@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>TextDecoder's encodings</title>
+<!-- Every encoding of the Encoding Standard: a hash of what each byte and
+     each pair of bytes decodes to, and one of 300 random texts with their
+     errors, whole and in pieces. The values are Chrome's, but for Big5's four
+     letters with a combining accent and an escape sequence of ISO-2022-JP cut
+     by a byte that is not ASCII, which Chrome gets wrong and which are the
+     standard's. -->
+<p>See the console.</p>
+<script>
+function H(){var h=0x811c9dc5;return {s:function(s){for(var i=0;i<s.length;i++){h^=s.charCodeAt(i);h=Math.imul(h,0x01000193)>>>0;}},v:function(){return h.toString(16);}};}
+var WANT={
+ 'ibm866':'ibm866 31913f9 1423c2e',
+ 'iso-8859-1':'windows-1252 bf6a92f 4f48c485',
+ 'iso-8859-2':'iso-8859-2 73a2e2b0 ba825488',
+ 'iso-8859-3':'iso-8859-3 6a594ed6 5ef85d21',
+ 'iso-8859-4':'iso-8859-4 735f442d 10190dd',
+ 'iso-8859-5':'iso-8859-5 64c8e39 9c89a19e',
+ 'iso-8859-6':'iso-8859-6 48619899 4ffc9817',
+ 'iso-8859-7':'iso-8859-7 88aef8c1 f4c1ec23',
+ 'iso-8859-8':'iso-8859-8 c7697822 139065cb',
+ 'iso-8859-8-i':'iso-8859-8-i c7697822 3e378a62',
+ 'iso-8859-9':'windows-1254 3464ece9 e67373b4',
+ 'iso-8859-10':'iso-8859-10 2633516c d06bfee7',
+ 'iso-8859-11':'windows-874 33d7d1cb baeb4a38',
+ 'iso-8859-13':'iso-8859-13 2a052c12 8669c11b',
+ 'iso-8859-14':'iso-8859-14 22abdb70 66f59a23',
+ 'iso-8859-15':'iso-8859-15 b23dcda3 ea16e7fe',
+ 'iso-8859-16':'iso-8859-16 2148cab7 794e44ac',
+ 'koi8-r':'koi8-r 6c8fadb3 2ab9a172',
+ 'koi8-u':'koi8-u 13aaf1e3 e0594b1f',
+ 'macintosh':'macintosh b030452c eaf15e88',
+ 'windows-874':'windows-874 33d7d1cb 35d37cc0',
+ 'windows-1250':'windows-1250 184f49b5 ee2d2bc9',
+ 'windows-1251':'windows-1251 da41673f 94f6e176',
+ 'windows-1252':'windows-1252 bf6a92f a8f1569a',
+ 'windows-1253':'windows-1253 d3603b95 fec6893',
+ 'windows-1254':'windows-1254 3464ece9 ae84c0f7',
+ 'windows-1255':'windows-1255 5ccc2d83 f7be063b',
+ 'windows-1256':'windows-1256 e006f2ae e5341edd',
+ 'windows-1257':'windows-1257 f569691c 65cdffd3',
+ 'windows-1258':'windows-1258 c9eb60c0 79759ba7',
+ 'x-mac-cyrillic':'x-mac-cyrillic cbf8f01a 8307767e',
+ 'gbk':'gbk ffae9718 b071d201',
+ 'gb18030':'gb18030 ffae9718 25645ebc',
+ 'big5':'big5 c54e5fb1 fb03841b',
+ 'euc-jp':'euc-jp 53232176 f2638486',
+ 'iso-2022-jp':'iso-2022-jp 9587c8fa 60b78602',
+ 'shift_jis':'shift_jis 2880a32f b2686701',
+ 'euc-kr':'euc-kr e06cf8e5 496cb139',
+ 'utf-16le':'utf-16le 9ef3adbd 6d0ead65',
+ 'utf-16be':'utf-16be 4f0a45cd 6c01271b',
+ 'utf-16':'utf-16le 9ef3adbd 79350e4d',
+ 'x-user-defined':'x-user-defined 2f3729c5 158aea79',
+ 'ascii':'windows-1252 bf6a92f f2b223f',
+ 'sjis':'shift_jis 2880a32f ee42028c',
+ 'ms932':'shift_jis 2880a32f 199b1454',
+ 'ks_c_5601-1987':'euc-kr e06cf8e5 b57d2e31',
+ 'gb2312':'gbk ffae9718 9b316724',
+ 'big5-hkscs':'big5 c54e5fb1 8829bd0d',
+ 'korean':'euc-kr e06cf8e5 f0731151',
+ 'latin1':'windows-1252 bf6a92f e73dafe5',
+ 'x-x-big5':'big5 c54e5fb1 dfa6b791',
+ 'cn-big5':'big5 c54e5fb1 51e1080e',
+ 'tis-620':'windows-874 33d7d1cb 92d6d92d',
+ 'utf8':'utf-8 1523fdc5 1aa66a4f',
+ 'unicode':'utf-16le 9ef3adbd c54b0039',
+ 'dos-874':'windows-874 33d7d1cb 91d00244',
+ 'koi8-ru':'koi8-u 13aaf1e3 c2c47e7',
+ 'nosuch':'RangeError',
+ 'utf-7':'RangeError',
+ 'utf-32':'RangeError',
+ 'cp866':'ibm866 31913f9 e6a025b9'};
+var ALL=Object.keys(WANT);
+function check(name,got,want){
+ if(want===undefined)want=WANT[name];
+ console.log((got===want?'PASS ':'FAIL ')+name+(got===want?'':': '+got+', wanted '+want));}
+var seed=12345;function rnd(){seed=(Math.imul(seed,1103515245)+12345)>>>0;return seed>>>16;}
+ALL.forEach(function(n){
+ var d,h=H(),i,j,b,s,f=0;
+ try{d=new TextDecoder(n);}catch(e){check(n,e.name);return;}
+ for(i=0;i<256;i++)h.s(d.decode(new Uint8Array([i]))+'|');
+ for(i=0;i<256;i++){b=[];for(j=0;j<256;j++)b.push(i,j,10);h.s(d.decode(new Uint8Array(b)));}
+ var h3=H();
+ for(i=0;i<300;i++){b=[];for(j=0;j<60;j++){var r=rnd();b.push(r%5===0?r>>3&127:r%7===0?[0x1b,0x24,0x42,0x28,0x4a,0x8f,0x8e][r>>4&7]||0x30:r%11==0?0x30+(r>>5)%10:0x80+(r>>4&127));}
+  s=d.decode(new Uint8Array(b));h3.s(s+'|');
+  var t='',k=0,o;while(k<b.length){o=1+rnd()%5;t+=d.decode(new Uint8Array(b.slice(k,k+o)),{stream:true});k+=o;}t+=d.decode();
+  if(t!==s)f++;
+  try{new TextDecoder(n,{fatal:true}).decode(new Uint8Array(b.slice(0,6)));h3.s('ok');}catch(e){h3.s(e.name);}}
+ check(n,d.encoding+' '+h.v()+' '+h3.v());check(n+' in pieces',f,0);});
+function text(n,b){return new TextDecoder(n).decode(new Uint8Array(b));}
+check('one text of each',[text('shift_jis',[0x93,0xfa,0x96,0x7b,0x5c]),
+ text('euc-jp',[0xc6,0xfc,0xcb,0xdc]),text('iso-2022-jp',[0x1b,0x24,0x42,0x46,0x7c,0x1b,0x28,0x42,0x61]),
+ text('euc-kr',[0xc7,0xd1]),text('gbk',[0xd6,0xd0,0xce,0xc4]),text('gb18030',[0x94,0x39,0xda,0x33]),
+ text('big5',[0xa4,0xa4]),text('koi8-r',[0xf2,0xd5]),text('utf-16le',[0xff,0xfe,0x3d,0xd8,0x00,0xde])].join(),
+ '\u65e5\u672c\\,\u65e5\u672c,\u65e5a,\ud55c,\u4e2d\u6587,\ud83d\udca9,\u4e2d,\u0420\u0443,\ud83d\ude00');
+</script>

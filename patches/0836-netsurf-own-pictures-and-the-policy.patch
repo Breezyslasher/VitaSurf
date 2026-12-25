@@ -1,0 +1,81 @@
+diff --git a/content/handlers/html/box_special.c b/content/handlers/html/box_special.c
+index 1721d4c..1749c42 100644
+--- a/content/handlers/html/box_special.c
++++ b/content/handlers/html/box_special.c
+@@ -3408,7 +3408,9 @@ void box_svg_refresh(html_content *content, dom_node *n)
+ 	url = svg_markup_url(n, content, box->style, &failed);
+ 	if (url == NULL && failed)
+ 		return;
++	content->own_picture = url;
+ 	html_object_refresh_url(content, box, url);
++	content->own_picture = NULL;
+ 	if (url != NULL)
+ 		nsurl_unref(url);
+ }
+@@ -3447,7 +3449,9 @@ box_svg(dom_node *n,
+ 		return !failed;
+ 
+ 	box->flags |= IS_REPLACED;
++	content->own_picture = url;
+ 	ok = html_fetch_object(content, url, box, image_types, false);
++	content->own_picture = NULL;
+ 	nsurl_unref(url);
+ 
+ 	wtype = css_computed_width(box->style, &value, &wunit);
+diff --git a/content/handlers/html/object.c b/content/handlers/html/object.c
+index 3ad2da7..8b4ce78 100644
+--- a/content/handlers/html/object.c
++++ b/content/handlers/html/object.c
+@@ -274,8 +274,12 @@ static nserror object_retrieve(html_content *c, nsurl *url, dom_node *node,
+ 		hlcache_child_context *child, content_type types,
+ 		hlcache_handle **result)
+ {
+-	nsurl *from = html_policy_url(c, types == CONTENT_IMAGE ? CSP_IMG :
+-			CSP_OBJECT, url, node, false);
++	/* the picture an <svg> in the page is drawn from is the page's own
++	 * markup, handed to the image code by address, and no fetch */
++	bool own = c->own_picture != NULL && c->own_picture == url;
++	nsurl *from = own ? nsurl_ref(url) : html_policy_url(c,
++			types == CONTENT_IMAGE ? CSP_IMG : CSP_OBJECT, url,
++			node, false);
+ 	nserror error = hlcache_handle_retrieve(from,
+ 			HLCACHE_RETRIEVE_SNIFF_TYPE, content_get_url(&c->base),
+ 			NULL, cb, pw, child, types, result);
+diff --git a/content/handlers/html/page_policy.c b/content/handlers/html/page_policy.c
+index 8cb1ec3..fac302d 100644
+--- a/content/handlers/html/page_policy.c
++++ b/content/handlers/html/page_policy.c
+@@ -202,6 +202,15 @@ bool html_policy_allows(html_content *c, enum csp_kind kind, nsurl *url,
+ 			NULL;
+ 	ok = csp_allows(c->csp, kind, url, nonce, inserted, redirect, &why);
+ 	free(nonce);
++	if (!ok && kind == CSP_IMG && c->jsthread != NULL) {
++		uint32_t h = nsurl_hash(url) | 1;
++		unsigned i = h / 2 % (sizeof(c->csp_pictures) /
++				sizeof(c->csp_pictures[0]));
++
++		if (c->csp_pictures[i] == h)
++			return false;
++		c->csp_pictures[i] = h;
++	}
+ 	if (!ok)
+ 		policy_said_no(c, node, &why, nsurl_access(url), "", 0);
+ 	return ok;
+diff --git a/content/handlers/html/private.h b/content/handlers/html/private.h
+index 7b27428..34825e5 100644
+--- a/content/handlers/html/private.h
++++ b/content/handlers/html/private.h
+@@ -481,6 +481,13 @@ typedef struct html_content {
+ 	 * no (html/page_policy.c) */
+ 	struct csp *csp;
+ 	unsigned csp_refused;
++	/** the pictures refused, by the hashes of their addresses, so that
++	 * one asked for again, for its box or a box built again, is told of
++	 * once */
++	uint32_t csp_pictures[32];
++	/** the address an <svg>'s own picture is being asked for by, which
++	 * the policy has nothing to say of; no reference */
++	struct nsurl *own_picture;
+ 	unsigned anim_cost;
+ 	uint64_t anim_away_ms;	/**< when those out of view last had one */
+ 	/** the viewport in CSS pixels at the last layout, for resize

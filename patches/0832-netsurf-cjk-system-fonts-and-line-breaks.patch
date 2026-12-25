@@ -1,0 +1,272 @@
+diff --git a/content/handlers/html/layout.c b/content/handlers/html/layout.c
+--- a/content/handlers/html/layout.c
++++ b/content/handlers/html/layout.c
+@@ -77,6 +77,7 @@
+ #include "html/layout_internal.h"
+ #include "html/table.h"
+ #include "html/bidi.h"
++#include "utils/cjk_break.h"
+ 
+ /* see layout_item_memo_hit (VitaSurf) */
+ static uint32_t layout_pass;
+@@ -1597,17 +1598,24 @@
+ 				/* If we care what the minimum width is,
+ 				 * calculate it.  (It's only needed if we're
+ 				 * shrinking-to-fit.) */
+-				/* min = widest single word */
++				/* min = widest single word, a word of Chinese
++				 * or Japanese ending wherever a line may
++				 * (VitaSurf) */
+ 				i = 0;
+ 				do {
+ 					for (j = i; j != b->length &&
+-							b->text[j] != ' '; j++)
++							b->text[j] != ' ' &&
++							!(j > i && cjk_break_before(
++								b->text,
++								b->length, j));
++							j++)
+ 						;
+ 					font_func->width(&fstyle, b->text + i,
+ 							 j - i, &width);
+ 					if (min < width)
+ 						min = width;
+-					i = j + 1;
++					i = (j != b->length && b->text[j] == ' ') ?
++							j + 1 : j;
+ 				} while (j != b->length);
+ 			}
+ 
+diff --git a/frontends/framebuffer/font_freetype.c b/frontends/framebuffer/font_freetype.c
+--- a/frontends/framebuffer/font_freetype.c
++++ b/frontends/framebuffer/font_freetype.c
+@@ -45,6 +45,11 @@
+ #include "framebuffer/gui.h"
+ #include "framebuffer/font.h"
+ #include "framebuffer/findfile.h"
++#include "utils/cjk_break.h"
++
++#ifdef __vita__
++#include "vita_sysfont.h"
++#endif
+ 
+ /* glyph cache minimum size */
+ #define CACHE_MIN_SIZE (100 * 1024)
+@@ -1709,6 +1714,49 @@
+ 					other);
+ }
+ 
++#ifdef __vita__
++/** A style's em in whole pixels, for a system font (VitaSurf). */
++static int fb_sys_px(const FTC_ScalerRec *srec)
++{
++	return (srec->width * srec->x_res + 36 * 64) / (72 * 64);
++}
++
++/**
++ * A system font's character as a FreeType bitmap glyph, which is what the
++ * plotter draws (VitaSurf). Good until the next call.
++ */
++static FT_Glyph fb_sys_glyph(const plot_font_style_t *fstyle,
++			     const FTC_ScalerRec *srec, uint32_t ucs4)
++{
++	static FT_BitmapGlyphRec rec;
++	const struct vita_sysfont_glyph *g;
++
++	g = vita_sysfont_glyph(ucs4, fb_sys_px(srec),
++			fstyle->weight >= BOLD_WEIGHT);
++	if (g == NULL) {
++		return NULL;
++	}
++	memset(&rec, 0, sizeof rec);
++	rec.root.format = FT_GLYPH_FORMAT_BITMAP;
++	rec.root.advance.x = (FT_Pos) g->advance << 16;
++	rec.left = g->left;
++	rec.top = g->top;
++	rec.bitmap.width = g->width;
++	rec.bitmap.rows = g->rows;
++	rec.bitmap.pitch = g->width;
++	rec.bitmap.buffer = g->pixels;
++	rec.bitmap.num_grays = 256;
++	rec.bitmap.pixel_mode = FT_PIXEL_MODE_GRAY;
++	return (FT_Glyph) &rec;
++}
++#endif
++
++/** Whether no face had a character and a system font may (VitaSurf). */
++static inline bool fb_wants_system(FT_UInt glyph, uint32_t ucs4)
++{
++	return glyph == 0 && ucs4 != FB_LIGA_NO_CHAR && ucs4 >= 0x80;
++}
++
+ /** The advance of the next character of a run, fallen back if need be. */
+ static int fb_run_advance(const plot_font_style_t *fstyle,
+ 			  struct adv_style *slot, FTC_ScalerRec *srec,
+@@ -1722,6 +1770,16 @@
+ 		 * not the one thrown out for it */
+ 		return fb_advance(fb_adv_slot(&alt), &alt, other, ucs4);
+ 	}
++#ifdef __vita__
++	if (fb_wants_system(glyph, ucs4)) {
++		int advance = vita_sysfont_advance(ucs4, fb_sys_px(srec),
++				fstyle->weight >= BOLD_WEIGHT);
++
++		if (advance >= 0) {
++			return advance;
++		}
++	}
++#endif
+ 	return fb_advance(slot, srec, glyph, ucs4);
+ }
+ 
+@@ -1792,6 +1850,17 @@
+ 		}
+ 	}
+ 
++#ifdef __vita__
++	/* bitmaps only: an outline is asked for to be transformed */
++	if ((flags & FT_LOAD_RENDER) != 0 &&
++			fb_wants_system(glyph_index, ucs4)) {
++		glyph = fb_sys_glyph(fstyle, &srec, ucs4);
++		if (glyph != NULL) {
++			return glyph;
++		}
++	}
++#endif
++
+ 	if (FTC_ImageCache_LookupScaler(ft_image_cache, &srec,
+ 					flags, glyph_index, &glyph, NULL) != 0) {
+ 		return NULL;
+@@ -2173,7 +2242,9 @@
+                         continue;
+                 }
+ 
+-                if (ucs4 == 0x20) {
++                /* Chinese and Japanese break without a space (VitaSurf) */
++                if (ucs4 == 0x20 ||
++                    cjk_break_before(string, length, nxtchr)) {
+                         last_space_x = *actual_x;
+                         last_space_idx = nxtchr;
+                 }
+diff --git a/utils/cjk_break.h b/utils/cjk_break.h
+new file mode 100644
+--- /dev/null
++++ b/utils/cjk_break.h
+@@ -0,0 +1,117 @@
++/*
++ * Where Chinese and Japanese text may be broken into lines (VitaSurf).
++ *
++ * It has no spaces between its words: a line may end after nearly any
++ * character, which NetSurf, breaking at spaces alone, never did, so a
++ * paragraph ran off the side of the page. This is the part of UAX 14 and
++ * of Japanese kinsoku that matters: a break beside an ideograph or kana,
++ * but not before closing punctuation or a small kana, nor after an opening
++ * bracket. Korean puts spaces between words and is left to them.
++ *
++ * This file is part of VitaSurf, a PS Vita port of NetSurf.
++ * Licensed under the GNU General Public License version 2.
++ */
++
++#ifndef NETSURF_UTILS_CJK_BREAK_H
++#define NETSURF_UTILS_CJK_BREAK_H
++
++#include <stdbool.h>
++#include <stddef.h>
++#include <stdint.h>
++
++/** The code point starting at \a at, or 0 for a byte that starts none. */
++static inline uint32_t cjk_char_at(const char *s, size_t len, size_t at)
++{
++	const unsigned char *p = (const unsigned char *) s + at;
++	size_t left = len - at;
++
++	if (p[0] < 0x80)
++		return p[0];
++	if ((p[0] & 0xe0) == 0xc0 && left >= 2)
++		return ((p[0] & 0x1fu) << 6) | (p[1] & 0x3fu);
++	if ((p[0] & 0xf0) == 0xe0 && left >= 3)
++		return ((p[0] & 0x0fu) << 12) | ((p[1] & 0x3fu) << 6) |
++				(p[2] & 0x3fu);
++	if ((p[0] & 0xf8) == 0xf0 && left >= 4)
++		return ((p[0] & 0x07u) << 18) | ((p[1] & 0x3fu) << 12) |
++				((p[2] & 0x3fu) << 6) | (p[3] & 0x3fu);
++	return 0;
++}
++
++static inline bool cjk_is_wide(uint32_t c)
++{
++	return (c >= 0x2e80 && c <= 0x312f) ||	/* radicals, punctuation,
++						 * kana, bopomofo */
++			(c >= 0x3190 && c <= 0x4dbf) ||
++			(c >= 0x4e00 && c <= 0xa4cf) ||
++			(c >= 0xf900 && c <= 0xfaff) ||
++			(c >= 0xfe30 && c <= 0xfe4f) ||
++			(c >= 0xff00 && c <= 0xff9f) ||	/* full and half width */
++			(c >= 0xffe0 && c <= 0xffe6) ||
++			(c >= 0x20000 && c <= 0x3ffff);
++}
++
++/** Whether a line may not start with this character. */
++static inline bool cjk_no_line_start(uint32_t c)
++{
++	static const uint16_t set[] = {
++		'!', ')', ',', '.', ':', ';', '?', ']', '}',
++		0x2019, 0x201d, 0x2025, 0x2026,
++		0x3001, 0x3002, 0x3005, 0x3009, 0x300b, 0x300d, 0x300f,
++		0x3011, 0x3015, 0x3017, 0x3019, 0x301f,
++		/* small kana, the length mark and iteration marks */
++		0x3041, 0x3043, 0x3045, 0x3047, 0x3049, 0x3063, 0x3083,
++		0x3085, 0x3087, 0x308e, 0x309b, 0x309c, 0x309d, 0x309e,
++		0x30a1, 0x30a3, 0x30a5, 0x30a7, 0x30a9, 0x30c3, 0x30e3,
++		0x30e5, 0x30e7, 0x30ee, 0x30f5, 0x30f6, 0x30fb, 0x30fc,
++		0x30fd, 0x30fe,
++		0xff01, 0xff09, 0xff0c, 0xff0e, 0xff1a, 0xff1b, 0xff1f,
++		0xff3d, 0xff5d, 0xff61, 0xff63, 0xff64
++	};
++	size_t i;
++
++	for (i = 0; i < sizeof set / sizeof set[0]; i++) {
++		if (set[i] == c)
++			return true;
++	}
++	return false;
++}
++
++/** Whether a line may not end with this character. */
++static inline bool cjk_no_line_end(uint32_t c)
++{
++	static const uint16_t set[] = {
++		'(', '[', '{', 0x2018, 0x201c,
++		0x3008, 0x300a, 0x300c, 0x300e, 0x3010, 0x3014, 0x3016,
++		0x3018, 0x301d, 0xff08, 0xff3b, 0xff5b, 0xff62
++	};
++	size_t i;
++
++	for (i = 0; i < sizeof set / sizeof set[0]; i++) {
++		if (set[i] == c)
++			return true;
++	}
++	return false;
++}
++
++/**
++ * Whether a line may be broken before the byte \a at of UTF-8 text, where
++ * there is no space to break at: beside Chinese or Japanese.
++ */
++static inline bool cjk_break_before(const char *s, size_t len, size_t at)
++{
++	uint32_t before, after;
++	size_t prev;
++
++	if (at == 0 || at >= len || (s[at] & 0xc0) == 0x80 || s[at] == ' ')
++		return false;
++	for (prev = at - 1; prev > 0 && (s[prev] & 0xc0) == 0x80; prev--)
++		;
++	before = cjk_char_at(s, len, prev);
++	after = cjk_char_at(s, len, at);
++	if (before == ' ' || (!cjk_is_wide(before) && !cjk_is_wide(after)))
++		return false;
++	return !cjk_no_line_start(after) && !cjk_no_line_end(before);
++}
++
++#endif

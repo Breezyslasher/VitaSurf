@@ -1,0 +1,174 @@
+<!DOCTYPE html>
+<!-- display: inline-table is in the line (VitaSurf), where it had been a block,
+     so what was before it and after it were lines apart. A box of display:
+     table is measured as a block is, unless it is a table element, has its
+     min-height wherever it is, and stretches and grows in a flex or grid
+     container.
+     Expected: every line PASS, the values Chrome's, to 3 pixels, leaving out how wide text is. -->
+<html><head><meta charset="utf-8"><title>Inline tables, and table sizes</title><style>
+body { margin: 0; font: 14px/20px "DejaVu Sans" }
+.g0 .t { display:inline-table }
+.g0 .c { display:table-cell }
+.g0 { width:300px;display:flow-root;position:relative }
+.g1 .t { display:table }
+.g1 u { display:inline-block;width:30px;height:20px;vertical-align:top }
+.g1 { width:300px;display:flow-root;position:relative }
+.g2 .t { display:table }
+.g2 { width:300px;display:flow-root;position:relative }
+.g2 i { display:inline-block;width:9px;height:50px }
+.g3 .t { display:table }
+.g3 .f { display:flex;width:300px }
+.g3 .c { display:table-cell }
+.own { display: flow-root; width: 300px }
+</style></head><body>
+<section class=g0>tx <div class=t>x</div> tx</section>
+<section class=g0>tx <div class=t><div class=c>x</div><div class=c>y<br>z</div></div> tx</section>
+<section class=g0>tx <div class=t style="width:50%">x</div> tx</section>
+<section class=g0>tx <div class=t style="width:50px;height:50px;vertical-align:middle;padding:3px;border:1px solid;margin:4px">x</div> tx</section>
+<section class=g0>tx <div class=t style="width:50px;height:50px;vertical-align:top">x</div> tx</section>
+<section class=g0>tx <div class=t style="width:50px;height:50px;vertical-align:bottom">x</div> tx</section>
+<section class=g0><div class=t>x</div><div class=t>y</div></section>
+<section class=g0><div>q</div><div class=t>y</div><div>z</div></section>
+<section class=g0>tx <div class=t></div> tx</section>
+<section class=g0>tx <div class=t style="float:left">x</div> tx</section>
+<section class=g0 style="display:flex">tx <div class=t>x</div> tx</section>
+<section class=g0 style="text-align:center"><div class=t>x</div></section>
+<section class=g0>tx <table class=t style="border-spacing:0"><tr><td style="padding:0">x<tr><td style="padding:0">y</table> tx</section>
+<section class=g0>tx <div class=t><i style="display:inline-block;width:20px;height:30px"></i></div> tx</section>
+<section class=g0 style="width:80px">tx <div class=t><i style="display:inline-block;width:33px;height:9px"></i></div> <div class=t><i style="display:inline-block;width:33px;height:9px"></i></div> <span>tx</span></section>
+<section class=g0>tx <span><div class=t>x</div></span> tx</section>
+<section class=g0>tx <div class=t style="height:40px"><div class=c style="vertical-align:middle">x</div></div> tx</section>
+<section class=g0>tx <div class=t style="margin:0 9px">x <b>u</b></div>tx <b>r</b></section>
+<section class=g1>tx <div class=t style="display:inline-table">x</div>tx</section>
+<section class=g1><div class=t style="width:100px;padding:5px;border:2px solid">x</div></section>
+<section class=g1><div class=t style="width:100px;padding:5px;border:2px solid;border-collapse:collapse">x</div></section>
+<section class=g1><table style="width:100px;height:60px;padding:5px;border:2px solid"><tr><td>x</table></section>
+<section class=g1><table style="width:100px;height:60px;padding:5px;border:2px solid;box-sizing:content-box"><tr><td>x</table></section>
+<section class=g1><table style="width:100px;height:60px;padding:5px;border:2px solid;border-collapse:collapse;box-sizing:content-box"><tr><td>x</table></section>
+<section class=g1><div class=t style="width:50%;padding:5px;border:2px solid">x</div></section>
+<section class=g1><div class=t style="min-width:100px;padding:5px;border:2px solid;min-height:50px">x</div></section>
+<section class=g1><div class=t style="float:left;width:100px;padding:5px;border:2px solid;height:50px">x</div></section>
+<section class=g1><div style="float:left"><div class=t style="width:100px;padding:5px;border:2px solid;height:50px">x</div></div></section>
+<section class=g1 style="height:100px"><div class=t style="position:absolute;top:0;bottom:0;left:0;right:0">x</div></section>
+<section class=g1 style="height:100px"><table style="position:absolute;top:0;bottom:0;left:0;right:0"><tr><td>x</table></section>
+<section class=g1 style="height:100px"><div class=t style="position:absolute;height:50%;width:50%;padding:5px">x</div></section>
+<section class=g1 style="height:100px"><div class=t style="height:50%;padding:5px">x</div></section>
+<section class=g1 style="height:100px"><div class=t style="min-height:50%;padding:5px">x</div></section>
+<section class=g1 style="height:100px"><div class=t style="position:absolute;min-height:50%;padding:5px">x</div></section>
+<section class=g1><div class=t style="max-width:100px;padding:5px;border:2px solid;"><u></u><u></u><u></u><u></u></div></section>
+<section class=g1 style="display:flex"><div class=t style="width:100px;height:40px;padding:5px;border:2px solid;">x</div></section>
+<section class=g1 style="display:grid"><div class=t style="width:100px;height:40px;padding:5px;border:2px solid;">x</div></section>
+<section class=g1 style="display:flex;height:90px"><div class=t style="padding:5px;border:2px solid;">x</div></section>
+<section class=g2><div class=t style="height:16px;min-height:32px">x</div></section>
+<section class=g2><div class=t style="height:16px;min-height:32px;float:left">x</div></section>
+<section class=g2><div class=t style="min-height:32px">x</div></section>
+<section class=g2><div class=t style="min-height:32px;padding-top:3px;border-bottom:1px solid">x</div></section>
+<section class=g2><div class=t style="height:32px;padding-top:3px;border-bottom:1px solid">x</div></section>
+<section class=g2><div class=t style="height:32px;padding-top:3px;border-bottom:1px solid;float:left"></div></section>
+<section class=g2><div class=t style="height:16px;overflow:hidden"><i></i></div></section>
+<section class=g2><div class=t style="height:16px;overflow:hidden;position:absolute"><i></i></div></section>
+<section class=g2><div class=t style="height:16px;position:absolute"><i></i></div></section>
+<section class=g2><div class=t style="height:16px;min-height:0;position:absolute"><i></i></div></section>
+<section class=g2><div class=t style="min-height:80px;position:absolute"><i></i></div></section>
+<section class=g2><div class=t style="max-height:20px"><i></i></div></section>
+<section class=g2><div class=t style="height:90px;max-height:60px"><i></i></div></section>
+<section class=g2><table class=t style="min-height:80px;border-spacing:0"><tr><td style="padding:0">x</table></section>
+<section class=g2><div class=t style="height:0;min-height:20px"></div></section>
+<section class=g2>tx <div style="position:absolute;display:flex">x</div>tx</section>
+<section class=g2>tx <div style="position:absolute;display:grid">x</div>tx</section>
+<section class="g3 own"><div class=f style="height:90px"><div class="t x" style="padding:5px;border:2px solid">x</div></div></section>
+<section class="g3 own"><div class=f style="height:90px"><div class="t x"><div class="c x" style="vertical-align:middle"><b class=x>x</b></div></div></div></section>
+<section class="g3 own"><div class=f><div style="height:50px">a</div><table class=x><tr><td class=x>x</table></div></section>
+<section class="g3 own"><div class=f style="flex-direction:column;"><div class="t x">x</div></div></section>
+<section class="g3 own"><div class=f style="flex-direction:column;height:80px"><div class="t x" style="flex:1">x</div></div></section>
+<section class="g3 own"><div class=f><div class="t x" style="flex:1">x</div><div class="t x" style="flex:1">x</div></div></section>
+<section class="g3 own"><div class=f style="display:grid;height:70px"><div class="t x">x</div></div></section>
+<section class="g3 own"><div class=f style="display:grid;height:70px;align-items:center"><div class="t x">x</div></div></section>
+<section class="g3 own"><div class=f style="height:70px;align-items:center"><div class="t x" style="max-width:20px">x xx xx</div></div></section>
+<script>
+function boxes(s) {
+  var o = s.getBoundingClientRect();
+  return [[s.offsetWidth, s.offsetHeight]].concat([].map.call(s.querySelectorAll(':not(br):not(span)'), function (e) {
+    var r = e.getBoundingClientRect();
+    return [r.x - o.x, r.y - o.y, r.width, r.height].map(Math.round);
+  }));
+}
+var want = [
+[[300,20],[18,0,8,20]],
+[[300,40],[18,0,17,40],[18,0,8,40],[27,0,8,40]],
+[[300,20],[18,0,150,20]],
+[[300,66],[22,4,58,58]],
+[[300,50],[18,0,50,50]],
+[[300,50],[18,0,50,50]],
+[[300,20],[0,0,8,20],[8,0,8,20]],
+[[300,60],[0,0,300,20],[0,20,8,20],[0,40,300,20]],
+[[300,20],[18,15,0,0]],
+[[300,20],[0,0,8,20]],
+[[300,20],[14,0,8,20]],
+[[300,20],[146,0,8,20]],
+[[300,40],[18,0,8,40],[18,0,8,40],[18,0,8,20],[18,0,8,20],[18,20,8,20],[18,20,8,20]],
+[[300,35],[18,0,20,35],[18,0,20,30]],
+[[80,40],[18,0,33,20],[18,6,33,9],[0,20,33,20],[0,26,33,9]],
+[[300,20],[18,0,8,20]],
+[[300,45],[18,0,8,40],[18,0,8,40]],
+[[300,20],[27,0,23,20],[40,2,10,16],[77,2,7,16]],
+[[300,20],[18,0,8,20]],
+[[300,34],[0,0,114,34]],
+[[300,24],[0,0,102,24]],
+[[300,60],[0,0,100,60],[9,9,82,42],[9,9,82,42],[9,9,82,42]],
+[[300,74],[0,0,114,74],[9,9,96,56],[9,9,96,56],[9,9,96,56]],
+[[300,62],[0,0,102,62],[1,1,100,60],[1,1,100,60],[1,1,100,60]],
+[[300,34],[0,0,164,34]],
+[[300,64],[0,0,114,64]],
+[[300,64],[0,0,114,64]],
+[[300,64],[0,0,114,64],[0,0,114,64]],
+[[300,100],[0,0,8,20]],
+[[300,100],[0,0,14,26],[2,2,10,22],[2,2,10,22],[2,2,10,22]],
+[[300,100],[0,0,160,60]],
+[[300,100],[0,0,18,60]],
+[[300,100],[0,0,18,60]],
+[[300,100],[0,0,18,60]],
+[[300,54],[0,0,114,54],[7,7,30,20],[37,7,30,20],[67,7,30,20],[7,27,30,20]],
+[[300,54],[0,0,114,54]],
+[[300,54],[0,0,114,54]],
+[[300,90],[0,0,22,90]],
+[[300,32],[0,0,8,32]],
+[[300,32],[0,0,8,32]],
+[[300,32],[0,0,8,32]],
+[[300,36],[0,0,8,36]],
+[[300,36],[0,0,8,36]],
+[[300,36],[0,0,0,36]],
+[[300,55],[0,0,9,55],[0,0,9,50]],
+[[300,0],[0,0,9,55],[0,0,9,50]],
+[[300,0],[0,0,9,55],[0,0,9,50]],
+[[300,0],[0,0,9,55],[0,0,9,50]],
+[[300,0],[0,0,9,80],[0,0,9,50]],
+[[300,55],[0,0,9,55],[0,0,9,50]],
+[[300,60],[0,0,9,60],[0,0,9,50]],
+[[300,80],[0,0,8,80],[0,0,8,80],[0,0,8,80],[0,0,8,80]],
+[[300,20],[0,0,0,20]],
+[[300,20],[0,20,8,20]],
+[[300,20],[0,20,8,20]],
+[[300,90],[0,0,300,90],[0,0,22,90]],
+[[300,90],[0,0,300,90],[0,0,9,90],[0,0,9,90],[0,37,9,16]],
+[[300,50],[0,0,300,50],[0,0,9,50],[9,0,14,50],[11,2,10,46],[11,2,10,46],[11,2,10,46]],
+[[300,20],[0,0,300,20],[0,0,300,20]],
+[[300,80],[0,0,300,80],[0,0,300,80]],
+[[300,20],[0,0,300,20],[0,0,150,20],[150,0,150,20]],
+[[300,70],[0,0,300,70],[0,0,300,70]],
+[[300,70],[0,0,300,70],[0,25,300,20]],
+[[300,70],[0,0,300,70],[0,5,20,60]]
+];
+addEventListener('load', function () {
+  [].forEach.call(document.querySelectorAll('section'), function (s, i) {
+    var got = boxes(s), w = want[i], ok = got.length == w.length;
+    for (var j = 0; ok && j < w.length; j++)
+      for (var k = 0; k < w[j].length; k++)
+        /* across, only what is no text's width */
+        if ((w[j].length == 2 || k == 1 || k == 3 || (k == 2 && w[j][2] >= 40)) &&
+            Math.abs(got[j][k] - w[j][k]) > 3) ok = false;
+    console.log((ok ? 'PASS ' : 'FAIL ') + i + ' ' + s.innerHTML.slice(0, 90) +
+      (ok ? '' : ': ' + JSON.stringify(got) + ' not ' + JSON.stringify(w)));
+  });
+});
+</script></body></html>

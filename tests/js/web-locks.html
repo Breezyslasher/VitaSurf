@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Web Locks</title></head>
+<body>
+<!--
+ navigator.locks as the Web Locks specification has it, and what a page
+ shares with its frames and workers: locks and BroadcastChannel. The
+ expected values are Chrome's.
+-->
+<script>
+function check(name,got,want){
+ got=JSON.stringify(got);want=JSON.stringify(want);
+ console.log((got===want?'PASS ':'FAIL ')+name+(got===want?'':' got '+got+', want '+want));}
+function wait(ms){return new Promise(function(r){setTimeout(r,ms);});}
+var L=navigator.locks,never=function(){return new Promise(function(){});};
+async function err(f){try{return ['no error',await f()];}catch(e){return [e.name,e.message];}}
+/* hold name until the function given back is called */
+async function hold(name,mode){
+ var rel,held;
+ var got=new Promise(function(r){held=r;});
+ var done=L.request(name,{mode:mode||'exclusive'},function(){held();return new Promise(function(r){rel=r;});});
+ await got;
+ return function(v){rel(v);return done;};}
+function worker(src){
+ return new Worker(URL.createObjectURL(new Blob([src],{type:'text/javascript'})));}
+function said(w){return new Promise(function(r){w.onmessage=function(e){r(e.data);};});}
+(async function(){
+ var F="Failed to execute 'request' on 'LockManager': ",r,o,p,c,q,w,f;
+ check('interfaces',[String(L),L instanceof LockManager,LockManager.length,Lock.length,
+  L.request.length,L.query.length],['[object LockManager]',true,0,0,2,0]);
+ check('too few arguments',await err(function(){return L.request('a');}),
+  ['TypeError',F+'2 arguments required, but only 1 present.']);
+ check('no function',await err(function(){return L.request('a',{},5);}),
+  ['TypeError',F+"parameter 3 is not of type 'Function'."]);
+ check('a name with a dash',await err(function(){return L.request('-a',never);}),
+  ['NotSupportedError',F+"Names cannot start with '-'."]);
+ check('a mode that is none',(await err(function(){return L.request('a',{mode:'x'},never);}))[0],'TypeError');
+ check('steal and ifAvailable',(await err(function(){return L.request('a',{steal:true,ifAvailable:true},never);}))[0],'NotSupportedError');
+ check('steal shared',(await err(function(){return L.request('a',{steal:true,mode:'shared'},never);}))[0],'NotSupportedError');
+ check('aborted already',(await err(function(){return L.request('a',{signal:AbortSignal.abort()},never);}))[0],'AbortError');
+ check('what it is given',await L.request('a',function(l){return [l.name,l.mode,String(l)];}),['a','exclusive','[object Lock]']);
+ check('what it throws',await err(function(){return L.request('a',function(){throw new RangeError('no');});}),['RangeError','no']);
+ o=[];p=L.request('b',function(){o.push('in');});o.push('after');await p;
+ check('not called at once',o,['after','in']);
+
+ r=await hold('c');o=[];
+ p=[L.request('c',{mode:'shared'},async function(){o.push('s1');await wait(20);o.push('e1');}),
+  L.request('c',{mode:'shared'},async function(){o.push('s2');await wait(40);o.push('e2');}),
+  L.request('c',async function(){o.push('x');await wait(5);o.push('ex');}),
+  L.request('c',{mode:'shared'},async function(){o.push('s3');})];
+ check('ifAvailable, held',await L.request('c',{ifAvailable:true},function(l){return l;}),null);
+ q=await L.query();
+ check('query',[q.held.map(function(h){return h.name+h.mode;}),q.pending.map(function(h){return h.mode;}),
+  typeof q.held[0].clientId],[['cexclusive'],['shared','shared','exclusive','shared'],'string']);
+ check('what the holder answered',await r(9),9);
+ await Promise.all(p);
+ check('shared together, exclusive alone, in order',o,['s1','s2','e1','e2','x','ex','s3']);
+ check('ifAvailable, free',await L.request('c',{ifAvailable:true},function(l){return l.mode;}),'exclusive');
+
+ p=err(function(){return L.request('d',never);});await wait(10);
+ check('steal',await L.request('d',{steal:true},function(){return 'took';}),'took');
+ check('stolen from',await p,['AbortError',"Lock broken by another request with the 'steal' option."]);
+ r=await hold('e');c=new AbortController();
+ p=err(function(){return L.request('e',{signal:c.signal},never);});c.abort();
+ check('aborted while waiting',(await p)[0],'AbortError');
+ await r();
+ check('nothing left',await L.query(),{held:[],pending:[]});
+
+ /* a worker's lock is the page's too, until the worker ends */
+ w=worker("navigator.locks.request('w',function(){postMessage('held');return new Promise(function(){});});");
+ check('a worker holds one',await said(w),'held');
+ check('which its page cannot have',await L.request('w',{ifAvailable:true},function(l){return l;}),null);
+ p=L.request('w',function(){return 'had';});
+ w.terminate();
+ check('until it ends',await p,'had');
+ f=document.createElement('iframe');document.body.appendChild(f);
+ r=await hold('f');
+ check('nor a frame',await f.contentWindow.navigator.locks.request('f',{ifAvailable:true},function(l){return l;}),null);
+ p=f.contentWindow.navigator.locks.request('f',function(l){return l.name;});
+ await r();
+ check('a frame, in its turn',await p,'f');
+
+ /* a channel reaches the origin's other realms */
+ w=worker("var b=new BroadcastChannel('chan');b.onmessage=function(e){b.postMessage({back:e.data.n+1,own:e.data instanceof Object});};postMessage('ready');");
+ await said(w);
+ c=new BroadcastChannel('chan');
+ var fc=new f.contentWindow.BroadcastChannel('chan'),got=[];
+ fc.onmessage=function(e){got.push('frame '+JSON.stringify(e.data)+(e.data instanceof f.contentWindow.Object));};
+ p=new Promise(function(r){c.onmessage=function(e){got.push('page '+JSON.stringify(e.data)+(e.data instanceof Object));r();};});
+ c.postMessage({n:1});
+ await p;await wait(30);
+ check('BroadcastChannel to a worker and a frame',got.sort(),
+  ['frame {"back":2,"own":true}true','frame {"n":1}true','page {"back":2,"own":true}true']);
+ w.terminate();
+ console.log('web-locks: done');
+})().catch(function(e){console.log('FAIL stopped: '+e+' '+e.stack);});
+</script>
+</body></html>

@@ -1,0 +1,19 @@
+<!DOCTYPE html>
+<!-- A frame whose page has put a localStorage of its own on its window still
+     hears a storage event of the page's change. Expected: PASS. -->
+<body><script>
+var f = document.createElement('iframe');
+document.body.appendChild(f);
+var w = f.contentWindow, heard = [];
+w.localStorage.setItem('before', '1');
+w.eval("var own={getItem:function(){return null}};" +
+	"Object.defineProperty(window,'localStorage',{configurable:true,get:function(){return own}});");
+w.addEventListener('storage', function(e) { heard.push(e.key + '=' + e.newValue); });
+localStorage.setItem('told', 'x');
+setTimeout(function() {
+	console.log((heard.join() === 'told=x' ? 'PASS' : 'FAIL') +
+			' the frame heard ' + heard.join());
+	localStorage.removeItem('told');
+	localStorage.removeItem('before');
+}, 300);
+</script>

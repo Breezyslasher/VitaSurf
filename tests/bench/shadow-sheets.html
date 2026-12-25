@@ -1,0 +1,11 @@
+<!DOCTYPE html><!-- Many kinds of component, each with its own sheet in its shadow root, whose
+elements are styled again: every rule of every kind is in one index. ?kinds=80&each=8 -->
+<meta charset=utf-8><title>Sheets of many shadow trees</title><body><script>
+var q=new URLSearchParams(location.search),K=+(q.get('kinds')||80),E=+(q.get('each')||8),names=['flex','block','text','pad','gap','bold','link','icon','row','col'];
+for(var k=0;k<K;k++){(function(k){var css=':host{display:block}*,::before,::after{box-sizing:border-box;border:0 solid}a{color:inherit}button,input{font:inherit}[hidden]{display:none}.k'+k+'{color:rgb('+k+',0,0)}.on *{outline-width:0}'+names.map(function(n,i){return '.'+n+'{margin-left:'+i+'px}.on .'+n+':hover{color:red}';}).join('');
+ customElements.define('x-kind'+k,class extends HTMLElement{connectedCallback(){var r=this.attachShadow({mode:'open'}),h='<style>'+css+'</style><div class="on k'+k+'">';for(var i=0;i<5;i++)h+='<span class="'+names[i]+' '+names[i+5]+'"><a href="#">t</a></span>';r.innerHTML=h+'</div>';}});})(k);}
+var h='';for(var i=0;i<E;i++)for(k=0;k<K;k++)h+='<x-kind'+k+'></x-kind'+k+'>';
+var d=document.createElement('div');document.body.appendChild(d);d.innerHTML=h;
+onload=function(){setTimeout(function(){var a=performance.now(),s=0;for(var i=0;i<5;i++){d.style.display='none';d.offsetWidth;d.style.display='block';s+=d.offsetHeight;}
+var x=d.firstChild.shadowRoot.querySelector('.k0');console.log('shadow-sheets: '+(K*E*12)+' elements, five builds in '+Math.round(performance.now()-a)+' ms, '+getComputedStyle(x).color+' '+getComputedStyle(x.firstChild).marginLeft);},300);};
+</script>

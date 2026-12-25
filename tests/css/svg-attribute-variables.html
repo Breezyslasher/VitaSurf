@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<!-- An SVG element's attributes take variables: fill="var(--c)" was no colour and drew black. The expected lines are Chrome's. -->
+
+<script>var out=[];function note(s){out.push(s);}</script>
+<style>body{--c:rgb(0, 170, 0);--w:3px;--d:4 2;--o:.5;--a:middle;--z:20px}.k path{fill:rgb(1, 2, 3)}.own{--c:rgb(9, 9, 9)}</style>
+<svg id=s width=100 height=20 fill="var(--c)">
+<path id=p1 d="M0 0h9v9z" fill="var(--c)"/><path id=p2 d="M0 0h9v9z" fill="var(--no, blue)" stroke="var(--c)" stroke-width="var(--w)"/>
+<path id=p3 d="M0 0h9v9z" fill="var(--no)"/><g class=k><path id=p4 fill="var(--c)"/></g><path id=p5 class=own fill="var(--c)"/>
+<path id=p6 style="fill:red" fill="var(--c)"/><path id=p7 opacity="var(--o)" stroke-opacity="var(--o)" fill-opacity="var(--o)" stroke-linecap="var(--r, round)"/>
+<text id=p8 text-anchor="var(--a)" font-size="var(--z)" font-weight="var(--q, 700)">x</text><path id=p9 fill="var(--c);stroke:red" stroke="var(--c"/>
+<path id=p10 stroke-dasharray="var(--d)" stroke-dashoffset="var(--w)" color="var(--c)" visibility="var(--h, hidden)"/></svg>
+<script>
+function all(w){for(const e of document.querySelectorAll('svg,svg [id]')){const c=getComputedStyle(e);
+note(''+[w,e.id,c.fill,c.stroke,c.strokeWidth,c.opacity,c.fillOpacity,c.strokeOpacity,c.strokeLinecap,c.textAnchor,c.fontSize,c.fontWeight,c.strokeDasharray,c.strokeDashoffset,c.color,c.visibility].join(' | '));}}
+all('first');
+document.body.style.setProperty('--c','rgb(7, 8, 9)'); all('changed');
+p1.setAttribute('fill','var(--w)'); p2.setAttribute('fill','var(--c)'); p3.removeAttribute('fill'); all('attributes');
+</script>
+<script>onload=function(){var want=[
+ "first | s | rgb(0, 170, 0) | none | 1px | 1 | 1 | 1 | butt | start | 16px | 400 | none | 0px | rgb(0, 0, 0) | visible",
+ "first | p1 | rgb(0, 170, 0) | none | 1px | 1 | 1 | 1 | butt | start | 16px | 400 | none | 0px | rgb(0, 0, 0) | visible",
+ "first | p2 | rgb(0, 0, 255) | rgb(0, 170, 0) | 3px | 1 | 1 | 1 | butt | start | 16px | 400 | none | 0px | rgb(0, 0, 0) | visible",
+ "first | p3 | rgb(0, 170, 0) | none | 1px | 1 | 1 | 1 | butt | start | 16px | 400 | none | 0px | rgb(0, 0, 0) | visible",
+ "first | p4 | rgb(1, 2, 3) | none | 1px | 1 | 1 | 1 | butt | start | 16px | 400 | none | 0px | rgb(0, 0, 0) | visible",
+ "first | p5 | rgb(9, 9, 9) | none | 1px | 1 | 1 | 1 | butt | start | 16px | 400 | none | 0px | rgb(0, 0, 0) | visible",
+ "first | p6 | rgb(255, 0, 0) | none | 1px | 1 | 1 | 1 | butt | start | 16px | 400 | none | 0px | rgb(0, 0, 0) | visible",
+ "first | p7 | rgb(0, 170, 0) | none | 1px | 0.5 | 0.5 | 0.5 | round | start | 16px | 400 | none | 0px | rgb(0, 0, 0) | visible",
+ "first | p8 | rgb(0, 170, 0) | none | 1px | 1 | 1 | 1 | butt | middle | 20px | 700 | none | 0px | rgb(0, 0, 0) | visible",
+ "first | p9 | rgb(0, 170, 0) | rgb(0, 170, 0) | 1px | 1 | 1 | 1 | butt | start | 16px | 400 | none | 0px | rgb(0, 0, 0) | visible",
+ "first | p10 | rgb(0, 170, 0) | none | 1px | 1 | 1 | 1 | butt | start | 16px | 400 | 4px, 2px | 3px | rgb(0, 170, 0) | hidden",
+ "changed | s | rgb(7, 8, 9) | none | 1px | 1 | 1 | 1 | butt | start | 16px | 400 | none | 0px | rgb(0, 0, 0) | visible",
+ "changed | p1 | rgb(7, 8, 9) | none | 1px | 1 | 1 | 1 | butt | start | 16px | 400 | none | 0px | rgb(0, 0, 0) | visible",
+ "changed | p2 | rgb(0, 0, 255) | rgb(7, 8, 9) | 3px | 1 | 1 | 1 | butt | start | 16px | 400 | none | 0px | rgb(0, 0, 0) | visible",
+ "changed | p3 | rgb(7, 8, 9) | none | 1px | 1 | 1 | 1 | butt | start | 16px | 400 | none | 0px | rgb(0, 0, 0) | visible",
+ "changed | p4 | rgb(1, 2, 3) | none | 1px | 1 | 1 | 1 | butt | start | 16px | 400 | none | 0px | rgb(0, 0, 0) | visible",
+ "changed | p5 | rgb(9, 9, 9) | none | 1px | 1 | 1 | 1 | butt | start | 16px | 400 | none | 0px | rgb(0, 0, 0) | visible",
+ "changed | p6 | rgb(255, 0, 0) | none | 1px | 1 | 1 | 1 | butt | start | 16px | 400 | none | 0px | rgb(0, 0, 0) | visible",
+ "changed | p7 | rgb(7, 8, 9) | none | 1px | 0.5 | 0.5 | 0.5 | round | start | 16px | 400 | none | 0px | rgb(0, 0, 0) | visible",
+ "changed | p8 | rgb(7, 8, 9) | none | 1px | 1 | 1 | 1 | butt | middle | 20px | 700 | none | 0px | rgb(0, 0, 0) | visible",
+ "changed | p9 | rgb(7, 8, 9) | rgb(7, 8, 9) | 1px | 1 | 1 | 1 | butt | start | 16px | 400 | none | 0px | rgb(0, 0, 0) | visible",
+ "changed | p10 | rgb(7, 8, 9) | none | 1px | 1 | 1 | 1 | butt | start | 16px | 400 | 4px, 2px | 3px | rgb(7, 8, 9) | hidden",
+ "attributes | s | rgb(7, 8, 9) | none | 1px | 1 | 1 | 1 | butt | start | 16px | 400 | none | 0px | rgb(0, 0, 0) | visible",
+ "attributes | p1 | rgb(7, 8, 9) | none | 1px | 1 | 1 | 1 | butt | start | 16px | 400 | none | 0px | rgb(0, 0, 0) | visible",
+ "attributes | p2 | rgb(7, 8, 9) | rgb(7, 8, 9) | 3px | 1 | 1 | 1 | butt | start | 16px | 400 | none | 0px | rgb(0, 0, 0) | visible",
+ "attributes | p3 | rgb(7, 8, 9) | none | 1px | 1 | 1 | 1 | butt | start | 16px | 400 | none | 0px | rgb(0, 0, 0) | visible",
+ "attributes | p4 | rgb(1, 2, 3) | none | 1px | 1 | 1 | 1 | butt | start | 16px | 400 | none | 0px | rgb(0, 0, 0) | visible",
+ "attributes | p5 | rgb(9, 9, 9) | none | 1px | 1 | 1 | 1 | butt | start | 16px | 400 | none | 0px | rgb(0, 0, 0) | visible",
+ "attributes | p6 | rgb(255, 0, 0) | none | 1px | 1 | 1 | 1 | butt | start | 16px | 400 | none | 0px | rgb(0, 0, 0) | visible",
+ "attributes | p7 | rgb(7, 8, 9) | none | 1px | 0.5 | 0.5 | 0.5 | round | start | 16px | 400 | none | 0px | rgb(0, 0, 0) | visible",
+ "attributes | p8 | rgb(7, 8, 9) | none | 1px | 1 | 1 | 1 | butt | middle | 20px | 700 | none | 0px | rgb(0, 0, 0) | visible",
+ "attributes | p9 | rgb(7, 8, 9) | rgb(7, 8, 9) | 1px | 1 | 1 | 1 | butt | start | 16px | 400 | none | 0px | rgb(0, 0, 0) | visible",
+ "attributes | p10 | rgb(7, 8, 9) | none | 1px | 1 | 1 | 1 | butt | start | 16px | 400 | 4px, 2px | 3px | rgb(7, 8, 9) | hidden"
+ ];
+ for(var i=0;i<Math.max(out.length,want.length);i++)console.log((out[i]===want[i]?'PASS ':'FAIL ')+out[i]+(out[i]===want[i]?'':', Chrome: '+want[i]));};</script>

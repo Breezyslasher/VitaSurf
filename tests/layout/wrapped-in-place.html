@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<!-- Elements put into a new one round them, or moved about in one batch, measured after. The values are Chrome's. -->
+<script>var out=[];function note(s){if(!/NOTHINGDROPPED/.test(s))out.push(s);}</script>
+<style>body{margin:0;font:0/0 a}div{height:10px}.w{height:auto;padding:5px}.f{position:fixed;top:0;left:50px;width:9px}.a{position:absolute;width:9px;left:70px}</style><body><div id=a>x</div><div id=b class=v>y</div><div id=f class=f>z</div><div id=p class=a>z</div><div id=c>x</div><script>
+function at(e){var r=e.getBoundingClientRect();return Math.round(r.y)+'+'+Math.round(r.height)}
+var $=function(i){return document.getElementById(i)},B=document.body;
+function wrap(e){var w=document.createElement('div');w.className='w';e.parentNode.insertBefore(w,e);w.appendChild(e);return w}
+onload=function(){setTimeout(function(){
+ var w=wrap($('b'));note(''+'1 '+at(w)+' '+at($('b'))+' '+at($('c')));
+ w=wrap($('f'));note(''+'2 '+at(w)+' '+at($('f'))+' '+at($('c')));
+ w=wrap($('p'));note(''+'3 '+at(w)+' '+at($('p'))+' '+at($('c')));
+ var x=document.createElement('div');x.className='w';x.appendChild($('b'));B.appendChild(x);note(''+'4 '+at(x)+' '+at($('b'))+' '+at($('c')));
+ x=document.createElement('div');x.className='w';B.appendChild(x);x.offsetHeight;x.appendChild($('a'));x.appendChild($('b'));note(''+'5 '+at(x)+' '+at($('b'))+' '+at($('a')));
+ x=document.createElement('div');x.className='w';B.insertBefore(x,B.firstChild);x.appendChild($('a'));B.appendChild($('a'));x.appendChild($('c'));x.appendChild($('a'));note(''+'6 '+at(x)+' '+at($('c'))+' '+at($('a')));
+},400)}
+</script>
+<script>setTimeout(function(){var want=[
+ "1 10+20 15+10 30+10",
+ "2 30+10 0+10 40+10",
+ "3 40+10 45+10 50+10",
+ "4 50+20 55+10 40+10",
+ "5 50+30 65+10 55+10",
+ "6 0+30 5+10 15+10"
+ ];
+ for(var i=0;i<Math.max(out.length,want.length);i++)console.log((out[i]===want[i]?'PASS ':'FAIL ')+out[i]+(out[i]===want[i]?'':', Chrome: '+want[i]));},1800);</script>

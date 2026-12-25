@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<!-- A data-* or aria-* attribute no sheet reads is no change to the page
+     (attr_shows_nowhere in qjs.c); one a sheet does read, in a selector of
+     any kind or content's attr(), now or in a sheet that comes later, still
+     is. Each answer is Chrome's; each line must say PASS. -->
+<html><head><meta charset=utf-8><style>
+#a[data-on]{width:50px}#b div{height:10px}#b[data-Tall="1"] div{height:30px}
+#c::before{content:attr(data-label);display:inline-block;width:auto}
+#d:has([aria-busy=true]){width:70px}#e:not([data-no]){width:40px}
+#f + p{width:90px}#f[data-next] + p{width:20px}[data-dash|=en]{color:rgb(1,2,3)}
+div,p{width:100px;margin:0}
+</style></head><body><div id=a>a</div><div id=b><div></div></div><div><span id=c></span></div>
+<div id=d><i>x</i></div><div id=e>e</div><div id=f>f</div><p id=g>g</p><div id=k>k <b>l</b></div><div id=m><u>n</u></div><script>
+function t(n,g,w){console.log('unread-attrs: '+(g===w?'PASS ':'FAIL ')+n+(g===w?'':': '+g+' want '+w));}
+var $=function(i){return document.getElementById(i);},W=function(i){return $(i).offsetWidth;};
+onload=function(){setTimeout(function(){
+ $('k').setAttribute('data-quiet','1');t('an unread one',W('k'),100);t('it is set',$('k').dataset.quiet,'1');t('text after it',$('k').innerText,'k l');
+ $('a').setAttribute('data-on','');t('a selector',W('a'),50);$('a').removeAttribute('data-on');t('taken away',W('a'),100);
+ $('a').dataset.on='x';t('by dataset',W('a'),50);delete $('a').dataset.on;t('deleted from dataset',W('a'),100);
+ $('b').setAttribute('data-tall','1');t('an ancestor\'s, its case apart',$('b').firstChild.offsetHeight,30);
+ var w0=W('c');$('c').setAttribute('data-label','a long label here');t('attr()',W('c')>w0+20,true);
+ $('d').firstChild.setAttribute('aria-busy','true');t(':has()',W('d'),70);
+ $('e').setAttribute('data-no','');t(':not()',W('e'),100);$('e').removeAttribute('data-no');t(':not() again',W('e'),40);
+ $('f').setAttribute('data-next','1');t('a sibling\'s',W('g'),20);
+ $('k').setAttribute('data-dash','en-GB');t('a colour',getComputedStyle($('k')).color,'rgb(1, 2, 3)');
+ $('m').setAttribute('data-late','y');$('m').firstChild.setAttribute('aria-late','z');t('before its sheet',W('m'),100);
+ var s=document.createElement('style');s.textContent='#m[data-late=y]{width:33px}#m [aria-late=z]{display:none}';document.head.appendChild(s);
+ setTimeout(function(){
+ t('a sheet that comes after',W('m'),33);t('and hides',$('m').innerText,'');
+ $('m').setAttribute('data-late','n');t('changed once it is read',W('m'),100);
+ setTimeout(function(){t('later',W('m'),100);$('m').setAttribute('data-late','y');t('later still',W('m'),33);
+  $('k').className='q';$('k').setAttribute('data-other','1');var s=document.createElement('style');s.textContent='.q{width:44px}';document.head.appendChild(s);
+  $('k').setAttribute('data-other','2');setTimeout(function(){t('with a class beside it',W('k'),44);console.log('unread-attrs: done');},200);},200);},200);
+},60);};
+</script></body></html>

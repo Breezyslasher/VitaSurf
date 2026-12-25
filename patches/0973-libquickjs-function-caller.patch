@@ -1,0 +1,107 @@
+diff --git a/quickjs.c b/quickjs.c
+index 96f5064..1dd87ba 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -17838,6 +17838,71 @@ static JSValue js_throw_type_error(JSContext *ctx, JSValueConst this_val,
+     return JS_UNDEFINED;
+ }
+ 
++/* the frame a sloppy function runs in last, for its caller and arguments
++   (VitaSurf); an exception for the functions those are poisoned on, and
++   NULL with none pending when it is not running */
++static JSStackFrame *js_function_frame(JSContext *ctx, JSValueConst func,
++                                       bool *poisoned)
++{
++    JSFunctionBytecode *b = JS_GetFunctionBytecode(func);
++    JSStackFrame *sf;
++
++    *poisoned = !b || b->is_strict_mode || !b->has_prototype;
++    if (*poisoned) {
++        JS_ThrowTypeError(ctx, "invalid property access");
++        return NULL;
++    }
++    for (sf = ctx->rt->current_stack_frame; sf != NULL; sf = sf->prev_frame) {
++        if (JS_VALUE_GET_TAG(sf->cur_func) == JS_TAG_OBJECT &&
++            JS_VALUE_GET_OBJ(sf->cur_func) == JS_VALUE_GET_OBJ(func))
++            return sf;
++    }
++    return NULL;
++}
++
++/* func.caller, as V8 has it: the function that called a sloppy one that is
++   running, null when that is strict, native or a script's own code. Old
++   widgets try themselves again through arguments.callee.caller, Taboola's on
++   independent.co.uk. A function with no source is the embedder's, and is as
++   good as native. */
++static JSValue js_function_proto_caller(JSContext *ctx, JSValueConst this_val,
++                                        int argc, JSValueConst *argv)
++{
++    JSFunctionBytecode *b;
++    JSStackFrame *sf;
++    bool poisoned;
++
++    sf = js_function_frame(ctx, this_val, &poisoned);
++    if (poisoned)
++        return JS_EXCEPTION;
++    if (!sf || !sf->prev_frame)
++        return JS_NULL;
++    b = JS_GetFunctionBytecode(sf->prev_frame->cur_func);
++    if (!b || b->is_strict_mode || !b->source || b->realm != ctx ||
++        b->func_name == JS_ATOM__eval_)
++        return JS_NULL;
++    return js_dup(sf->prev_frame->cur_func);
++}
++
++static JSValue js_build_arguments(JSContext *ctx, int argc,
++                                  JSValueConst *argv);
++
++/* func.arguments: what a running sloppy function was called with, else null */
++static JSValue js_function_proto_arguments(JSContext *ctx,
++                                           JSValueConst this_val,
++                                           int argc, JSValueConst *argv)
++{
++    JSStackFrame *sf;
++    bool poisoned;
++
++    sf = js_function_frame(ctx, this_val, &poisoned);
++    if (poisoned)
++        return JS_EXCEPTION;
++    if (!sf || !JS_GetFunctionBytecode(this_val)->source)
++        return JS_NULL;
++    return js_build_arguments(ctx, sf->arg_count, vc(sf->arg_buf));
++}
++
+ static JSValue js_function_proto_fileName(JSContext *ctx,
+                                           JSValueConst this_val)
+ {
+@@ -64840,17 +64905,27 @@ int JS_AddIntrinsicBaseObjects(JSContext *ctx)
+     ctx->throw_type_error = JS_NewCFunction(ctx, js_throw_type_error, NULL, 0);
+     if (JS_IsException(ctx->throw_type_error))
+         return -1;
+-    /* add caller and arguments properties to throw a TypeError */
++    /* add caller and arguments properties, which throw a TypeError but on
++       a sloppy function (VitaSurf) */
++    obj1 = JS_NewCFunction(ctx, js_function_proto_caller, "get caller", 0);
++    obj2 = JS_NewCFunction(ctx, js_function_proto_arguments, "get arguments", 0);
++    if (JS_IsException(obj1) || JS_IsException(obj2)) {
++        JS_FreeValue(ctx, obj1);
++        JS_FreeValue(ctx, obj2);
++        return -1;
++    }
+     if (JS_DefineProperty(ctx, ctx->function_proto, JS_ATOM_caller, JS_UNDEFINED,
+-                          ctx->throw_type_error, ctx->throw_type_error,
++                          obj1, ctx->throw_type_error,
+                           JS_PROP_HAS_GET | JS_PROP_HAS_SET |
+                           JS_PROP_HAS_CONFIGURABLE | JS_PROP_CONFIGURABLE) < 0)
+         return -1;
+     if (JS_DefineProperty(ctx, ctx->function_proto, JS_ATOM_arguments, JS_UNDEFINED,
+-                          ctx->throw_type_error, ctx->throw_type_error,
++                          obj2, ctx->throw_type_error,
+                           JS_PROP_HAS_GET | JS_PROP_HAS_SET |
+                           JS_PROP_HAS_CONFIGURABLE | JS_PROP_CONFIGURABLE) < 0)
+         return -1;
++    JS_FreeValue(ctx, obj1);
++    JS_FreeValue(ctx, obj2);
+     JS_FreeValue(ctx, js_object_seal(ctx, JS_UNDEFINED, 1, vc(&ctx->throw_type_error), 1));
+ 
+     /* Object */

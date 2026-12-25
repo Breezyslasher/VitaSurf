@@ -1,0 +1,550 @@
+diff --git a/content/handlers/html/object.c b/content/handlers/html/object.c
+index c79af4a..e52c9ab 100644
+--- a/content/handlers/html/object.c
++++ b/content/handlers/html/object.c
+@@ -49,6 +49,7 @@
+ #include "html/layout.h"
+ #include "html/box_inspect.h"
+ #include "html/object.h"
++#include "html/image_source.h"
+ 
+ /* break reference loop */
+ static void html_object_refresh(void *p);
+@@ -230,6 +231,17 @@ static int html_object_reformat_wait(void)
+ }
+ 
+ 
++/* exported interface, documented in html/object.h */
++bool html_object_reformat_now(html_content *c, unsigned int max_ms)
++{
++	if (!c->object_reformat_pending || c->layout == NULL ||
++			vitasurf_ms_layout_last > max_ms)
++		return false;
++	guit->misc->schedule(-1, html_object_reformat, c);
++	html_object_reformat(c);
++	return true;
++}
++
+ /* exported interface, documented in html/object.h */
+ void html_object_schedule_reformat(html_content *c)
+ {
+@@ -320,6 +332,251 @@ static void html_object_img_event(html_content *c,
+ 	html_element_event_soon(c, box->node, load);
+ }
+ 
++/* ---- images with no box (VitaSurf), object.h ---- */
++
++/** how many keep their pictures; the oldest let theirs go, and keep their
++ * size */
++#define LOOSE_HELD_MAX 256
++
++static dom_string *loose_key;
++
++/** Forget one, whose element may be going. */
++static void loose_free(struct html_loose_image *l)
++{
++	struct html_loose_image **pp;
++
++	for (pp = &l->c->loose_images; *pp != NULL; pp = &(*pp)->next) {
++		if (*pp == l) {
++			*pp = l->next;
++			break;
++		}
++	}
++	if (l->handle != NULL) {
++		if (l->state == LOOSE_LOADING)
++			l->c->base.active--;
++		else
++			l->c->loose_held--;
++		hlcache_handle_release(l->handle);
++	}
++	free(l);
++}
++
++static void loose_user_data(dom_node_operation op, dom_string *key,
++		void *data, struct dom_node *src, struct dom_node *dst)
++{
++	if (op == DOM_NODE_DELETED && data != NULL)
++		loose_free(data);
++}
++
++/** Take one off its element, and forget it. */
++static void loose_drop(struct html_loose_image *l)
++{
++	bool held = l->state == LOOSE_QUEUED || l->state == LOOSE_LOADING;
++	dom_node *node = l->node;
++	void *old = NULL;
++
++	dom_node_set_user_data(node, loose_key, NULL, NULL, &old);
++	loose_free(l);
++	if (held)
++		dom_node_unref(node);
++}
++
++/* exported interface documented in html/object.h */
++const struct html_loose_image *html_loose_image(dom_node *img)
++{
++	void *data = NULL;
++
++	if (loose_key == NULL || dom_node_get_user_data(img, loose_key,
++			&data) != DOM_NO_ERR)
++		return NULL;
++	return data;
++}
++
++/* exported interface documented in html/object.h */
++void html_loose_image_ask(html_content *c, dom_node *img)
++{
++	struct html_loose_image *l;
++	void *old = NULL;
++
++	if (c->aborted || (loose_key == NULL && dom_string_create_interned(
++			(const uint8_t *) "__ns_loose_image", 16,
++			&loose_key) != DOM_NO_ERR))
++		return;
++	l = (struct html_loose_image *) html_loose_image(img);
++	if (l != NULL && l->state == LOOSE_QUEUED && l->c == c)
++		return;
++	if (l != NULL)
++		loose_drop(l);
++	l = calloc(1, sizeof(*l));
++	if (l == NULL)
++		return;
++	l->c = c;
++	l->node = dom_node_ref(img);
++	l->state = LOOSE_QUEUED;
++	if (dom_node_set_user_data(img, loose_key, l, loose_user_data,
++			&old) != DOM_NO_ERR) {
++		dom_node_unref(img);
++		free(l);
++		return;
++	}
++	l->next = c->loose_images;
++	c->loose_images = l;
++}
++
++/** One has its picture, or will not have it: its event, and its element is
++ * its own from here on. */
++static void loose_end(struct html_loose_image *l, bool load)
++{
++	html_content *c = l->c;
++	dom_node *node = l->node;
++	struct html_loose_image *o, *oldest = NULL;
++	nsurl *url = l->handle != NULL ?
++			hlcache_handle_get_url(l->handle) : NULL;
++	void *old = NULL;
++
++	l->state = load ? LOOSE_DONE : LOOSE_FAILED;
++	/* the same picture in a box later is no news to the element */
++	if (img_event_key != NULL && url != NULL)
++		dom_node_set_user_data(node, img_event_key, (void *)
++				((uintptr_t) nsurl_hash(url) << 2 |
++				(load ? 2 : 0) | 1), NULL, &old);
++	if (load && ++c->loose_held > LOOSE_HELD_MAX) {
++		for (o = c->loose_images; o != NULL; o = o->next)
++			if (o->state == LOOSE_DONE && o->handle != NULL)
++				oldest = o;
++		if (oldest != NULL && oldest != l) {
++			hlcache_handle_release(oldest->handle);
++			oldest->handle = NULL;
++			c->loose_held--;
++		}
++	}
++	html_element_event_soon(c, node, load);
++	/* the last reference may be this one, and take l with it */
++	dom_node_unref(node);
++}
++
++static nserror loose_callback(hlcache_handle *object,
++		const hlcache_event *event, void *pw)
++{
++	struct html_loose_image *l = pw;
++	html_content *c = l->c;
++
++	switch (event->type) {
++	case CONTENT_MSG_READY:
++		if (content_can_reformat(object))
++			content_reformat(object, false, 0, 0);
++		return NSERROR_OK;
++	case CONTENT_MSG_DONE:
++		if (l->state != LOOSE_LOADING)
++			return NSERROR_OK;
++		c->base.active--;
++		vitasurf_images_done++;
++		l->width = content_get_width(object);
++		l->height = content_get_height(object);
++		loose_end(l, true);
++		break;
++	case CONTENT_MSG_ERROR:
++		if (l->state == LOOSE_LOADING) {
++			c->base.active--;
++		} else if (l->handle != NULL) {
++			c->loose_held--;
++		}
++		vitasurf_images_failed++;
++		l->handle = NULL;
++		if (l->state == LOOSE_LOADING)
++			loose_end(l, false);
++		hlcache_handle_release(object);
++		break;
++	case CONTENT_MSG_GETTHREAD:
++		if (event->data.jsthread != NULL)
++			*(event->data.jsthread) = NULL;
++		return NSERROR_OK;
++	case CONTENT_MSG_GETDIMS:
++		*(event->data.getdims.viewport_width) =
++				content__get_width(&c->base);
++		*(event->data.getdims.viewport_height) =
++				content__get_height(&c->base);
++		return NSERROR_OK;
++	default:
++		return NSERROR_OK;
++	}
++	/* the window's load waits for these as for any image */
++	if (c->base.status == CONTENT_STATUS_READY && c->base.active == 0 &&
++			!html_load_waits(c)) {
++		html_report_scripts(c);
++		content_set_done(&c->base);
++	}
++	return NSERROR_OK;
++}
++
++/** Whether a node's outermost ancestor is its document. */
++static bool loose_in_document(html_content *c, dom_node *node)
++{
++	dom_node *n = dom_node_ref(node), *up;
++	bool in;
++
++	for (;;) {
++		up = NULL;
++		if (dom_node_get_parent_node(n, &up) != DOM_NO_ERR ||
++				up == NULL)
++			break;
++		dom_node_unref(n);
++		n = up;
++	}
++	in = n == (dom_node *) c->document;
++	dom_node_unref(n);
++	return in;
++}
++
++/* exported interface documented in html/object.h */
++bool html_loose_images_run(html_content *c, bool laid_out)
++{
++	struct html_loose_image *l, *next;
++	hlcache_child_context child;
++	bool wait = false;
++
++	for (l = c->loose_images; l != NULL; l = next) {
++		hlcache_handle *handle = NULL;
++		nsurl *url = NULL;
++
++		next = l->next;
++		if (l->state != LOOSE_QUEUED)
++			continue;
++		if (loose_in_document(c, l->node)) {
++			if (!laid_out) {
++				wait = true;
++				continue;
++			}
++			if (box_for_node(l->node) != NULL) {
++				/* its box has its picture */
++				loose_drop(l);
++				continue;
++			}
++		}
++		if (html_image_source(c, l->node, &url) != NSERROR_OK ||
++				url == NULL) {
++			loose_drop(l);
++			continue;
++		}
++		child.charset = c->encoding;
++		child.quirks = c->base.quirks;
++		l->state = LOOSE_LOADING;
++		c->base.active++;
++		if (hlcache_handle_retrieve(url, HLCACHE_RETRIEVE_SNIFF_TYPE,
++				content_get_url(&c->base), NULL,
++				loose_callback, l, &child, CONTENT_IMAGE,
++				&handle) != NSERROR_OK) {
++			c->base.active--;
++			loose_end(l, false);
++		} else {
++			l->handle = handle;
++			vitasurf_images_asked++;
++		}
++		nsurl_unref(url);
++	}
++	return wait;
++}
++
+ /**
+  * Callback for hlcache_handle_retrieve() for objects with a box.
+  */
+@@ -1075,6 +1332,9 @@ nserror html_object_free_objects(html_content *html)
+ 	html->lazy_sched = false;
+ 	html->lazy_pending = 0;
+ 
++	while (html->loose_images != NULL)
++		loose_drop(html->loose_images);
++
+ 	while (html->object_list != NULL) {
+ 		struct content_html_object *victim = html->object_list;
+ 
+@@ -1279,6 +1539,33 @@ html_object_take_early(html_content *c, nsurl *url,
+  */
+ #define LAZY_MARGIN 1250
+ 
++/**
++ * A handle of its own on a picture the page has whole already, in another
++ * image or fetched by new Image() (VitaSurf): the HTML standard's list of
++ * available images. A fetch, though the cache answers it, answers later,
++ * and a page that fetched a picture first measures it as soon as it is
++ * shown.
++ */
++static hlcache_handle *html_object_available(html_content *c, nsurl *url)
++{
++	const struct content_html_object *o;
++	const struct html_loose_image *l;
++	hlcache_handle *h = NULL;
++
++	for (l = c->loose_images; l != NULL && h == NULL; l = l->next)
++		if (l->state == LOOSE_DONE && l->handle != NULL &&
++				nsurl_compare(url, hlcache_handle_get_url(
++					l->handle), NSURL_COMPLETE))
++			hlcache_handle_clone(l->handle, &h);
++	for (o = c->object_list; o != NULL && h == NULL; o = o->next)
++		if (o->content != NULL && nsurl_compare(url,
++				hlcache_handle_get_url(o->content),
++				NSURL_COMPLETE) && (content_get_type(
++				o->content) & CONTENT_IMAGE) != 0)
++			hlcache_handle_clone(o->content, &h);
++	return h;
++}
++
+ /** Ask for one lazy image now. */
+ static void html_object_lazy_start(html_content *c,
+ 				   struct content_html_object *o)
+@@ -1391,6 +1678,18 @@ html_fetch_object_role(html_content *c,
+ 		}
+ 	}
+ 
++	/* nor is one the page has whole fetched before its box asks for it,
++	 * which will be given that at once (VitaSurf) */
++	if (box == NULL && !background && !mask &&
++			permitted_types == CONTENT_IMAGE) {
++		hlcache_handle *whole = html_object_available(c, url);
++
++		if (whole != NULL) {
++			hlcache_handle_release(whole);
++			return true;
++		}
++	}
++
+ 	/* the parser's early fetch of this image (html_process_inserted_img)
+ 	 * is the box's (VitaSurf): an image already fetched for the
+ 	 * document is used again whatever HTTP's caching says, as the HTML
+@@ -1418,6 +1717,33 @@ html_fetch_object_role(html_content *c,
+ 		}
+ 	}
+ 
++	/* one the page has whole is this box's at once (VitaSurf) */
++	if (box != NULL && !background && !mask &&
++			permitted_types == CONTENT_IMAGE) {
++		hlcache_handle *whole = html_object_available(c, url);
++
++		if (whole != NULL) {
++			object = calloc(1, sizeof(struct content_html_object));
++			if (object == NULL) {
++				hlcache_handle_release(whole);
++				return false;
++			}
++			object->parent = (struct content *) c;
++			object->box = box;
++			object->content = whole;
++			object->permitted_types = permitted_types;
++			object->next = c->object_list;
++			c->object_list = object;
++			c->num_objects++;
++			hlcache_handle_replace_callback(whole,
++					html_object_callback, object);
++			html_object_done(box, whole, false, false);
++			object->img_pending = true;
++			c->img_pending++;
++			return true;
++		}
++	}
++
+ 	/* an <img loading=lazy> waits until it is near the viewport, and
+ 	 * the page's load does not wait for it (VitaSurf) */
+ 	if (lazy && box != NULL && !background && !mask) {
+@@ -1500,6 +1826,7 @@ static bool object_in_flight(const struct content_html_object *o)
+ unsigned int html_object_in_flight(html_content *c)
+ {
+ 	const struct content_html_object *o;
++	const struct html_loose_image *l;
+ 	unsigned int n = 0, i;
+ 
+ 	for (o = c->object_list; o != NULL; o = o->next)
+@@ -1510,6 +1837,10 @@ unsigned int html_object_in_flight(html_content *c)
+ 		for (o = c->reuse_slots[i]; o != NULL; o = o->reuse_next)
+ 			if (!o->reused && object_in_flight(o))
+ 				n++;
++	/* and images with no box, which hold only the page's load */
++	for (l = c->loose_images; l != NULL; l = l->next)
++		if (l->state == LOOSE_LOADING)
++			n++;
+ 	return n;
+ }
+ 
+@@ -1561,6 +1892,19 @@ int html_object_set_src(html_content *c, struct box *box, nsurl *url)
+ 		box->object = NULL;
+ 	}
+ 
++	if (o->permitted_types == CONTENT_IMAGE) {
++		hlcache_handle *whole = html_object_available(c, url);
++
++		if (whole != NULL) {
++			o->content = whole;
++			hlcache_handle_replace_callback(whole,
++					html_object_callback, o);
++			html_object_done(box, whole, false, false);
++			html_object_img_event(c, o, whole, true);
++			return 1;
++		}
++	}
++
+ 	child.charset = c->encoding;
+ 	child.quirks = c->base.quirks;
+ 	error = hlcache_handle_retrieve(url, HLCACHE_RETRIEVE_SNIFF_TYPE,
+diff --git a/content/handlers/html/object.h b/content/handlers/html/object.h
+index 0be403f..b14307d 100644
+--- a/content/handlers/html/object.h
++++ b/content/handlers/html/object.h
+@@ -77,6 +77,43 @@ unsigned int html_object_in_flight(struct html_content *c);
+ int html_object_set_src(struct html_content *c, struct box *box,
+ 		struct nsurl *url);
+ 
++/**
++ * An <img> with no box (VitaSurf): made by script and not in the document,
++ * or not displayed. What it shows is fetched for its load and error events,
++ * its natural size and a canvas to draw, as browsers fetch it.
++ */
++struct html_loose_image {
++	struct html_loose_image *next;
++	struct html_content *c;
++	struct dom_node *node;	/**< the image; a reference while it loads */
++	struct hlcache_handle *handle;	/**< its picture, or NULL */
++	enum {
++		LOOSE_QUEUED,	/**< to be asked for, unless it gets a box */
++		LOOSE_LOADING,
++		LOOSE_DONE,
++		LOOSE_FAILED
++	} state;
++	int width, height;	/**< natural, once done */
++};
++
++/**
++ * An image's source was given, or something waits for its events: have it
++ * fetched by the next html_loose_images_run if it has no box by then.
++ */
++void html_loose_image_ask(struct html_content *c, struct dom_node *img);
++
++/** What is known of an image with no box, or NULL. */
++const struct html_loose_image *html_loose_image(struct dom_node *img);
++
++/**
++ * Start the fetches asked for.
++ *
++ * \param laid_out  the boxes are those of the document as it is now: only
++ *                  then can one in the document be said to have none
++ * \return whether some still wait for that
++ */
++bool html_loose_images_run(struct html_content *c, bool laid_out);
++
+ /** Whether a picture has been asked for for a box (VitaSurf). */
+ bool html_object_asked(const struct html_content *c, const struct box *box);
+ 
+@@ -104,6 +141,12 @@ bool html_fetch_border_image(struct html_content *c, struct nsurl *url,
+  */
+ void html_object_schedule_reformat(struct html_content *c);
+ 
++/**
++ * Do that pass now, for script about to measure the page, if one waits and
++ * the last took no longer than max_ms (VitaSurf).
++ */
++bool html_object_reformat_now(struct html_content *c, unsigned int max_ms);
++
+ /**
+  * A box has been given its element (VitaSurf): the load of a picture it
+  * took whole from the parser's early fetch is sent now.
+diff --git a/content/handlers/html/private.h b/content/handlers/html/private.h
+index 3b42820..0544e31 100644
+--- a/content/handlers/html/private.h
++++ b/content/handlers/html/private.h
+@@ -417,6 +417,10 @@ typedef struct html_content {
+ 	unsigned int num_objects;
+ 	/** List of objects. */
+ 	struct content_html_object *object_list;
++	/** Images script asked for that have no box, the newest first, and
++	 * how many hold their picture (VitaSurf, html_loose_image_ask) */
++	struct html_loose_image *loose_images;
++	unsigned int loose_held;
+ 	/** Forms, in reverse order to document. */
+ 	struct form *forms;
+ 	/** Hash table of imagemaps. */
+diff --git a/content/hlcache.c b/content/hlcache.c
+index b985728..5b24427 100644
+--- a/content/hlcache.c
++++ b/content/hlcache.c
+@@ -1097,10 +1097,35 @@ nserror hlcache_handle_replace_callback(hlcache_handle *handle,
+ 	return NSERROR_OK;
+ }
+ 
++/** A clone's callback until it is given its own. */
++static nserror hlcache_clone_callback(hlcache_handle *handle,
++		const hlcache_event *event, void *pw)
++{
++	return NSERROR_OK;
++}
++
++/* See hlcache.h for documentation */
+ nserror hlcache_handle_clone(hlcache_handle *handle, hlcache_handle **result)
+ {
++	struct content *c = hlcache_handle_get_content(handle);
++	hlcache_handle *h;
++
+ 	*result = NULL;
+-	return NSERROR_CLONE_FAILED;
++	/* a whole content alone, which has nothing more to say (VitaSurf) */
++	if (c == NULL || content__get_status(c) != CONTENT_STATUS_DONE ||
++			content_is_shareable(c) == false)
++		return NSERROR_CLONE_FAILED;
++	h = calloc(1, sizeof(*h));
++	if (h == NULL)
++		return NSERROR_NOMEM;
++	h->entry = handle->entry;
++	h->cb = hlcache_clone_callback;
++	if (content_add_user(c, hlcache_content_callback, h) == false) {
++		free(h);
++		return NSERROR_NOMEM;
++	}
++	*result = h;
++	return NSERROR_OK;
+ }
+ 
+ /* See hlcache.h for documentation */
+diff --git a/content/hlcache.h b/content/hlcache.h
+index c5580de..e636ae1 100644
+--- a/content/hlcache.h
++++ b/content/hlcache.h
+@@ -203,6 +203,10 @@ struct content *hlcache_handle_get_content(const hlcache_handle *handle);
+ /**
+  * Clone a high level cache handle.
+  *
++ * Of a whole, shareable content only (VitaSurf). The clone hears nothing
++ * until hlcache_handle_replace_callback gives it a callback, and of what is
++ * past not then either.
++ *
+  * \param handle The handle to clone.
+  * \param result The cloned handle.
+  * \return NSERROR_OK on success, appropriate error otherwise

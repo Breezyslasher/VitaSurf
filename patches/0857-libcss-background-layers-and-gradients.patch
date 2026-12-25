@@ -1,0 +1,2833 @@
+diff --git a/include/libcss/computed.h b/include/libcss/computed.h
+index 4596579..92c9d16 100644
+--- a/include/libcss/computed.h
++++ b/include/libcss/computed.h
+@@ -503,6 +503,32 @@ uint8_t css_computed_stroke(
+ uint8_t css_computed_object_fit(
+ 		const css_computed_style *style);
+ 
++/** One layer of a background (VitaSurf). */
++struct css_background_layer {
++	const char *image;	/**< its address, or "gradient:" and what it
++				 * is; NULL for none. Not terminated. */
++	size_t image_length;
++	css_fixed x, y;		/**< where it is placed */
++	css_unit x_unit, y_unit;
++	uint8_t size;		/**< an enum css_background_size_e */
++	css_fixed width, height;
++	css_unit width_unit, height_unit;
++	uint8_t repeat_x, repeat_y; /**< enum css_background_repeat_axis_e */
++	uint8_t origin;		/**< an enum css_background_origin_e */
++	uint8_t clip;		/**< an enum css_background_clip_e */
++};
++
++/**
++ * A layer of an element's background (VitaSurf), 0 being the one on top. A
++ * property with values for fewer layers than there are images gives them
++ * round again.
++ *
++ * \return false where there is no such layer; what the first's properties
++ *         but its image are is set even so
++ */
++bool css_computed_background_layer(const css_computed_style *style,
++		unsigned int n, struct css_background_layer *layer);
++
+ uint8_t css_computed_background_size(
+ 		const css_computed_style *style,
+ 		css_fixed *hlength, css_unit *hunit,
+diff --git a/src/bytecode/opcodes.h b/src/bytecode/opcodes.h
+index 8861774..54ad0cd 100644
+--- a/src/bytecode/opcodes.h
++++ b/src/bytecode/opcodes.h
+@@ -21,6 +21,11 @@
+ /* the space there is; for width and its min- and max- forms */
+ #define VALUE_STRETCH 0x0007
+ 
++/* Of a background property's value: after its data comes the number of a
++ * string with its other layers' (VitaSurf, parse/properties/
++ * background_layers.c). */
++#define VALUE_MORE 0x2000
++
+ enum op_align_content {
+ 	ALIGN_CONTENT_STRETCH		= 0x0000,
+ 	ALIGN_CONTENT_FLEX_START	= 0x0001,
+diff --git a/src/parse/important.c b/src/parse/important.c
+index a8fe026..d6c3376 100644
+--- a/src/parse/important.c
++++ b/src/parse/important.c
+@@ -561,10 +561,26 @@ void css__make_style_important(css_style *style)
+ 			case CSS_PROP_BACKGROUND_POSITION_X:
+ 				if ((value & 0xf0) == BACKGROUND_POSITION_HORZ_SET)
+ 					offset += 2; /* length + units */
++				if (value & VALUE_MORE)
++					offset++; /* the other layers' */
+ 				break;
+ 			case CSS_PROP_BACKGROUND_POSITION_Y:
+ 				if ((value & 0x0f) == BACKGROUND_POSITION_VERT_SET)
+ 					offset += 2; /* length + units */
++				if (value & VALUE_MORE)
++					offset++;
++				break;
++			case CSS_PROP_BACKGROUND_SIZE:
++				if ((value & ~VALUE_MORE) == BACKGROUND_SIZE_SET)
++					offset += 4; /* two lengths + units */
++				if (value & VALUE_MORE)
++					offset++;
++				break;
++			case CSS_PROP_BACKGROUND_REPEAT:
++			case CSS_PROP_BACKGROUND_ORIGIN:
++			case CSS_PROP_BACKGROUND_CLIP:
++				if (value & VALUE_MORE)
++					offset++;
+ 				break;
+ 			case CSS_PROP_WEBKIT_TEXT_FILL_COLOR:
+ 				if (value == WEBKIT_TEXT_FILL_COLOR_SET)
+diff --git a/src/parse/properties/Makefile b/src/parse/properties/Makefile
+index f035bd9..7aa9386 100644
+--- a/src/parse/properties/Makefile
++++ b/src/parse/properties/Makefile
+@@ -36,6 +36,7 @@ DIR_SOURCES :=				\
+ 	azimuth.c			\
+ 	background.c			\
+ 	background_position.c		\
++	background_layers.c		\
+ 	border.c			\
+ 	border_color.c			\
+ 	border_radius.c			\
+diff --git a/src/parse/properties/animation.c b/src/parse/properties/animation.c
+index e5c79d2..4454fc1 100644
+--- a/src/parse/properties/animation.c
++++ b/src/parse/properties/animation.c
+@@ -1090,7 +1090,7 @@ css_error css__parse_transition(css_language *c,
+  * what sites still write it for, a heading cut out of a gradient, and
+  * they write the prefixed name.
+  */
+-css_error css__parse_background_clip(css_language *c,
++static css_error clip_layer(css_language *c,
+ 		const parserutils_vector *vector, int32_t *ctx,
+ 		css_style *result)
+ {
+@@ -1139,3 +1139,11 @@ css_error css__parse_background_clip(css_language *c,
+ 	return css__stylesheet_style_appendOPV(result,
+ 			CSS_PROP_BACKGROUND_CLIP, 0, value);
+ }
++
++css_error css__parse_background_clip(css_language *c,
++		const parserutils_vector *vector, int32_t *ctx,
++		css_style *result)
++{
++	return css__parse_background_layers(c, vector, ctx, result,
++			clip_layer);
++}
+diff --git a/src/parse/properties/background.c b/src/parse/properties/background.c
+index e4422da..b72ec0e 100644
+--- a/src/parse/properties/background.c
++++ b/src/parse/properties/background.c
+@@ -13,20 +13,6 @@
+ #include "parse/properties/properties.h"
+ #include "parse/properties/utils.h"
+ 
+-/**
+- * Parse background
+- *
+- * \param c	  Parsing context
+- * \param vector  Vector of tokens to process
+- * \param ctx	  Pointer to vector iteration context
+- * \param result  Pointer to location to receive resulting style
+- * \return CSS_OK on success,
+- *	   CSS_NOMEM on memory exhaustion,
+- *	   CSS_INVALID if the input is not valid
+- *
+- * Post condition: \a *ctx is updated with the next token to process
+- *		   If the input is invalid, then \a *ctx remains unchanged.
+- */
+ /**
+  * Which box a token names for the background shorthand (VitaSurf):
+  * border-box, padding-box or content-box as the origin and clip opcodes
+@@ -52,7 +38,8 @@ int css__background_box(css_language *c, const css_token *token)
+ 	return -1;
+ }
+ 
+-css_error css__parse_background(css_language *c,
++/** One layer of the shorthand. */
++static css_error parse_layer(css_language *c,
+ 		const parserutils_vector *vector, int32_t *ctx,
+ 		css_style *result)
+ {
+@@ -197,11 +184,11 @@ css_error css__parse_background(css_language *c,
+ 					    color_style)) == CSS_OK) {
+ 			color = false;
+ 		} else if ((image) &&
+-			   (error = css__parse_background_image(c, vector, ctx,
++			   (error = css__parse_background_image_layer(c, vector, ctx,
+ 					    image_style)) == CSS_OK) {
+ 			image = false;
+ 		} else if ((position) &&
+-			   (error = css__parse_background_position(c, vector, ctx,
++			   (error = css__parse_background_position_layer(c, vector, ctx,
+ 					position_style)) == CSS_OK) {
+ 			int32_t at = *ctx;
+ 
+@@ -212,7 +199,7 @@ css_error css__parse_background(css_language *c,
+ 					'/')) {
+ 				parserutils_vector_iterate(vector, &at);
+ 				consumeWhitespace(vector, &at);
+-				error = css__parse_background_size(c, vector,
++				error = css__parse_background_size_layer(c, vector,
+ 						&at, extra_style);
+ 				if (error == CSS_OK) {
+ 					size = false;
+@@ -229,7 +216,7 @@ css_error css__parse_background(css_language *c,
+ 			parserutils_vector_iterate(vector, ctx);
+ 			error = CSS_OK;
+ 		} else if ((repeat) &&
+-			   (error = css__parse_background_repeat(c, vector, ctx,
++			   (error = css__parse_background_repeat_layer(c, vector, ctx,
+ 					repeat_style)) == CSS_OK) {
+ 			repeat = false;
+ 		}
+@@ -239,10 +226,13 @@ css_error css__parse_background(css_language *c,
+ 
+ 			token = parserutils_vector_peek(vector, *ctx);
+ 
+-			/* further layers are not painted; only the first
+-			 * is kept (VitaSurf) */
++			/* the next layer, which only the last may have a
++			 * colour of (VitaSurf) */
+ 			if (token != NULL && tokenIsChar(token, ',')) {
+-				css__skip_background_layers(vector, ctx);
++				if (color == false) {
++					error = CSS_INVALID;
++					goto css__parse_background_cleanup;
++				}
+ 				token = NULL;
+ 			}
+ 		} else {
+@@ -350,12 +340,26 @@ css__parse_background_cleanup:
+ 		*ctx = orig_ctx;
+ 
+ 	return error;
+-
+-
+ }
+ 
+-
+-
+-
+-
+-
++/**
++ * Parse background
++ *
++ * \param c	  Parsing context
++ * \param vector  Vector of tokens to process
++ * \param ctx	  Pointer to vector iteration context
++ * \param result  Pointer to location to receive resulting style
++ * \return CSS_OK on success,
++ *	   CSS_NOMEM on memory exhaustion,
++ *	   CSS_INVALID if the input is not valid
++ *
++ * Post condition: \a *ctx is updated with the next token to process
++ *		   If the input is invalid, then \a *ctx remains unchanged.
++ */
++css_error css__parse_background(css_language *c,
++		const parserutils_vector *vector, int32_t *ctx,
++		css_style *result)
++{
++	return css__parse_background_layers(c, vector, ctx, result,
++			parse_layer);
++}
+diff --git a/src/parse/properties/background_image.c b/src/parse/properties/background_image.c
+index 158a165..a9332d5 100644
+--- a/src/parse/properties/background_image.c
++++ b/src/parse/properties/background_image.c
+@@ -36,7 +36,7 @@
+  * Post condition: \a *ctx is updated with the next token to process
+  *		   If the input is invalid, then \a *ctx remains unchanged.
+  */
+-css_error css__parse_background_image(css_language *c,
++css_error css__parse_background_image_layer(css_language *c,
+ 		const parserutils_vector *vector, int32_t *ctx,
+ 		css_style *result)
+ {
+@@ -112,8 +112,6 @@ css_error css__parse_background_image(css_language *c,
+ 		}
+ 
+ 		error = css__stylesheet_style_append(result, uri_snumber);
+-		if (error == CSS_OK)
+-			css__skip_background_layers(vector, ctx);
+ 	} else if (token->type == CSS_TOKEN_FUNCTION) {
+ 		/* a gradient, carried as an image the renderer draws
+ 		 * itself (VitaSurf) */
+@@ -140,8 +138,6 @@ css_error css__parse_background_image(css_language *c,
+ 		}
+ 
+ 		error = css__stylesheet_style_append(result, uri_snumber);
+-		if (error == CSS_OK)
+-			css__skip_background_layers(vector, ctx);
+ 	} else {
+ 		error = CSS_INVALID;
+ 	}
+@@ -152,3 +148,10 @@ css_error css__parse_background_image(css_language *c,
+ 	return error;
+ }
+ 
++css_error css__parse_background_image(css_language *c,
++		const parserutils_vector *vector, int32_t *ctx,
++		css_style *result)
++{
++	return css__parse_background_layers(c, vector, ctx, result,
++			css__parse_background_image_layer);
++}
+diff --git a/src/parse/properties/background_layers.c b/src/parse/properties/background_layers.c
+new file mode 100644
+index 0000000..67443db
+--- /dev/null
++++ b/src/parse/properties/background_layers.c
+@@ -0,0 +1,280 @@
++/*
++ * This file is part of LibCSS.
++ * Licensed under the MIT License,
++ *		  http://www.opensource.org/licenses/mit-license.php
++ * Copyright 2026 VitaSurf contributors
++ */
++
++/**
++ * A background's layers (VitaSurf).
++ *
++ * The first layer is each property's value, as it is where there is but one.
++ * What the others say is a string: an image's address, or its gradient, after
++ * the first's, a line each; and for the rest of them the values from the
++ * second layer on, with a comma between two, whose number follows the first's
++ * data where the value has VALUE_MORE in it. css_computed_background_layer
++ * puts them together again.
++ */
++
++#include <stdio.h>
++#include <string.h>
++
++#include "bytecode/bytecode.h"
++#include "bytecode/opcodes.h"
++#include "parse/properties/properties.h"
++#include "parse/properties/utils.h"
++
++/** Layers past this many are left out. */
++#define LAYERS_MAX 8
++#define TEXT_MAX (LAYERS_MAX * 64)
++
++/** How many words of data a value has, but for its other layers' string. */
++static uint32_t data_words(opcode_t op, uint16_t value)
++{
++	switch ((unsigned int) op) {
++	case CSS_PROP_BACKGROUND_IMAGE:
++		return value == BACKGROUND_IMAGE_URI ? 1 : 0;
++	case CSS_PROP_BACKGROUND_COLOR:
++		return value == BACKGROUND_COLOR_SET ? 1 : 0;
++	case CSS_PROP_BACKGROUND_SIZE:
++		return value == BACKGROUND_SIZE_SET ? 4 : 0;
++	case CSS_PROP_BACKGROUND_POSITION_X:
++		return value == BACKGROUND_POSITION_HORZ_SET ? 2 : 0;
++	case CSS_PROP_BACKGROUND_POSITION_Y:
++		return value == BACKGROUND_POSITION_VERT_SET ? 2 : 0;
++	default:
++		return 0;
++	}
++}
++
++static uint32_t words(css_code_t opv)
++{
++	uint16_t value = getValue(opv);
++
++	if (hasFlagValue(opv))
++		return 1;
++	return 1 + data_words(getOpcode(opv), value & ~VALUE_MORE) +
++			((value & VALUE_MORE) ? 1 : 0);
++}
++
++/** One layer's value as text, its lengths and units as bytecode has them. */
++static int write_value(const css_code_t *code, char *buf, size_t size)
++{
++	uint16_t value = getValue(code[0]) & ~VALUE_MORE;
++
++	switch ((unsigned int) getOpcode(code[0])) {
++	case CSS_PROP_BACKGROUND_SIZE:
++		if (value == BACKGROUND_SIZE_COVER)
++			return snprintf(buf, size, "v");
++		if (value == BACKGROUND_SIZE_CONTAIN)
++			return snprintf(buf, size, "n");
++		if (value != BACKGROUND_SIZE_SET)
++			return snprintf(buf, size, "a");
++		return snprintf(buf, size, "%d %u %d %u", (int) code[1],
++				(unsigned int) code[2], (int) code[3],
++				(unsigned int) code[4]);
++	case CSS_PROP_BACKGROUND_POSITION_X:
++	case CSS_PROP_BACKGROUND_POSITION_Y:
++		switch (value) {
++		case BACKGROUND_POSITION_HORZ_SET:
++		case BACKGROUND_POSITION_VERT_SET:
++			return snprintf(buf, size, "%d %u", (int) code[1],
++					(unsigned int) code[2]);
++		case BACKGROUND_POSITION_HORZ_CENTER:	/* and VERT_CENTER */
++			return snprintf(buf, size, "%d %u", INTTOFIX(50),
++					(unsigned int) UNIT_PCT);
++		case BACKGROUND_POSITION_HORZ_RIGHT:
++		case BACKGROUND_POSITION_VERT_BOTTOM:
++			return snprintf(buf, size, "%d %u", INTTOFIX(100),
++					(unsigned int) UNIT_PCT);
++		default:
++			return snprintf(buf, size, "0 %u",
++					(unsigned int) UNIT_PCT);
++		}
++	default:
++		return snprintf(buf, size, "%u", (unsigned int) value);
++	}
++}
++
++/** The first layer's image and the others', a line each. */
++static css_error join_images(css_language *c, const css_code_t *first,
++		const css_code_t *rest, css_style *result)
++{
++	lwc_string *part[2] = { NULL, NULL }, *whole = NULL;
++	const css_code_t *code[2] = { first, rest };
++	const char *text[2];
++	size_t len[2];
++	char *buf;
++	uint32_t number;
++	css_error error;
++	int i;
++
++	for (i = 0; i < 2; i++) {
++		text[i] = "none";
++		len[i] = 4;
++		if (getValue(code[i][0]) != BACKGROUND_IMAGE_URI)
++			continue;
++		error = css__stylesheet_string_get(c->sheet, code[i][1],
++				&part[i]);
++		if (error != CSS_OK)
++			return error;
++		text[i] = lwc_string_data(part[i]);
++		len[i] = lwc_string_length(part[i]);
++	}
++	if (part[0] == NULL && part[1] == NULL)
++		return css__stylesheet_style_appendOPV(result,
++				CSS_PROP_BACKGROUND_IMAGE, 0,
++				BACKGROUND_IMAGE_NONE);
++	buf = malloc(len[0] + len[1] + 2);
++	if (buf == NULL)
++		return CSS_NOMEM;
++	memcpy(buf, text[0], len[0]);
++	buf[len[0]] = '\n';
++	memcpy(buf + len[0] + 1, text[1], len[1]);
++	i = lwc_intern_string(buf, len[0] + 1 + len[1], &whole);
++	free(buf);
++	if (i != lwc_error_ok)
++		return CSS_NOMEM;
++	error = css__stylesheet_string_add(c->sheet, whole, &number);
++	if (error == CSS_OK)
++		error = css__stylesheet_style_appendOPV(result,
++				CSS_PROP_BACKGROUND_IMAGE, 0,
++				BACKGROUND_IMAGE_URI);
++	if (error == CSS_OK)
++		error = css__stylesheet_style_append(result, number);
++	return error;
++}
++
++/** A first layer's value, with a string of the others'. */
++static css_error join_values(css_language *c, const css_code_t *first,
++		const css_code_t *rest, css_style *result)
++{
++	char buf[TEXT_MAX];
++	int n = write_value(rest, buf, sizeof(buf));
++	uint32_t i, data = words(first[0]), number;
++	lwc_string *string;
++	css_error error;
++
++	if (getValue(rest[0]) & VALUE_MORE) {
++		error = css__stylesheet_string_get(c->sheet,
++				rest[words(rest[0]) - 1], &string);
++		if (error != CSS_OK)
++			return error;
++		/* no more than there is room for */
++		if (n + 2 + lwc_string_length(string) < sizeof(buf)) {
++			buf[n++] = ',';
++			memcpy(buf + n, lwc_string_data(string),
++					lwc_string_length(string));
++			n += lwc_string_length(string);
++		}
++	}
++	if (lwc_intern_string(buf, n, &string) != lwc_error_ok)
++		return CSS_NOMEM;
++	error = css__stylesheet_string_add(c->sheet, string, &number);
++	if (error == CSS_OK)
++		error = css__stylesheet_style_appendOPV(result,
++				getOpcode(first[0]), 0,
++				getValue(first[0]) | VALUE_MORE);
++	for (i = 1; error == CSS_OK && i < data; i++)
++		error = css__stylesheet_style_append(result, first[i]);
++	if (error == CSS_OK)
++		error = css__stylesheet_style_append(result, number);
++	return error;
++}
++
++/**
++ * Put a first layer and those after it together.
++ *
++ * \param first   the first layer's declarations
++ * \param rest    the others', as this or a single layer left them
++ * \param result  where both go
++ */
++static css_error join_layers(css_language *c, const css_style *first,
++		const css_style *rest, css_style *result)
++{
++	uint32_t i, j, k;
++
++	for (i = 0; i < first->used; i += words(first->bytecode[i])) {
++		const css_code_t *a = first->bytecode + i, *b = NULL;
++		css_error error = CSS_OK;
++
++		for (j = 0; j < rest->used; j += words(rest->bytecode[j])) {
++			if (getOpcode(rest->bytecode[j]) == getOpcode(a[0]))
++				b = rest->bytecode + j;
++		}
++		if (b == NULL || hasFlagValue(a[0]) || hasFlagValue(b[0]))
++			return CSS_INVALID;
++		switch ((unsigned int) getOpcode(a[0])) {
++		case CSS_PROP_BACKGROUND_IMAGE:
++			error = join_images(c, a, b, result);
++			break;
++		case CSS_PROP_BACKGROUND_SIZE:
++		case CSS_PROP_BACKGROUND_REPEAT:
++		case CSS_PROP_BACKGROUND_ORIGIN:
++		case CSS_PROP_BACKGROUND_CLIP:
++		case CSS_PROP_BACKGROUND_POSITION_X:
++		case CSS_PROP_BACKGROUND_POSITION_Y:
++			error = join_values(c, a, b, result);
++			break;
++		case CSS_PROP_BACKGROUND_COLOR:
++			/* only the last has one */
++			a = b;
++			/* fall through */
++		default:
++			for (k = 0; error == CSS_OK && k < words(a[0]); k++)
++				error = css__stylesheet_style_append(result,
++						a[k]);
++			break;
++		}
++		if (error != CSS_OK)
++			return error;
++	}
++	return CSS_OK;
++}
++
++static css_error parse_from(css_language *c, const parserutils_vector *vector,
++		int32_t *ctx, css_style *result, css_prop_handler one, int n)
++{
++	css_style *first = NULL, *rest = NULL;
++	css_error error;
++
++	error = css__stylesheet_style_create(c->sheet, &first);
++	if (error != CSS_OK)
++		return error;
++	error = one(c, vector, ctx, first);
++	if (error == CSS_OK) {
++		consumeWhitespace(vector, ctx);
++		if (!tokenIsChar(parserutils_vector_peek(vector, *ctx), ',')) {
++			error = css__stylesheet_merge_style(result, first);
++		} else if (n + 1 == LAYERS_MAX) {
++			css__skip_background_layers(vector, ctx);
++			error = css__stylesheet_merge_style(result, first);
++		} else {
++			parserutils_vector_iterate(vector, ctx);
++			consumeWhitespace(vector, ctx);
++			error = css__stylesheet_style_create(c->sheet, &rest);
++			if (error == CSS_OK)
++				error = parse_from(c, vector, ctx, rest, one,
++						n + 1);
++			if (error == CSS_OK)
++				error = join_layers(c, first, rest, result);
++		}
++	}
++	if (rest != NULL)
++		css__stylesheet_style_destroy(rest);
++	css__stylesheet_style_destroy(first);
++	return error;
++}
++
++/* exported interface documented in parse/properties/properties.h */
++css_error css__parse_background_layers(css_language *c,
++		const parserutils_vector *vector, int32_t *ctx,
++		css_style *result, css_prop_handler one)
++{
++	int32_t orig_ctx = *ctx;
++	css_error error = parse_from(c, vector, ctx, result, one, 0);
++
++	if (error != CSS_OK)
++		*ctx = orig_ctx;
++	return error;
++}
+diff --git a/src/parse/properties/gradient.c b/src/parse/properties/gradient.c
+index 4c47fd8..19d3657 100644
+--- a/src/parse/properties/gradient.c
++++ b/src/parse/properties/gradient.c
+@@ -26,14 +26,27 @@
+  * scheme that the renderer recognises and paints itself instead of
+  * fetching. Its form is
+  *
+- *   gradient:<kind><angle>:<colour>@<pos>,<colour>@<pos>,...
++ *   gradient:<kind><angle><shape>:<colour>@<pos>,<colour>@<pos>,...
+  *
+  * with the kind L (linear), R (radial) or C (conic), the angle in
+- * degrees as CSS counts them (0 pointing up, clockwise), each colour as
+- * eight hex digits AARRGGBB, and each position in tenths of a percent
+- * along the gradient line, already resolved and in order, so the
+- * renderer has only to interpolate. Positions given as lengths cannot
+- * be resolved here and are placed as though unspecified.
++ * degrees as CSS counts them (0 pointing up, clockwise; a conic one's is
++ * where it starts), each colour as eight hex digits AARRGGBB, and each
++ * position in tenths of a percent along the gradient line. A length along
++ * it follows as "+12p", in CSS px, for the renderer to add. The shape is
++ * any of
++ *
++ *   r                 it repeats
++ *   t0 to t3          to a corner: top left, top right, bottom right,
++ *                     bottom left
++ *   o                 a circle, where a radial one is else an ellipse
++ *   s1, s2, s3        to the closest side, the closest corner or the
++ *                     farthest side, where it is else the farthest corner
++ *   w<len>, h<len>    its radii
++ *   x<len>, y<len>    its centre, where that is not the box's
++ *
++ * a <len> being tenths of a percent with a "+12p" where it has one. A
++ * colour space ("in oklab") becomes stops between the ones written, near
++ * enough together that mixing them in sRGB is the same.
+  *
+  * Both the standard syntax and the -webkit- forms the older sites in
+  * this browser's census still use are read: -webkit-linear-gradient,
+@@ -46,18 +59,36 @@
+ #endif
+ 
+ #define GRADIENT_MAX_STOPS 16
++/* and with those a colour space puts between them */
++#define GRADIENT_ALL_STOPS 48
++/* a stop's position when it has none of its own */
++#define POS_NONE (-0x40000000)
+ 
+ struct gradient_stop {
+ 	uint32_t colour;	/* AARRGGBB */
+-	int pos;		/* tenths of a percent, or -1 */
++	int pos;		/* tenths of a percent, or POS_NONE */
+ 	int px;			/* and this many CSS px along (VitaSurf) */
++	bool hint;		/* where the colours either side are even */
++};
++
++/* a length: tenths of a percent, and CSS px */
++struct gradient_len {
++	int pos, px;
+ };
+ 
+ struct gradient {
+ 	char kind;
+ 	int angle;
+ 	int n;
+-	struct gradient_stop stop[GRADIENT_MAX_STOPS];
++	struct gradient_stop stop[GRADIENT_ALL_STOPS];
++	bool repeating;
++	int corner;		/* 0 to 3, or -1 */
++	bool circle;
++	int size;		/* as "s" says it, or 0 */
++	bool radii, centre;	/* it says them */
++	struct gradient_len rx, ry, cx, cy;
++	bool mixed;		/* in a space of its own */
++	struct css__mix_space space;
+ };
+ 
+ static bool name_is(lwc_string *s, const char *name)
+@@ -267,7 +298,7 @@ static bool parse_stop_position(css_language *c,
+ 
+ 			*pos = p < 0 ? 0 : p > 1000 ? 1000 : p;
+ 		} else {
+-			*pos = value == 0 ? 0 : -1;
++			*pos = value == 0 ? 0 : POS_NONE;
+ 		}
+ 		return true;
+ 	}
+@@ -279,15 +310,27 @@ static bool parse_stop_position(css_language *c,
+ 	if (unit == UNIT_PCT) {
+ 		int p = (int) lround(FIXTOFLT(value) * 10.0);
+ 
+-		*pos = p < 0 ? 0 : p > 1000 ? 1000 : p;
++		/* the legacy stops' are of the line */
++		*pos = fraction ? (p < 0 ? 0 : p > 1000 ? 1000 : p) : p;
+ 	} else if (value == 0) {
+ 		*pos = 0;
++	} else if (unit & UNIT_ANGLE) {
++		/* round a conic one */
++		double d = FIXTOFLT(value);
++
++		switch (unit) {
++		case UNIT_GRAD: d /= 400; break;
++		case UNIT_RAD: d /= 2 * M_PI; break;
++		case UNIT_TURN: break;
++		default: d /= 360; break;
++		}
++		*pos = (int) lround(d * 1000);
+ 	} else if (stop_length_px(value, unit, px)) {
+ 		/* a length: from the start of the line, resolved by the
+ 		 * renderer, which knows how long it is (VitaSurf) */
+ 		*pos = 0;
+ 	} else {
+-		*pos = -1;
++		*pos = POS_NONE;
+ 	}
+ 	return true;
+ }
+@@ -301,7 +344,7 @@ static bool parse_stop(css_language *c, const parserutils_vector *vector,
+ {
+ 	uint16_t kind = 0;
+ 	uint32_t colour = 0;
+-	int pos = -1, pos2;
++	int pos = POS_NONE, pos2;
+ 	int px = 0, px2 = 0;
+ 	int32_t orig = *ctx;
+ 
+@@ -324,7 +367,7 @@ static bool parse_stop(css_language *c, const parserutils_vector *vector,
+ 	g->stop[g->n].pos = pos;
+ 	g->stop[g->n].px = px;
+ 	g->n++;
+-	if (pos != -1 && g->n < GRADIENT_MAX_STOPS &&
++	if (pos != POS_NONE && g->n < GRADIENT_MAX_STOPS &&
+ 			parse_stop_position(c, vector, ctx, &pos2, &px2,
+ 					false)) {
+ 		g->stop[g->n].colour = colour;
+@@ -361,7 +404,8 @@ static void skip_argument(const parserutils_vector *vector, int32_t *ctx)
+ 
+ /**
+  * Parse the stop list, from the first stop to the closing bracket.
+- * A bare percentage between two stops is a colour hint, stepped over.
++ * A position between two stops is a colour hint: where the colour half way
++ * between them is.
+  */
+ static bool parse_stops(css_language *c, const parserutils_vector *vector,
+ 		int32_t *ctx, struct gradient *g)
+@@ -373,8 +417,20 @@ static bool parse_stops(css_language *c, const parserutils_vector *vector,
+ 		token = parserutils_vector_peek(vector, *ctx);
+ 		if (token == NULL)
+ 			return false;
+-		if (token->type == CSS_TOKEN_PERCENTAGE) {
+-			skip_argument(vector, ctx);
++		if (token->type == CSS_TOKEN_PERCENTAGE ||
++				token->type == CSS_TOKEN_DIMENSION ||
++				token->type == CSS_TOKEN_NUMBER) {
++			int pos, px;
++
++			if (!parse_stop_position(c, vector, ctx, &pos, &px,
++					false))
++				return false;
++			if (g->n > 0 && g->n < GRADIENT_MAX_STOPS &&
++					pos != POS_NONE) {
++				g->stop[g->n].pos = pos;
++				g->stop[g->n].px = px;
++				g->stop[g->n++].hint = true;
++			}
+ 		} else if (!parse_stop(c, vector, ctx, g)) {
+ 			return false;
+ 		}
+@@ -387,6 +443,14 @@ static bool parse_stops(css_language *c, const parserutils_vector *vector,
+ 		if (!tokenIsChar(token, ','))
+ 			return false;
+ 	}
++	/* a hint is between two colours */
++	if (g->n > 0 && g->stop[g->n - 1].hint)
++		return false;
++	/* one colour alone is all of it */
++	if (g->n == 1) {
++		g->stop[1] = g->stop[0];
++		g->n = 2;
++	}
+ 	return g->n >= 2;
+ }
+ 
+@@ -537,23 +601,24 @@ static bool parse_legacy_webkit(css_language *c,
+  * spread evenly between their placed neighbours, none earlier than
+  * the one before it. A stop with a length in it cannot be compared
+  * with its neighbours until the line's length is known, so the renderer
+- * keeps those in order instead (VitaSurf).
++ * keeps those in order instead (VitaSurf). The stops of the legacy form
++ * arrive in the order written, which need not be along the line.
+  */
+-static void resolve_positions(struct gradient *g)
++static void resolve_positions(struct gradient *g, bool sort)
+ {
+ 	bool lengths = false;
+ 	int i, j;
+ 
+-	if (g->stop[0].pos < 0)
++	if (g->stop[0].pos == POS_NONE)
+ 		g->stop[0].pos = 0;
+-	if (g->stop[g->n - 1].pos < 0)
++	if (g->stop[g->n - 1].pos == POS_NONE)
+ 		g->stop[g->n - 1].pos = 1000;
+ 	for (i = 1; i < g->n - 1; i++) {
+ 		int span, from, from_px;
+ 
+-		if (g->stop[i].pos >= 0)
++		if (g->stop[i].pos != POS_NONE)
+ 			continue;
+-		for (j = i + 1; g->stop[j].pos < 0; j++)
++		for (j = i + 1; g->stop[j].pos == POS_NONE; j++)
+ 			;
+ 		from = g->stop[i - 1].pos;
+ 		from_px = g->stop[i - 1].px;
+@@ -574,13 +639,11 @@ static void resolve_positions(struct gradient *g)
+ 	}
+ 	if (lengths)
+ 		return;
+-	for (i = 1; i < g->n; i++) {
++	for (i = 1; !sort && i < g->n; i++) {
+ 		if (g->stop[i].pos < g->stop[i - 1].pos)
+ 			g->stop[i].pos = g->stop[i - 1].pos;
+ 	}
+-	/* legacy stops arrive in the order written, which need not be
+-	 * along the line */
+-	for (i = 1; i < g->n; i++) {
++	for (i = 1; sort && i < g->n; i++) {
+ 		for (j = i; j > 0 && g->stop[j].pos < g->stop[j - 1].pos;
+ 				j--) {
+ 			struct gradient_stop t = g->stop[j];
+@@ -591,6 +654,301 @@ static void resolve_positions(struct gradient *g)
+ 	}
+ }
+ 
++/** The colour between two, in the gradient's space. */
++static uint32_t between(const struct gradient *g, uint32_t from, uint32_t to,
++		double t)
++{
++	static const struct css__mix_space srgb;
++
++	return css__mix(g->mixed ? &g->space : &srgb, from, to, t);
++}
++
++/**
++ * Give the hints their colours, and a gradient in a space of its own the
++ * stops between its stops that make it look so in sRGB.
++ */
++static void mix_stops(struct gradient *g)
++{
++	struct gradient_stop all[GRADIENT_ALL_STOPS];
++	int i, k, n = 0, each;
++
++	for (i = 1; i + 1 < g->n; i++) {
++		if (g->stop[i].hint)
++			g->stop[i].colour = between(g, g->stop[i - 1].colour,
++					g->stop[i + 1].colour, 0.5);
++	}
++	if (!g->mixed || g->n < 2)
++		return;
++	each = (GRADIENT_ALL_STOPS - g->n) / (g->n - 1);
++	if (each > 14)
++		each = 14;
++	for (i = 0; i < g->n; i++) {
++		const struct gradient_stop *a = &g->stop[i], *b = a + 1;
++
++		all[n++] = *a;
++		if (i + 1 == g->n || (a->pos == b->pos && a->px == b->px) ||
++				a->colour == b->colour)
++			continue;
++		for (k = 1; k <= each; k++) {
++			struct gradient_stop *s = &all[n++];
++
++			s->pos = a->pos + (b->pos - a->pos) * k / (each + 1);
++			s->px = a->px + (b->px - a->px) * k / (each + 1);
++			s->hint = false;
++			s->colour = css__mix(&g->space, a->colour, b->colour,
++					(double) k / (each + 1));
++		}
++	}
++	memcpy(g->stop, all, n * sizeof(all[0]));
++	g->n = n;
++}
++
++/**
++ * Read "in <space> [<way> hue]", if it is next.
++ *
++ * \return false if it is there and makes no sense
++ */
++static bool parse_space(const parserutils_vector *vector, int32_t *ctx,
++		struct gradient *g)
++{
++	static const char *const way[] = { "shorter", "longer", "increasing",
++		"decreasing" };
++	const css_token *token;
++	int i;
++
++	consumeWhitespace(vector, ctx);
++	if (!ident_is(parserutils_vector_peek(vector, *ctx), "in"))
++		return true;
++	parserutils_vector_iterate(vector, ctx);
++	consumeWhitespace(vector, ctx);
++	token = parserutils_vector_iterate(vector, ctx);
++	if (token == NULL || token->type != CSS_TOKEN_IDENT ||
++			!css__mix_space(token->idata, &g->space))
++		return false;
++	g->mixed = !name_is(token->idata, "srgb");
++	consumeWhitespace(vector, ctx);
++	token = parserutils_vector_peek(vector, *ctx);
++	for (i = 0; i < 4; i++) {
++		if (!ident_is(token, way[i]))
++			continue;
++		parserutils_vector_iterate(vector, ctx);
++		consumeWhitespace(vector, ctx);
++		if (!ident_is(parserutils_vector_iterate(vector, ctx), "hue"))
++			return false;
++		g->space.hue = (uint8_t) i;
++	}
++	consumeWhitespace(vector, ctx);
++	return true;
++}
++
++/** Whether the next token could start a length or a percentage. */
++static bool length_next(const parserutils_vector *vector, int32_t ctx)
++{
++	const css_token *token = parserutils_vector_peek(vector, ctx);
++
++	return token != NULL && (token->type == CSS_TOKEN_PERCENTAGE ||
++			token->type == CSS_TOKEN_DIMENSION ||
++			token->type == CSS_TOKEN_NUMBER ||
++			(token->type == CSS_TOKEN_FUNCTION &&
++			 name_is(token->idata, "calc")));
++}
++
++/**
++ * Read a position, as background-position's: up to two words or lengths,
++ * or an edge and how far from it on each axis.
++ */
++static bool parse_centre(css_language *c, const parserutils_vector *vector,
++		int32_t *ctx, struct gradient *g)
++{
++	static const struct { const char *name; int axis, pos; } word[] = {
++		{ "left", 0, 0 }, { "right", 0, 1000 }, { "top", 1, 0 },
++		{ "bottom", 1, 1000 }, { "center", 2, 500 },
++	};
++	struct gradient_len at[2] = { { 500, 0 }, { 500, 0 } };
++	int n = 0, first = -1, last = -1, words = 0, i;
++	bool bare = false;	/* a length with no edge before it */
++
++	for (;;) {
++		const css_token *token;
++		struct gradient_len l;
++
++		consumeWhitespace(vector, ctx);
++		token = parserutils_vector_peek(vector, *ctx);
++		for (i = 0; i < 5; i++) {
++			if (ident_is(token, word[i].name))
++				break;
++		}
++		if (i < 5) {
++			int axis = word[i].axis;
++
++			words++;
++			parserutils_vector_iterate(vector, ctx);
++			if (axis == 2) {
++				last = -1;
++				if (n == 0)
++					first = 2;
++				n++;
++				continue;
++			}
++			/* "center top" and "left", or "10px left" is none */
++			if (bare && axis == 0)
++				return false;
++			at[axis].pos = word[i].pos;
++			at[axis].px = 0;
++			last = axis;
++			if (n == 0)
++				first = axis;
++			n++;
++			continue;
++		}
++		if (!length_next(vector, *ctx))
++			break;
++		if (!parse_stop_position(c, vector, ctx, &l.pos, &l.px,
++				false) || l.pos == POS_NONE)
++			return false;
++		words++;
++		if (last >= 0 && (n > 1 || length_next(vector, *ctx) ||
++				(consumeWhitespace(vector, ctx),
++				 ident_is(parserutils_vector_peek(vector,
++						*ctx), "top") ||
++				 ident_is(parserutils_vector_peek(vector,
++						*ctx), "bottom") ||
++				 ident_is(parserutils_vector_peek(vector,
++						*ctx), "left") ||
++				 ident_is(parserutils_vector_peek(vector,
++						*ctx), "right")))) {
++			/* so far from the edge before it */
++			bool far = at[last].pos == 1000;
++
++			at[last].pos = far ? 1000 - l.pos : l.pos;
++			at[last].px = far ? -l.px : l.px;
++			last = -1;
++			n = 2;
++			continue;
++		}
++		/* the first of two is across, and so is one alone */
++		i = n == 0 ? 0 : (first == 1 ? 0 : 1);
++		at[i] = l;
++		if (n == 0)
++			first = 0;
++		bare = true;
++		last = -1;
++		if (++n >= 2)
++			break;
++	}
++	/* an edge and one offset alone is background-position's */
++	if (n == 0 || words == 3)
++		return false;
++	g->centre = true;
++	g->cx = at[0];
++	g->cy = at[1];
++	return true;
++}
++
++/** Read what a radial gradient says before its first stop. */
++static bool parse_radial(css_language *c, const parserutils_vector *vector,
++		int32_t *ctx, struct gradient *g, bool *any)
++{
++	static const char *const size[] = { "farthest-corner", "closest-side",
++		"closest-corner", "farthest-side" };
++	struct gradient_len l[2];
++	bool shape = false, sized = false;
++	int n = 0, i;
++
++	for (;;) {
++		const css_token *token;
++
++		if (!parse_space(vector, ctx, g))
++			return false;
++		consumeWhitespace(vector, ctx);
++		token = parserutils_vector_peek(vector, *ctx);
++		if (token == NULL)
++			return false;
++		if (tokenIsChar(token, ','))
++			break;
++		if (ident_is(token, "circle") || ident_is(token, "ellipse")) {
++			g->circle = ident_is(token, "circle");
++			shape = true;
++			parserutils_vector_iterate(vector, ctx);
++		} else if (ident_is(token, "at")) {
++			parserutils_vector_iterate(vector, ctx);
++			if (!parse_centre(c, vector, ctx, g))
++				return false;
++		} else if (length_next(vector, *ctx) && n < 2) {
++			if (!parse_stop_position(c, vector, ctx, &l[n].pos,
++					&l[n].px, false) ||
++					l[n].pos == POS_NONE)
++				return false;
++			n++;
++		} else {
++			for (i = 0; i < 4; i++) {
++				if (ident_is(token, size[i]))
++					break;
++			}
++			if (i == 4 || sized)
++				return false;
++			sized = true;
++			g->size = i;
++			parserutils_vector_iterate(vector, ctx);
++		}
++		*any = true;
++	}
++	if (n > 0) {
++		if (sized || (n == 2 && shape && g->circle) ||
++				(n == 1 && (l[0].pos != 0 ||
++					    (shape && !g->circle))))
++			return false;
++		g->radii = true;
++		g->circle = n == 1;
++		g->rx = l[0];
++		g->ry = l[n - 1];
++	}
++	return true;
++}
++
++/** Read what a conic gradient says before its first stop. */
++static bool parse_conic(css_language *c, const parserutils_vector *vector,
++		int32_t *ctx, struct gradient *g, bool *any)
++{
++	g->angle = 0;
++	for (;;) {
++		const css_token *token;
++
++		if (!parse_space(vector, ctx, g))
++			return false;
++		consumeWhitespace(vector, ctx);
++		token = parserutils_vector_peek(vector, *ctx);
++		if (token == NULL)
++			return false;
++		if (tokenIsChar(token, ','))
++			return true;
++		parserutils_vector_iterate(vector, ctx);
++		*any = true;
++		if (ident_is(token, "from")) {
++			consumeWhitespace(vector, ctx);
++			if (!parse_angle(c, vector, ctx, &g->angle))
++				return false;
++			g->angle = ((g->angle % 360) + 360) % 360;
++		} else if (ident_is(token, "at")) {
++			if (!parse_centre(c, vector, ctx, g))
++				return false;
++		} else {
++			return false;
++		}
++	}
++}
++
++/** Write a length, after the letter that says what it is. */
++static size_t write_len(char *buf, size_t size, char what,
++		const struct gradient_len *l)
++{
++	size_t n = (size_t) snprintf(buf, size, "%c%d", what, l->pos);
++
++	if (l->px != 0)
++		n += (size_t) snprintf(buf + n, size - n, "%+dp", l->px);
++	return n;
++}
++
+ /* exported interface documented in properties.h */
+ css_error css__parse_gradient(css_language *c,
+ 		const parserutils_vector *vector, int32_t *ctx,
+@@ -600,7 +958,8 @@ css_error css__parse_gradient(css_language *c,
+ 	const css_token *token;
+ 	struct gradient g;
+ 	bool legacy_angles = false;
+-	char buf[24 + GRADIENT_MAX_STOPS * 28];
++	char buf[160 + GRADIENT_ALL_STOPS * 36];
++	bool sort = false;
+ 	size_t len;
+ 	int i;
+ 
+@@ -608,6 +967,7 @@ css_error css__parse_gradient(css_language *c,
+ 	memset(&g, 0, sizeof(g));
+ 	g.kind = 'L';
+ 	g.angle = 180;
++	g.corner = -1;
+ 
+ 	token = parserutils_vector_iterate(vector, ctx);
+ 	if (token == NULL || token->type != CSS_TOKEN_FUNCTION)
+@@ -616,6 +976,7 @@ css_error css__parse_gradient(css_language *c,
+ 	if (name_is(token->idata, "-webkit-gradient")) {
+ 		if (!parse_legacy_webkit(c, vector, ctx, &g))
+ 			goto invalid;
++		sort = true;
+ 	} else {
+ 		const char *name = lwc_string_data(token->idata);
+ 		size_t nlen = lwc_string_length(token->idata);
+@@ -629,6 +990,7 @@ css_error css__parse_gradient(css_language *c,
+ 		if (nlen > 10 && strncasecmp(name, "repeating-", 10) == 0) {
+ 			name += 10;
+ 			nlen -= 10;
++			g.repeating = true;
+ 		}
+ 		if (nlen == 15 && strncasecmp(name, "linear-gradient",
+ 				15) == 0) {
+@@ -651,6 +1013,13 @@ css_error css__parse_gradient(css_language *c,
+ 		if (g.kind == 'L') {
+ 			int degrees;
+ 
++			if (!parse_space(vector, ctx, &g))
++				goto invalid;
++			have_direction = ident_is(token, "in");
++			token = parserutils_vector_peek(vector, *ctx);
++			if (token == NULL)
++				goto invalid;
++
+ 			if (ident_is(token, "to")) {
+ 				bool top = false, bottom = false;
+ 				bool left = false, right = false;
+@@ -676,6 +1045,9 @@ css_error css__parse_gradient(css_language *c,
+ 						false, &degrees))
+ 					goto invalid;
+ 				g.angle = degrees;
++				if ((top || bottom) && (left || right))
++					g.corner = top ? (left ? 0 : 1) :
++							(right ? 2 : 3);
+ 				have_direction = true;
+ 			} else if (legacy_angles && (ident_is(token, "top") ||
+ 					ident_is(token, "bottom") ||
+@@ -704,6 +1076,10 @@ css_error css__parse_gradient(css_language *c,
+ 						true, &degrees))
+ 					goto invalid;
+ 				g.angle = degrees;
++				/* from the corner it names, to the other */
++				if ((top || bottom) && (left || right))
++					g.corner = top ? (left ? 2 : 3) :
++							(right ? 0 : 1);
+ 				have_direction = true;
+ 			} else if (token->type == CSS_TOKEN_DIMENSION ||
+ 					(token->type == CSS_TOKEN_NUMBER &&
+@@ -723,10 +1099,33 @@ css_error css__parse_gradient(css_language *c,
+ 					*ctx = before;
+ 				}
+ 			}
++			if (!parse_space(vector, ctx, &g))
++				goto invalid;
++			if (g.mixed)
++				have_direction = true;
++		} else if (legacy_angles) {
++			/* a position, then a shape and size: neither is read,
++			 * as nothing that says no more than this form does
++			 * is written without the other as well */
++			for (i = 0; i < 2; i++) {
++				int32_t before = *ctx;
++				uint16_t kind;
++				uint32_t colour;
++				css_error error = css__parse_colour_specifier(c,
++						vector, ctx, &kind, &colour);
++
++				*ctx = before;
++				if (error == CSS_OK)
++					break;
++				skip_argument(vector, ctx);
++				if (!tokenIsChar(parserutils_vector_iterate(
++						vector, ctx), ','))
++					goto invalid;
++				consumeWhitespace(vector, ctx);
++			}
+ 		} else {
+-			/* a shape, size, position or "from <angle>": if
+-			 * the first argument is not a colour it is the
+-			 * prelude, which the fallback painter cannot use */
++			/* its shape, size, centre or start, where the first
++			 * argument is no colour */
+ 			int32_t before = *ctx;
+ 			uint16_t kind;
+ 			uint32_t colour;
+@@ -734,10 +1133,15 @@ css_error css__parse_gradient(css_language *c,
+ 			if (css__parse_colour_specifier(c, vector, ctx,
+ 					&kind, &colour) != CSS_OK) {
+ 				*ctx = before;
+-				skip_argument(vector, ctx);
++				if (!(g.kind == 'R' ? parse_radial : parse_conic)(
++						c, vector, ctx, &g,
++						&have_direction))
++					goto invalid;
+ 				have_direction = true;
+ 			} else {
+ 				*ctx = before;
++				if (g.kind == 'C')
++					g.angle = 0;
+ 			}
+ 		}
+ 
+@@ -752,10 +1156,30 @@ css_error css__parse_gradient(css_language *c,
+ 			goto invalid;
+ 	}
+ 
+-	resolve_positions(&g);
++	resolve_positions(&g, sort);
++	mix_stops(&g);
+ 
+-	len = (size_t) snprintf(buf, sizeof(buf), "gradient:%c%d:", g.kind,
++	len = (size_t) snprintf(buf, sizeof(buf), "gradient:%c%d", g.kind,
+ 			g.angle);
++	if (g.repeating)
++		buf[len++] = 'r';
++	if (g.corner >= 0)
++		len += (size_t) snprintf(buf + len, sizeof(buf) - len, "t%d",
++				g.corner);
++	if (g.circle)
++		buf[len++] = 'o';
++	if (g.size > 0)
++		len += (size_t) snprintf(buf + len, sizeof(buf) - len, "s%d",
++				g.size);
++	if (g.radii) {
++		len += write_len(buf + len, sizeof(buf) - len, 'w', &g.rx);
++		len += write_len(buf + len, sizeof(buf) - len, 'h', &g.ry);
++	}
++	if (g.centre) {
++		len += write_len(buf + len, sizeof(buf) - len, 'x', &g.cx);
++		len += write_len(buf + len, sizeof(buf) - len, 'y', &g.cy);
++	}
++	buf[len++] = ':';
+ 	for (i = 0; i < g.n; i++) {
+ 		len += (size_t) snprintf(buf + len, sizeof(buf) - len,
+ 				"%s%08x@%d", i ? "," : "",
+diff --git a/src/parse/properties/picture_size.c b/src/parse/properties/picture_size.c
+index fd19530..26a63f2 100644
+--- a/src/parse/properties/picture_size.c
++++ b/src/parse/properties/picture_size.c
+@@ -27,7 +27,7 @@
+  * Parse background-size: [ auto | <length-percentage> ]{1,2} |
+  *                        cover | contain
+  */
+-css_error css__parse_background_size(css_language *c,
++css_error css__parse_background_size_layer(css_language *c,
+ 		const parserutils_vector *vector, int32_t *ctx,
+ 		css_style *result)
+ {
+@@ -78,7 +78,8 @@ css_error css__parse_background_size(css_language *c,
+ 	 */
+ 	while (n < 2) {
+ 		token = parserutils_vector_peek(vector, *ctx);
+-		if (token == NULL || tokenIsChar(token, '!')) {
++		if (token == NULL || tokenIsChar(token, '!') ||
++				tokenIsChar(token, ',')) {
+ 			break;
+ 		}
+ 
+@@ -133,6 +134,14 @@ css_error css__parse_background_size(css_language *c,
+ 	return error;
+ }
+ 
++css_error css__parse_background_size(css_language *c,
++		const parserutils_vector *vector, int32_t *ctx,
++		css_style *result)
++{
++	return css__parse_background_layers(c, vector, ctx, result,
++			css__parse_background_size_layer);
++}
++
+ /**
+  * Parse aspect-ratio: auto | <number> [ / <number> ]?
+  */
+diff --git a/src/parse/properties/properties.h b/src/parse/properties/properties.h
+index 185d6b8..ce57f28 100644
+--- a/src/parse/properties/properties.h
++++ b/src/parse/properties/properties.h
+@@ -499,6 +499,30 @@ css_error css__parse_gradient(css_language *c,
+  * the first is painted, and dropping the declaration for having more
+  * would lose that one too.
+  */
++
++/**
++ * Parse a background property that has a value for each layer (VitaSurf).
++ *
++ * \param one  what parses one layer's
++ */
++css_error css__parse_background_layers(css_language *c,
++		const parserutils_vector *vector, int32_t *ctx,
++		css_style *result, css_prop_handler one);
++
++/** One layer's value alone, for the shorthand. */
++css_error css__parse_background_image_layer(css_language *c,
++		const parserutils_vector *vector, int32_t *ctx,
++		css_style *result);
++css_error css__parse_background_position_layer(css_language *c,
++		const parserutils_vector *vector, int32_t *ctx,
++		css_style *result);
++css_error css__parse_background_size_layer(css_language *c,
++		const parserutils_vector *vector, int32_t *ctx,
++		css_style *result);
++css_error css__parse_background_repeat_layer(css_language *c,
++		const parserutils_vector *vector, int32_t *ctx,
++		css_style *result);
++
+ void css__skip_background_layers(const parserutils_vector *vector,
+ 		int32_t *ctx);
+ css_error css__parse_transform(css_language *c,
+diff --git a/src/parse/properties/small_gaps.c b/src/parse/properties/small_gaps.c
+index 1158869..7195152 100644
+--- a/src/parse/properties/small_gaps.c
++++ b/src/parse/properties/small_gaps.c
+@@ -97,7 +97,7 @@ static const char *const repeat_words[] = {
+ 	"repeat", "no-repeat", "space", "round"
+ };
+ 
+-css_error css__parse_background_repeat(css_language *c,
++css_error css__parse_background_repeat_layer(css_language *c,
+ 		const parserutils_vector *vector, int32_t *ctx,
+ 		css_style *result)
+ {
+@@ -151,18 +151,21 @@ css_error css__parse_background_repeat(css_language *c,
+ 			CSS_PROP_BACKGROUND_REPEAT, 0, value);
+ }
+ 
++css_error css__parse_background_repeat(css_language *c,
++		const parserutils_vector *vector, int32_t *ctx,
++		css_style *result)
++{
++	return css__parse_background_layers(c, vector, ctx, result,
++			css__parse_background_repeat_layer);
++}
++
+ /* background-origin -------------------------------------------------- */
+ 
+ static const char *const box_words[] = {
+ 	"border-box", "padding-box", "content-box"
+ };
+ 
+-static bool box_word(const css_token *t)
+-{
+-	return word_index(t, box_words, 3) >= 0;
+-}
+-
+-css_error css__parse_background_origin(css_language *c,
++static css_error origin_layer(css_language *c,
+ 		const parserutils_vector *vector, int32_t *ctx,
+ 		css_style *result)
+ {
+@@ -179,7 +182,7 @@ css_error css__parse_background_origin(css_language *c,
+ 		return error;
+ 
+ 	i = word_index(parserutils_vector_iterate(vector, ctx), box_words, 3);
+-	if (i < 0 || !skip_list(vector, ctx, box_word)) {
++	if (i < 0) {
+ 		*ctx = orig_ctx;
+ 		return CSS_INVALID;
+ 	}
+@@ -187,6 +190,14 @@ css_error css__parse_background_origin(css_language *c,
+ 			CSS_PROP_BACKGROUND_ORIGIN, 0, values[i]);
+ }
+ 
++css_error css__parse_background_origin(css_language *c,
++		const parserutils_vector *vector, int32_t *ctx,
++		css_style *result)
++{
++	return css__parse_background_layers(c, vector, ctx, result,
++			origin_layer);
++}
++
+ /* background-blend-mode ---------------------------------------------- */
+ 
+ static const char *const blend_words[] = {
+@@ -523,7 +534,7 @@ static css_error position_split(const css_style *tmp, css_style *result,
+ 	return error;
+ }
+ 
+-css_error css__parse_background_position(css_language *c,
++css_error css__parse_background_position_layer(css_language *c,
+ 		const parserutils_vector *vector, int32_t *ctx,
+ 		css_style *result)
+ {
+@@ -543,6 +554,14 @@ css_error css__parse_background_position(css_language *c,
+ 	return error;
+ }
+ 
++css_error css__parse_background_position(css_language *c,
++		const parserutils_vector *vector, int32_t *ctx,
++		css_style *result)
++{
++	return css__parse_background_layers(c, vector, ctx, result,
++			css__parse_background_position_layer);
++}
++
+ /**
+  * background-position-x or -y: the value with center put on the other
+  * side is a background-position, half of which is this.
+@@ -583,7 +602,8 @@ static css_error parse_position_half(css_language *c,
+ 			PARSERUTILS_OK))
+ 		goto out;
+ 	while ((t = parserutils_vector_peek(vector, at)) != NULL) {
+-		if (depth == 0 && tokenIsChar(t, '!'))
++		if (depth == 0 && (tokenIsChar(t, '!') ||
++				tokenIsChar(t, ',')))
+ 			break;
+ 		if (t->type == CSS_TOKEN_FUNCTION || tokenIsChar(t, '('))
+ 			depth++;
+@@ -622,20 +642,36 @@ out:
+ 	return error;
+ }
+ 
+-css_error css__parse_background_position_x(css_language *c,
++static css_error position_x(css_language *c,
+ 		const parserutils_vector *vector, int32_t *ctx,
+ 		css_style *result)
+ {
+ 	return parse_position_half(c, vector, ctx, result, true);
+ }
+ 
+-css_error css__parse_background_position_y(css_language *c,
++css_error css__parse_background_position_x(css_language *c,
++		const parserutils_vector *vector, int32_t *ctx,
++		css_style *result)
++{
++	return css__parse_background_layers(c, vector, ctx, result,
++			position_x);
++}
++
++static css_error position_y(css_language *c,
+ 		const parserutils_vector *vector, int32_t *ctx,
+ 		css_style *result)
+ {
+ 	return parse_position_half(c, vector, ctx, result, false);
+ }
+ 
++css_error css__parse_background_position_y(css_language *c,
++		const parserutils_vector *vector, int32_t *ctx,
++		css_style *result)
++{
++	return css__parse_background_layers(c, vector, ctx, result,
++			position_y);
++}
++
+ /* checked and kept nowhere ------------------------------------------- */
+ 
+ css_error css__parse_text_orientation(css_language *c,
+diff --git a/src/parse/properties/utils.c b/src/parse/properties/utils.c
+index 0082bba..9c0e103 100644
+--- a/src/parse/properties/utils.c
++++ b/src/parse/properties/utils.c
+@@ -1801,6 +1801,107 @@ static void rel_join(enum rel_space sp, const double v[3], double *r,
+ 	}
+ }
+ 
++/* exported interface documented in utils.h (VitaSurf) */
++bool css__mix_space(lwc_string *name, struct css__mix_space *sp)
++{
++	static const struct { const char *name; uint8_t space, linear; } of[] = {
++		{ "srgb", REL_RGB, 0 }, { "srgb-linear", REL_RGB, 1 },
++		{ "display-p3", REL_RGB, 0 }, { "a98-rgb", REL_RGB, 0 },
++		{ "prophoto-rgb", REL_RGB, 0 }, { "rec2020", REL_RGB, 0 },
++		{ "xyz", REL_RGB, 1 }, { "xyz-d50", REL_RGB, 1 },
++		{ "xyz-d65", REL_RGB, 1 }, { "lab", REL_LAB, 0 },
++		{ "oklab", REL_OKLAB, 0 }, { "lch", REL_LCH, 0 },
++		{ "oklch", REL_OKLCH, 0 }, { "hsl", REL_HSL, 0 },
++		{ "hwb", REL_HWB, 0 },
++	};
++	size_t i;
++
++	for (i = 0; i < sizeof(of) / sizeof(of[0]); i++) {
++		if (fn_name_is(name, of[i].name, strlen(of[i].name))) {
++			sp->space = of[i].space;
++			sp->linear = of[i].linear;
++			sp->hue = CSS__HUE_SHORTER;
++			return true;
++		}
++	}
++	return false;
++}
++
++/* exported interface documented in utils.h (VitaSurf) */
++uint32_t css__mix(const struct css__mix_space *sp, uint32_t from, uint32_t to,
++		double t)
++{
++	uint32_t c[2] = { from, to };
++	double a[2], v[2][3], out[3], rgb[3], alpha;
++	bool dull[2];
++	int i, k, hue = -1;
++
++	for (i = 0; i < 2; i++) {
++		struct rel_chan ch;
++
++		for (k = 0; k < 3; k++) {
++			rgb[k] = ((c[i] >> (16 - 8 * k)) & 0xff) / 255.0;
++			if (sp->linear)
++				rgb[k] = linear_from_srgb(rgb[k]);
++		}
++		a[i] = (c[i] >> 24) / 255.0;
++		rel_split((enum rel_space) sp->space, rgb[0], rgb[1], rgb[2],
++				a[i], &ch);
++		dull[i] = false;
++		for (k = 0; k < 3; k++) {
++			v[i][k] = ch.value[k];
++			if (ch.hue[k])
++				hue = k;
++		}
++		/* a grey has no hue: it takes the other's */
++		if (hue >= 0)
++			dull[i] = fabs(rgb[0] - rgb[1]) < 0.002 &&
++					fabs(rgb[1] - rgb[2]) < 0.002;
++	}
++	alpha = a[0] + (a[1] - a[0]) * t;
++	if (alpha <= 0)
++		return 0;
++	for (k = 0; k < 3; k++) {
++		if (k == hue) {
++			double h0 = dull[0] ? v[1][k] : v[0][k];
++			double h1 = dull[1] ? h0 : v[1][k], d = h1 - h0;
++
++			switch (sp->hue) {
++			case CSS__HUE_LONGER:
++				if (d > 0 && d < 180)
++					d -= 360;
++				else if (d > -180 && d <= 0)
++					d += 360;
++				break;
++			case CSS__HUE_INCREASING:
++				if (d < 0)
++					d += 360;
++				break;
++			case CSS__HUE_DECREASING:
++				if (d > 0)
++					d -= 360;
++				break;
++			default:
++				if (d > 180)
++					d -= 360;
++				else if (d < -180)
++					d += 360;
++				break;
++			}
++			out[k] = fmod(h0 + d * t + 720, 360);
++		} else {
++			out[k] = (v[0][k] * a[0] * (1 - t) +
++					v[1][k] * a[1] * t) / alpha;
++		}
++	}
++	rel_join((enum rel_space) sp->space, out, &rgb[0], &rgb[1], &rgb[2]);
++	if (sp->linear) {
++		for (k = 0; k < 3; k++)
++			rgb[k] = srgb_from_linear(rgb[k] < 0 ? 0 : rgb[k]);
++	}
++	return colour_pack(rgb[0], rgb[1], rgb[2], alpha);
++}
++
+ static bool rel_expr(const parserutils_vector *vector, int32_t *ctx,
+ 		const struct rel_chan *ch, int which, double *out);
+ 
+diff --git a/src/parse/properties/utils.h b/src/parse/properties/utils.h
+index 72f05f2..58515e7 100644
+--- a/src/parse/properties/utils.h
++++ b/src/parse/properties/utils.h
+@@ -283,4 +283,36 @@ css_error css__parse_calc_reduced(css_language *c,
+ 		const parserutils_vector *vector, int32_t *ctx,
+ 		css_fixed *length, uint32_t *unit);
+ 
++/** The way round a hue goes from one colour to another. */
++enum css__mix_hue {
++	CSS__HUE_SHORTER, CSS__HUE_LONGER, CSS__HUE_INCREASING,
++	CSS__HUE_DECREASING
++};
++
++/** A colour space to mix colours in (VitaSurf). */
++struct css__mix_space {
++	uint8_t space;	/**< whose channels are mixed */
++	uint8_t linear;	/**< of linear light */
++	uint8_t hue;	/**< an enum css__mix_hue */
++};
++
++/**
++ * Read a colour space's name, as what "in" is followed by.
++ *
++ * \param name  the name
++ * \param sp    set to it, its hue going the shorter way
++ * \return false if it is none
++ */
++bool css__mix_space(lwc_string *name, struct css__mix_space *sp);
++
++/**
++ * The colour between two (VitaSurf), their alphas multiplied in.
++ *
++ * \param sp        what to mix them in
++ * \param from, to  the colours, AARRGGBB
++ * \param t         how far from the first to the second, 0 to 1
++ */
++uint32_t css__mix(const struct css__mix_space *sp, uint32_t from, uint32_t to,
++		double t);
++
+ #endif
+diff --git a/src/select/arena.c b/src/select/arena.c
+index 8660639..1db20cc 100644
+--- a/src/select/arena.c
++++ b/src/select/arena.c
+@@ -337,6 +337,22 @@ enum css_error css__arena_remove_style(struct css_computed_style *style)
+ 	return CSS_OK;
+ }
+ 
++/** A background's position and size, with its other layers' (VitaSurf). */
++static void overlay_bg_position(css_computed_style *dst,
++		const css_computed_style *src)
++{
++	overlay_background_position(dst, src);
++	overlay_background_x_more(dst, src);
++	overlay_background_y_more(dst, src);
++}
++
++static void overlay_bg_size(css_computed_style *dst,
++		const css_computed_style *src)
++{
++	overlay_background_size(dst, src);
++	overlay_background_size_more(dst, src);
++}
++
+ 
+ /* Give tmp b's value of every property that only paints (VitaSurf). */
+ static void overlay_paint_only(css_computed_style *tmp,
+@@ -347,10 +363,12 @@ static void overlay_paint_only(css_computed_style *tmp,
+ 	overlay_animation_name(tmp, b);
+ 	overlay_background_attachment(tmp, b);
+ 	overlay_background_clip(tmp, b);
++	overlay_background_clip_more(tmp, b);
+ 	overlay_background_color(tmp, b);
+-	overlay_background_position(tmp, b);
++	overlay_bg_position(tmp, b);
+ 	overlay_background_repeat(tmp, b);
+-	overlay_background_size(tmp, b);
++	overlay_background_repeat_more(tmp, b);
++	overlay_bg_size(tmp, b);
+ 	overlay_border_bottom_color(tmp, b);
+ 	overlay_border_left_color(tmp, b);
+ 	overlay_border_right_color(tmp, b);
+@@ -436,6 +454,7 @@ static void overlay_paint_only(css_computed_style *tmp,
+ 	overlay_webkit_text_fill_color(tmp, b);
+ 	overlay_accent_color(tmp, b);
+ 	overlay_background_origin(tmp, b);
++	overlay_background_origin_more(tmp, b);
+ 	overlay_background_blend_mode(tmp, b);
+ 	overlay_caret_color(tmp, b);
+ 	overlay_text_emphasis_style(tmp, b);
+@@ -803,8 +822,8 @@ static const struct {
+ 	{ "box-shadow", CSS_PROP_BOX_SHADOW, overlay_shadows },
+ 	{ "text-shadow", CSS_PROP_TEXT_SHADOW, overlay_text_shadow },
+ 	{ "background-position", CSS_PROP_BACKGROUND_POSITION,
+-			overlay_background_position },
+-	{ "background-size", CSS_PROP_BACKGROUND_SIZE, overlay_background_size },
++			overlay_bg_position },
++	{ "background-size", CSS_PROP_BACKGROUND_SIZE, overlay_bg_size },
+ 	{ "object-position", CSS_PROP_OBJECT_POSITION, overlay_object_position },
+ 	{ "z-index", CSS_PROP_Z_INDEX, overlay_z_index },
+ 	{ "visibility", CSS_PROP_VISIBILITY, overlay_visibility },
+diff --git a/src/select/autogenerated_computed.h b/src/select/autogenerated_computed.h
+index 179ab68..f815783 100644
+--- a/src/select/autogenerated_computed.h
++++ b/src/select/autogenerated_computed.h
+@@ -46,12 +46,18 @@ struct css_computed_style_i {
+  * background_attachment            2             
+  * background_blend_mode            5             
+  * background_clip                  3             
++ * background_clip_more             1             sizeof(ptr)
+  * background_color                 2               4
+  * background_image                 1             sizeof(ptr)
+  * background_origin                2             
++ * background_origin_more           1             sizeof(ptr)
+  * background_position              1 + 10          8
+  * background_repeat                5             
++ * background_repeat_more           1             sizeof(ptr)
+  * background_size                  3 + 10          8
++ * background_size_more             1             sizeof(ptr)
++ * background_x_more                1             sizeof(ptr)
++ * background_y_more                1             sizeof(ptr)
+  * border_bottom_color              2               4
+  * border_bottom_left_radius        1 + 10          8
+  * border_bottom_right_radius       1 + 10          8
+@@ -287,9 +293,9 @@ struct css_computed_style_i {
+  * quotes                           1             sizeof(ptr)
+  * 
+  * ---                            ---             ---
+- *                                972 bits        564 + 49sizeof(ptr) bytes
++ *                                978 bits        564 + 55sizeof(ptr) bytes
+  *                                ===================
+- *                                686 + 49sizeof(ptr) bytes
++ *                                687 + 55sizeof(ptr) bytes
+  * 
+  * Bit allocations:
+  * 
+@@ -411,10 +417,12 @@ struct css_computed_style_i {
+  * anchor_bottom; accent_color; stroke_opacity; stroke_miterlimit; quotes;
+  * orphans
+  * 
+- * 30 opmlfeicunrb....................
++ * 30 opmlfeicunrbakgdBA..............
+  * order; opacity; mask_image; list_style_image; flex_shrink; flex_grow;
+  * fill_opacity; counter_set; counter_reset; counter_increment; color;
+- * background_image
++ * background_y_more; background_x_more; background_size_more;
++ * background_repeat_more; background_origin_more; background_image;
++ * background_clip_more
+  */
+ 	uint32_t bits[31];
+ 
+@@ -437,12 +445,18 @@ struct css_computed_style_i {
+ 	css_fixed aspect_ratio_a;
+ 	css_fixed aspect_ratio_b;
+ 	lwc_string *backdrop_filter;
++	lwc_string *background_clip_more;
+ 	css_color background_color;
+ 	lwc_string *background_image;
++	lwc_string *background_origin_more;
+ 	css_fixed background_position_a;
+ 	css_fixed background_position_b;
++	lwc_string *background_repeat_more;
+ 	css_fixed background_size_a;
+ 	css_fixed background_size_b;
++	lwc_string *background_size_more;
++	lwc_string *background_x_more;
++	lwc_string *background_y_more;
+ 	css_color border_bottom_color;
+ 	css_fixed border_bottom_left_radius_a;
+ 	css_fixed border_bottom_left_radius_b;
+diff --git a/src/select/autogenerated_destroy.inc b/src/select/autogenerated_destroy.inc
+index ba5a53c..2c13450 100644
+--- a/src/select/autogenerated_destroy.inc
++++ b/src/select/autogenerated_destroy.inc
+@@ -32,12 +32,18 @@
+ /* set_background_attachment(style, 0, 0, CSS_UNIT_PX); */
+ /* set_background_blend_mode(style, 0, 0, CSS_UNIT_PX); */
+ /* set_background_clip(style, 0, 0, CSS_UNIT_PX); */
++/* set_background_clip_more(style, 0, 0, CSS_UNIT_PX); */
+ /* set_background_color(style, 0, 0, CSS_UNIT_PX); */
+ /* set_background_image(style, 0, 0, CSS_UNIT_PX); */
+ /* set_background_origin(style, 0, 0, CSS_UNIT_PX); */
++/* set_background_origin_more(style, 0, 0, CSS_UNIT_PX); */
+ /* set_background_position(style, 0, 0, CSS_UNIT_PX); */
+ /* set_background_repeat(style, 0, 0, CSS_UNIT_PX); */
++/* set_background_repeat_more(style, 0, 0, CSS_UNIT_PX); */
+ /* set_background_size(style, 0, 0, CSS_UNIT_PX); */
++/* set_background_size_more(style, 0, 0, CSS_UNIT_PX); */
++/* set_background_x_more(style, 0, 0, CSS_UNIT_PX); */
++/* set_background_y_more(style, 0, 0, CSS_UNIT_PX); */
+ /* set_border_bottom_color(style, 0, 0, CSS_UNIT_PX); */
+ /* set_border_bottom_left_radius(style, 0, 0, CSS_UNIT_PX); */
+ /* set_border_bottom_right_radius(style, 0, 0, CSS_UNIT_PX); */
+diff --git a/src/select/autogenerated_overlay.h b/src/select/autogenerated_overlay.h
+index 10d4aa6..229b37e 100644
+--- a/src/select/autogenerated_overlay.h
++++ b/src/select/autogenerated_overlay.h
+@@ -404,6 +404,22 @@ static inline void overlay_background_clip(css_computed_style *dst,
+ #undef BACKGROUND_CLIP_SHIFT
+ #undef BACKGROUND_CLIP_MASK
+ 
++#define BACKGROUND_CLIP_MORE_INDEX 30
++#define BACKGROUND_CLIP_MORE_SHIFT 14
++#define BACKGROUND_CLIP_MORE_MASK 0x4000
++static inline void overlay_background_clip_more(css_computed_style *dst,
++		const css_computed_style *src)
++{
++	dst->i.bits[BACKGROUND_CLIP_MORE_INDEX] = (dst->i.bits[
++			BACKGROUND_CLIP_MORE_INDEX] &
++			~BACKGROUND_CLIP_MORE_MASK) |
++			(src->i.bits[BACKGROUND_CLIP_MORE_INDEX] & BACKGROUND_CLIP_MORE_MASK);
++	dst->i.background_clip_more = src->i.background_clip_more;
++}
++#undef BACKGROUND_CLIP_MORE_INDEX
++#undef BACKGROUND_CLIP_MORE_SHIFT
++#undef BACKGROUND_CLIP_MORE_MASK
++
+ #define BACKGROUND_COLOR_INDEX 26
+ #define BACKGROUND_COLOR_SHIFT 14
+ #define BACKGROUND_COLOR_MASK 0xc000
+@@ -420,8 +436,8 @@ static inline void overlay_background_color(css_computed_style *dst,
+ #undef BACKGROUND_COLOR_MASK
+ 
+ #define BACKGROUND_IMAGE_INDEX 30
+-#define BACKGROUND_IMAGE_SHIFT 20
+-#define BACKGROUND_IMAGE_MASK 0x100000
++#define BACKGROUND_IMAGE_SHIFT 15
++#define BACKGROUND_IMAGE_MASK 0x8000
+ static inline void overlay_background_image(css_computed_style *dst,
+ 		const css_computed_style *src)
+ {
+@@ -448,6 +464,23 @@ static inline void overlay_background_origin(css_computed_style *dst,
+ #undef BACKGROUND_ORIGIN_SHIFT
+ #undef BACKGROUND_ORIGIN_MASK
+ 
++#define BACKGROUND_ORIGIN_MORE_INDEX 30
++#define BACKGROUND_ORIGIN_MORE_SHIFT 16
++#define BACKGROUND_ORIGIN_MORE_MASK 0x10000
++static inline void overlay_background_origin_more(css_computed_style *dst,
++		const css_computed_style *src)
++{
++	dst->i.bits[BACKGROUND_ORIGIN_MORE_INDEX] = (dst->i.bits[
++			BACKGROUND_ORIGIN_MORE_INDEX] &
++			~BACKGROUND_ORIGIN_MORE_MASK) |
++			(src->i.bits[BACKGROUND_ORIGIN_MORE_INDEX] &
++			BACKGROUND_ORIGIN_MORE_MASK);
++	dst->i.background_origin_more = src->i.background_origin_more;
++}
++#undef BACKGROUND_ORIGIN_MORE_INDEX
++#undef BACKGROUND_ORIGIN_MORE_SHIFT
++#undef BACKGROUND_ORIGIN_MORE_MASK
++
+ #define BACKGROUND_POSITION_INDEX 5
+ #define BACKGROUND_POSITION_SHIFT 21
+ #define BACKGROUND_POSITION_MASK 0xffe00000
+@@ -479,6 +512,23 @@ static inline void overlay_background_repeat(css_computed_style *dst,
+ #undef BACKGROUND_REPEAT_SHIFT
+ #undef BACKGROUND_REPEAT_MASK
+ 
++#define BACKGROUND_REPEAT_MORE_INDEX 30
++#define BACKGROUND_REPEAT_MORE_SHIFT 17
++#define BACKGROUND_REPEAT_MORE_MASK 0x20000
++static inline void overlay_background_repeat_more(css_computed_style *dst,
++		const css_computed_style *src)
++{
++	dst->i.bits[BACKGROUND_REPEAT_MORE_INDEX] = (dst->i.bits[
++			BACKGROUND_REPEAT_MORE_INDEX] &
++			~BACKGROUND_REPEAT_MORE_MASK) |
++			(src->i.bits[BACKGROUND_REPEAT_MORE_INDEX] &
++			BACKGROUND_REPEAT_MORE_MASK);
++	dst->i.background_repeat_more = src->i.background_repeat_more;
++}
++#undef BACKGROUND_REPEAT_MORE_INDEX
++#undef BACKGROUND_REPEAT_MORE_SHIFT
++#undef BACKGROUND_REPEAT_MORE_MASK
++
+ #define BACKGROUND_SIZE_INDEX 3
+ #define BACKGROUND_SIZE_SHIFT 19
+ #define BACKGROUND_SIZE_MASK 0xfff80000
+@@ -495,6 +545,52 @@ static inline void overlay_background_size(css_computed_style *dst,
+ #undef BACKGROUND_SIZE_SHIFT
+ #undef BACKGROUND_SIZE_MASK
+ 
++#define BACKGROUND_SIZE_MORE_INDEX 30
++#define BACKGROUND_SIZE_MORE_SHIFT 18
++#define BACKGROUND_SIZE_MORE_MASK 0x40000
++static inline void overlay_background_size_more(css_computed_style *dst,
++		const css_computed_style *src)
++{
++	dst->i.bits[BACKGROUND_SIZE_MORE_INDEX] = (dst->i.bits[
++			BACKGROUND_SIZE_MORE_INDEX] &
++			~BACKGROUND_SIZE_MORE_MASK) |
++			(src->i.bits[BACKGROUND_SIZE_MORE_INDEX] & BACKGROUND_SIZE_MORE_MASK);
++	dst->i.background_size_more = src->i.background_size_more;
++}
++#undef BACKGROUND_SIZE_MORE_INDEX
++#undef BACKGROUND_SIZE_MORE_SHIFT
++#undef BACKGROUND_SIZE_MORE_MASK
++
++#define BACKGROUND_X_MORE_INDEX 30
++#define BACKGROUND_X_MORE_SHIFT 19
++#define BACKGROUND_X_MORE_MASK 0x80000
++static inline void overlay_background_x_more(css_computed_style *dst,
++		const css_computed_style *src)
++{
++	dst->i.bits[BACKGROUND_X_MORE_INDEX] = (dst->i.bits[
++			BACKGROUND_X_MORE_INDEX] & ~BACKGROUND_X_MORE_MASK) |
++			(src->i.bits[BACKGROUND_X_MORE_INDEX] & BACKGROUND_X_MORE_MASK);
++	dst->i.background_x_more = src->i.background_x_more;
++}
++#undef BACKGROUND_X_MORE_INDEX
++#undef BACKGROUND_X_MORE_SHIFT
++#undef BACKGROUND_X_MORE_MASK
++
++#define BACKGROUND_Y_MORE_INDEX 30
++#define BACKGROUND_Y_MORE_SHIFT 20
++#define BACKGROUND_Y_MORE_MASK 0x100000
++static inline void overlay_background_y_more(css_computed_style *dst,
++		const css_computed_style *src)
++{
++	dst->i.bits[BACKGROUND_Y_MORE_INDEX] = (dst->i.bits[
++			BACKGROUND_Y_MORE_INDEX] & ~BACKGROUND_Y_MORE_MASK) |
++			(src->i.bits[BACKGROUND_Y_MORE_INDEX] & BACKGROUND_Y_MORE_MASK);
++	dst->i.background_y_more = src->i.background_y_more;
++}
++#undef BACKGROUND_Y_MORE_INDEX
++#undef BACKGROUND_Y_MORE_SHIFT
++#undef BACKGROUND_Y_MORE_MASK
++
+ #define BORDER_BOTTOM_COLOR_INDEX 26
+ #define BORDER_BOTTOM_COLOR_SHIFT 18
+ #define BORDER_BOTTOM_COLOR_MASK 0xc0000
+diff --git a/src/select/autogenerated_propget.h b/src/select/autogenerated_propget.h
+index 34f06b0..6cfe4da 100644
+--- a/src/select/autogenerated_propget.h
++++ b/src/select/autogenerated_propget.h
+@@ -542,6 +542,27 @@ static inline uint8_t get_background_clip(const css_computed_style *style)
+ #undef BACKGROUND_CLIP_SHIFT
+ #undef BACKGROUND_CLIP_MASK
+ 
++#define BACKGROUND_CLIP_MORE_INDEX 30
++#define BACKGROUND_CLIP_MORE_SHIFT 14
++#define BACKGROUND_CLIP_MORE_MASK 0x4000
++static inline uint8_t get_background_clip_more(const css_computed_style *style,
++		lwc_string **string)
++{
++	uint8_t type;
++	uint32_t bits = style->i.bits[BACKGROUND_CLIP_MORE_INDEX];
++	bits &= BACKGROUND_CLIP_MORE_MASK;
++	bits >>= BACKGROUND_CLIP_MORE_SHIFT;
++
++	/* 1bit: t : type */
++	type = bits & 0x1;
++	*string = style->i.background_clip_more;
++
++	return type;
++}
++#undef BACKGROUND_CLIP_MORE_INDEX
++#undef BACKGROUND_CLIP_MORE_SHIFT
++#undef BACKGROUND_CLIP_MORE_MASK
++
+ #define BACKGROUND_COLOR_INDEX 26
+ #define BACKGROUND_COLOR_SHIFT 14
+ #define BACKGROUND_COLOR_MASK 0xc000
+@@ -564,8 +585,8 @@ static inline uint8_t get_background_color(const css_computed_style *style,
+ #undef BACKGROUND_COLOR_MASK
+ 
+ #define BACKGROUND_IMAGE_INDEX 30
+-#define BACKGROUND_IMAGE_SHIFT 20
+-#define BACKGROUND_IMAGE_MASK 0x100000
++#define BACKGROUND_IMAGE_SHIFT 15
++#define BACKGROUND_IMAGE_MASK 0x8000
+ static inline uint8_t get_background_image(const css_computed_style *style,
+ 		lwc_string **string)
+ {
+@@ -603,6 +624,27 @@ static inline uint8_t get_background_origin(const css_computed_style *style)
+ #undef BACKGROUND_ORIGIN_SHIFT
+ #undef BACKGROUND_ORIGIN_MASK
+ 
++#define BACKGROUND_ORIGIN_MORE_INDEX 30
++#define BACKGROUND_ORIGIN_MORE_SHIFT 16
++#define BACKGROUND_ORIGIN_MORE_MASK 0x10000
++static inline uint8_t get_background_origin_more(const css_computed_style
++		*style, lwc_string **string)
++{
++	uint8_t type;
++	uint32_t bits = style->i.bits[BACKGROUND_ORIGIN_MORE_INDEX];
++	bits &= BACKGROUND_ORIGIN_MORE_MASK;
++	bits >>= BACKGROUND_ORIGIN_MORE_SHIFT;
++
++	/* 1bit: t : type */
++	type = bits & 0x1;
++	*string = style->i.background_origin_more;
++
++	return type;
++}
++#undef BACKGROUND_ORIGIN_MORE_INDEX
++#undef BACKGROUND_ORIGIN_MORE_SHIFT
++#undef BACKGROUND_ORIGIN_MORE_MASK
++
+ #define BACKGROUND_POSITION_INDEX 5
+ #define BACKGROUND_POSITION_SHIFT 21
+ #define BACKGROUND_POSITION_MASK 0xffe00000
+@@ -649,6 +691,27 @@ static inline uint8_t get_background_repeat(const css_computed_style *style)
+ #undef BACKGROUND_REPEAT_SHIFT
+ #undef BACKGROUND_REPEAT_MASK
+ 
++#define BACKGROUND_REPEAT_MORE_INDEX 30
++#define BACKGROUND_REPEAT_MORE_SHIFT 17
++#define BACKGROUND_REPEAT_MORE_MASK 0x20000
++static inline uint8_t get_background_repeat_more(const css_computed_style
++		*style, lwc_string **string)
++{
++	uint8_t type;
++	uint32_t bits = style->i.bits[BACKGROUND_REPEAT_MORE_INDEX];
++	bits &= BACKGROUND_REPEAT_MORE_MASK;
++	bits >>= BACKGROUND_REPEAT_MORE_SHIFT;
++
++	/* 1bit: t : type */
++	type = bits & 0x1;
++	*string = style->i.background_repeat_more;
++
++	return type;
++}
++#undef BACKGROUND_REPEAT_MORE_INDEX
++#undef BACKGROUND_REPEAT_MORE_SHIFT
++#undef BACKGROUND_REPEAT_MORE_MASK
++
+ #define BACKGROUND_SIZE_INDEX 3
+ #define BACKGROUND_SIZE_SHIFT 19
+ #define BACKGROUND_SIZE_MASK 0xfff80000
+@@ -676,6 +739,69 @@ static inline uint8_t get_background_size(const css_computed_style *style,
+ #undef BACKGROUND_SIZE_SHIFT
+ #undef BACKGROUND_SIZE_MASK
+ 
++#define BACKGROUND_SIZE_MORE_INDEX 30
++#define BACKGROUND_SIZE_MORE_SHIFT 18
++#define BACKGROUND_SIZE_MORE_MASK 0x40000
++static inline uint8_t get_background_size_more(const css_computed_style *style,
++		lwc_string **string)
++{
++	uint8_t type;
++	uint32_t bits = style->i.bits[BACKGROUND_SIZE_MORE_INDEX];
++	bits &= BACKGROUND_SIZE_MORE_MASK;
++	bits >>= BACKGROUND_SIZE_MORE_SHIFT;
++
++	/* 1bit: t : type */
++	type = bits & 0x1;
++	*string = style->i.background_size_more;
++
++	return type;
++}
++#undef BACKGROUND_SIZE_MORE_INDEX
++#undef BACKGROUND_SIZE_MORE_SHIFT
++#undef BACKGROUND_SIZE_MORE_MASK
++
++#define BACKGROUND_X_MORE_INDEX 30
++#define BACKGROUND_X_MORE_SHIFT 19
++#define BACKGROUND_X_MORE_MASK 0x80000
++static inline uint8_t get_background_x_more(const css_computed_style *style,
++		lwc_string **string)
++{
++	uint8_t type;
++	uint32_t bits = style->i.bits[BACKGROUND_X_MORE_INDEX];
++	bits &= BACKGROUND_X_MORE_MASK;
++	bits >>= BACKGROUND_X_MORE_SHIFT;
++
++	/* 1bit: t : type */
++	type = bits & 0x1;
++	*string = style->i.background_x_more;
++
++	return type;
++}
++#undef BACKGROUND_X_MORE_INDEX
++#undef BACKGROUND_X_MORE_SHIFT
++#undef BACKGROUND_X_MORE_MASK
++
++#define BACKGROUND_Y_MORE_INDEX 30
++#define BACKGROUND_Y_MORE_SHIFT 20
++#define BACKGROUND_Y_MORE_MASK 0x100000
++static inline uint8_t get_background_y_more(const css_computed_style *style,
++		lwc_string **string)
++{
++	uint8_t type;
++	uint32_t bits = style->i.bits[BACKGROUND_Y_MORE_INDEX];
++	bits &= BACKGROUND_Y_MORE_MASK;
++	bits >>= BACKGROUND_Y_MORE_SHIFT;
++
++	/* 1bit: t : type */
++	type = bits & 0x1;
++	*string = style->i.background_y_more;
++
++	return type;
++}
++#undef BACKGROUND_Y_MORE_INDEX
++#undef BACKGROUND_Y_MORE_SHIFT
++#undef BACKGROUND_Y_MORE_MASK
++
+ #define BORDER_BOTTOM_COLOR_INDEX 26
+ #define BORDER_BOTTOM_COLOR_SHIFT 18
+ #define BORDER_BOTTOM_COLOR_MASK 0xc0000
+diff --git a/src/select/autogenerated_propset.h b/src/select/autogenerated_propset.h
+index 2a06fad..76990fe 100644
+--- a/src/select/autogenerated_propset.h
++++ b/src/select/autogenerated_propset.h
+@@ -668,6 +668,35 @@ static inline css_error set_background_clip(css_computed_style *style, uint8_t
+ #undef BACKGROUND_CLIP_SHIFT
+ #undef BACKGROUND_CLIP_MASK
+ 
++#define BACKGROUND_CLIP_MORE_INDEX 30
++#define BACKGROUND_CLIP_MORE_SHIFT 14
++#define BACKGROUND_CLIP_MORE_MASK 0x4000
++
++static inline css_error set_background_clip_more(css_computed_style *style,
++		uint8_t type, lwc_string *string)
++{
++	uint32_t *bits = &style->i.bits[BACKGROUND_CLIP_MORE_INDEX];
++
++	/* 1bit: t : type */
++	*bits = (*bits & ~BACKGROUND_CLIP_MORE_MASK) | (((uint32_t)type & 0x1)
++			<< BACKGROUND_CLIP_MORE_SHIFT);
++
++	lwc_string *old_string = style->i.background_clip_more;
++
++	if (string != NULL) {
++		style->i.background_clip_more = lwc_string_ref(string);
++	} else {
++		style->i.background_clip_more = NULL;
++	}
++
++	lwc_string_unref(old_string);
++
++	return CSS_OK;
++}
++#undef BACKGROUND_CLIP_MORE_INDEX
++#undef BACKGROUND_CLIP_MORE_SHIFT
++#undef BACKGROUND_CLIP_MORE_MASK
++
+ #define BACKGROUND_COLOR_INDEX 26
+ #define BACKGROUND_COLOR_SHIFT 14
+ #define BACKGROUND_COLOR_MASK 0xc000
+@@ -690,8 +719,8 @@ static inline css_error set_background_color(css_computed_style *style, uint8_t
+ #undef BACKGROUND_COLOR_MASK
+ 
+ #define BACKGROUND_IMAGE_INDEX 30
+-#define BACKGROUND_IMAGE_SHIFT 20
+-#define BACKGROUND_IMAGE_MASK 0x100000
++#define BACKGROUND_IMAGE_SHIFT 15
++#define BACKGROUND_IMAGE_MASK 0x8000
+ 
+ static inline css_error set_background_image(css_computed_style *style, uint8_t
+ 		type, lwc_string *string)
+@@ -737,6 +766,35 @@ static inline css_error set_background_origin(css_computed_style *style,
+ #undef BACKGROUND_ORIGIN_SHIFT
+ #undef BACKGROUND_ORIGIN_MASK
+ 
++#define BACKGROUND_ORIGIN_MORE_INDEX 30
++#define BACKGROUND_ORIGIN_MORE_SHIFT 16
++#define BACKGROUND_ORIGIN_MORE_MASK 0x10000
++
++static inline css_error set_background_origin_more(css_computed_style *style,
++		uint8_t type, lwc_string *string)
++{
++	uint32_t *bits = &style->i.bits[BACKGROUND_ORIGIN_MORE_INDEX];
++
++	/* 1bit: t : type */
++	*bits = (*bits & ~BACKGROUND_ORIGIN_MORE_MASK) | (((uint32_t)type &
++			0x1) << BACKGROUND_ORIGIN_MORE_SHIFT);
++
++	lwc_string *old_string = style->i.background_origin_more;
++
++	if (string != NULL) {
++		style->i.background_origin_more = lwc_string_ref(string);
++	} else {
++		style->i.background_origin_more = NULL;
++	}
++
++	lwc_string_unref(old_string);
++
++	return CSS_OK;
++}
++#undef BACKGROUND_ORIGIN_MORE_INDEX
++#undef BACKGROUND_ORIGIN_MORE_SHIFT
++#undef BACKGROUND_ORIGIN_MORE_MASK
++
+ #define BACKGROUND_POSITION_INDEX 5
+ #define BACKGROUND_POSITION_SHIFT 21
+ #define BACKGROUND_POSITION_MASK 0xffe00000
+@@ -781,6 +839,35 @@ static inline css_error set_background_repeat(css_computed_style *style,
+ #undef BACKGROUND_REPEAT_SHIFT
+ #undef BACKGROUND_REPEAT_MASK
+ 
++#define BACKGROUND_REPEAT_MORE_INDEX 30
++#define BACKGROUND_REPEAT_MORE_SHIFT 17
++#define BACKGROUND_REPEAT_MORE_MASK 0x20000
++
++static inline css_error set_background_repeat_more(css_computed_style *style,
++		uint8_t type, lwc_string *string)
++{
++	uint32_t *bits = &style->i.bits[BACKGROUND_REPEAT_MORE_INDEX];
++
++	/* 1bit: t : type */
++	*bits = (*bits & ~BACKGROUND_REPEAT_MORE_MASK) | (((uint32_t)type &
++			0x1) << BACKGROUND_REPEAT_MORE_SHIFT);
++
++	lwc_string *old_string = style->i.background_repeat_more;
++
++	if (string != NULL) {
++		style->i.background_repeat_more = lwc_string_ref(string);
++	} else {
++		style->i.background_repeat_more = NULL;
++	}
++
++	lwc_string_unref(old_string);
++
++	return CSS_OK;
++}
++#undef BACKGROUND_REPEAT_MORE_INDEX
++#undef BACKGROUND_REPEAT_MORE_SHIFT
++#undef BACKGROUND_REPEAT_MORE_MASK
++
+ #define BACKGROUND_SIZE_INDEX 3
+ #define BACKGROUND_SIZE_SHIFT 19
+ #define BACKGROUND_SIZE_MASK 0xfff80000
+@@ -805,6 +892,93 @@ static inline css_error set_background_size(css_computed_style *style, uint8_t
+ #undef BACKGROUND_SIZE_SHIFT
+ #undef BACKGROUND_SIZE_MASK
+ 
++#define BACKGROUND_SIZE_MORE_INDEX 30
++#define BACKGROUND_SIZE_MORE_SHIFT 18
++#define BACKGROUND_SIZE_MORE_MASK 0x40000
++
++static inline css_error set_background_size_more(css_computed_style *style,
++		uint8_t type, lwc_string *string)
++{
++	uint32_t *bits = &style->i.bits[BACKGROUND_SIZE_MORE_INDEX];
++
++	/* 1bit: t : type */
++	*bits = (*bits & ~BACKGROUND_SIZE_MORE_MASK) | (((uint32_t)type & 0x1)
++			<< BACKGROUND_SIZE_MORE_SHIFT);
++
++	lwc_string *old_string = style->i.background_size_more;
++
++	if (string != NULL) {
++		style->i.background_size_more = lwc_string_ref(string);
++	} else {
++		style->i.background_size_more = NULL;
++	}
++
++	lwc_string_unref(old_string);
++
++	return CSS_OK;
++}
++#undef BACKGROUND_SIZE_MORE_INDEX
++#undef BACKGROUND_SIZE_MORE_SHIFT
++#undef BACKGROUND_SIZE_MORE_MASK
++
++#define BACKGROUND_X_MORE_INDEX 30
++#define BACKGROUND_X_MORE_SHIFT 19
++#define BACKGROUND_X_MORE_MASK 0x80000
++
++static inline css_error set_background_x_more(css_computed_style *style,
++		uint8_t type, lwc_string *string)
++{
++	uint32_t *bits = &style->i.bits[BACKGROUND_X_MORE_INDEX];
++
++	/* 1bit: t : type */
++	*bits = (*bits & ~BACKGROUND_X_MORE_MASK) | (((uint32_t)type & 0x1) <<
++			BACKGROUND_X_MORE_SHIFT);
++
++	lwc_string *old_string = style->i.background_x_more;
++
++	if (string != NULL) {
++		style->i.background_x_more = lwc_string_ref(string);
++	} else {
++		style->i.background_x_more = NULL;
++	}
++
++	lwc_string_unref(old_string);
++
++	return CSS_OK;
++}
++#undef BACKGROUND_X_MORE_INDEX
++#undef BACKGROUND_X_MORE_SHIFT
++#undef BACKGROUND_X_MORE_MASK
++
++#define BACKGROUND_Y_MORE_INDEX 30
++#define BACKGROUND_Y_MORE_SHIFT 20
++#define BACKGROUND_Y_MORE_MASK 0x100000
++
++static inline css_error set_background_y_more(css_computed_style *style,
++		uint8_t type, lwc_string *string)
++{
++	uint32_t *bits = &style->i.bits[BACKGROUND_Y_MORE_INDEX];
++
++	/* 1bit: t : type */
++	*bits = (*bits & ~BACKGROUND_Y_MORE_MASK) | (((uint32_t)type & 0x1) <<
++			BACKGROUND_Y_MORE_SHIFT);
++
++	lwc_string *old_string = style->i.background_y_more;
++
++	if (string != NULL) {
++		style->i.background_y_more = lwc_string_ref(string);
++	} else {
++		style->i.background_y_more = NULL;
++	}
++
++	lwc_string_unref(old_string);
++
++	return CSS_OK;
++}
++#undef BACKGROUND_Y_MORE_INDEX
++#undef BACKGROUND_Y_MORE_SHIFT
++#undef BACKGROUND_Y_MORE_MASK
++
+ #define BORDER_BOTTOM_COLOR_INDEX 26
+ #define BORDER_BOTTOM_COLOR_SHIFT 18
+ #define BORDER_BOTTOM_COLOR_MASK 0xc0000
+diff --git a/src/select/computed.c b/src/select/computed.c
+index 5752c2c..4ed829c 100644
+--- a/src/select/computed.c
++++ b/src/select/computed.c
+@@ -17,6 +17,7 @@
+ #include "select/dispatch.h"
+ #include "select/kept.h"
+ #include "select/propget.h"
++#include "select/properties/helpers.h"
+ #include "select/propset.h"
+ #include "select/unit.h"
+ #include "parse/language.h"
+@@ -219,6 +220,12 @@ css_error css_computed_style_destroy(css_computed_style *style)
+ 	lwc_string_unref(style->i.text_emphasis_style);
+ 	lwc_string_unref(style->i.filter);
+ 	lwc_string_unref(style->i.grid_template_areas);
++	lwc_string_unref(style->i.background_x_more);
++	lwc_string_unref(style->i.background_y_more);
++	lwc_string_unref(style->i.background_size_more);
++	lwc_string_unref(style->i.background_repeat_more);
++	lwc_string_unref(style->i.background_origin_more);
++	lwc_string_unref(style->i.background_clip_more);
+ 	lwc_string_unref(style->i.backdrop_filter);
+ 	lwc_string_unref(style->i.border_image_source);
+ 	lwc_string_unref(style->i.border_image_slice);
+@@ -2584,8 +2591,7 @@ uint8_t css_computed_initial_letter(const css_computed_style *style,
+ 			CSS_INITIAL_LETTER_NORMAL;
+ }
+ 
+-void css_computed_background_repeat_axes(const css_computed_style *style,
+-		uint8_t *x, uint8_t *y)
++static void repeat_axes(uint8_t v, uint8_t *x, uint8_t *y)
+ {
+ 	static const uint8_t axes[][2] = {
+ 		{ 0, 0 },
+@@ -2602,7 +2608,6 @@ void css_computed_background_repeat_axes(const css_computed_style *style,
+ 		{ CSS_BACKGROUND_REPEAT_AXIS_ROUND,
+ 				CSS_BACKGROUND_REPEAT_AXIS_ROUND }
+ 	};
+-	uint8_t v = get_background_repeat(style);
+ 
+ 	if (v >= CSS_BACKGROUND_REPEAT_AXES) {
+ 		*x = (v - CSS_BACKGROUND_REPEAT_AXES) >> 2;
+@@ -2615,6 +2620,147 @@ void css_computed_background_repeat_axes(const css_computed_style *style,
+ 	}
+ }
+ 
++void css_computed_background_repeat_axes(const css_computed_style *style,
++		uint8_t *x, uint8_t *y)
++{
++	repeat_axes(get_background_repeat(style), x, y);
++}
++
++/**
++ * A layer's own value in a list of the second's and those after it, or NULL
++ * where the list, the first's value before it, comes round to the first's.
++ */
++static const char *layer_value(lwc_string *more, unsigned int n)
++{
++	const char *p;
++	unsigned int count = 1;
++
++	if (more == NULL)
++		return NULL;
++	for (p = lwc_string_data(more); p != NULL; p = strchr(p, ',')) {
++		count++;
++		if (*p == ',')
++			p++;
++	}
++	n %= count;
++	if (n == 0)
++		return NULL;
++	for (p = lwc_string_data(more); --n > 0; p++)
++		p = strchr(p, ',');
++	return p;
++}
++
++/** A length and its unit, as bytecode numbers it. */
++static const char *layer_length(const char *p, css_fixed *length,
++		css_unit *unit)
++{
++	char *end;
++
++	*length = (css_fixed) strtol(p, &end, 10);
++	*unit = css__to_css_unit((uint32_t) strtoul(end, &end, 10));
++	return end;
++}
++
++/* exported interface documented in libcss/computed.h */
++bool css_computed_background_layer(const css_computed_style *style,
++		unsigned int n, struct css_background_layer *layer)
++{
++	lwc_string *image = NULL, *more = NULL;
++	const char *p, *end;
++	unsigned int i;
++
++	memset(layer, 0, sizeof(*layer));
++	get_background_position(style, &layer->x, &layer->x_unit, &layer->y,
++			&layer->y_unit);
++	layer->size = get_background_size(style, &layer->width,
++			&layer->width_unit, &layer->height,
++			&layer->height_unit);
++	repeat_axes(get_background_repeat(style), &layer->repeat_x,
++			&layer->repeat_y);
++	layer->origin = get_background_origin(style);
++	layer->clip = get_background_clip(style);
++
++	if (get_background_image(style, &image) != CSS_BACKGROUND_IMAGE_IMAGE ||
++			image == NULL)
++		return false;
++	p = lwc_string_data(image);
++	for (i = 0; i < n && p != NULL; i++) {
++		p = strchr(p, '\n');
++		if (p != NULL)
++			p++;
++	}
++	if (p == NULL)
++		return false;
++	end = strchr(p, '\n');
++	layer->image = p;
++	layer->image_length = end != NULL ? (size_t) (end - p) : strlen(p);
++	if (layer->image_length == 4 && memcmp(p, "none", 4) == 0)
++		layer->image = NULL;
++
++	if (n == 0)
++		return true;
++
++	get_background_x_more(style, &more);
++	p = layer_value(more, n);
++	if (p != NULL)
++		layer_length(p, &layer->x, &layer->x_unit);
++	more = NULL;
++	get_background_y_more(style, &more);
++	p = layer_value(more, n);
++	if (p != NULL)
++		layer_length(p, &layer->y, &layer->y_unit);
++	more = NULL;
++	get_background_size_more(style, &more);
++	p = layer_value(more, n);
++	if (p != NULL) {
++		layer->width = layer->height = 0;
++		layer->width_unit = layer->height_unit = CSS_UNIT_PX;
++		if (*p == 'v') {
++			layer->size = CSS_BACKGROUND_SIZE_COVER;
++		} else if (*p == 'n') {
++			layer->size = CSS_BACKGROUND_SIZE_CONTAIN;
++		} else if (*p == 'a') {
++			layer->size = CSS_BACKGROUND_SIZE_AUTO;
++		} else {
++			layer->size = CSS_BACKGROUND_SIZE_SET;
++			p = layer_length(p, &layer->width,
++					&layer->width_unit);
++			layer_length(p, &layer->height, &layer->height_unit);
++		}
++	}
++	more = NULL;
++	get_background_repeat_more(style, &more);
++	p = layer_value(more, n);
++	if (p != NULL)
++		repeat_axes(css__background_repeat((uint16_t) strtoul(p, NULL,
++				10)), &layer->repeat_x, &layer->repeat_y);
++	more = NULL;
++	get_background_origin_more(style, &more);
++	p = layer_value(more, n);
++	if (p != NULL) {
++		i = (unsigned int) strtoul(p, NULL, 10);
++		layer->origin = i == BACKGROUND_ORIGIN_BORDER_BOX ?
++				CSS_BACKGROUND_ORIGIN_BORDER_BOX :
++				i == BACKGROUND_ORIGIN_CONTENT_BOX ?
++				CSS_BACKGROUND_ORIGIN_CONTENT_BOX :
++				CSS_BACKGROUND_ORIGIN_PADDING_BOX;
++	}
++	more = NULL;
++	get_background_clip_more(style, &more);
++	p = layer_value(more, n);
++	if (p != NULL) {
++		i = (unsigned int) strtoul(p, NULL, 10);
++		layer->clip = i == BACKGROUND_CLIP_PADDING_BOX ?
++				CSS_BACKGROUND_CLIP_PADDING_BOX :
++				i == BACKGROUND_CLIP_CONTENT_BOX ?
++				CSS_BACKGROUND_CLIP_CONTENT_BOX :
++				i == BACKGROUND_CLIP_TEXT ?
++				CSS_BACKGROUND_CLIP_TEXT :
++				CSS_BACKGROUND_CLIP_BORDER_BOX;
++	}
++	return true;
++}
++
+ uint8_t css_computed_clear(const css_computed_style *style)
+ {
+ 	uint8_t value = get_clear(style);
+diff --git a/src/select/properties/background_clip.c b/src/select/properties/background_clip.c
+index 8348d07..1152b06 100644
+--- a/src/select/properties/background_clip.c
++++ b/src/select/properties/background_clip.c
+@@ -18,11 +18,10 @@ css_error css__cascade_background_clip(uint32_t opv, css_style *style,
+ 		css_select_state *state)
+ {
+ 	uint16_t value = CSS_BACKGROUND_CLIP_INHERIT;
+-
+-	UNUSED(style);
++	lwc_string *more = css__cascade_more(opv, style);
+ 
+ 	if (hasFlagValue(opv) == false) {
+-		switch (getValue(opv)) {
++		switch (getValue(opv) & ~VALUE_MORE) {
+ 		case BACKGROUND_CLIP_BORDER_BOX:
+ 			value = CSS_BACKGROUND_CLIP_BORDER_BOX;
+ 			break;
+@@ -40,6 +39,11 @@ css_error css__cascade_background_clip(uint32_t opv, css_style *style,
+ 
+ 	if (css__outranks_existing(getOpcode(opv), isImportant(opv), state,
+ 			getFlagValue(opv))) {
++		css_error error = set_background_clip_more(state->computed,
++				more != NULL, more);
++
++		if (error != CSS_OK)
++			return error;
+ 		return set_background_clip(state->computed, value);
+ 	}
+ 
+@@ -67,6 +71,14 @@ css_error css__copy_background_clip(
+ 		return CSS_OK;
+ 	}
+ 
++	{
++		lwc_string *more = NULL;
++		uint8_t set = get_background_clip_more(from, &more);
++		css_error error = set_background_clip_more(to, set, more);
++
++		if (error != CSS_OK)
++			return error;
++	}
+ 	return set_background_clip(to, type);
+ }
+ 
+diff --git a/src/select/properties/background_position.c b/src/select/properties/background_position.c
+index f08abae..f0fd81b 100644
+--- a/src/select/properties/background_position.c
++++ b/src/select/properties/background_position.c
+@@ -117,6 +117,17 @@ css_error css__copy_background_position(
+ 		return CSS_OK;
+ 	}
+ 
++	{
++		lwc_string *x = NULL, *y = NULL;
++		uint8_t set_x = get_background_x_more(from, &x);
++		uint8_t set_y = get_background_y_more(from, &y);
++		css_error error = set_background_x_more(to, set_x, x);
++
++		if (error == CSS_OK)
++			error = set_background_y_more(to, set_y, y);
++		if (error != CSS_OK)
++			return error;
++	}
+ 	return set_background_position(to, type, hlength, hunit, vlength, vunit);
+ }
+ 
+diff --git a/src/select/properties/background_repeat.c b/src/select/properties/background_repeat.c
+index 90c4749..3a92879 100644
+--- a/src/select/properties/background_repeat.c
++++ b/src/select/properties/background_repeat.c
+@@ -14,48 +14,51 @@
+ #include "select/properties/properties.h"
+ #include "select/properties/helpers.h"
+ 
++/* exported interface documented in helpers.h */
++uint8_t css__background_repeat(uint16_t value)
++{
++	switch (value) {
++	case BACKGROUND_REPEAT_NO_REPEAT:
++		return CSS_BACKGROUND_REPEAT_NO_REPEAT;
++	case BACKGROUND_REPEAT_REPEAT_X:
++		return CSS_BACKGROUND_REPEAT_REPEAT_X;
++	case BACKGROUND_REPEAT_REPEAT_Y:
++		return CSS_BACKGROUND_REPEAT_REPEAT_Y;
++	case BACKGROUND_REPEAT_REPEAT:
++		return CSS_BACKGROUND_REPEAT_REPEAT;
++	case BACKGROUND_REPEAT_SPACE:
++		return CSS_BACKGROUND_REPEAT_SPACE;
++	case BACKGROUND_REPEAT_ROUND:
++		return CSS_BACKGROUND_REPEAT_ROUND;
++	default:
++		if (value >= BACKGROUND_REPEAT_AXES &&
++				value < BACKGROUND_REPEAT_AXES + 16)
++			return CSS_BACKGROUND_REPEAT_AXES +
++				value - BACKGROUND_REPEAT_AXES;
++		break;
++	}
++	return CSS_BACKGROUND_REPEAT_REPEAT;
++}
++
+ css_error css__cascade_background_repeat(uint32_t opv, css_style *style,
+ 		css_select_state *state)
+ {
+ 	uint16_t value = CSS_BACKGROUND_REPEAT_INHERIT;
++	lwc_string *more = css__cascade_more(opv, style);
++	css_error error = CSS_OK;
+ 
+-	UNUSED(style);
+-
+-	if (hasFlagValue(opv) == false) {
+-		switch (getValue(opv)) {
+-		case BACKGROUND_REPEAT_NO_REPEAT:
+-			value = CSS_BACKGROUND_REPEAT_NO_REPEAT;
+-			break;
+-		case BACKGROUND_REPEAT_REPEAT_X:
+-			value = CSS_BACKGROUND_REPEAT_REPEAT_X;
+-			break;
+-		case BACKGROUND_REPEAT_REPEAT_Y:
+-			value = CSS_BACKGROUND_REPEAT_REPEAT_Y;
+-			break;
+-		case BACKGROUND_REPEAT_REPEAT:
+-			value = CSS_BACKGROUND_REPEAT_REPEAT;
+-			break;
+-		case BACKGROUND_REPEAT_SPACE:
+-			value = CSS_BACKGROUND_REPEAT_SPACE;
+-			break;
+-		case BACKGROUND_REPEAT_ROUND:
+-			value = CSS_BACKGROUND_REPEAT_ROUND;
+-			break;
+-		default:
+-			if (getValue(opv) >= BACKGROUND_REPEAT_AXES &&
+-					getValue(opv) < BACKGROUND_REPEAT_AXES + 16)
+-				value = CSS_BACKGROUND_REPEAT_AXES +
+-					getValue(opv) - BACKGROUND_REPEAT_AXES;
+-			break;
+-		}
+-	}
++	if (hasFlagValue(opv) == false)
++		value = css__background_repeat(getValue(opv) & ~VALUE_MORE);
+ 
+ 	if (css__outranks_existing(getOpcode(opv), isImportant(opv), state,
+ 			getFlagValue(opv))) {
+-		return set_background_repeat(state->computed, value);
++		error = set_background_repeat(state->computed, value);
++		if (error == CSS_OK)
++			error = set_background_repeat_more(state->computed,
++					more != NULL, more);
+ 	}
+ 
+-	return CSS_OK;
++	return error;
+ }
+ 
+ css_error css__set_background_repeat_from_hint(const css_hint *hint,
+@@ -78,6 +81,14 @@ css_error css__copy_background_repeat(
+ 		return CSS_OK;
+ 	}
+ 
++	{
++		lwc_string *more = NULL;
++		uint8_t type = get_background_repeat_more(from, &more);
++		css_error error = set_background_repeat_more(to, type, more);
++
++		if (error != CSS_OK)
++			return error;
++	}
+ 	return set_background_repeat(to, get_background_repeat(from));
+ }
+ 
+diff --git a/src/select/properties/background_size.c b/src/select/properties/background_size.c
+index 7843d1f..749bc63 100644
+--- a/src/select/properties/background_size.c
++++ b/src/select/properties/background_size.c
+@@ -22,9 +22,10 @@ css_error css__cascade_background_size(uint32_t opv, css_style *style,
+ 	css_fixed vlength = 0;
+ 	uint32_t hunit = UNIT_PX;
+ 	uint32_t vunit = UNIT_PX;
++	lwc_string *more;
+ 
+ 	if (hasFlagValue(opv) == false) {
+-		switch (getValue(opv)) {
++		switch (getValue(opv) & ~VALUE_MORE) {
+ 		case BACKGROUND_SIZE_AUTO:
+ 			value = CSS_BACKGROUND_SIZE_AUTO;
+ 			break;
+@@ -54,9 +55,15 @@ css_error css__cascade_background_size(uint32_t opv, css_style *style,
+ 
+ 	hunit = css__to_css_unit(hunit);
+ 	vunit = css__to_css_unit(vunit);
++	more = css__cascade_more(opv, style);
+ 
+ 	if (css__outranks_existing(getOpcode(opv), isImportant(opv), state,
+ 			getFlagValue(opv))) {
++		css_error error = set_background_size_more(state->computed,
++				more != NULL, more);
++
++		if (error != CSS_OK)
++			return error;
+ 		return set_background_size(state->computed, value,
+ 				hlength, hunit, vlength, vunit);
+ 	}
+@@ -91,6 +98,14 @@ css_error css__copy_background_size(
+ 		return CSS_OK;
+ 	}
+ 
++	{
++		lwc_string *more = NULL;
++		uint8_t set = get_background_size_more(from, &more);
++		css_error error = set_background_size_more(to, set, more);
++
++		if (error != CSS_OK)
++			return error;
++	}
+ 	return set_background_size(to, type, hlength, hunit, vlength, vunit);
+ }
+ 
+diff --git a/src/select/properties/helpers.c b/src/select/properties/helpers.c
+index 6f3400f..ef5600f 100644
+--- a/src/select/properties/helpers.c
++++ b/src/select/properties/helpers.c
+@@ -57,6 +57,19 @@ css_error css__cascade_bg_border_color(uint32_t opv, css_style *style,
+ 	return CSS_OK;
+ }
+ 
++/* exported interface documented in helpers.h */
++lwc_string *css__cascade_more(uint32_t opv, css_style *style)
++{
++	lwc_string *more = NULL;
++
++	if (hasFlagValue(opv) || (getValue(opv) & VALUE_MORE) == 0)
++		return NULL;
++	css__stylesheet_string_get(style->sheet,
++			*((css_code_t *) style->bytecode), &more);
++	advance_bytecode(style, sizeof(css_code_t));
++	return more;
++}
++
+ css_error css__cascade_uri_none(uint32_t opv, css_style *style,
+ 		css_select_state *state,
+ 		css_error (*fun)(css_computed_style *, uint8_t,
+diff --git a/src/select/properties/helpers.h b/src/select/properties/helpers.h
+index 26335c0..c474318 100644
+--- a/src/select/properties/helpers.h
++++ b/src/select/properties/helpers.h
+@@ -19,6 +19,14 @@ uint32_t generic_destroy_number(void *bytecode);
+ css_error css__cascade_bg_border_color(uint32_t opv, css_style *style,
+ 		css_select_state *state,
+ 		css_error (*fun)(css_computed_style *, uint8_t, css_color));
++/**
++ * The string a background value's other layers are in (VitaSurf), once its
++ * data has been read; NULL where it has but one.
++ */
++lwc_string *css__cascade_more(uint32_t opv, css_style *style);
++/** A background-repeat's computed value, from bytecode's. */
++uint8_t css__background_repeat(uint16_t value);
++
+ css_error css__cascade_uri_none(uint32_t opv, css_style *style,
+ 		css_select_state *state,
+ 		css_error (*fun)(css_computed_style *, uint8_t,
+diff --git a/src/select/properties/small_gaps.c b/src/select/properties/small_gaps.c
+index 4b380e7..de35305 100644
+--- a/src/select/properties/small_gaps.c
++++ b/src/select/properties/small_gaps.c
+@@ -29,11 +29,10 @@ css_error css__cascade_background_origin(uint32_t opv, css_style *style,
+ 		css_select_state *state)
+ {
+ 	uint16_t value = CSS_BACKGROUND_ORIGIN_INHERIT;
+-
+-	UNUSED(style);
++	lwc_string *more = css__cascade_more(opv, style);
+ 
+ 	if (hasFlagValue(opv) == false) {
+-		switch (getValue(opv)) {
++		switch (getValue(opv) & ~VALUE_MORE) {
+ 		case BACKGROUND_ORIGIN_BORDER_BOX:
+ 			value = CSS_BACKGROUND_ORIGIN_BORDER_BOX;
+ 			break;
+@@ -48,6 +47,11 @@ css_error css__cascade_background_origin(uint32_t opv, css_style *style,
+ 
+ 	if (css__outranks_existing(getOpcode(opv), isImportant(opv), state,
+ 			getFlagValue(opv))) {
++		css_error error = set_background_origin_more(state->computed,
++				more != NULL, more);
++
++		if (error != CSS_OK)
++			return error;
+ 		return set_background_origin(state->computed, value);
+ 	}
+ 
+@@ -73,6 +77,14 @@ css_error css__copy_background_origin(const css_computed_style *from,
+ 		return CSS_OK;
+ 	}
+ 
++	{
++		lwc_string *more = NULL;
++		uint8_t set = get_background_origin_more(from, &more);
++		css_error error = set_background_origin_more(to, set, more);
++
++		if (error != CSS_OK)
++			return error;
++	}
+ 	return set_background_origin(to, get_background_origin(from));
+ }
+ 
+@@ -402,14 +414,22 @@ static css_error cascade_position_half(uint32_t opv, css_style *style,
+ 	css_unit hu = CSS_UNIT_PCT, vu = CSS_UNIT_PCT;
+ 	enum flag_value flag = getFlagValue(opv);
+ 	uint8_t type;
++	lwc_string *more;
++	css_error error;
+ 
+ 	if (hasFlagValue(opv) == false)
+ 		position_half(opv, style, x, &length, &unit);
++	more = css__cascade_more(opv, style);
+ 
+ 	if (!css__outranks_existing(getOpcode(opv), isImportant(opv), state,
+ 			flag))
+ 		return CSS_OK;
+ 
++	error = x ? set_background_x_more(state->computed, more != NULL, more) :
++		set_background_y_more(state->computed, more != NULL, more);
++	if (error != CSS_OK)
++		return error;
++
+ 	type = get_background_position(state->computed, &hl, &hu, &vl, &vu);
+ 	if (flag == FLAG_VALUE_INHERIT) {
+ 		return set_background_position(state->computed,
+diff --git a/src/select/select_config.py b/src/select/select_config.py
+index bc8ed22..a544d56 100644
+--- a/src/select/select_config.py
++++ b/src/select/select_config.py
+@@ -151,6 +151,13 @@ style = {
+         ('color',)), None, 'CSS_BOX_SHADOW_2_NONE'),
+     # The areas a grid names (VitaSurf): its rows joined by '|'
+     ('grid_template_areas', 2, 'string'),
++    # A background's layers but the first (VitaSurf)
++    ('background_x_more', 1, 'string'),
++    ('background_y_more', 1, 'string'),
++    ('background_size_more', 1, 'string'),
++    ('background_repeat_more', 1, 'string'),
++    ('background_origin_more', 1, 'string'),
++    ('background_clip_more', 1, 'string'),
+     ('box_sizing', 2),
+     ('caption_side', 2),
+     ('clear', 3),

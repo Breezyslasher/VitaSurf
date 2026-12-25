@@ -1,0 +1,3034 @@
+diff --git a/content/handlers/html/box.h b/content/handlers/html/box.h
+index b634ffa..748d063 100644
+--- a/content/handlers/html/box.h
++++ b/content/handlers/html/box.h
+@@ -79,17 +79,20 @@ typedef enum {
+ /**
+  * A CSS filter as the painter applies it (VitaSurf). libcss folds the
+  * function list into this: a colour matrix in 1/4096ths, an alpha
+- * multiplier in 1/256ths, and at most one drop shadow.
++ * multiplier in 1/256ths, and up to HTML_PAINT_SHADOWS drop shadows.
+  */
++#define HTML_PAINT_SHADOWS 2
++
+ struct html_paint_filter {
+ 	int alpha;		/**< 0..256 */
+ 	bool colour;		/**< m is not the identity */
+ 	int32_t m[12];		/**< rows of (r g b offset), 1/4096 */
+-	bool shadow;
+-	int shadow_x;		/**< CSS px */
+-	int shadow_y;
+-	int shadow_blur;
+-	css_color shadow_colour;
++	int shadows;		/**< how many drop shadows, the first on top */
++	struct {
++		int x, y;	/**< CSS px */
++		int blur;	/**< its standard deviation */
++		css_color colour;	/**< 1 is the element's own */
++	} shadow[HTML_PAINT_SHADOWS];
+ 	int blur;		/**< blur() radius, CSS px, 0 for none */
+ };
+ 
+diff --git a/content/handlers/html/box_construct.c b/content/handlers/html/box_construct.c
+index 3ce8146..58a7021 100644
+--- a/content/handlers/html/box_construct.c
++++ b/content/handlers/html/box_construct.c
+@@ -1752,14 +1752,17 @@ bool html_paint_filter_parse(const char *spec, struct html_paint_filter *f)
+ 			f->colour = (i == 12);
+ 		} else if (p[0] == 's' && p[1] == '=') {
+ 			p += 2;
+-			f->shadow_x = (int) strtol(p, &end, 10); p = end;
++			i = f->shadows < HTML_PAINT_SHADOWS ? f->shadows :
++					HTML_PAINT_SHADOWS - 1;
++			f->shadow[i].x = (int) strtol(p, &end, 10); p = end;
+ 			if (*p == ',') p++;
+-			f->shadow_y = (int) strtol(p, &end, 10); p = end;
++			f->shadow[i].y = (int) strtol(p, &end, 10); p = end;
+ 			if (*p == ',') p++;
+-			f->shadow_blur = (int) strtol(p, &end, 10); p = end;
++			f->shadow[i].blur = (int) strtol(p, &end, 10); p = end;
+ 			if (*p == ',') p++;
+-			f->shadow_colour = (css_color) strtoul(p, &end, 16);
+-			f->shadow = (end != p);
++			f->shadow[i].colour = (css_color) strtoul(p, &end, 16);
++			if (end != p && f->shadows < HTML_PAINT_SHADOWS)
++				f->shadows++;
+ 			p = end;
+ 		} else if (p[0] == 'b' && p[1] == '=') {
+ 			long b = strtol(p + 2, &end, 10);
+@@ -1775,7 +1778,26 @@ bool html_paint_filter_parse(const char *spec, struct html_paint_filter *f)
+ 			break;
+ 	}
+ 
+-	return !(f->alpha == 256 && !f->colour && !f->shadow && f->blur == 0);
++	return !(f->alpha == 256 && !f->colour && f->shadows == 0 &&
++			f->blur == 0);
++}
++
++/* exported interface documented in html/private.h */
++void html_paint_filter_reach(const struct html_paint_filter *f, int *left,
++		int *top, int *right, int *bottom)
++{
++	int i, soft = f->blur > 0 ? 3 * f->blur + 2 : 0;
++
++	*left = *top = *right = *bottom = soft;
++	for (i = 0; i < f->shadows; i++) {
++		int reach = 3 * f->shadow[i].blur + 2;
++		int x = f->shadow[i].x, y = f->shadow[i].y;
++
++		*left += reach > x ? reach - x : 0;
++		*right += reach > -x ? reach + x : 0;
++		*top += reach > y ? reach - y : 0;
++		*bottom += reach > -y ? reach + y : 0;
++	}
+ }
+ 
+ /** One column element's span attribute, 1 without one. */
+@@ -1909,10 +1931,8 @@ static struct html_paint_filter *box_parse_filter(struct box *box,
+ 
+ 	if (f == NULL)
+ 		return NULL;
+-	if (!html_paint_filter_parse(spec, f)) {
+-		talloc_free(f);
+-		return NULL;
+-	}
++	/* one that comes to nothing still has the box a stacking context */
++	html_paint_filter_parse(spec, f);
+ 	return f;
+ }
+ 
+@@ -6372,6 +6392,8 @@ static void restyle_filter(struct box *box, const css_computed_style *old,
+ 		b = NULL;
+ 	if (a == b)
+ 		return;
++	/* an animation makes one of these every frame */
++	talloc_free(box->filter);
+ 	box->filter = b != NULL ? box_parse_filter(box, lwc_string_data(b)) :
+ 		NULL;
+ }
+diff --git a/content/handlers/html/box_inspect.c b/content/handlers/html/box_inspect.c
+index 60982f4..8015581 100644
+--- a/content/handlers/html/box_inspect.c
++++ b/content/handlers/html/box_inspect.c
+@@ -1879,3 +1879,51 @@ void box_inline_letters(const css_unit_ctx *unit_len_ctx,
+ 	*top = b->y + b->padding[TOP] + base - above;
+ 	*height = above + below;
+ }
++
++
++/* exported interface documented in html/box_inspect.h */
++bool box_groups_floats(const css_unit_ctx *unit_len_ctx, const struct box *box)
++{
++	css_fixed op = INTTOFIX(1), v[4];
++	css_unit u[4];
++	lwc_string *image = NULL;
++	float m[8];
++	int ox, oy;
++	uint8_t t;
++
++	if (box->style == NULL || (box->type != BOX_BLOCK &&
++			box->type != BOX_INLINE_CONTAINER) ||
++			(box->type == BOX_INLINE_CONTAINER &&
++			 box->parent != NULL &&
++			 box->parent->style == box->style))
++		return false;
++	if (box->filter != NULL)
++		return true;
++	if (css_computed_opacity(box->style, &op) == CSS_OPACITY_SET &&
++			op < INTTOFIX(1))
++		return true;
++	t = css_computed_mix_blend_mode(box->style);
++	if (t != CSS_MIX_BLEND_MODE_NORMAL && t != CSS_MIX_BLEND_MODE_INHERIT)
++		return true;
++	t = css_computed_clip_path(box->style, &v[0], &u[0], &v[1], &u[1],
++			&v[2], &u[2], &v[3], &u[3]);
++	if (t != CSS_CLIP_PATH_NONE && t != CSS_CLIP_PATH_INHERIT)
++		return true;
++	if (css_computed_mask_image(box->style, &image) ==
++			CSS_MASK_IMAGE_IMAGE && image != NULL)
++		return true;
++	return box_transform(unit_len_ctx, box, m, &ox, &oy);
++}
++
++/* exported interface documented in html/box_inspect.h */
++struct box *box_float_group(const css_unit_ctx *unit_len_ctx,
++		const struct box *f, const struct box *holder)
++{
++	struct box *a;
++
++	for (a = f->parent; a != NULL && a != holder; a = a->parent) {
++		if (box_groups_floats(unit_len_ctx, a))
++			return a;
++	}
++	return NULL;
++}
+diff --git a/content/handlers/html/box_inspect.h b/content/handlers/html/box_inspect.h
+index 5fa6e40..67a1e72 100644
+--- a/content/handlers/html/box_inspect.h
++++ b/content/handlers/html/box_inspect.h
+@@ -312,6 +312,20 @@ bool box_painted_rect(const css_unit_ctx *unit_len_ctx, const struct box *box,
+  */
+ uint8_t box_vertical(const struct box *box);
+ 
++/**
++ * Whether a box is painted as one with the floats in it (VitaSurf), though
++ * it does not hold them itself: opacity, a filter, a blend mode, a clip-path,
++ * a mask or a transform.
++ */
++bool box_groups_floats(const css_unit_ctx *unit_len_ctx, const struct box *box);
++
++/**
++ * The nearest box between a float and the block holding it that is painted as
++ * one with it, or NULL (VitaSurf).
++ */
++struct box *box_float_group(const css_unit_ctx *unit_len_ctx,
++		const struct box *f, const struct box *holder);
++
+ 
+ /**
+  * Print a box tree to a file.
+diff --git a/content/handlers/html/box_special.c b/content/handlers/html/box_special.c
+index d10fa44..4da7b36 100644
+--- a/content/handlers/html/box_special.c
++++ b/content/handlers/html/box_special.c
+@@ -2778,6 +2778,8 @@ static void svg_serialise_attributes(struct svg_buf *b, dom_node *node,
+ 		 * already has are then skipped, so neither can appear
+ 		 * twice.
+ 		 */
++		/* its opacity fades its box (VitaSurf) */
++		wrote_op = true;
+ 		svg_buf_lit(b, " xmlns=\"http://www.w3.org/2000/svg\""
+ 			       " xmlns:xlink=\"http://www.w3.org/1999/xlink\"");
+ 		svg_paint_attributes(b, style, &wrote_fill, &wrote_stroke,
+@@ -2885,6 +2887,9 @@ static void svg_serialise_attributes(struct svg_buf *b, dom_node *node,
+ 					} else if (nl == 5 && b->have_current &&
+ 						   strncmp(nd, "style", 5) == 0) {
+ 						svg_buf_style_current(b, vd, vl);
++						if (root)
++							svg_buf_lit(b,
++								";opacity:1");
+ 					} else {
+ 						svg_buf_escaped(b, vd, vl);
+ 					}
+diff --git a/content/handlers/html/layout.c b/content/handlers/html/layout.c
+index 2f61fa6..6d8fa84 100644
+--- a/content/handlers/html/layout.c
++++ b/content/handlers/html/layout.c
+@@ -10123,15 +10123,6 @@ layout_get_box_bbox(
+ 				*desc_y1 = by1 + oy + reach;
+ 		}
+ 
+-		/* a blur softens the box's edge outwards by three of its
+-		 * standard deviations, as it is drawn (VitaSurf) */
+-		if (box->filter != NULL && box->filter->blur > 0) {
+-			*desc_x0 -= 3 * box->filter->blur + 2;
+-			*desc_y0 -= 3 * box->filter->blur + 2;
+-			*desc_x1 += 3 * box->filter->blur + 2;
+-			*desc_y1 += 3 * box->filter->blur + 2;
+-		}
+-
+ 		/* the outline is outside the border box by its width and
+ 		 * its offset (VitaSurf) */
+ 		if (box->type != BOX_TEXT &&
+@@ -10448,6 +10439,22 @@ static void layout_calculate_descendant_bboxes(
+ {
+ 	layout_calculate_descendant_bboxes_inner(unit_len_ctx, box);
+ 
++	/* a blur softens the box and what is in it outwards by three of its
++	 * standard deviations, and a drop shadow lies past them, as they are
++	 * drawn (VitaSurf) */
++	if (box->filter != NULL) {
++		int left, top, right, bottom;
++
++		html_paint_filter_reach(box->filter, &left, &top, &right,
++				&bottom);
++		box->descendant_x0 -= left;
++		box->descendant_y0 -= top;
++		box->descendant_x1 += right;
++		box->descendant_y1 += bottom;
++		if (left > 0 || top > 0 || right > 0 || bottom > 0)
++			box->flags |= INK_INSIDE;
++	}
++
+ 	if (box->style != NULL) {
+ 		layout_transform_bbox(unit_len_ctx, box,
+ 				&box->descendant_x0, &box->descendant_y0,
+@@ -10455,6 +10462,33 @@ static void layout_calculate_descendant_bboxes(
+ 	}
+ }
+ 
++/** Have the box a float is painted with, though a block round it holds it, and
++ * the boxes between the two, cover it (VitaSurf): what is faded or filtered
++ * is no more than that. */
++static void layout_group_float(const css_unit_ctx *unit_len_ctx,
++		const struct box *holder, const struct box *f)
++{
++	struct box *a = box_float_group(unit_len_ctx, f, holder), *up;
++	int x, y;
++
++	for (; a != NULL && a != holder; a = a->parent) {
++		x = f->x;
++		y = f->y;
++		for (up = a; up != holder; up = up->parent) {
++			x -= up->x;
++			y -= up->y;
++		}
++		if (a->descendant_x0 > x + f->descendant_x0)
++			a->descendant_x0 = x + f->descendant_x0;
++		if (a->descendant_y0 > y + f->descendant_y0)
++			a->descendant_y0 = y + f->descendant_y0;
++		if (a->descendant_x1 < x + f->descendant_x1)
++			a->descendant_x1 = x + f->descendant_x1;
++		if (a->descendant_y1 < y + f->descendant_y1)
++			a->descendant_y1 = y + f->descendant_y1;
++	}
++}
++
+ static void layout_calculate_descendant_bboxes_inner(
+ 		const css_unit_ctx *unit_len_ctx,
+ 		struct box *box)
+@@ -10541,6 +10575,7 @@ static void layout_calculate_descendant_bboxes_inner(
+ 		layout_calculate_descendant_bboxes(unit_len_ctx, child);
+ 
+ 		layout_update_descendant_bbox(unit_len_ctx, box, child, 0, 0);
++		layout_group_float(unit_len_ctx, box, child);
+ 	}
+ 
+ 	if (box->list_marker) {
+diff --git a/content/handlers/html/private.h b/content/handlers/html/private.h
+index 6982f78..f6d6ff4 100644
+--- a/content/handlers/html/private.h
++++ b/content/handlers/html/private.h
+@@ -733,6 +733,13 @@ struct html_corner_radii {
+ struct html_paint_filter;
+ bool html_paint_filter_parse(const char *spec, struct html_paint_filter *f);
+ 
++/**
++ * How far past a box, and what is in it, its filter paints (VitaSurf): a
++ * blur's tail and its drop shadows, in CSS pixels.
++ */
++void html_paint_filter_reach(const struct html_paint_filter *f, int *left,
++		int *top, int *right, int *bottom);
++
+ bool html_box_corner_radii(const struct box *box,
+ 		const struct rect *border_box,
+ 		const css_unit_ctx *unit_len_ctx, float scale,
+diff --git a/content/handlers/html/redraw.c b/content/handlers/html/redraw.c
+index 818ef09..4f801d3 100644
+--- a/content/handlers/html/redraw.c
++++ b/content/handlers/html/redraw.c
+@@ -3811,6 +3811,33 @@ static bool html_z_paint_negatives(const html_content *html,
+ 		const struct rect *clip, float scale,
+ 		colour bg, const struct redraw_context *ctx);
+ 
++static bool html_probe_active;
++
++/** The styles of the inline elements being faded as one (VitaSurf), which
++ * the text in each has too. */
++#define HTML_INLINE_FADES 8
++static const css_computed_style *html_inline_fades[HTML_INLINE_FADES];
++static int html_inline_fade_depth;
++
++/** What an inline element's opacity leaves of it, in 255ths; -1 if it has
++ * no opacity to fade it as one with (VitaSurf). */
++static int html_inline_alpha(const struct box *box)
++{
++	css_fixed op = INTTOFIX(1);
++
++	if (box->type != BOX_INLINE || box->inline_end == NULL ||
++			box->style == NULL ||
++			css_computed_opacity(box->style, &op) !=
++				CSS_OPACITY_SET || op >= INTTOFIX(1))
++		return -1;
++	return op <= 0 ? 0 : (int) (FIXTOFLT(op) * 255 + 0.5f);
++}
++
++static bool html_redraw_inline_group(const html_content *html,
++		struct box *first, int x, int y, const struct rect *clip,
++		float scale, colour bg, const struct redraw_context *ctx,
++		struct box **last, bool *ok);
++
+ static bool html_redraw_box_children(const html_content *html, struct box *box,
+ 		int x_parent, int y_parent,
+ 		const struct rect *clip, float scale,
+@@ -3844,6 +3871,24 @@ static bool html_redraw_box_children(const html_content *html, struct box *box,
+ 
+ 			if (sticky != (pass == 1))
+ 				continue;
++			if (c->type == BOX_INLINE && pass == 0) {
++				bool ok;
++
++				if (html_redraw_inline_group(html, c,
++						x_parent + box->x -
++						scrollbar_get_offset(
++							box->scroll_x),
++						y_parent + box->y -
++						scrollbar_get_offset(
++							box->scroll_y),
++						clip, scale,
++						current_background_color,
++						ctx, &c, &ok)) {
++					if (!ok)
++						return false;
++					continue;
++				}
++			}
+ 			if (c->type != BOX_FLOAT_LEFT &&
+ 					c->type != BOX_FLOAT_RIGHT)
+ 				if (!html_redraw_box(html, c,
+@@ -3859,8 +3904,12 @@ static bool html_redraw_box_children(const html_content *html, struct box *box,
+ 					return false;
+ 		}
+ 		if (pass == 0) {
++			/* but for those a box in between paints with
++			 * itself (VitaSurf) */
+ 			for (c = box->float_children; c; c = c->next_float)
+-				if (!html_redraw_box(html, c,
++				if (box_float_group(&html->unit_len_ctx, c,
++						box) == NULL &&
++						!html_redraw_box(html, c,
+ 						x_parent + box->x -
+ 						scrollbar_get_offset(
+ 							box->scroll_x),
+@@ -4004,6 +4053,11 @@ static bool html_redraw_shadow_rings(int bx0, int by0, int bx1, int by1,
+ 		bool inward, const struct rect *cut,
+ 		const struct redraw_context *ctx);
+ 
++static bool html_redraw_inset_soft(int x0, int y0, int x1, int y1,
++		const struct html_corner_radii *radii, int ox, int oy,
++		int blur, int spread, css_color colour,
++		const struct rect *clip, const struct redraw_context *ctx);
++
+ /**
+  * Draw an inset box-shadow (VitaSurf): the padding box is the hole,
+  * shifted by the offset and shrunk by the spread; the shadow is what
+@@ -4070,6 +4124,30 @@ static bool html_redraw_inset_shadow_one(const html_content *html,
+ 	if (ctx->plot->clip(ctx, &c) != NSERROR_OK)
+ 		return false;
+ 
++	{
++		int bl = box->border[LEFT].width * scale;
++		int bt = box->border[TOP].width * scale;
++		int br = box->border[RIGHT].width * scale;
++		int bb = box->border[BOTTOM].width * scale;
++		struct rect whole = { px0 - bl, py0 - bt, px1 + br, py1 + bb };
++		struct html_corner_radii radii;
++		bool round = html_box_corner_radii(box, &whole,
++				&html->unit_len_ctx, scale, &radii);
++
++		if (!round)
++			memset(&radii, 0, sizeof(radii));
++#define HTML_SHRINK(v, by) v = (v) > (by) ? (v) - (by) : 0
++		HTML_SHRINK(radii.tl_h, bl); HTML_SHRINK(radii.tl_v, bt);
++		HTML_SHRINK(radii.tr_h, br); HTML_SHRINK(radii.tr_v, bt);
++		HTML_SHRINK(radii.br_h, br); HTML_SHRINK(radii.br_v, bb);
++		HTML_SHRINK(radii.bl_h, bl); HTML_SHRINK(radii.bl_v, bb);
++#undef HTML_SHRINK
++		if ((round || blur > 0) && html_redraw_inset_soft(px0, py0,
++				px1, py1, &radii, ox, oy, blur, spread, colour,
++				&c, ctx))
++			return true;
++	}
++
+ 	hole.x0 = px0 + ox + spread;
+ 	hole.y0 = py0 + oy + spread;
+ 	hole.x1 = px1 + ox - spread;
+@@ -4112,6 +4190,46 @@ static bool html_redraw_inset_shadow_one(const html_content *html,
+ 	return true;
+ }
+ 
++/** Whether a box can cast a shadow and has one (VitaSurf). */
++static bool html_box_casts_shadow(const struct box *box)
++{
++	css_fixed l[4];
++	css_unit u[4];
++	css_color c;
++
++	return box->style != NULL && box->type != BOX_TEXT &&
++			box->type != BOX_INLINE &&
++			box->type != BOX_INLINE_END &&
++			box->type != BOX_INLINE_CONTAINER &&
++			box->type != BOX_BR &&
++			(css_computed_box_shadow(box->style, &l[0], &u[0],
++				&l[1], &u[1], &l[2], &u[2], &l[3], &u[3],
++				&c) == CSS_BOX_SHADOW_SET ||
++			 css_computed_box_shadow_2(box->style, &l[0], &u[0],
++				&l[1], &u[1], &l[2], &u[2], &l[3], &u[3],
++				&c) == CSS_BOX_SHADOW_SET);
++}
++
++/** Whether a box has an inset shadow to draw (VitaSurf). */
++static bool html_box_has_inset(const struct box *box)
++{
++	css_fixed l[4];
++	css_unit u[4];
++	css_color c;
++
++	return box->style != NULL && box->type != BOX_TEXT &&
++			box->type != BOX_BR && box->type != BOX_INLINE_END &&
++			box->type != BOX_INLINE_CONTAINER &&
++			(box->type != BOX_INLINE || box->object != NULL ||
++			 box->gadget != NULL) &&
++			(css_computed_box_shadow(box->style, &l[0], &u[0],
++				&l[1], &u[1], &l[2], &u[2], &l[3], &u[3],
++				&c) == CSS_BOX_SHADOW_INSET ||
++			 css_computed_box_shadow_2(box->style, &l[0], &u[0],
++				&l[1], &u[1], &l[2], &u[2], &l[3], &u[3],
++				&c) == CSS_BOX_SHADOW_INSET);
++}
++
+ static bool html_redraw_inset_shadow(const html_content *html,
+ 		struct box *box, int px0, int py0, int px1, int py1,
+ 		float scale, const struct rect *clip,
+@@ -4165,6 +4283,78 @@ static void html_shadow_cache_drop(void)
+ 		html_shadow_cache_free(&html_shadow_cache[i]);
+ }
+ 
++/** All that a kept shadow is made from; kind says what it is of. */
++static void html_shadow_key(int key[18], int w, int h, int bw, int bh,
++		int ox, int oy, int blur, int spread, css_color colour,
++		const struct html_corner_radii *radii, int kind)
++{
++	key[0] = w; key[1] = h; key[2] = bw; key[3] = bh;
++	key[4] = ox; key[5] = oy; key[6] = blur; key[7] = spread;
++	key[8] = (int) colour;
++	key[9] = radii->tl_h; key[10] = radii->tl_v;
++	key[11] = radii->tr_h; key[12] = radii->tr_v;
++	key[13] = radii->br_h; key[14] = radii->br_v;
++	key[15] = radii->bl_h; key[16] = radii->bl_v;
++	key[17] = kind;
++}
++
++static struct bitmap *html_shadow_find(const int key[18])
++{
++	int i;
++
++	for (i = 0; i < HTML_SHADOW_CACHE; i++) {
++		struct html_shadow_cached *c = &html_shadow_cache[i];
++
++		if (c->bm != NULL && memcmp(c->key, key, sizeof(c->key)) == 0) {
++			c->used = ++html_shadow_cache_clock;
++			return c->bm;
++		}
++	}
++	return NULL;
++}
++
++/** Keep a shadow, the least used making room; false if it is too big. */
++static bool html_shadow_keep(const int key[18], struct bitmap *bm,
++		size_t bytes)
++{
++	if (bytes > HTML_SHADOW_CACHE_BYTES)
++		return false;
++	for (;;) {
++		struct html_shadow_cached *lru = NULL, *room = NULL;
++		int i;
++
++		for (i = 0; i < HTML_SHADOW_CACHE; i++) {
++			struct html_shadow_cached *c = &html_shadow_cache[i];
++
++			if (c->bm == NULL)
++				room = c;
++			else if (lru == NULL || c->used < lru->used)
++				lru = c;
++		}
++		if (room != NULL && html_shadow_cache_bytes + bytes <=
++				HTML_SHADOW_CACHE_BYTES) {
++			memcpy(room->key, key, sizeof(room->key));
++			room->bm = bm;
++			room->bytes = bytes;
++			room->used = ++html_shadow_cache_clock;
++			html_shadow_cache_bytes += bytes;
++			return true;
++		}
++		if (lru == NULL)
++			return false;
++		html_shadow_cache_free(lru);
++	}
++}
++
++static void html_blur_plane(uint8_t *buf, int w, int h, int chans,
++		size_t step, size_t stride, float sigma, bool mirror);
++
++/** x / 255, rounded, for x up to 255 * 255 (VitaSurf). */
++static inline int html_blend_div(int x)
++{
++	return (x + 128 + ((x + 128) >> 8)) >> 8;
++}
++
+ /** 0.5 erfc(t / sqrt 2) for t from -4 to 4, a Gaussian's tail */
+ static float html_shadow_tail[257];
+ 
+@@ -4221,16 +4411,19 @@ static float html_shadow_distance(float px, float py, float x0, float y0,
+ 	dx = fabsf(dx);
+ 	dy = fabsf(dy);
+ 	if (rh > 0 && rv > 0) {
+-		/* squeeze the corner's ellipse to a circle of radius rh */
+-		float k = rh / rv;
+-
+ 		qx = dx - (hw - rh);
+-		qy = (dy - (hh - rv)) * k;
+-		ox = qx > 0 ? qx : 0;
+-		oy = qy > 0 ? qy : 0;
+-		out = sqrtf(ox * ox + oy * oy);
+-		if (qx > 0 && qy > 0)
+-			return out - rh;
++		qy = dy - (hh - rv);
++		if (qx > 0 && qy > 0) {
++			/* how far out of the corner's ellipse, over how fast
++			 * that grows there, which is the distance close to
++			 * its edge */
++			ox = qx / rh;
++			oy = qy / rv;
++			out = sqrtf(ox * ox + oy * oy);
++			ox /= rh;
++			oy /= rv;
++			return (out - 1.0f) * out / sqrtf(ox * ox + oy * oy);
++		}
+ 		/* outside along a side, or inside */
+ 		qx = dx - hw;
+ 		qy = dy - hh;
+@@ -4244,14 +4437,57 @@ static float html_shadow_distance(float px, float py, float x0, float y0,
+ 	return out + (qx > qy ? (qx < 0 ? qx : 0) : (qy < 0 ? qy : 0));
+ }
+ 
++/**
++ * How much of each pixel of an area a rounded rectangle covers, blurred
++ * (VitaSurf), a byte each. A blur is not a function of the distance to the
++ * edge where the edge curves about as fast as the blur is wide, as at a
++ * card's corners: the shape is drawn and blurred as a picture.
++ *
++ * \param w, h  the area, its top left at the origin
++ * \param x0, y0, x1, y1  the rectangle
++ * \return the plane, for the caller to free, or NULL
++ */
++static uint8_t *html_shadow_plane(int w, int h, int x0, int y0, int x1,
++		int y1, const struct html_corner_radii *r, float sigma)
++{
++	uint8_t *plane;
++	int left, right, top, bottom, x, y;
++
++	if (w <= 0 || h <= 0)
++		return NULL;
++	plane = calloc((size_t) w * h, 1);
++	if (plane == NULL)
++		return NULL;
++	/* the rows and columns the corners are in */
++	left = x0 + (r->tl_h > r->bl_h ? r->tl_h : r->bl_h);
++	right = x1 - (r->tr_h > r->br_h ? r->tr_h : r->br_h);
++	top = y0 + (r->tl_v > r->tr_v ? r->tl_v : r->tr_v);
++	bottom = y1 - (r->bl_v > r->br_v ? r->bl_v : r->br_v);
++	for (y = y0 > 0 ? y0 : 0; y < y1 && y < h; y++) {
++		uint8_t *d = plane + (size_t) y * w;
++		bool corner = y < top || y >= bottom;
++
++		for (x = x0 > 0 ? x0 : 0; x < x1 && x < w; x++) {
++			if (!corner || (x >= left && x < right))
++				d[x] = 255;
++			else
++				d[x] = (uint8_t) (255 * html_shadow_cover(
++						html_shadow_distance(x + 0.5f,
++						y + 0.5f, x0, y0, x1, y1, r),
++						0.0f) + 0.5f);
++		}
++	}
++	html_blur_plane(plane, w, h, 1, 1, w, sigma, false);
++	return plane;
++}
++
+ static bool html_redraw_rounded_shadow(int bx0, int by0, int bx1, int by1,
+ 		const struct html_corner_radii *radii, int ox, int oy,
+ 		int blur, int spread, css_color colour, bool cut,
+ 		const struct redraw_context *ctx)
+ {
+ 	struct html_corner_radii sr = *radii;
+-	struct html_shadow_cached *e = NULL, *lru = NULL;
+-	int key[18], reach, rx0, ry0, w, h, i, px, py;
++	int key[18], reach, rx0, ry0, w, h, px, py;
+ 	float sigma = blur / 2.0f;
+ 	struct bitmap *bm;
+ 
+@@ -4271,125 +4507,244 @@ static bool html_redraw_rounded_shadow(int bx0, int by0, int bx1, int by1,
+ 	if ((long long) w * h > HTML_SHADOW_MAX_PIXELS)
+ 		return false;
+ 
+-	key[0] = w; key[1] = h; key[2] = bx1 - bx0; key[3] = by1 - by0;
+-	key[4] = ox; key[5] = oy; key[6] = blur; key[7] = spread;
+-	key[8] = (int) colour;
+-	key[9] = radii->tl_h; key[10] = radii->tl_v;
+-	key[11] = radii->tr_h; key[12] = radii->tr_v;
+-	key[13] = radii->br_h; key[14] = radii->br_v;
+-	key[15] = radii->bl_h; key[16] = radii->bl_v;
+-	key[17] = cut ? 1 : 2;
+-	for (i = 0; i < HTML_SHADOW_CACHE; i++) {
+-		struct html_shadow_cached *c = &html_shadow_cache[i];
+-
+-		if (c->bm != NULL && memcmp(c->key, key, sizeof(key)) == 0) {
+-			e = c;
+-			break;
+-		}
+-		if (lru == NULL || c->bm == NULL ||
+-				(lru->bm != NULL && c->used < lru->used))
+-			lru = c;
+-	}
+-	if (e == NULL) {
++	html_shadow_key(key, w, h, bx1 - bx0, by1 - by0, ox, oy, blur, spread,
++			colour, radii, cut ? 1 : 2);
++	bm = html_shadow_find(key);
++	if (bm == NULL) {
+ 		uint8_t *buf;
+ 		size_t stride;
+-		float sx0 = bx0 + ox - spread - rx0;
+-		float sy0 = by0 + oy - spread - ry0;
+-		float sx1 = bx1 + ox + spread - rx0;
+-		float sy1 = by1 + oy + spread - ry0;
+-		float kx0 = bx0 - rx0, ky0 = by0 - ry0;
+-		float kx1 = bx1 - rx0, ky1 = by1 - ry0;
++		int sx0 = bx0 + ox - spread - rx0;
++		int sy0 = by0 + oy - spread - ry0;
++		int sx1 = bx1 + ox + spread - rx0;
++		int sy1 = by1 + oy + spread - ry0;
++		int kx0 = bx0 - rx0, ky0 = by0 - ry0;
++		int kx1 = bx1 - rx0, ky1 = by1 - ry0;
+ 		int alpha = colour >> 24;
+ 		bool square = sr.tl_h <= 0 && sr.tl_v <= 0 &&
+ 				sr.tr_h <= 0 && sr.tr_v <= 0 &&
+ 				sr.br_h <= 0 && sr.br_v <= 0 &&
+ 				sr.bl_h <= 0 && sr.bl_v <= 0;
++		/* square corners: exactly the product of the two edges'
++		 * Gaussians; anything else is drawn and blurred */
++		float *across = square ? malloc(w * sizeof(float)) : NULL;
++		uint8_t *plane = square ? NULL : html_shadow_plane(w, h, sx0,
++				sy0, sx1, sy1, &sr, sigma);
++		uint8_t *under = cut ? html_shadow_plane(w, h, kx0, ky0, kx1,
++				ky1, radii, 0.0f) : NULL;
+ 
+ 		bm = guit->bitmap->create(w, h, BITMAP_NONE);
+-		if (bm == NULL)
+-			return false;
+-		buf = guit->bitmap->get_buffer(bm);
+-		stride = guit->bitmap->get_rowstride(bm);
+-		if (buf == NULL) {
+-			guit->bitmap->destroy(bm);
++		buf = bm != NULL ? guit->bitmap->get_buffer(bm) : NULL;
++		if (buf == NULL || (square ? across == NULL : plane == NULL) ||
++				(cut && under == NULL)) {
++			if (bm != NULL)
++				guit->bitmap->destroy(bm);
++			free(across);
++			free(plane);
++			free(under);
+ 			return false;
+ 		}
+-		for (py = 0; py < h; py++) {
+-			uint8_t *row = buf + py * stride;
+-			float fy = py + 0.5f;
+-
+-			for (px = 0; px < w; px++) {
+-				uint8_t *d = row + px * 4;
+-				float fx = px + 0.5f, a;
+-
+-				/* square corners: exactly the product of
+-				 * the two edges' Gaussians, which the
+-				 * distance would mitre */
+-				if (square)
+-					a = (html_shadow_cover(sx0 - fx, sigma) -
+-					     html_shadow_cover(sx1 - fx, sigma)) *
+-					    (html_shadow_cover(sy0 - fy, sigma) -
+-					     html_shadow_cover(sy1 - fy, sigma));
+-				else
+-					a = html_shadow_cover(
+-						html_shadow_distance(fx, fy,
+-						sx0, sy0, sx1, sy1, &sr),
++		stride = guit->bitmap->get_rowstride(bm);
++		for (px = 0; px < w && square; px++)
++			across[px] = html_shadow_cover(sx0 - px - 0.5f,
++						sigma) -
++					html_shadow_cover(sx1 - px - 0.5f,
+ 						sigma);
+-				if (a > 0.0f && cut)
+-					a *= 1.0f - html_shadow_cover(
+-						html_shadow_distance(fx, fy,
+-						kx0, ky0, kx1, ky1, radii),
+-						0.0f);
++		for (py = 0; py < h; py++) {
++			uint8_t *d = buf + py * stride;
++			const uint8_t *pl = square ? NULL :
++					plane + (size_t) py * w;
++			const uint8_t *ul = cut ? under + (size_t) py * w :
++					NULL;
++			float down = square ? 255 * (html_shadow_cover(
++						sy0 - py - 0.5f, sigma) -
++					html_shadow_cover(sy1 - py - 0.5f,
++						sigma)) : 0.0f;
++
++			for (px = 0; px < w; px++, d += 4) {
++				int a = square ? (int) (down * across[px] +
++						0.5f) : pl[px];
++
++				if (cut)
++					a = html_blend_div(a * (255 - ul[px]));
+ 				d[bitmap_layout.r] = (colour >> 16) & 0xff;
+ 				d[bitmap_layout.g] = (colour >> 8) & 0xff;
+ 				d[bitmap_layout.b] = colour & 0xff;
+ 				d[bitmap_layout.a] = (uint8_t)
+-						(alpha * a + 0.5f);
++						html_blend_div(alpha * a);
+ 			}
+ 		}
++		free(across);
++		free(plane);
++		free(under);
+ 		guit->bitmap->set_opaque(bm, false);
+ 		guit->bitmap->modified(bm);
+-		/* kept, if there is room once the least used has gone */
+-		if (lru != NULL) {
+-			size_t bytes = (size_t) w * h * 4;
+-
+-			html_shadow_cache_free(lru);
+-			while (html_shadow_cache_bytes + bytes >
+-					HTML_SHADOW_CACHE_BYTES) {
+-				struct html_shadow_cached *o = NULL;
+-
+-				for (i = 0; i < HTML_SHADOW_CACHE; i++) {
+-					struct html_shadow_cached *c =
+-							&html_shadow_cache[i];
+-
+-					if (c->bm != NULL && (o == NULL ||
+-							c->used < o->used))
+-						o = c;
+-				}
+-				if (o == NULL)
+-					break;
+-				html_shadow_cache_free(o);
++		if (!html_shadow_keep(key, bm, (size_t) w * h * 4))
++			return html_plot_made(ctx, bm, rx0, ry0);
++	}
++	return ctx->plot->bitmap(ctx, bm, rx0, ry0, w, h, 0, BITMAPF_NONE) ==
++			NSERROR_OK;
++}
++
++/**
++ * An inset shadow with soft or round edges (VitaSurf): each pixel is
++ * covered by how much of the hole's shape, blurred, does not lie on it,
++ * cut to the padding box's own corners, as a rounded box's outer shadow is
++ * drawn. Only the bands along the edges are made, past which there is no
++ * shadow, and they are kept as the outer ones are. The rings drawn for it
++ * were seen as steps, and square in a rounded box.
++ *
++ * \return false if it is too big, and nothing was drawn
++ */
++static bool html_redraw_inset_soft(int x0, int y0, int x1, int y1,
++		const struct html_corner_radii *radii, int ox, int oy,
++		int blur, int spread, css_color colour,
++		const struct rect *clip, const struct redraw_context *ctx)
++{
++	struct html_corner_radii hr = *radii;
++	int reach = blur > 0 ? (3 * blur + 1) / 2 + 1 : 1;
++	int hx0 = x0 + ox + spread, hy0 = y0 + oy + spread;
++	int hx1 = x1 + ox - spread, hy1 = y1 + oy - spread;
++	int t, b, l, r, i, n = 0, px, py;
++	float sigma = blur / 2.0f;
++	struct rect band[4];
++	bool square, round;
++
++#define HTML_MAX(a, b) ((a) > (b) ? (a) : (b))
++#define HTML_MIN(a, b) ((a) < (b) ? (a) : (b))
++#define SHRINK(v) do { if ((v) > 0) { (v) -= spread; \
++		if ((v) < 0) (v) = 0; } } while (0)
++	SHRINK(hr.tl_h); SHRINK(hr.tl_v); SHRINK(hr.tr_h); SHRINK(hr.tr_v);
++	SHRINK(hr.br_h); SHRINK(hr.br_v); SHRINK(hr.bl_h); SHRINK(hr.bl_v);
++#undef SHRINK
++	round = radii->tl_h > 0 || radii->tr_h > 0 || radii->br_h > 0 ||
++			radii->bl_h > 0;
++	square = hr.tl_h <= 0 && hr.tr_h <= 0 && hr.br_h <= 0 &&
++			hr.bl_h <= 0;
++
++	t = HTML_MAX(hy0 + HTML_MAX(reach, HTML_MAX(hr.tl_v, hr.tr_v)),
++			y0 + HTML_MAX(radii->tl_v, radii->tr_v));
++	b = HTML_MIN(hy1 - HTML_MAX(reach, HTML_MAX(hr.bl_v, hr.br_v)),
++			y1 - HTML_MAX(radii->bl_v, radii->br_v));
++	l = hx0 + reach;
++	r = hx1 - reach;
++	t = HTML_MAX(t, y0);
++	b = HTML_MIN(b, y1);
++	l = HTML_MAX(l, x0);
++	r = HTML_MIN(r, x1);
++	if (t >= b || l >= r) {
++		/* they meet: the whole box */
++		band[n++] = (struct rect) { x0, y0, x1, y1 };
++	} else {
++		band[n++] = (struct rect) { x0, y0, x1, t };
++		band[n++] = (struct rect) { x0, b, x1, y1 };
++		band[n++] = (struct rect) { x0, t, l, b };
++		band[n++] = (struct rect) { r, t, x1, b };
++	}
++	for (i = 0; i < n; i++) {
++		if ((long long) (band[i].x1 - band[i].x0) *
++				(band[i].y1 - band[i].y0) >
++				HTML_SHADOW_MAX_PIXELS)
++			return false;
++	}
++
++	for (i = 0; i < n; i++) {
++		const struct rect *a = &band[i];
++		int w = a->x1 - a->x0, h = a->y1 - a->y0;
++		int key[18];
++		struct bitmap *bm;
++		bool kept;
++
++		if (w <= 0 || h <= 0 || a->x0 >= clip->x1 ||
++				a->x1 <= clip->x0 || a->y0 >= clip->y1 ||
++				a->y1 <= clip->y0)
++			continue;
++		html_shadow_key(key, w, h, x1 - x0, y1 - y0, ox, oy, blur,
++				spread, colour, radii, 3 + i);
++		bm = html_shadow_find(key);
++		kept = bm != NULL;
++		if (bm == NULL) {
++			uint8_t *buf;
++			size_t stride;
++			int alpha = colour >> 24;
++
++			float *across = square ? malloc(w * sizeof(float)) :
++					NULL;
++			/* the hole, with room round the band for the blur to
++			 * have what is past it */
++			uint8_t *plane = square ? NULL : html_shadow_plane(
++					w + 2 * reach, h + 2 * reach,
++					hx0 - a->x0 + reach,
++					hy0 - a->y0 + reach,
++					hx1 - a->x0 + reach,
++					hy1 - a->y0 + reach, &hr, sigma);
++			uint8_t *outer = round ? html_shadow_plane(w, h,
++					x0 - a->x0, y0 - a->y0, x1 - a->x0,
++					y1 - a->y0, radii, 0.0f) : NULL;
++
++			bm = guit->bitmap->create(w, h, BITMAP_NONE);
++			buf = bm != NULL ? guit->bitmap->get_buffer(bm) : NULL;
++			if (buf == NULL || (square ? across == NULL :
++					plane == NULL) ||
++					(round && outer == NULL)) {
++				if (bm != NULL)
++					guit->bitmap->destroy(bm);
++				free(across);
++				free(plane);
++				free(outer);
++				return i > 0;
+ 			}
+-			if (html_shadow_cache_bytes + bytes <=
+-					HTML_SHADOW_CACHE_BYTES) {
+-				memcpy(lru->key, key, sizeof(key));
+-				lru->bm = bm;
+-				lru->bytes = bytes;
+-				html_shadow_cache_bytes += bytes;
+-				e = lru;
++			stride = guit->bitmap->get_rowstride(bm);
++			for (px = 0; px < w && square; px++)
++				across[px] = hx1 <= hx0 || hy1 <= hy0 ? 0.0f :
++					html_shadow_cover(hx0 - a->x0 - px -
++						0.5f, sigma) -
++					html_shadow_cover(hx1 - a->x0 - px -
++						0.5f, sigma);
++			for (py = 0; py < h; py++) {
++				uint8_t *d = buf + py * stride;
++				const uint8_t *pl = square ? NULL : plane +
++					(size_t) (py + reach) * (w + 2 * reach)
++					+ reach;
++				const uint8_t *ol = round ? outer +
++					(size_t) py * w : NULL;
++				float down = square ? 255 * (html_shadow_cover(
++						hy0 - a->y0 - py - 0.5f,
++						sigma) - html_shadow_cover(
++						hy1 - a->y0 - py - 0.5f,
++						sigma)) : 0.0f;
++
++				for (px = 0; px < w; px++, d += 4) {
++					int c = 255 - (square ? (int) (down *
++							across[px] + 0.5f) :
++							pl[px]);
++
++					if (round)
++						c = html_blend_div(c * ol[px]);
++					d[bitmap_layout.r] = (colour >> 16) &
++							0xff;
++					d[bitmap_layout.g] = (colour >> 8) &
++							0xff;
++					d[bitmap_layout.b] = colour & 0xff;
++					d[bitmap_layout.a] = (uint8_t)
++						html_blend_div(alpha * c);
++				}
+ 			}
+-		}
+-		if (e == NULL) {
+-			nserror res = ctx->plot->bitmap(ctx, bm, rx0, ry0,
+-					w, h, 0, BITMAPF_NONE);
+-
+-			guit->bitmap->destroy(bm);
+-			return res == NSERROR_OK;
++			free(across);
++			free(plane);
++			free(outer);
++			guit->bitmap->set_opaque(bm, false);
++			guit->bitmap->modified(bm);
++			kept = html_shadow_keep(key, bm, (size_t) w * h * 4);
++		}
++		if (!kept) {
++			if (!html_plot_made(ctx, bm, a->x0, a->y0))
++				return true;
++		} else if (ctx->plot->bitmap(ctx, bm, a->x0, a->y0, w, h, 0,
++				BITMAPF_NONE) != NSERROR_OK) {
++			return true;
+ 		}
+ 	}
+-	e->used = ++html_shadow_cache_clock;
+-	return ctx->plot->bitmap(ctx, e->bm, rx0, ry0, w, h, 0,
+-			BITMAPF_NONE) == NSERROR_OK;
++	return true;
+ }
+ 
+ static bool html_redraw_box_shadow_one(const html_content *html,
+@@ -6777,7 +7132,6 @@ static struct box *html_z_painting;
+ static struct html_z_entry *html_z_painting_entry;
+ 
+ /* the hit test's painting order (VitaSurf): see html_redraw_rank() */
+-static bool html_probe_active;
+ static uint32_t html_probe_gen;
+ static uint32_t html_probe_count;
+ 
+@@ -6817,6 +7171,86 @@ struct html_shape {
+ /** The box being painted aside, which is painted normally inside. */
+ static const struct box *html_composite_active;
+ 
++/*
++ * What is done round a box's own painting (VitaSurf), each by painting
++ * the box again with that part done, outermost first as Filter Effects
++ * and CSS Masking order them: the box is filtered, cut to its clip-path,
++ * masked, faded and then mixed with what is behind it. A box with two of
++ * them had only the first one found.
++ */
++#define HTML_EFFECT_BLEND (1u << 0)
++#define HTML_EFFECT_OPACITY (1u << 1)
++#define HTML_EFFECT_MASK (1u << 2)
++#define HTML_EFFECT_CLIP (1u << 3)
++#define HTML_EFFECT_SHADOW (1u << 4)
++#define HTML_EFFECT_TRANSFORM (1u << 5)
++#define HTML_EFFECT_BLUR (1u << 6)
++#define HTML_EFFECT_ALL (~0u)
++/** those that paint the box on a surface of its own */
++#define HTML_EFFECT_ASIDE (HTML_EFFECT_BLEND | HTML_EFFECT_MASK | \
++		HTML_EFFECT_CLIP | HTML_EFFECT_SHADOW | HTML_EFFECT_BLUR)
++
++/** The effects done for html_composite_active. */
++static unsigned int html_composite_did;
++
++struct html_effect_state {
++	const struct box *box;
++	unsigned int did;
++};
++
++static bool html_effect_done(const struct box *box, unsigned int which)
++{
++	return box == html_composite_active &&
++			(html_composite_did & which) != 0;
++}
++
++/**
++ * Whether a box's style is for it to draw with only (VitaSurf): the text
++ * and the lines of a block have the block's own, and what that says of the
++ * box as a whole, its opacity and its blend mode, is done for the block.
++ */
++static bool html_box_borrows_style(const struct box *box)
++{
++	const struct box *up;
++	int i;
++
++	for (i = 0; i < html_inline_fade_depth; i++)
++		if (box->style == html_inline_fades[i] &&
++				(box->type == BOX_TEXT ||
++				 box->type == BOX_INLINE ||
++				 box->type == BOX_INLINE_END ||
++				 box->type == BOX_BR))
++			return true;
++	if (box->type != BOX_TEXT && box->type != BOX_BR &&
++			box->type != BOX_INLINE_CONTAINER)
++		return false;
++	for (up = box->parent; up != NULL && up->style == NULL;
++			up = up->parent)
++		;
++	if (up != NULL && up->type == BOX_INLINE_CONTAINER)
++		up = up->parent;
++	return up != NULL && up->style == box->style;
++}
++
++/** Paint a box with an effect done; what was in force is given back. */
++static struct html_effect_state html_effect_enter(const struct box *box,
++		unsigned int which)
++{
++	struct html_effect_state was = { html_composite_active,
++			html_composite_did };
++
++	html_composite_did = (box == html_composite_active ?
++			html_composite_did : 0) | which;
++	html_composite_active = box;
++	return was;
++}
++
++static void html_effect_leave(struct html_effect_state was)
++{
++	html_composite_active = was.box;
++	html_composite_did = was.did;
++}
++
+ /** How much of a pixel at (px, py) lies inside an ellipse. */
+ static inline float html_shape_curve(float px, float py, float cx,
+ 		float cy, float rx, float ry)
+@@ -7547,7 +7981,7 @@ static bool html_redraw_clip_shape(const html_content *html,
+ 	struct html_clip_shape cut;
+ 	struct html_shape shape;
+ 	struct html_composite_boxes pw;
+-	const struct box *outer;
++	struct html_effect_state was;
+ 	struct bitmap *src = NULL, *alpha = NULL;
+ 	struct rect area;
+ 	int ox = 0, oy = 0;
+@@ -7555,7 +7989,7 @@ static bool html_redraw_clip_shape(const html_content *html,
+ 
+ 	*ok = true;
+ 	if (box->style == NULL || vitasurf_raster == NULL ||
+-			box == html_composite_active ||
++			html_effect_done(box, HTML_EFFECT_CLIP) ||
+ 			!html_clip_shape_get(&html->unit_len_ctx, box,
+ 				(x_parent + box->x - box->border[LEFT].width) *
+ 				scale, (y_parent + box->y -
+@@ -7586,8 +8020,7 @@ static bool html_redraw_clip_shape(const html_content *html,
+ 		*ok = false;
+ 		return true;
+ 	}
+-	outer = html_composite_active;
+-	html_composite_active = box;
++	was = html_effect_enter(box, HTML_EFFECT_CLIP);
+ 
+ 	if (cut.kind != HTML_CLIP_PATH) {
+ 		memset(&shape, 0, sizeof(shape));
+@@ -7630,7 +8063,7 @@ static bool html_redraw_clip_shape(const html_content *html,
+ 			guit->bitmap->destroy(src);
+ 		}
+ 	}
+-	html_composite_active = outer;
++	html_effect_leave(was);
+ 	html_clip_shape_free(&cut);
+ 	return done;
+ }
+@@ -7809,71 +8242,392 @@ static bool html_box_paints(const struct box *box)
+ }
+ 
+ /**
+- * backdrop-filter (VitaSurf): what is already on the screen behind the
+- * box is read back, blurred and recoloured as the filter says, cut to
+- * the box's rounded border box and put back, before the box paints its
+- * own background over it. Frosted headers and menus are made this way.
+- * Without a surface to read back, the box paints as it would.
++ * How far three passes of a running mean reach before and after a pixel to
++ * blur it by a standard deviation (VitaSurf), as Filter Effects has it.
++ *
++ * \return false if it is too small to blur anything
+  */
+-static bool html_redraw_backdrop(const html_content *html,
+-		const struct box *box, int x_parent, int y_parent,
+-		const struct rect *clip, float scale,
+-		const struct redraw_context *ctx)
++static bool html_blur_widths(float sigma, int lo[3], int hi[3])
+ {
+-	lwc_string *spec = NULL;
+-	struct html_paint_filter f;
+-	struct html_shape shape;
+-	struct rect bb, area;
+-	struct bitmap *bm = NULL;
+-	uint8_t *buf;
+-	size_t stride;
+-	int w, h, x, y;
+-
+-	if (vitasurf_backdrop == NULL || box->style == NULL ||
+-			css_computed_backdrop_filter(box->style, &spec) !=
+-					CSS_BACKDROP_FILTER_SET || spec == NULL ||
+-			!html_paint_filter_parse(lwc_string_data(spec), &f))
+-		return true;
+-
+-	html_border_box_device(box, x_parent, y_parent, scale, &bb);
+-	area = bb;
+-	if (area.x0 < clip->x0) area.x0 = clip->x0;
+-	if (area.y0 < clip->y0) area.y0 = clip->y0;
+-	if (area.x1 > clip->x1) area.x1 = clip->x1;
+-	if (area.y1 > clip->y1) area.y1 = clip->y1;
+-	if (area.x0 >= area.x1 || area.y0 >= area.y1 ||
+-			(area.x1 - area.x0) * (area.y1 - area.y0) >
+-					HTML_COMPOSITE_MAX)
+-		return true;
++	int d = (int) (sigma * 1.8799712f + 0.5f);
+ 
+-	if (ctx->plot->flush != NULL)
+-		ctx->plot->flush(ctx);
+-	if (vitasurf_backdrop(&area, &bm) != NSERROR_OK || bm == NULL)
+-		return true;
+-	buf = guit->bitmap->get_buffer(bm);
+-	stride = guit->bitmap->get_rowstride(bm);
+-	w = guit->bitmap->get_width(bm);
+-	h = guit->bitmap->get_height(bm);
+-	if (buf == NULL) {
+-		guit->bitmap->destroy(bm);
+-		return true;
++	if (d < 2)
++		return false;
++	if (d > 255)
++		d = 255;
++	if (d & 1) {
++		lo[0] = lo[1] = lo[2] = hi[0] = hi[1] = hi[2] = d / 2;
++	} else {
++		lo[0] = d / 2;		hi[0] = d / 2 - 1;
++		lo[1] = d / 2 - 1;	hi[1] = d / 2;
++		lo[2] = hi[2] = d / 2;
+ 	}
++	return true;
++}
+ 
+-	if (f.blur > 0) {
+-		int radius = (int) (f.blur * scale);
+-		int span = w > h ? w : h;
+-		uint8_t *tmp = malloc((size_t) span * 4);
++/** Blur lines of n samples, step apart, the lines next apart. */
++static void html_blur_lines(uint8_t *buf, int n, int lines, size_t step,
++		size_t next, const int lo[3], const int hi[3], bool mirror,
++		uint8_t *tmp)
++{
++	int pad = lo[0] > hi[0] ? lo[0] : hi[0];
++	int l, k, i;
++
++	if (lo[2] > pad)
++		pad = lo[2];
++	for (l = 0; l < lines; l++) {
++		uint8_t *line = buf + l * next;
++		uint8_t *a = tmp + pad, *b = tmp + n + 3 * pad;
++		uint32_t any = 0;
+ 
+-		if (radius > 64)
+-			radius = 64;
+-		if (tmp != NULL && radius > 0) {
+-			html_filter_blur_pass(buf, w, h, stride, radius, tmp);
+-			html_filter_blur_pass(buf, w, h, stride,
+-					(radius + 1) / 2, tmp);
++		for (i = 0; i < n; i++)
++			any |= a[i] = line[i * step];
++		if (any == 0)
++			continue;
++		for (k = 0; k < 3; k++) {
++			uint32_t d = (uint32_t) (lo[k] + hi[k] + 1);
++			uint32_t inv = (65536u + d / 2) / d;
++			uint32_t sum = 0;
++			uint8_t *t;
++
++			for (i = 1; i <= pad; i++) {
++				if (mirror) {
++					/* the line as seen in a mirror at
++					 * each of its ends */
++					int p = (i - 1) % (2 * n);
++
++					if (p >= n)
++						p = 2 * n - 1 - p;
++					a[-i] = a[p];
++					a[n - 1 + i] = a[n - 1 - p];
++				} else {
++					a[-i] = 0;
++					a[n - 1 + i] = 0;
++				}
++			}
++			for (i = -lo[k]; i <= hi[k]; i++)
++				sum += a[i];
++			for (i = 0; i < n; i++) {
++				b[i] = (uint8_t) ((sum * inv + 32768) >> 16);
++				sum += (uint32_t) a[i + hi[k] + 1 < n + pad ?
++						i + hi[k] + 1 : n + pad - 1] -
++						a[i - lo[k]];
++			}
++			t = a;
++			a = b;
++			b = t;
+ 		}
+-		free(tmp);
++		for (i = 0; i < n; i++)
++			line[i * step] = a[i];
+ 	}
+-	if (f.colour) {
++}
++
++/**
++ * Blur a plane of bytes, or the first chans of each pixel, by a standard
++ * deviation (VitaSurf).
++ *
++ * \param step    bytes from one pixel to the next
++ * \param stride  bytes from one row to the next
++ * \param mirror  whether what is past an edge is what is inside it, seen
++ *                in a mirror, and not nothing
++ */
++static void html_blur_plane(uint8_t *buf, int w, int h, int chans,
++		size_t step, size_t stride, float sigma, bool mirror)
++{
++	int lo[3], hi[3], c;
++	int n = w > h ? w : h;
++	uint8_t *tmp;
++
++	if (w <= 0 || h <= 0 || !html_blur_widths(sigma, lo, hi))
++		return;
++	tmp = malloc(2 * ((size_t) n + 2 * 128));
++	if (tmp == NULL)
++		return;
++	for (c = 0; c < chans; c++) {
++		html_blur_lines(buf + c, w, h, step, stride, lo, hi, mirror,
++				tmp);
++		html_blur_lines(buf + c, h, w, stride, step, lo, hi, mirror,
++				tmp);
++	}
++	free(tmp);
++}
++
++/**
++ * Blur an opaque picture in place (VitaSurf). A wide blur leaves nothing
++ * finer than itself, so it is done on a copy averaged down two, four or
++ * eight times and drawn back up smoothly, which is a tenth of the work.
++ */
++static void html_blur_opaque(uint8_t *buf, int w, int h, size_t stride,
++		float sigma)
++{
++	int f = sigma < 3 ? 1 : sigma < 6 ? 2 : sigma < 16 ? 4 : 8;
++	int dw = (w + f - 1) / f, dh = (h + f - 1) / f, x, y, c;
++	uint8_t *small_buf, *row;
++	int first = bitmap_layout.a == 0 ? 1 : 0;	/* of the colours */
++	int *at;
++
++	if (f == 1) {
++		html_blur_plane(buf + first, w, h, 3, 4, stride, sigma, true);
++		return;
++	}
++	small_buf = malloc((size_t) dw * dh * 4);
++	row = malloc((size_t) (dw + 1) * 4);
++	at = malloc((size_t) w * sizeof(*at));
++	if (small_buf == NULL || row == NULL || at == NULL) {
++		free(small_buf);
++		free(row);
++		free(at);
++		return;
++	}
++	html_filter_shrink(buf, w, h, stride, small_buf, dw, dh);
++	html_blur_plane(small_buf + first, dw, dh, 3, 4, (size_t) dw * 4,
++			sigma / f, true);
++	/* where each pixel lies among the small ones, in 256ths */
++	for (x = 0; x < w; x++) {
++		int u = (int) (((2 * x + 1) * (int64_t) dw * 128) / w) - 128;
++
++		at[x] = u < 0 ? 0 : u > (dw - 1) * 256 ? (dw - 1) * 256 : u;
++	}
++	for (y = 0; y < h; y++) {
++		int v = (int) (((2 * y + 1) * (int64_t) dh * 128) / h) - 128;
++		const uint8_t *p, *q;
++		uint8_t *d = buf + y * stride;
++		int fv;
++
++		v = v < 0 ? 0 : v > (dh - 1) * 256 ? (dh - 1) * 256 : v;
++		fv = v & 255;
++		p = small_buf + (size_t) (v >> 8) * dw * 4;
++		q = (v >> 8) + 1 < dh ? p + (size_t) dw * 4 : p;
++		for (x = 0; x < dw * 4; x++)
++			row[x] = (uint8_t) ((p[x] * (256 - fv) + q[x] * fv +
++					128) >> 8);
++		memcpy(row + dw * 4, row + (dw - 1) * 4, 4);
++		for (x = 0; x < w; x++, d += 4) {
++			const uint8_t *s = row + (at[x] >> 8) * 4;
++			int fu = at[x] & 255;
++
++			for (c = first; c < first + 3; c++)
++				d[c] = (uint8_t) ((s[c] * (256 - fu) +
++						s[c + 4] * fu + 128) >> 8);
++		}
++	}
++	free(small_buf);
++	free(row);
++	free(at);
++}
++
++/**
++ * Where an area of what is being painted lies on the surface (VitaSurf):
++ * through the transforms in front of the plotters, and within what they
++ * are clipped to.
++ *
++ * \param area  the area, updated
++ * \param base  set to a context that plots to the surface itself
++ * \return false if a filter that blurs or fades stands in the way
++ */
++static bool html_device_area(const struct redraw_context *ctx,
++		struct rect *area, struct redraw_context *base)
++{
++	int depth = html_transform_depth, filters = html_filter_depth;
++
++	*base = *ctx;
++	for (;;) {
++		const struct html_transform_level *lv;
++		struct rect r;
++
++		if (base->plot == &html_filter_plotters && filters > 0) {
++			/* one that only changes colours, and changes each
++			 * alike whatever it is mixed with, is what the
++			 * surface has seen already */
++			const struct html_filter_level *fl =
++					&html_filter_stack[filters - 1];
++
++			if (fl->blur > 0 || fl->alpha < 256)
++				return false;
++			base->plot = fl->real;
++			filters--;
++			continue;
++		}
++		if (base->plot != &html_transform_plotters || depth <= 0)
++			break;
++		lv = &html_transform_stack[depth - 1];
++
++		html_transform_rect(lv, area, &r, false);
++		area->x0 = r.x0 > lv->outer.x0 ? r.x0 : lv->outer.x0;
++		area->y0 = r.y0 > lv->outer.y0 ? r.y0 : lv->outer.y0;
++		area->x1 = r.x1 < lv->outer.x1 ? r.x1 : lv->outer.x1;
++		area->y1 = r.y1 < lv->outer.y1 ? r.y1 : lv->outer.y1;
++		base->plot = lv->real;
++		depth -= lv->span;
++	}
++	return base->plot != &html_filter_plotters &&
++			base->plot != &html_transform_plotters;
++}
++
++/**
++ * The area a box and everything in it paints in, within a clip (VitaSurf),
++ * from the bounds layout gave it; the whole clip where those do not say,
++ * as html_box_culled has it.
++ *
++ * \param clip  the clip, or NULL to have the bounds alone
++ * \return false if there is none of it
++ */
++static bool html_ink_area(const html_content *html, const struct box *box,
++		int x_parent, int y_parent, float scale,
++		const struct rect *clip, struct rect *out)
++{
++	bool known = box != html->layout &&
++			!(box->flags & (ANCHORED | MULTICOL_PIECES |
++				FIXED_INSIDE));
++
++	switch (box->type) {
++	case BOX_BLOCK:
++	case BOX_INLINE_BLOCK:
++	case BOX_FLEX:
++	case BOX_INLINE_FLEX:
++	case BOX_TABLE:
++	case BOX_TABLE_CELL:
++	case BOX_TEXT:
++		break;
++	case BOX_INLINE:
++		known = known && box->object != NULL;
++		break;
++	default:
++		known = false;
++		break;
++	}
++	if (known && box->style != NULL) {
++		uint8_t position = css_computed_position(box->style);
++
++		if (position == CSS_POSITION_STICKY ||
++				position == CSS_POSITION_FIXED)
++			known = false;
++	}
++	if (!known) {
++		if (clip == NULL)
++			return false;
++		*out = *clip;
++		return true;
++	}
++	out->x0 = (x_parent + box->x + box->descendant_x0) * scale - 2;
++	out->y0 = (y_parent + box->y + box->descendant_y0) * scale - 2;
++	out->x1 = (x_parent + box->x + box->descendant_x1) * scale + 2;
++	out->y1 = (y_parent + box->y + box->descendant_y1) * scale + 2;
++	if (clip != NULL) {
++		if (out->x0 < clip->x0) out->x0 = clip->x0;
++		if (out->y0 < clip->y0) out->y0 = clip->y0;
++		if (out->x1 > clip->x1) out->x1 = clip->x1;
++		if (out->y1 > clip->y1) out->y1 = clip->y1;
++	}
++	return out->x0 < out->x1 && out->y0 < out->y1;
++}
++
++/** Whether a box's own opaque background covers its border box, with
++ * nothing of what is in it outside (VitaSurf). */
++static bool html_box_filled(const struct box *box)
++{
++	css_color c = 0;
++
++	int l, t, r, b;
++
++	if (box->style == NULL || box->filter == NULL ||
++			css_computed_background_color(box->style, &c) !=
++				CSS_BACKGROUND_COLOR_COLOR || (c >> 24) != 0xff)
++		return false;
++	/* the bounds have room for the shadow */
++	html_paint_filter_reach(box->filter, &l, &t, &r, &b);
++	return box->descendant_x0 >= -box->border[LEFT].width - l &&
++			box->descendant_y0 >= -box->border[TOP].width - t &&
++			box->descendant_x1 <= box->padding[LEFT] + box->width +
++				box->padding[RIGHT] +
++				box->border[RIGHT].width + r &&
++			box->descendant_y1 <= box->padding[TOP] + box->height +
++				box->padding[BOTTOM] +
++				box->border[BOTTOM].width + b;
++}
++
++/**
++ * backdrop-filter (VitaSurf): what is already on the screen behind the
++ * box is read back, blurred and recoloured as the filter says, cut to
++ * the box's rounded border box and put back, before the box paints its
++ * own background over it. Frosted headers and menus are made this way.
++ * What lies past the box's edges is what is inside them, seen in a
++ * mirror, as Chrome has it. Without a surface to read back, the box
++ * paints as it would.
++ */
++static bool html_redraw_backdrop(const html_content *html,
++		const struct box *box, int x_parent, int y_parent,
++		const struct rect *clip, float scale,
++		const struct redraw_context *ctx)
++{
++	lwc_string *spec = NULL;
++	struct html_paint_filter f;
++	struct html_shape shape;
++	struct redraw_context base;
++	struct rect bb, area;
++	struct bitmap *bm = NULL;
++	uint8_t *buf;
++	size_t stride;
++	bool rounded, ok;
++	int w, h, x, y;
++
++	if (vitasurf_backdrop == NULL || box->style == NULL ||
++			css_computed_backdrop_filter(box->style, &spec) !=
++					CSS_BACKDROP_FILTER_SET || spec == NULL ||
++			!html_paint_filter_parse(lwc_string_data(spec), &f))
++		return true;
++
++	html_border_box_device(box, x_parent, y_parent, scale, &bb);
++	area = bb;
++	if (area.x0 < clip->x0) area.x0 = clip->x0;
++	if (area.y0 < clip->y0) area.y0 = clip->y0;
++	if (area.x1 > clip->x1) area.x1 = clip->x1;
++	if (area.y1 > clip->y1) area.y1 = clip->y1;
++	rounded = html_box_corner_radii(box, &bb, &html->unit_len_ctx, scale,
++			&shape.r);
++	if (area.x0 >= area.x1 || area.y0 >= area.y1 ||
++			!html_device_area(ctx, &area, &base))
++		return true;
++	if (base.plot != ctx->plot) {
++		/* scaled with what is around it: its corners with it */
++		struct rect was = bb;
++		struct redraw_context unused;
++
++		if (!html_device_area(ctx, &bb, &unused))
++			return true;
++		if (was.x1 > was.x0 && was.y1 > was.y0) {
++			float kx = (float) (bb.x1 - bb.x0) / (was.x1 - was.x0);
++			float ky = (float) (bb.y1 - bb.y0) / (was.y1 - was.y0);
++
++			shape.r.tl_h *= kx; shape.r.tl_v *= ky;
++			shape.r.tr_h *= kx; shape.r.tr_v *= ky;
++			shape.r.br_h *= kx; shape.r.br_v *= ky;
++			shape.r.bl_h *= kx; shape.r.bl_v *= ky;
++		}
++	}
++	if (area.x0 < 0) area.x0 = 0;
++	if (area.y0 < 0) area.y0 = 0;
++	if (area.x0 >= area.x1 || area.y0 >= area.y1 ||
++			(area.x1 - area.x0) * (area.y1 - area.y0) >
++					HTML_COMPOSITE_MAX)
++		return true;
++
++	if (ctx->plot->flush != NULL)
++		ctx->plot->flush(ctx);
++	if (vitasurf_backdrop(&area, &bm) != NSERROR_OK || bm == NULL)
++		return true;
++	buf = guit->bitmap->get_buffer(bm);
++	stride = guit->bitmap->get_rowstride(bm);
++	w = guit->bitmap->get_width(bm);
++	h = guit->bitmap->get_height(bm);
++	if (buf == NULL) {
++		guit->bitmap->destroy(bm);
++		return true;
++	}
++
++	if (f.blur > 0)
++		html_blur_opaque(buf, w, h, stride, f.blur * scale);
++	if (f.colour) {
+ 		for (y = 0; y < h; y++) {
+ 			uint8_t *px = buf + y * stride;
+ 
+@@ -7895,11 +8649,19 @@ static bool html_redraw_backdrop(const html_content *html,
+ 			}
+ 		}
+ 	}
++	if (f.alpha < 256) {
++		for (y = 0; y < h; y++) {
++			uint8_t *px = buf + y * stride + bitmap_layout.a;
++
++			for (x = 0; x < w; x++, px += 4)
++				*px = (uint8_t) (*px * f.alpha / 256);
++		}
++		guit->bitmap->set_opaque(bm, false);
++	}
+ 	guit->bitmap->modified(bm);
+ 
+ 	/* cut to the border box's corners */
+-	if (html_box_corner_radii(box, &bb, &html->unit_len_ctx, scale,
+-			&shape.r)) {
++	if (rounded) {
+ 		shape.ellipse = false;
+ 		shape.x0 = bb.x0;
+ 		shape.y0 = bb.y0;
+@@ -7907,7 +8669,13 @@ static bool html_redraw_backdrop(const html_content *html,
+ 		shape.y1 = bb.y1;
+ 		html_shape_apply(bm, area.x0, area.y0, &shape);
+ 	}
+-	return html_plot_made(ctx, bm, area.x0, area.y0);
++	/* within the clip, and not what the last box painted was clipped
++	 * to */
++	area.x1 = area.x0 + w;
++	area.y1 = area.y0 + h;
++	ok = base.plot->clip(&base, &area) == NSERROR_OK;
++	ok = html_plot_made(&base, bm, area.x0, area.y0) && ok;
++	return ctx->plot->clip(ctx, clip) == NSERROR_OK && ok;
+ }
+ 
+ /** One channel of a separable blend mode, 0..255 (VitaSurf). */
+@@ -7915,12 +8683,12 @@ static int html_blend_channel(uint8_t mode, int s, int b)
+ {
+ 	switch (mode) {
+ 	case CSS_MIX_BLEND_MODE_MULTIPLY:
+-		return s * b / 255;
++		return html_blend_div(s * b);
+ 	case CSS_MIX_BLEND_MODE_SCREEN:
+-		return s + b - s * b / 255;
++		return s + b - html_blend_div(s * b);
+ 	case CSS_MIX_BLEND_MODE_OVERLAY:
+-		return b < 128 ? 2 * s * b / 255 :
+-				255 - 2 * (255 - s) * (255 - b) / 255;
++		return b < 128 ? html_blend_div(2 * s * b) :
++				255 - html_blend_div(2 * (255 - s) * (255 - b));
+ 	case CSS_MIX_BLEND_MODE_DARKEN:
+ 		return s < b ? s : b;
+ 	case CSS_MIX_BLEND_MODE_LIGHTEN:
+@@ -7932,15 +8700,24 @@ static int html_blend_channel(uint8_t mode, int s, int b)
+ 		return b == 255 ? 255 : s == 0 ? 0 :
+ 				255 - html_filter_clamp((255 - b) * 255 / s);
+ 	case CSS_MIX_BLEND_MODE_HARD_LIGHT:
+-		return s < 128 ? 2 * s * b / 255 :
+-				255 - 2 * (255 - s) * (255 - b) / 255;
+-	case CSS_MIX_BLEND_MODE_SOFT_LIGHT:
+-		return html_filter_clamp(((255 - 2 * s) * b / 255 * b +
+-				2 * s * b) / 255);
++		return s < 128 ? html_blend_div(2 * s * b) :
++				255 - html_blend_div(2 * (255 - s) * (255 - b));
++	case CSS_MIX_BLEND_MODE_SOFT_LIGHT: {
++		float cs = s / 255.0f, cb = b / 255.0f, d;
++
++		if (s < 128) {
++			d = cb - (1.0f - 2.0f * cs) * cb * (1.0f - cb);
++		} else {
++			d = cb <= 0.25f ? ((16.0f * cb - 12.0f) * cb + 4.0f) *
++					cb : sqrtf(cb);
++			d = cb + (2.0f * cs - 1.0f) * (d - cb);
++		}
++		return html_filter_clamp((int) (d * 255.0f + 0.5f));
++	}
+ 	case CSS_MIX_BLEND_MODE_DIFFERENCE:
+ 		return s > b ? s - b : b - s;
+ 	case CSS_MIX_BLEND_MODE_EXCLUSION:
+-		return s + b - 2 * s * b / 255;
++		return s + b - html_blend_div(2 * s * b);
+ 	case CSS_MIX_BLEND_MODE_PLUS_LIGHTER:
+ 		return s + b > 255 ? 255 : s + b;
+ 	default:
+@@ -7948,14 +8725,56 @@ static int html_blend_channel(uint8_t mode, int s, int b)
+ 	}
+ }
+ 
+-/** The non-separable modes: a colour given another's luminosity. */
++static inline int html_blend_lum(const int c[3])
++{
++	return (77 * c[0] + 151 * c[1] + 28 * c[2] + 128) >> 8;
++}
++
++/**
++ * The non-separable modes: a colour given another's luminosity, and
++ * brought back into range about it, as Compositing 1 has SetLum.
++ */
+ static void html_blend_set_lum(int c[3], int lum)
+ {
+-	int d = lum - (30 * c[0] + 59 * c[1] + 11 * c[2]) / 100;
+-	int i;
++	int d = lum - html_blend_lum(c);
++	int lo = 1000, hi = -1000, i;
++
++	for (i = 0; i < 3; i++) {
++		c[i] += d;
++		if (c[i] < lo) lo = c[i];
++		if (c[i] > hi) hi = c[i];
++	}
++	for (i = 0; i < 3; i++) {
++		if (lo < 0 && lum > lo)
++			c[i] = lum + (c[i] - lum) * lum / (lum - lo);
++		if (hi > 255 && hi > lum)
++			c[i] = lum + (c[i] - lum) * (255 - lum) / (hi - lum);
++		c[i] = html_filter_clamp(c[i]);
++	}
++}
++
++static inline int html_blend_sat(const int c[3])
++{
++	int lo = c[0], hi = c[0], i;
++
++	for (i = 1; i < 3; i++) {
++		if (c[i] < lo) lo = c[i];
++		if (c[i] > hi) hi = c[i];
++	}
++	return hi - lo;
++}
+ 
++/** A colour given a saturation, its darkest channel at 0. */
++static void html_blend_set_sat(int c[3], int sat)
++{
++	int lo = c[0], hi = c[0], i;
++
++	for (i = 1; i < 3; i++) {
++		if (c[i] < lo) lo = c[i];
++		if (c[i] > hi) hi = c[i];
++	}
+ 	for (i = 0; i < 3; i++)
+-		c[i] = html_filter_clamp(c[i] + d);
++		c[i] = hi > lo ? (c[i] - lo) * sat / (hi - lo) : 0;
+ }
+ 
+ /**
+@@ -7990,36 +8809,46 @@ static void html_blend_pixels(struct bitmap *src, struct bitmap *back,
+ 			b3[0] = bp[bitmap_layout.r];
+ 			b3[1] = bp[bitmap_layout.g];
+ 			b3[2] = bp[bitmap_layout.b];
+-			if (mode == CSS_MIX_BLEND_MODE_LUMINOSITY) {
++			switch (mode) {
++			case CSS_MIX_BLEND_MODE_LUMINOSITY:
+ 				memcpy(m3, b3, sizeof(m3));
+-				html_blend_set_lum(m3, (30 * s3[0] +
+-						59 * s3[1] + 11 * s3[2]) / 100);
+-			} else if (mode == CSS_MIX_BLEND_MODE_COLOR ||
+-					mode == CSS_MIX_BLEND_MODE_HUE ||
+-					mode == CSS_MIX_BLEND_MODE_SATURATION) {
++				html_blend_set_lum(m3, html_blend_lum(s3));
++				break;
++			case CSS_MIX_BLEND_MODE_COLOR:
+ 				memcpy(m3, s3, sizeof(m3));
+-				html_blend_set_lum(m3, (30 * b3[0] +
+-						59 * b3[1] + 11 * b3[2]) / 100);
+-			} else {
++				html_blend_set_lum(m3, html_blend_lum(b3));
++				break;
++			case CSS_MIX_BLEND_MODE_HUE:
++				memcpy(m3, s3, sizeof(m3));
++				html_blend_set_sat(m3, html_blend_sat(b3));
++				html_blend_set_lum(m3, html_blend_lum(b3));
++				break;
++			case CSS_MIX_BLEND_MODE_SATURATION:
++				memcpy(m3, b3, sizeof(m3));
++				html_blend_set_sat(m3, html_blend_sat(s3));
++				html_blend_set_lum(m3, html_blend_lum(b3));
++				break;
++			default:
+ 				for (i = 0; i < 3; i++)
+ 					m3[i] = html_blend_channel(mode, s3[i],
+ 							b3[i]);
++				break;
+ 			}
+-			bp[bitmap_layout.r] = (uint8_t) ((b3[0] * (255 - a) +
+-					m3[0] * a) / 255);
+-			bp[bitmap_layout.g] = (uint8_t) ((b3[1] * (255 - a) +
+-					m3[1] * a) / 255);
+-			bp[bitmap_layout.b] = (uint8_t) ((b3[2] * (255 - a) +
+-					m3[2] * a) / 255);
++			bp[bitmap_layout.r] = (uint8_t) html_blend_div(
++					b3[0] * (255 - a) + m3[0] * a);
++			bp[bitmap_layout.g] = (uint8_t) html_blend_div(
++					b3[1] * (255 - a) + m3[1] * a);
++			bp[bitmap_layout.b] = (uint8_t) html_blend_div(
++					b3[2] * (255 - a) + m3[2] * a);
+ 		}
+ 	}
+ }
+ 
+ /**
+- * mix-blend-mode (VitaSurf): the box is painted aside, what is on the
+- * screen behind it is read back, and the two are mixed pixel by pixel
+- * as the mode says, the box's own alpha deciding how much of the mix
+- * shows. hue and saturation are taken as color.
++ * mix-blend-mode (VitaSurf): the box, with all that overflows it, is
++ * painted aside, what is on the screen behind it is read back, and the two
++ * are mixed pixel by pixel as the mode says, the box's own alpha deciding
++ * how much of the mix shows.
+  *
+  * \return true if the box was painted this way, with *ok the result
+  */
+@@ -8029,22 +8858,30 @@ static bool html_redraw_blend(const html_content *html, struct box *box,
+ 		bool *ok)
+ {
+ 	struct html_composite_boxes pw;
+-	const struct box *outer;
+-	struct rect bb, area;
++	struct html_effect_state was;
++	struct redraw_context base;
++	struct rect ink, area;
+ 	struct bitmap *src = NULL, *back = NULL;
+ 	uint8_t mode;
+ 	int ox = 0, oy = 0, w, h;
+ 
+ 	if (box->style == NULL || vitasurf_raster == NULL ||
+ 			vitasurf_backdrop == NULL ||
+-			box == html_composite_active)
++			html_box_borrows_style(box) ||
++			html_effect_done(box, HTML_EFFECT_BLEND))
+ 		return false;
+ 	mode = css_computed_mix_blend_mode(box->style);
+ 	if (mode == CSS_MIX_BLEND_MODE_INHERIT ||
+ 			mode == CSS_MIX_BLEND_MODE_NORMAL)
+ 		return false;
++	/* what is behind a box turned or scaled with one around it does not
++	 * line up with it: painted as it is */
++	area = *clip;
++	if (!html_device_area(ctx, &area, &base) || base.plot != ctx->plot)
++		return false;
+ 
+-	html_border_box_device(box, x_parent, y_parent, scale, &bb);
++	if (!html_ink_area(html, box, x_parent, y_parent, scale, clip, &ink))
++		return false;
+ 	pw.html = html;
+ 	pw.box = box;
+ 	pw.x_parent = x_parent;
+@@ -8052,15 +8889,14 @@ static bool html_redraw_blend(const html_content *html, struct box *box,
+ 	pw.scale = scale;
+ 	pw.bg = bg;
+ 	pw.whole = true;
+-	outer = html_composite_active;
+-	html_composite_active = box;
+-	if (!html_composite_raster(&bb, clip, scale,
++	was = html_effect_enter(box, HTML_EFFECT_BLEND);
++	if (!html_composite_raster(&ink, clip, scale,
+ 			html_composite_boxes_draw, &pw, &src, &ox, &oy)) {
+-		html_composite_active = outer;
++		html_effect_leave(was);
+ 		*ok = true;
+ 		return true;
+ 	}
+-	html_composite_active = outer;
++	html_effect_leave(was);
+ 	if (src == NULL)
+ 		return false;
+ 
+@@ -8091,6 +8927,769 @@ static bool html_redraw_blend(const html_content *html, struct box *box,
+ 	return true;
+ }
+ 
++static bool html_redraw_box_work(const html_content *html, struct box *box,
++		int x_parent, int y_parent,
++		const struct rect *clip, const float scale,
++		colour current_background_color,
++		const struct redraw_context *ctx);
++
++/**
++ * Whether fading a box's plots one by one is not the same as fading the
++ * box (VitaSurf): it is only where no two of them overlap and none is
++ * text, which is mixed with a guess at what is behind it. An image or a
++ * scrim with nothing in it is one plot.
++ */
++static bool html_box_layered(const struct box *box)
++{
++	return box->children != NULL || box->text != NULL ||
++			box->gadget != NULL || (box->object != NULL &&
++				html_redraw_box_has_background(
++						(struct box *) box)) ||
++			box->border[TOP].width > 0 ||
++			box->border[RIGHT].width > 0 ||
++			box->border[BOTTOM].width > 0 ||
++			box->border[LEFT].width > 0;
++}
++
++/** Copy what is behind an area, to lay back over it (VitaSurf). */
++static bool html_fade_begin(const struct redraw_context *ctx,
++		struct rect *area, int alpha, struct redraw_context *base,
++		struct bitmap **back)
++{
++	uint64_t t0 = vitasurf_clock_us();
++	uint8_t *buf;
++	size_t stride;
++	int w, h, x, y;
++
++	*back = NULL;
++	if (vitasurf_backdrop == NULL || !html_device_area(ctx, area, base))
++		return false;
++	if (area->x0 < 0) area->x0 = 0;
++	if (area->y0 < 0) area->y0 = 0;
++	if (area->x0 >= area->x1 || area->y0 >= area->y1)
++		return false;
++	if (ctx->plot->flush != NULL)
++		ctx->plot->flush(ctx);
++	if (vitasurf_backdrop(area, back) != NSERROR_OK || *back == NULL)
++		return false;
++	buf = guit->bitmap->get_buffer(*back);
++	if (buf == NULL) {
++		guit->bitmap->destroy(*back);
++		return false;
++	}
++	stride = guit->bitmap->get_rowstride(*back);
++	w = guit->bitmap->get_width(*back);
++	h = guit->bitmap->get_height(*back);
++	for (y = 0; y < h; y++) {
++		uint8_t *px = buf + y * stride + bitmap_layout.a;
++
++		for (x = 0; x < w; x++, px += 4)
++			*px = (uint8_t) (255 - alpha);
++	}
++	guit->bitmap->set_opaque(*back, false);
++	guit->bitmap->modified(*back);
++	area->x1 = area->x0 + w;
++	area->y1 = area->y0 + h;
++	vitasurf_redraw_copies++;
++	vitasurf_us_redraw_copies += vitasurf_clock_us() - t0;
++	return true;
++}
++
++/** Lay the copy back over what was painted, and let it go (VitaSurf). */
++static bool html_fade_end(const struct redraw_context *ctx,
++		const struct redraw_context *base, const struct rect *area,
++		struct bitmap *back, const struct rect *clip)
++{
++	uint64_t t0 = vitasurf_clock_us();
++	bool ok;
++
++	if (ctx->plot->flush != NULL)
++		ctx->plot->flush(ctx);
++	ok = base->plot->clip(base, area) == NSERROR_OK;
++	ok = html_plot_made(base, back, area->x0, area->y0) && ok;
++	ok = ctx->plot->clip(ctx, clip) == NSERROR_OK && ok;
++	vitasurf_us_redraw_copies += vitasurf_clock_us() - t0;
++	return ok;
++}
++
++/**
++ * opacity (VitaSurf): what is behind the box is copied, the box painted
++ * over it as if it were opaque, and the copy laid back over that with what
++ * the opacity leaves of it, so the box fades as one. Its plots had each
++ * been given the opacity: a faded box's background showed through its
++ * children, its borders were darker where they crossed, and its text was
++ * mixed with the colour under the box, whatever was really there.
++ *
++ * \return true if the box was painted this way, with *ok the result
++ */
++static bool html_redraw_faded(const html_content *html, struct box *box,
++		int x_parent, int y_parent, const struct rect *clip,
++		float scale, colour bg, const struct redraw_context *ctx,
++		bool *ok)
++{
++	struct html_effect_state was;
++	struct redraw_context base;
++	struct bitmap *back = NULL;
++	struct rect area;
++	css_fixed op = INTTOFIX(1);
++	int alpha;
++
++	if (box->style == NULL || vitasurf_backdrop == NULL ||
++			html_probe_active || (box->type == BOX_INLINE &&
++				box->object == NULL) ||
++			html_box_borrows_style(box) ||
++			html_effect_done(box, HTML_EFFECT_OPACITY))
++		return false;
++	if (css_computed_opacity(box->style, &op) != CSS_OPACITY_SET)
++		op = INTTOFIX(1);
++	alpha = (int) (FIXTOFLT(op) * 255 + 0.5f);
++	if (box->filter != NULL)
++		alpha = alpha * box->filter->alpha / 256;
++	if (alpha <= 0 || alpha >= 255 || !html_box_layered(box))
++		return false;
++
++	if (!html_ink_area(html, box, x_parent, y_parent, scale, clip, &area))
++		return false;
++	if (!html_fade_begin(ctx, &area, alpha, &base, &back))
++		return false;
++
++	was = html_effect_enter(box, HTML_EFFECT_OPACITY);
++	*ok = html_redraw_box_work(html, box, x_parent, y_parent, clip, scale,
++			bg, ctx);
++	html_effect_leave(was);
++
++	*ok = html_fade_end(ctx, &base, &area, back, clip) && *ok;
++	return true;
++}
++
++/** Alpha planes for a drop shadow: n lines of w bytes. */
++static void html_shadow_union(uint8_t *a, const uint8_t *s, int w, int h,
++		int dx, int dy, int alpha)
++{
++	/* a over s moved by dx, dy at alpha, into a: from the end the
++	 * shadow comes from, as they may be the same plane */
++	int x, y;
++
++	for (y = 0; y < h; y++) {
++		int sy = y - dy;
++
++		if (sy < 0 || sy >= h)
++			continue;
++		for (x = 0; x < w; x++) {
++			int sx = x - dx, v;
++
++			if (sx < 0 || sx >= w)
++				continue;
++			v = html_blend_div(s[(size_t) sy * w + sx] * alpha);
++			a[(size_t) y * w + x] += html_blend_div(v *
++					(255 - a[(size_t) y * w + x]));
++		}
++	}
++}
++
++/**
++ * Whether a blurred box is painted aside and blurred as one (VitaSurf). Not
++ * a picture alone, whose blurred copy is kept from redraw to redraw.
++ */
++static bool html_box_blurs_aside(const struct box *box)
++{
++	return box->filter != NULL && box->filter->blur > 0 &&
++			vitasurf_raster != NULL && box->style != NULL &&
++			box->type != BOX_TEXT && box->type != BOX_BR &&
++			box->type != BOX_INLINE &&
++			box->type != BOX_INLINE_END &&
++			box->type != BOX_INLINE_CONTAINER &&
++			box_vertical(box) == 0 && !html_probe_active &&
++			!(box->object != NULL && box->border[TOP].width == 0 &&
++			  !html_redraw_box_has_background((struct box *) box));
++}
++
++/**
++ * Paint an area aside and plot it blurred (VitaSurf). A wide blur is made of a
++ * picture averaged down first, which holds all it leaves.
++ *
++ * \param ink    where there is something to paint
++ * \param sigma  the blur's standard deviation, device pixels
++ * \param ok     set to false on a plotting error
++ * \return false if it is too big, and nothing was painted
++ */
++static bool html_blur_area(const struct redraw_context *ctx,
++		const struct rect *ink, const struct rect *clip, float scale,
++		float sigma,
++		bool (*draw)(const struct redraw_context *ctx, void *pw,
++			int dx, int dy, int ox, int oy,
++			const struct rect *clip),
++		void *pw, bool *ok)
++{
++	struct bitmap *src = NULL, *out = NULL;
++	uint8_t *buf, *soft = NULL;
++	struct rect area;
++	size_t stride;
++	int f, pad, sw, sh, w, h, ox = 0, oy = 0, x, y, c;
++
++	if ((long long) (ink->x1 - ink->x0) * (ink->y1 - ink->y0) >
++			HTML_COMPOSITE_MAX ||
++			!html_composite_raster(ink, ink, scale, draw, pw, &src,
++				&ox, &oy) || src == NULL)
++		return false;
++
++	sw = guit->bitmap->get_width(src);
++	sh = guit->bitmap->get_height(src);
++	buf = guit->bitmap->get_buffer(src);
++	stride = guit->bitmap->get_rowstride(src);
++	f = sigma < 3 ? 1 : sigma < 6 ? 2 : sigma < 16 ? 4 : sigma < 48 ? 8 :
++			16;
++	pad = (int) (3 * sigma / f) + 2;
++	w = (sw + f - 1) / f + 2 * pad;
++	h = (sh + f - 1) / f + 2 * pad;
++	soft = buf != NULL ? calloc((size_t) w * h, 4) : NULL;
++	if (soft == NULL) {
++		guit->bitmap->destroy(src);
++		return false;
++	}
++	/* the picture averaged down, its colours by how solid they are, with
++	 * what is outside it clear: r, g, b and a */
++	for (y = 0; y < sh; y += f) {
++		uint8_t *d = soft + ((size_t) (y / f + pad) * w + pad) * 4;
++
++		for (x = 0; x < sw; x += f, d += 4) {
++			uint32_t t[4] = { 0, 0, 0, 0 };
++			int i, j;
++
++			for (j = y; j < y + f && j < sh; j++) {
++				const uint8_t *p = buf + j * stride + x * 4;
++
++				for (i = x; i < x + f && i < sw; i++, p += 4) {
++					uint32_t a = p[bitmap_layout.a];
++
++					t[0] += p[bitmap_layout.r] * a;
++					t[1] += p[bitmap_layout.g] * a;
++					t[2] += p[bitmap_layout.b] * a;
++					t[3] += a * 255;
++				}
++			}
++			for (c = 0; c < 4; c++)
++				d[c] = (uint8_t) html_blend_div(t[c] / (f * f));
++		}
++	}
++	guit->bitmap->destroy(src);
++	html_blur_plane(soft, w, h, 4, 4, (size_t) w * 4, sigma / f, false);
++
++	/* where the small pixels lie */
++	area.x0 = ox - pad * f;
++	area.y0 = oy - pad * f;
++	area.x1 = area.x0 + w * f;
++	area.y1 = area.y0 + h * f;
++	ox = area.x0;
++	oy = area.y0;
++	if (area.x0 < clip->x0) area.x0 = clip->x0;
++	if (area.y0 < clip->y0) area.y0 = clip->y0;
++	if (area.x1 > clip->x1) area.x1 = clip->x1;
++	if (area.y1 > clip->y1) area.y1 = clip->y1;
++	if (area.x0 >= area.x1 || area.y0 >= area.y1) {
++		free(soft);
++		return true;
++	}
++	out = guit->bitmap->create(area.x1 - area.x0, area.y1 - area.y0,
++			BITMAP_NONE);
++	buf = out != NULL ? guit->bitmap->get_buffer(out) : NULL;
++	if (buf == NULL) {
++		if (out != NULL)
++			guit->bitmap->destroy(out);
++		free(soft);
++		return false;
++	}
++	stride = guit->bitmap->get_rowstride(out);
++	for (y = area.y0; y < area.y1; y++) {
++		/* in 256ths of a small pixel, from the middle of one */
++		int v = ((y - oy) * 256 + 128) / f - 128;
++		uint8_t *d = buf + (y - area.y0) * stride;
++		const uint8_t *p, *q;
++		int fv;
++
++		if (v < 0) v = 0;
++		if (v > (h - 1) * 256) v = (h - 1) * 256;
++		fv = v & 255;
++		p = soft + (size_t) (v >> 8) * w * 4;
++		q = (v >> 8) + 1 < h ? p + (size_t) w * 4 : p;
++		for (x = area.x0; x < area.x1; x++, d += 4) {
++			int u = ((x - ox) * 256 + 128) / f - 128, at, on, fu;
++			int m[4];
++
++			if (u < 0) u = 0;
++			if (u > (w - 1) * 256) u = (w - 1) * 256;
++			fu = u & 255;
++			at = (u >> 8) * 4;
++			on = (u >> 8) + 1 < w ? at + 4 : at;
++			for (c = 0; c < 4; c++)
++				m[c] = (((p[at + c] * (256 - fu) +
++						p[on + c] * fu) * (256 - fv) +
++						(q[at + c] * (256 - fu) +
++						q[on + c] * fu) * fv) +
++						32768) >> 16;
++			for (c = 0; c < 3 && m[3] > 0; c++)
++				m[c] = m[c] >= m[3] ? 255 : (int)
++						html_filter_unpremul(m[c],
++							m[3]);
++			d[bitmap_layout.r] = (uint8_t) m[0];
++			d[bitmap_layout.g] = (uint8_t) m[1];
++			d[bitmap_layout.b] = (uint8_t) m[2];
++			d[bitmap_layout.a] = (uint8_t) m[3];
++		}
++	}
++	free(soft);
++	guit->bitmap->set_opaque(out, false);
++	guit->bitmap->modified(out);
++	*ok = ctx->plot->clip(ctx, clip) == NSERROR_OK;
++	*ok = html_plot_made(ctx, out, area.x0, area.y0) && *ok;
++	return true;
++}
++
++/**
++ * filter: blur() (VitaSurf): the box and all in it is painted aside and that
++ * picture blurred. Each thing in the box had been blurred by itself, a
++ * round one as a square and text not at all but faded.
++ *
++ * \param turned  whether the box's own transform is in front of ctx
++ * \param ok      set to false on a plotting error
++ * \return false if it is too big, and nothing was painted
++ */
++static bool html_redraw_blurred(const html_content *html, struct box *box,
++		int x_parent, int y_parent, bool turned,
++		const struct rect *clip, float scale, colour bg,
++		const struct redraw_context *ctx, bool *ok)
++{
++	struct html_transform_level *level = html_transform_box_level;
++	float sigma = box->filter->blur * scale;
++	struct html_composite_boxes pw;
++	struct html_effect_state was;
++	struct rect bb, ink, need;
++	lwc_string *image = NULL;
++	css_color colour = 0;
++	int reach;
++	bool done;
++
++	*ok = true;
++	html_border_box_device(box, x_parent, y_parent, scale, &bb);
++
++	/* a plain coloured shape is a shadow of itself, and is kept as one */
++	if (box->children == NULL && box->object == NULL &&
++			box->gadget == NULL && box->text == NULL &&
++			!html_box_casts_shadow(box) &&
++			!html_box_has_inset(box) &&
++			box->border[TOP].width == 0 &&
++			box->border[RIGHT].width == 0 &&
++			box->border[BOTTOM].width == 0 &&
++			box->border[LEFT].width == 0 &&
++			css_computed_background_image(box->style, &image) !=
++				CSS_BACKGROUND_IMAGE_IMAGE &&
++			css_computed_background_color(box->style, &colour) ==
++				CSS_BACKGROUND_COLOR_COLOR) {
++		struct html_corner_radii radii;
++
++		if (!html_box_corner_radii(box, &bb, &html->unit_len_ctx,
++				scale, &radii))
++			memset(&radii, 0, sizeof(radii));
++		if (ctx->plot->clip(ctx, clip) != NSERROR_OK) {
++			*ok = false;
++			return true;
++		}
++		if (html_redraw_rounded_shadow(bb.x0, bb.y0, bb.x1, bb.y1,
++				&radii, 0, 0, (int) (2 * sigma), 0, colour,
++				false, ctx))
++			return true;
++	}
++
++	reach = (int) (3 * sigma) + 1;
++	need = *clip;
++	need.x0 -= reach;
++	need.y0 -= reach;
++	need.x1 += reach;
++	need.y1 += reach;
++	if (turned) {
++		/* its bounds are where the transform puts it; this is what
++		 * they are without */
++		ink = need;
++	} else if (!html_ink_area(html, box, x_parent, y_parent, scale, &need,
++			&ink)) {
++		return true;
++	}
++	/* and the room for the blur is not painted in */
++	if (box->children == NULL) {
++		if (ink.x0 < bb.x0 - reach) ink.x0 = bb.x0 - reach;
++		if (ink.y0 < bb.y0 - reach) ink.y0 = bb.y0 - reach;
++		if (ink.x1 > bb.x1 + reach) ink.x1 = bb.x1 + reach;
++		if (ink.y1 > bb.y1 + reach) ink.y1 = bb.y1 + reach;
++	}
++	if (ink.x0 >= ink.x1 || ink.y0 >= ink.y1)
++		return true;
++	pw.html = html;
++	pw.box = box;
++	pw.x_parent = x_parent;
++	pw.y_parent = y_parent;
++	pw.scale = scale;
++	pw.bg = bg;
++	pw.whole = true;
++	was = html_effect_enter(box, HTML_EFFECT_ALL);
++	done = html_blur_area(ctx, &ink, clip, scale, sigma,
++			html_composite_boxes_draw, &pw, ok);
++	html_effect_leave(was);
++	html_transform_box_level = level;
++	return done;
++}
++
++/** What is between an inline element's ends, for html_blur_area (VitaSurf). */
++struct html_inline_run {
++	const html_content *html;
++	struct box *first, *last;
++	int x, y;
++	float scale;
++	colour bg;
++};
++
++static bool html_inline_run_draw(const struct redraw_context *ctx, void *pw,
++		int dx, int dy, int ox, int oy, const struct rect *clip)
++{
++	struct html_inline_run *run = pw;
++	struct box *c;
++
++	(void) ox;
++	(void) oy;
++	for (c = run->first; c != NULL; c = c->next) {
++		struct box *end = c;
++		bool ok = true;
++
++		if (c != run->first && html_redraw_inline_group(run->html, c,
++				run->x - dx, run->y - dy, clip, run->scale,
++				run->bg, ctx, &end, &ok))
++			;
++		else if (c->type != BOX_FLOAT_LEFT &&
++				c->type != BOX_FLOAT_RIGHT)
++			ok = html_redraw_box(run->html, c, run->x - dx,
++					run->y - dy, clip, run->scale, run->bg,
++					ctx);
++		if (!ok)
++			return false;
++		c = end;
++		if (c == run->last)
++			break;
++	}
++	return true;
++}
++
++/**
++ * Paint an inline element with an opacity or a filter, and all between its
++ * ends, as one (VitaSurf): only the text of its own had been faded, not that
++ * of the elements in it, and a filter did nothing.
++ *
++ * \param last  set to its end
++ * \return true if it was painted this way, with *ok the result
++ */
++static bool html_redraw_inline_group(const html_content *html,
++		struct box *first, int x, int y, const struct rect *clip,
++		float scale, colour bg, const struct redraw_context *ctx,
++		struct box **last, bool *ok)
++{
++	int alpha = html_inline_alpha(first);
++	const struct html_paint_filter *filter = first->type == BOX_INLINE &&
++			first->inline_end != NULL ? first->filter : NULL;
++	struct html_inline_run run = { html, first, NULL, x, y, scale, bg };
++	struct redraw_context base, fctx = *ctx;
++	struct rect area = { INT_MAX, INT_MAX, INT_MIN, INT_MIN }, all;
++	struct bitmap *back = NULL;
++	struct box *c;
++	int reach = 0;
++	bool level = false;
++
++	if ((alpha < 0 && filter == NULL) || html_probe_active ||
++			html_inline_fade_depth >= HTML_INLINE_FADES)
++		return false;
++	if (alpha < 0)
++		alpha = 255;
++	if (filter != NULL) {
++		alpha = alpha * filter->alpha / 256;
++		reach = filter->blur > 0 ? (int) (3 * filter->blur * scale) +
++				1 : 0;
++	}
++	for (c = first; c != NULL; c = c->next) {
++		int x0 = (x + c->x + c->descendant_x0) * scale - 2;
++		int y0 = (y + c->y + c->descendant_y0) * scale - 2;
++		int x1 = (x + c->x + c->descendant_x1) * scale + 2;
++		int y1 = (y + c->y + c->descendant_y1) * scale + 2;
++
++		if (x0 < area.x0) area.x0 = x0;
++		if (y0 < area.y0) area.y0 = y0;
++		if (x1 > area.x1) area.x1 = x1;
++		if (y1 > area.y1) area.y1 = y1;
++		if (c == first->inline_end)
++			break;
++	}
++	if (c == NULL)
++		return false;
++	run.last = *last = c;
++	*ok = true;
++	if (area.x0 < clip->x0 - reach) area.x0 = clip->x0 - reach;
++	if (area.y0 < clip->y0 - reach) area.y0 = clip->y0 - reach;
++	if (area.x1 > clip->x1 + reach) area.x1 = clip->x1 + reach;
++	if (area.y1 > clip->y1 + reach) area.y1 = clip->y1 + reach;
++	all.x0 = area.x0 - reach > clip->x0 ? area.x0 - reach : clip->x0;
++	all.y0 = area.y0 - reach > clip->y0 ? area.y0 - reach : clip->y0;
++	all.x1 = area.x1 + reach < clip->x1 ? area.x1 + reach : clip->x1;
++	all.y1 = area.y1 + reach < clip->y1 ? area.y1 + reach : clip->y1;
++	if (alpha <= 0 || all.x0 >= all.x1 || all.y0 >= all.y1)
++		return true;
++	if (alpha < 255 && !html_fade_begin(ctx, &all, alpha, &base, &back)) {
++		if (filter == NULL)
++			return false;
++		back = NULL;
++	}
++
++	html_inline_fades[html_inline_fade_depth++] = first->style;
++	if (filter != NULL && filter->colour &&
++			html_filter_depth < HTML_FILTER_DEPTH) {
++		struct html_filter_level *lv =
++				&html_filter_stack[html_filter_depth++];
++
++		lv->real = ctx->plot;
++		lv->alpha = 256;
++		lv->m = filter->m;
++		lv->bg = bg;
++		lv->blur = 0;
++		lv->outer = *clip;
++		fctx.plot = &html_filter_plotters;
++		level = true;
++	}
++	if (reach == 0 || !html_blur_area(&fctx, &area, clip, scale,
++			filter->blur * scale, html_inline_run_draw, &run, ok))
++		*ok = html_inline_run_draw(&fctx, &run, 0, 0, 0, 0, clip);
++	if (level)
++		html_filter_depth--;
++	html_inline_fade_depth--;
++	if (back != NULL)
++		*ok = html_fade_end(ctx, &base, &all, back, clip) && *ok;
++	return true;
++}
++
++/**
++ * filter: drop-shadow() (VitaSurf): the box and all in it is painted
++ * aside, and the shape of what it painted, moved and blurred, is drawn in
++ * the shadow's colour; the box is then painted over it as it is. A second
++ * shadow is of the box with the first, and under it. A box that fills its
++ * border box is given the shadow of that, which is kept from redraw to
++ * redraw as a box-shadow's is.
++ *
++ * \param turned  whether the box's own transform is in front of ctx
++ * \return false on a plotting error
++ */
++static bool html_redraw_drop_shadow(const html_content *html,
++		struct box *box, int x_parent, int y_parent, bool turned,
++		const struct rect *clip, float scale, colour bg,
++		const struct redraw_context *ctx)
++{
++	const struct html_paint_filter *f = box->filter;
++	struct html_transform_level *level = html_transform_box_level;
++	struct html_composite_boxes pw;
++	struct html_effect_state was;
++	struct bitmap *src = NULL, *out = NULL;
++	struct rect bb, ink, need, r;
++	uint8_t *shape = NULL, *soft = NULL, *buf;
++	size_t stride;
++	int dx[2], dy[2], reach[2], colours[2], k, x, y, w, h, bw, bh;
++	int ox = 0, oy = 0, total = 0;
++	bool ok = true;
++
++	if (box->style == NULL || html_probe_active ||
++			html_effect_done(box, HTML_EFFECT_SHADOW) ||
++			(box->type == BOX_INLINE && box->object == NULL) ||
++			box->type == BOX_TEXT || box->type == BOX_INLINE_END ||
++			box->type == BOX_INLINE_CONTAINER ||
++			box->type == BOX_BR || box_vertical(box) != 0)
++		return true;
++
++	html_border_box_device(box, x_parent, y_parent, scale, &bb);
++	need = *clip;
++	for (k = 0; k < f->shadows; k++) {
++		css_color c = f->shadow[k].colour;
++
++		if (c == 0x00000001)
++			css_computed_color(box->style, &c);
++		colours[k] = (int) c;
++		dx[k] = (int) lroundf(f->shadow[k].x * scale);
++		dy[k] = (int) lroundf(f->shadow[k].y * scale);
++		reach[k] = (int) (3 * f->shadow[k].blur * scale) + 1;
++		if (reach[k] > 192)
++			reach[k] = 192;
++		total += reach[k];
++	}
++
++	/* a box its own background fills, with nothing outside it */
++	if (box->type != BOX_INLINE && html_box_filled(box)) {
++		static const struct html_corner_radii square;
++		struct html_corner_radii radii;
++
++		if (!html_box_corner_radii(box, &bb, &html->unit_len_ctx,
++				scale, &radii))
++			radii = square;
++		if (ctx->plot->clip(ctx, clip) != NSERROR_OK)
++			return false;
++		for (k = f->shadows - 1; k >= 0; k--) {
++			if (!html_redraw_rounded_shadow(bb.x0, bb.y0, bb.x1,
++					bb.y1, &radii, dx[k], dy[k],
++					(int) (2 * f->shadow[k].blur * scale),
++					0, (css_color) colours[k], false, ctx))
++				break;
++		}
++		if (k < 0)
++			return true;
++	}
++
++	/* what of the box can throw a shadow into the clip */
++	if (vitasurf_raster == NULL)
++		return true;
++	if (turned || !html_ink_area(html, box, x_parent, y_parent, scale,
++			NULL, &ink))
++		ink = bb;
++	for (k = f->shadows - 1; k >= 0; k--) {
++		need.x0 -= reach[k] + (dx[k] > 0 ? dx[k] : 0);
++		need.x1 += reach[k] + (dx[k] < 0 ? -dx[k] : 0);
++		need.y0 -= reach[k] + (dy[k] > 0 ? dy[k] : 0);
++		need.y1 += reach[k] + (dy[k] < 0 ? -dy[k] : 0);
++	}
++	if (ink.x0 < need.x0) ink.x0 = need.x0;
++	if (ink.y0 < need.y0) ink.y0 = need.y0;
++	if (ink.x1 > need.x1) ink.x1 = need.x1;
++	if (ink.y1 > need.y1) ink.y1 = need.y1;
++	if (ink.x0 >= ink.x1 || ink.y0 >= ink.y1 ||
++			(ink.x1 - ink.x0) * (ink.y1 - ink.y0) >
++					HTML_COMPOSITE_MAX)
++		return true;
++
++	pw.html = html;
++	pw.box = box;
++	pw.x_parent = x_parent;
++	pw.y_parent = y_parent;
++	pw.scale = scale;
++	pw.bg = bg;
++	pw.whole = true;
++	was = html_effect_enter(box, HTML_EFFECT_ALL & ~HTML_EFFECT_BLUR);
++	if (!html_composite_raster(&ink, &ink, scale,
++			html_composite_boxes_draw, &pw, &src, &ox, &oy))
++		src = NULL;
++	html_effect_leave(was);
++	html_transform_box_level = level;
++	if (src == NULL)
++		return true;
++
++	/* the shape with room round it for the shadows */
++	bw = guit->bitmap->get_width(src);
++	bh = guit->bitmap->get_height(src);
++	{
++		int l = total, t = total, rr = total, b = total;
++
++		for (k = 0; k < f->shadows; k++) {
++			if (dx[k] < 0) l -= dx[k]; else rr += dx[k];
++			if (dy[k] < 0) t -= dy[k]; else b += dy[k];
++		}
++		r.x0 = ox - l;
++		r.y0 = oy - t;
++		r.x1 = ox + bw + rr;
++		r.y1 = oy + bh + b;
++	}
++	w = r.x1 - r.x0;
++	h = r.y1 - r.y0;
++	if (w > 4096 || h > 4096 || w * h > 4 * HTML_COMPOSITE_MAX)
++		goto out;
++	shape = calloc((size_t) w * h, 1);
++	soft = malloc((size_t) w * h);
++	buf = guit->bitmap->get_buffer(src);
++	if (shape == NULL || soft == NULL || buf == NULL)
++		goto out;
++	stride = guit->bitmap->get_rowstride(src);
++	for (y = 0; y < bh; y++) {
++		const uint8_t *px = buf + y * stride + bitmap_layout.a;
++		uint8_t *d = shape + (size_t) (y + oy - r.y0) * w +
++				(ox - r.x0);
++
++		for (x = 0; x < bw; x++, px += 4)
++			d[x] = *px;
++	}
++	guit->bitmap->destroy(src);
++	src = NULL;
++
++	{
++		struct rect in = r;
++
++		if (in.x0 < clip->x0) in.x0 = clip->x0;
++		if (in.y0 < clip->y0) in.y0 = clip->y0;
++		if (in.x1 > clip->x1) in.x1 = clip->x1;
++		if (in.y1 > clip->y1) in.y1 = clip->y1;
++		if (in.x0 >= in.x1 || in.y0 >= in.y1)
++			goto out;
++		out = guit->bitmap->create(in.x1 - in.x0, in.y1 - in.y0,
++				BITMAP_NONE);
++		buf = out != NULL ? guit->bitmap->get_buffer(out) : NULL;
++		if (buf == NULL)
++			goto out;
++		stride = guit->bitmap->get_rowstride(out);
++		memset(buf, 0, stride * (in.y1 - in.y0));
++		for (k = 0; k < f->shadows; k++) {
++			int al = (int) ((uint32_t) colours[k] >> 24);
++			int cr = (colours[k] >> 16) & 0xff;
++			int cg = (colours[k] >> 8) & 0xff;
++			int cb = colours[k] & 0xff;
++
++			memcpy(soft, shape, (size_t) w * h);
++			html_blur_plane(soft, w, h, 1, 1, w,
++					f->shadow[k].blur * scale, false);
++			for (y = in.y0; y < in.y1; y++) {
++				uint8_t *px = buf + (y - in.y0) * stride;
++				int sy = y - r.y0 - dy[k];
++
++				if (sy < 0 || sy >= h)
++					continue;
++				for (x = in.x0; x < in.x1; x++, px += 4) {
++					int sx = x - r.x0 - dx[k], v, u, t;
++
++					if (sx < 0 || sx >= w)
++						continue;
++					v = html_blend_div(soft[(size_t) sy *
++							w + sx] * al);
++					if (v == 0)
++						continue;
++					u = px[bitmap_layout.a];
++					/* under what is there already */
++					v = html_blend_div(v * (255 - u));
++					t = u + v;
++					if (t == 0)
++						continue;
++#define HTML_UNDER(at, c) px[at] = (uint8_t) ((px[at] * u + (c) * v + t / 2) / t)
++					HTML_UNDER(bitmap_layout.r, cr);
++					HTML_UNDER(bitmap_layout.g, cg);
++					HTML_UNDER(bitmap_layout.b, cb);
++#undef HTML_UNDER
++					px[bitmap_layout.a] = (uint8_t) t;
++				}
++			}
++			if (k + 1 < f->shadows)
++				html_shadow_union(shape, soft, w, h, dx[k],
++						dy[k], al);
++		}
++		guit->bitmap->set_opaque(out, false);
++		guit->bitmap->modified(out);
++		ok = ctx->plot->clip(ctx, clip) == NSERROR_OK;
++		ok = html_plot_made(ctx, out, in.x0, in.y0) && ok;
++		out = NULL;
++	}
++out:
++	if (src != NULL)
++		guit->bitmap->destroy(src);
++	if (out != NULL)
++		guit->bitmap->destroy(out);
++	free(shape);
++	free(soft);
++	return ok;
++}
++
+ 
+ /** A background image drawn aside, for background-blend-mode. */
+ struct html_bg_job {
+@@ -8346,13 +9945,14 @@ static bool html_redraw_mask_all(const html_content *html, struct box *box,
+ 	struct html_composite_boxes pw;
+ 	struct html_mask_job job;
+ 	struct html_corner_radii radii;
+-	const struct box *outer;
++	struct html_effect_state was;
+ 	struct rect bb;
+ 	struct bitmap *src = NULL, *mask = NULL;
+ 	int n, ox = 0, oy = 0, w, h, i;
+ 	bool apart = false;
+ 
+-	if (vitasurf_raster == NULL || box == html_composite_active ||
++	if (vitasurf_raster == NULL ||
++			html_effect_done(box, HTML_EFFECT_MASK) ||
+ 			!html_box_masked(box))
+ 		return false;
+ 	n = html_mask_layers(box, layers);
+@@ -8368,15 +9968,14 @@ static bool html_redraw_mask_all(const html_content *html, struct box *box,
+ 	pw.scale = scale;
+ 	pw.bg = bg;
+ 	pw.whole = true;
+-	outer = html_composite_active;
+-	html_composite_active = box;
++	was = html_effect_enter(box, HTML_EFFECT_MASK);
+ 	if (!html_composite_raster(&bb, clip, scale,
+ 			html_composite_boxes_draw, &pw, &src, &ox, &oy)) {
+-		html_composite_active = outer;
++		html_effect_leave(was);
+ 		*ok = true;
+ 		return true;
+ 	}
+-	html_composite_active = outer;
++	html_effect_leave(was);
+ 	if (src == NULL)
+ 		return false;
+ 
+@@ -9212,11 +10811,6 @@ static struct html_slow_box {
+ static uint64_t html_slow_child_us;
+ static bool html_slow_timing;
+ 
+-static bool html_redraw_box_work(const html_content *html, struct box *box,
+-		int x_parent, int y_parent,
+-		const struct rect *clip, const float scale,
+-		colour current_background_color,
+-		const struct redraw_context *ctx);
+ 
+ /** Keep a box among the slowest of this redraw. */
+ static void html_slow_note(const struct box *box, uint64_t us)
+@@ -9353,6 +10947,35 @@ bool html_redraw_box(const html_content *html, struct box *box,
+ 	return ok;
+ }
+ 
++/**
++ * Paint the floats a box is painted with, though a block round it holds them
++ * (VitaSurf): it is faded, filtered or turned, and they with it.
++ */
++static bool html_redraw_group_floats(const html_content *html,
++		struct box *box, int x_parent, int y_parent,
++		const struct rect *clip, float scale, colour bg,
++		const struct redraw_context *ctx)
++{
++	struct box *a, *f;
++
++	for (a = box->parent; a != NULL; a = a->parent) {
++		for (f = a->float_children; f != NULL; f = f->next_float) {
++			if (box_float_group(&html->unit_len_ctx, f, a) == box &&
++					!html_redraw_box(html, f, x_parent,
++						y_parent, clip, scale, bg, ctx))
++				return false;
++		}
++		/* from where its children are to where it is itself */
++		x_parent -= a->x + a->sticky_dx;
++		y_parent -= a->y + a->sticky_dy;
++		if (a->scroll_x != NULL || a->scroll_y != NULL ||
++				a->type == BOX_FLOAT_LEFT ||
++				a->type == BOX_FLOAT_RIGHT)
++			break;
++	}
++	return true;
++}
++
+ static bool html_redraw_box_work(const html_content *html, struct box *box,
+ 		int x_parent, int y_parent,
+ 		const struct rect *clip, const float scale,
+@@ -9364,7 +10987,7 @@ static bool html_redraw_box_work(const html_content *html, struct box *box,
+ 	int alpha = 256;
+ 	int blur = 0;
+ 	const int32_t *m = NULL;
+-	bool pushed = false;
++	bool pushed = false, aside = false;
+ 	int transformed;
+ 	bool vertical;
+ 	bool ok;
+@@ -9388,24 +11011,22 @@ static bool html_redraw_box_work(const html_content *html, struct box *box,
+ 			box_faces_away(&html->unit_len_ctx, box))
+ 		return true;
+ 
+-	/* a box cut to a clip-path circle or ellipse (VitaSurf) */
+-	if (html_redraw_clip_shape(html, box, x_parent, y_parent, clip, scale,
+-			current_background_color, ctx, &ok))
+-		return ok;
+-
+-	/* a mask over more than a background colour (VitaSurf) */
+-	if (html_redraw_mask_all(html, box, x_parent, y_parent, clip, scale,
+-			current_background_color, ctx, &ok))
+-		return ok;
+-
+-	/* a box mixed with what is behind it (VitaSurf) */
++	/* what is done round the box's own painting, outermost first
++	 * (VitaSurf): mixing it with what is behind it, fading it, masking
++	 * it and cutting it to its clip-path */
+ 	if (html_redraw_blend(html, box, x_parent, y_parent, clip, scale,
++			current_background_color, ctx, &ok) ||
++	    html_redraw_faded(html, box, x_parent, y_parent, clip, scale,
++			current_background_color, ctx, &ok) ||
++	    html_redraw_mask_all(html, box, x_parent, y_parent, clip, scale,
++			current_background_color, ctx, &ok) ||
++	    html_redraw_clip_shape(html, box, x_parent, y_parent, clip, scale,
+ 			current_background_color, ctx, &ok))
+ 		return ok;
+ 
+ 	/* what is behind the box, filtered, under it (VitaSurf); not for a
+ 	 * box that paints nothing, whose backdrop is not seen either */
+-	if (box != html_composite_active && html_box_paints(box) &&
++	if (!html_effect_done(box, HTML_EFFECT_ASIDE) && html_box_paints(box) &&
+ 			!html_redraw_backdrop(html, box, x_parent, y_parent,
+ 				clip, scale, ctx))
+ 		return false;
+@@ -9424,8 +11045,17 @@ static bool html_redraw_box_work(const html_content *html, struct box *box,
+ 			alpha = alpha * box->filter->alpha / 256;
+ 			if (box->filter->colour)
+ 				m = box->filter->m;
+-			blur = box->filter->blur * scale;
++			blur = html_effect_done(box, HTML_EFFECT_BLUR) ? 0 :
++					(int) (box->filter->blur * scale);
++			if (blur > 0 && html_box_blurs_aside(box)) {
++				aside = true;
++				blur = 0;
++			}
+ 		}
++		/* faded as a whole already, or with the block it is in */
++		if (html_effect_done(box, HTML_EFFECT_OPACITY) ||
++				html_box_borrows_style(box))
++			alpha = 256;
+ 	}
+ 
+ 	/* a box of opacity 0 paints nothing but still takes a hit, as
+@@ -9437,6 +11067,7 @@ static bool html_redraw_box_work(const html_content *html, struct box *box,
+ 		alpha = 256;
+ 		m = NULL;
+ 		blur = 0;
++		aside = false;
+ 	}
+ 	if (alpha <= 0)
+ 		return true;
+@@ -9459,8 +11090,9 @@ static bool html_redraw_box_work(const html_content *html, struct box *box,
+ 	}
+ 
+ 	/* the box's rotation or scale, if any, goes in front of that */
+-	transformed = html_transform_push(html, box, x_parent, y_parent,
+-			scale, clip, &ctx, &tctx, &tclip);
++	transformed = html_effect_done(box, HTML_EFFECT_TRANSFORM) ? 0 :
++			html_transform_push(html, box, x_parent, y_parent,
++				scale, clip, &ctx, &tctx, &tclip);
+ 	if (transformed < 0) {
+ 		/* scaled to nothing */
+ 		if (pushed)
+@@ -9470,10 +11102,48 @@ static bool html_redraw_box_work(const html_content *html, struct box *box,
+ 	if (transformed > 0)
+ 		clip = &tclip;
+ 
++	/* filter: drop-shadow(), under the box (VitaSurf), in its own colour
++	 * and not what the rest of the filter makes of it */
++	ok = true;
++	if (box->filter != NULL && box->filter->shadows > 0) {
++		struct html_filter_level *lv = pushed ?
++				&html_filter_stack[html_filter_depth - 1] :
++				NULL;
++
++		if (lv != NULL)
++			lv->m = NULL;
++		ok = html_redraw_drop_shadow(html, box, x_parent, y_parent,
++				transformed > 0, clip, scale,
++				current_background_color, ctx);
++		if (lv != NULL)
++			lv->m = m;
++	}
++	if (!ok) {
++		if (transformed > 0)
++			html_transform_depth--;
++		html_transform_box_level = NULL;
++		if (pushed)
++			html_filter_depth--;
++		return false;
++	}
++
++	/* filter: blur() (VitaSurf) */
++	if (aside && html_redraw_blurred(html, box, x_parent, y_parent,
++			transformed > 0, clip, scale,
++			current_background_color, ctx, &ok)) {
++		if (transformed > 0)
++			html_transform_depth--;
++		html_transform_box_level = NULL;
++		if (pushed)
++			html_filter_depth--;
++		return ok;
++	}
++
+ 	/* the root, a positioned box with a z-index, and one painted
+ 	 * through a level start a stacking context */
+ 	context = box == html->layout || pushed || transformed > 0 ||
+ 			box == html_composite_active ||
++			box->filter != NULL ||
+ 			(box->style != NULL &&
+ 			 css_computed_position(box->style) !=
+ 					CSS_POSITION_STATIC &&
+@@ -9538,6 +11208,12 @@ static bool html_redraw_box_work(const html_content *html, struct box *box,
+ 		box->height = t;
+ 	}
+ 
++	/* the floats in it, which the block they float in leaves to it
++	 * (VitaSurf) */
++	if (ok && box_groups_floats(&html->unit_len_ctx, box))
++		ok = html_redraw_group_floats(html, box, x_parent, y_parent,
++				clip, scale, current_background_color, ctx);
++
+ 	if (zl != NULL) {
+ 		ok &= html_z_flush(html, zl, scale);
+ 		/* after the flush: a box set aside paints its children,
+@@ -9834,12 +11510,30 @@ static bool html_redraw_outline(const html_content *html,
+ }
+ 
+ 
++/** Whether a box is cut by more than its overflow: clip, clip-path or a mask
++ * (VitaSurf). */
++static bool html_box_cut(struct box *box)
++{
++	css_computed_clip_rect rect;
++	css_fixed v[4];
++	css_unit u[4];
++	uint8_t cut = css_computed_clip_path(box->style, &v[0], &u[0], &v[1],
++			&u[1], &v[2], &u[2], &v[3], &u[3]);
++
++	return (cut != CSS_CLIP_PATH_NONE && cut != CSS_CLIP_PATH_INHERIT) ||
++			(css_computed_position(box->style) ==
++				CSS_POSITION_ABSOLUTE &&
++			 css_computed_clip(box->style, &rect) ==
++				CSS_CLIP_RECT) || html_box_masked(box);
++}
++
+ static bool html_redraw_box_inner(const html_content *html, struct box *box,
+ 		int x_parent, int y_parent,
+ 		const struct rect *clip, const float scale,
+ 		colour current_background_color,
+ 		const struct redraw_context *ctx)
+ {
++	bool unclipped = false;
+ 	const struct plotter_table *plot = ctx->plot;
+ 	int x, y;
+ 	int width, height;
+@@ -10132,6 +11826,25 @@ static bool html_redraw_box_inner(const html_content *html, struct box *box,
+ 		box->pin_drawn = true;
+ 	}
+ 
++	/* what a box's overflow cuts is in it: its shadow and its outline are
++	 * drawn round it all the same (VitaSurf). A card that cuts its picture
++	 * to its corners had lost its shadow. */
++	unclipped = box->style != NULL && box->parent != NULL &&
++			(overflow_x != CSS_OVERFLOW_VISIBLE ||
++			 overflow_y != CSS_OVERFLOW_VISIBLE) &&
++			!html_box_cut(box) &&
++			css_computed_visibility(box->style) !=
++				CSS_VISIBILITY_HIDDEN &&
++			!html_redraw_printing;
++	if (unclipped && html_box_casts_shadow(box) &&
++			(ctx->plot->clip(ctx, clip) != NSERROR_OK ||
++			 !html_redraw_box_shadow(html, box,
++					x - border_left, y - border_top,
++					x + padding_width + border_right,
++					y + padding_height + border_bottom,
++					scale, ctx)))
++		return false;
++
+ 	/* return if the rectangle is completely outside the clip rectangle;
+ 	 * a fixed box below it is drawn against the viewport, wherever
+ 	 * this box is, and is still set aside to be (VitaSurf) */
+@@ -10327,7 +12040,7 @@ static bool html_redraw_box_inner(const html_content *html, struct box *box,
+ 	/* A box with a CSS mask paints only its background colour through
+ 	 * the mask; borders, text and children are masked out (VitaSurf).
+ 	 * Codex-style icon buttons rely on this. */
+-	if (html_box_masked(box) && box != html_composite_active) {
++	if (html_box_masked(box) && !html_effect_done(box, HTML_EFFECT_MASK)) {
+ 		return html_redraw_mask(x, y, box, scale, &r,
+ 				&html->unit_len_ctx, ctx);
+ 	}
+@@ -10336,11 +12049,7 @@ static bool html_redraw_box_inner(const html_content *html, struct box *box,
+ 	 * inlines */
+ 
+ 	/* the shadow goes under the background (VitaSurf) */
+-	if (box->style != NULL && box->type != BOX_TEXT &&
+-			box->type != BOX_INLINE &&
+-			box->type != BOX_INLINE_END &&
+-			box->type != BOX_INLINE_CONTAINER &&
+-			box->type != BOX_BR &&
++	if (!unclipped && html_box_casts_shadow(box) &&
+ 			!html_redraw_box_shadow(html, box,
+ 					x - border_left, y - border_top,
+ 					x + padding_width + border_right,
+@@ -10348,27 +12057,6 @@ static bool html_redraw_box_inner(const html_content *html, struct box *box,
+ 					scale, ctx))
+ 		return false;
+ 
+-	/* filter: drop-shadow(), the same rings under the border box
+-	 * (VitaSurf); an image's outline is not followed */
+-	if (box->filter != NULL && box->filter->shadow &&
+-			box->type != BOX_TEXT && box->type != BOX_INLINE &&
+-			box->type != BOX_INLINE_END &&
+-			box->type != BOX_INLINE_CONTAINER &&
+-			box->type != BOX_BR &&
+-			!html_redraw_shadow_rings(x - border_left, y - border_top,
+-					x + padding_width + border_right,
+-					y + padding_height + border_bottom,
+-					box->filter->shadow_x * scale,
+-					box->filter->shadow_y * scale,
+-					box->filter->shadow_blur * scale, 0,
+-					box->filter->shadow_colour, false,
+-					&(struct rect) { x - border_left,
+-						y - border_top,
+-						x + padding_width + border_right,
+-						y + padding_height +
+-						border_bottom }, ctx))
+-		return false;
+-
+ 	bg_box = html_redraw_find_bg_box(box);
+ 
+ 	/*
+@@ -10477,20 +12165,22 @@ static bool html_redraw_box_inner(const html_content *html, struct box *box,
+ 					&border_box,
+ 					&html->unit_len_ctx, ctx))
+ 				goto unpainted;
+-			/* an inset shadow lies on the background, inside
+-			 * the padding box (VitaSurf) */
+-			if (box->style != NULL &&
+-					!html_redraw_inset_shadow(html, box,
+-						x, y, x + padding_width,
+-						y + padding_height, scale,
+-						&p, ctx))
+-				goto unpainted;
+ 			/* restore previous graphics window */
+ 			if (ctx->plot->clip(ctx, &r) != NSERROR_OK)
+ 				goto unpainted;
+ 		}
+ 	}
+ 
++	/* an inset shadow lies on the background, inside the padding box, and
++	 * is there without one (VitaSurf) */
++	if (html_box_has_inset(box)) {
++		if (!html_redraw_inset_shadow(html, box, x, y,
++				x + padding_width, y + padding_height, scale,
++				&r, ctx) ||
++				ctx->plot->clip(ctx, &r) != NSERROR_OK)
++			goto unpainted;
++	}
++
+ 	/* borders for block level content and replaced inlines */
+ 	if (box->style &&
+ 	    box->type != BOX_TEXT &&
+@@ -10587,7 +12277,8 @@ static bool html_redraw_box_inner(const html_content *html, struct box *box,
+ 				x + padding_width + border_right,
+ 				y + padding_height + border_bottom };
+ 
+-		if (!html_redraw_outline(html, box, &bb, &r, scale, ctx))
++		if (!html_redraw_outline(html, box, &bb, unclipped ? clip : &r,
++				scale, ctx))
+ 			return false;
+ 	}
+ 
+diff --git a/frontends/monkey/plot.c b/frontends/monkey/plot.c
+index 6b3d242..db699f1 100644
+--- a/frontends/monkey/plot.c
++++ b/frontends/monkey/plot.c
+@@ -599,7 +599,43 @@ const struct plotter_table* monkey_plotters = &plotters;
+  * and takes each pixel's alpha from the bitmap where it is plotted.
+  * Without the variable it fails, and callers paint as they would with no
+  * raster at all.
++ *
++ * vitasurf_backdrop() reads back what has been painted, where it is.
+  */
++nserror vitasurf_backdrop(const struct rect *area, struct bitmap **out)
++{
++	int x0 = area->x0 < 0 ? 0 : area->x0, y0 = area->y0 < 0 ? 0 : area->y0;
++	int w = (area->x1 > paint_w ? paint_w : area->x1) - x0;
++	int h = (area->y1 > paint_h ? paint_h : area->y1) - y0;
++	unsigned char *buf;
++	size_t stride;
++	int x, y;
++
++	*out = NULL;
++	if (!paint_on() || paint_px == NULL)
++		return NSERROR_NOT_IMPLEMENTED;
++	if (w <= 0 || h <= 0)
++		return NSERROR_BAD_PARAMETER;
++	*out = monkey_bitmap_table->create(w, h, BITMAP_OPAQUE);
++	if (*out == NULL)
++		return NSERROR_NOMEM;
++	buf = monkey_bitmap_table->get_buffer(*out);
++	stride = monkey_bitmap_table->get_rowstride(*out);
++	for (y = 0; y < h; y++) {
++		for (x = 0; x < w; x++) {
++			uint32_t v = paint_px[(y0 + y) * paint_w + x0 + x];
++			unsigned char *q = buf + y * stride + x * 4;
++
++			q[0] = v & 0xff;
++			q[1] = (v >> 8) & 0xff;
++			q[2] = (v >> 16) & 0xff;
++			q[3] = 0xff;
++		}
++	}
++	monkey_bitmap_table->modified(*out);
++	return NSERROR_OK;
++}
++
+ nserror vitasurf_raster(int width, int height,
+ 		bool (*draw)(const struct redraw_context *ctx, void *pw),
+ 		void *pw, struct bitmap **out)

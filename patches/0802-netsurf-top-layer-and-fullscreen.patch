@@ -1,0 +1,804 @@
+diff --git a/content/fetchers/file/file.c b/content/fetchers/file/file.c
+index 32f61fc..959c75e 100644
+--- a/content/fetchers/file/file.c
++++ b/content/fetchers/file/file.c
+@@ -26,6 +26,13 @@
+ 
+ #include "utils/config.h"
+ 
++#ifdef __vita__
++/* before <sys/stat.h>, which defines st_mtime as a macro and would mangle
++ * the SceIoStat fields of the same names */
++#include <psp2/io/fcntl.h>
++#include <psp2/io/stat.h>
++#endif
++
+ #include <stdlib.h>
+ #include <ctype.h>
+ #include <sys/types.h>
+@@ -57,11 +64,6 @@
+ #include "netsurf/fetch.h"
+ #include "desktop/gui_internal.h"
+ 
+-#ifdef __vita__
+-#include <psp2/io/fcntl.h>
+-#include <psp2/io/stat.h>
+-#endif
+-
+ #include "content/fetch.h"
+ #include "content/fetchers.h"
+ #include "dirlist.h"
+@@ -87,9 +89,11 @@ struct fetch_file_context {
+ 	/* a request for a range (VitaSurf), which a media element makes: sent
+ 	 * a piece each poll, as the file may be larger than memory */
+ 	bool ranged; /**< Whether a range was asked for */
++	bool pieces; /**< A large file, all of it sent so */
+ 	int range_fd; /**< The file, or below 0 before it is open */
+ 	int64_t range_at; /**< Where the next piece is read from */
+ 	int64_t range_size; /**< The file's size */
++	int64_t pieces_mtime; /**< The file's age, for its etag */
+ };
+ 
+ /** The most of a file sent in one poll for a range (VitaSurf) */
+@@ -370,19 +374,26 @@ static bool fetch_file_process_range(struct fetch_file_context *ctx)
+ 			fetch_file_process_error(ctx, 416);
+ 			return false;
+ 		}
+-		fetch_set_http_code(ctx->fetchh, 206);
++		fetch_set_http_code(ctx->fetchh, ctx->pieces ? 200 : 206);
+ 		if (fetch_file_send_header(ctx, "Content-Type: %s",
+ 				guit->fetch->filetype(ctx->path)) ||
+ 		    fetch_file_send_header(ctx, "Accept-Ranges: bytes") ||
+ 		    fetch_file_send_header(ctx, "Content-Length: %s",
+ 				fetch_file_decimal(ctx->range_size -
+-						ctx->range_at, size)) ||
+-		    fetch_file_send_header(ctx,
++						ctx->range_at, size)))
++			return false;
++		if (ctx->pieces) {
++			if (fetch_file_send_header(ctx, "ETag: \"%s\"",
++					fetch_file_decimal(ctx->pieces_mtime,
++							size)))
++				return false;
++		} else if (fetch_file_send_header(ctx,
+ 				"Content-Range: bytes %s-%s/%s",
+ 				fetch_file_decimal(ctx->range_at, from),
+ 				fetch_file_decimal(ctx->range_size - 1, last),
+-				fetch_file_decimal(ctx->range_size, size)))
++				fetch_file_decimal(ctx->range_size, size))) {
+ 			return false;
++		}
+ 	}
+ #ifdef __vita__
+ 	got = sceIoPread(ctx->range_fd, piece, FETCH_FILE_RANGE_PIECE,
+@@ -921,6 +932,15 @@ static void fetch_file_process(struct fetch_file_context *ctx)
+ 		return;
+ 	} else if (S_ISREG(fdstat.st_mode)) {
+ 		/* regular file */
++		if ((fdstat.st_size > FETCH_FILE_RANGE_PIECE ||
++				fdstat.st_size < 0) &&
++				ctx->file_etag != fdstat.st_mtime) {
++			/* a piece each poll: what it is for may not want the
++			 * rest, once told what it is (VitaSurf) */
++			ctx->pieces = ctx->ranged = true;
++			ctx->pieces_mtime = fdstat.st_mtime;
++			return;
++		}
+ 		fetch_file_process_plain(ctx, &fdstat);
+ 		return;
+ 	} else {
+@@ -954,16 +974,18 @@ static void fetch_file_poll(lwc_string *scheme)
+ 
+ 		/* Only process non-aborted fetches */
+ 		if (c->aborted == false) {
+-			if (c->ranged) {
++			if (!c->ranged) {
++				/* file fetches can be processed in one go, but
++				 * a large one is turned into pieces here */
++				fetch_file_process(c);
++			}
++			if (c->ranged && c->aborted == false) {
+ 				/* a piece now, and the next at the next poll */
+ 				if (fetch_file_process_range(c) &&
+ 						c->aborted == false) {
+ 					RING_INSERT(save_ring, c);
+ 					continue;
+ 				}
+-			} else {
+-				/* file fetches can be processed in one go */
+-				fetch_file_process(c);
+ 			}
+ 		}
+ 
+diff --git a/content/handlers/css/select.c b/content/handlers/css/select.c
+index e4ac399..01bc032 100644
+--- a/content/handlers/css/select.c
++++ b/content/handlers/css/select.c
+@@ -2944,6 +2944,109 @@ css_error get_libcss_node_data(void *pw, void *node, void **libcss_node_data)
+ }
+ 
+ 
++/*
++ * The top layer (VitaSurf): the elements shown over everything else in
++ * their page, in the order they were put there, each with why: a popover
++ * shown, a dialog shown as modal, the element shown full screen. The page
++ * is drawn in this order (redraw.c) and :modal and :fullscreen read it.
++ * The nodes are not referenced: one that is freed takes itself out.
++ */
++#define TOP_LAYER_MAX 32
++
++static struct {
++	struct dom_node *node;
++	unsigned kinds;
++} top_layer[TOP_LAYER_MAX];
++static unsigned top_layer_n;
++
++static void top_layer_drop(unsigned i)
++{
++	top_layer_n--;
++	memmove(&top_layer[i], &top_layer[i + 1],
++			(top_layer_n - i) * sizeof(top_layer[0]));
++}
++
++static void top_layer_node_gone(dom_node_operation operation,
++		dom_string *key, void *data, struct dom_node *src,
++		struct dom_node *dst)
++{
++	unsigned i;
++
++	if (operation != DOM_NODE_DELETED)
++		return;
++	/* src is NULL for a deletion: data is the node */
++	for (i = 0; i < top_layer_n; i++) {
++		if (top_layer[i].node == data) {
++			top_layer_drop(i);
++			return;
++		}
++	}
++}
++
++/* exported interface documented in content/handlers/css/select.h */
++unsigned nscss_top_layer_kinds(const struct dom_node *node)
++{
++	unsigned i;
++
++	for (i = 0; i < top_layer_n; i++) {
++		if (top_layer[i].node == node)
++			return top_layer[i].kinds;
++	}
++	return 0;
++}
++
++/* exported interface documented in content/handlers/css/select.h */
++unsigned nscss_top_layer_rank(const struct dom_node *node)
++{
++	unsigned i;
++
++	if (node == NULL)
++		return 0;
++	for (i = 0; i < top_layer_n; i++) {
++		if (top_layer[i].node == node)
++			return i + 1;
++	}
++	return 0;
++}
++
++/* exported interface documented in content/handlers/css/select.h */
++void nscss_top_layer_set(struct dom_node *node, unsigned kind, bool in)
++{
++	static dom_string *key;
++	void *prev = NULL;
++	unsigned kinds = nscss_top_layer_kinds(node), i;
++
++	kinds = in ? kinds | kind : kinds & ~kind;
++	/* put in again, it goes to the top */
++	for (i = 0; i < top_layer_n; i++) {
++		if (top_layer[i].node != node)
++			continue;
++		if (!in && kinds != 0) {
++			top_layer[i].kinds = kinds;
++			return;
++		}
++		top_layer_drop(i);
++		break;
++	}
++	if (key == NULL && dom_string_create_interned(
++			(const uint8_t *) "__ns_key_top_layer", 18,
++			&key) != DOM_NO_ERR) {
++		key = NULL;
++		return;
++	}
++	if (!in) {
++		dom_node_set_user_data(node, key, NULL, NULL, &prev);
++		return;
++	}
++	if (top_layer_n == TOP_LAYER_MAX ||
++			dom_node_set_user_data(node, key, node,
++					top_layer_node_gone, &prev) !=
++					DOM_NO_ERR)
++		return;
++	top_layer[top_layer_n].node = node;
++	top_layer[top_layer_n++].kinds = kinds;
++}
++
+ /*
+  * The attribute names node_is_pseudo reads, made once (VitaSurf).
+  */
+@@ -3334,6 +3437,12 @@ static css_error node_is_pseudo(void *pw, void *node, lwc_string *name,
+ 		*match = (pseudo_tag_is(n, "details") ||
+ 				pseudo_tag_is(n, "dialog")) &&
+ 			pseudo_has(n, PA_OPEN);
++	} else if (pseudo_named(name, "fullscreen") ||
++			pseudo_named(name, "-webkit-full-screen")) {
++		*match = (nscss_top_layer_kinds(n) & NSCSS_TOP_FULLSCREEN) != 0;
++	} else if (pseudo_named(name, "modal")) {
++		*match = (nscss_top_layer_kinds(n) & (NSCSS_TOP_FULLSCREEN |
++				NSCSS_TOP_MODAL)) != 0;
+ 	} else if (pseudo_named(name, "popover-open")) {
+ 		/* a popover the page has shown: the script keeps the state
+ 		 * as user data, not as an attribute (VitaSurf) */
+diff --git a/content/handlers/css/select.h b/content/handlers/css/select.h
+index 807fc12..91bf2e4 100644
+--- a/content/handlers/css/select.h
++++ b/content/handlers/css/select.h
+@@ -171,4 +171,20 @@ unsigned nscss_dynamic_chain(enum nscss_dynamic which, dom_node ***chain);
+  */
+ extern char *(*nscss_control_value)(dom_node *n);
+ 
++/** Why an element is in the top layer (VitaSurf). */
++enum nscss_top_kind {
++	NSCSS_TOP_POPOVER = 1,
++	NSCSS_TOP_MODAL = 2,
++	NSCSS_TOP_FULLSCREEN = 4
++};
++
++/** Put an element on top of its page's top layer, or take it out. */
++void nscss_top_layer_set(struct dom_node *node, unsigned kind, bool in);
++
++/** Why an element is in the top layer: nscss_top_kinds, or 0. */
++unsigned nscss_top_layer_kinds(const struct dom_node *node);
++
++/** An element's place in the top layer, from 1 at the bottom, or 0. */
++unsigned nscss_top_layer_rank(const struct dom_node *node);
++
+ #endif
+diff --git a/content/handlers/html/html.c b/content/handlers/html/html.c
+index 49e03bb..3de9c84 100644
+--- a/content/handlers/html/html.c
++++ b/content/handlers/html/html.c
+@@ -1452,7 +1452,7 @@ html_process_data(struct content *c, const char *data, unsigned int size)
+ 	dom_hubbub_error dom_ret;
+ 	nserror err = NSERROR_OK; /* assume its all going to be ok */
+ 
+-	if (html->media_document && !html->media_written)
++	if (html->media_document && !html->media_writing)
+ 		return true;	/* the file's own bytes */
+ 
+ 	/*
+@@ -1512,8 +1512,11 @@ static bool html_convert(struct content *c)
+ 		char *page = html_media_document(c, &size);
+ 
+ 		htmlc->media_written = true;
+-		if (page != NULL)
++		if (page != NULL) {
++			htmlc->media_writing = true;
+ 			html_process_data(c, page, size);
++			htmlc->media_writing = false;
++		}
+ 		free(page);
+ 	}
+ 
+@@ -2071,7 +2074,8 @@ html_begin_conversion_inner(html_content *htmlc)
+ 		 */
+ 		source_data = content__get_source_data(&htmlc->base,
+ 						       &source_size);
+-		if (source_data != NULL && source_size > htmlc->bytes_parsed) {
++		if (!htmlc->media_document && source_data != NULL &&
++				source_size > htmlc->bytes_parsed) {
+ 			size_t owed = source_size - htmlc->bytes_parsed;
+ 
+ 			vita_log("parse: the parser was %u bytes short of the "
+diff --git a/content/handlers/html/layout.c b/content/handlers/html/layout.c
+index 0a736b4..6e3eb55 100644
+--- a/content/handlers/html/layout.c
++++ b/content/handlers/html/layout.c
+@@ -58,6 +58,7 @@
+ #include "content/content.h"
+ #include "content/content_protected.h"
+ #include "css/utils.h"
++#include "css/select.h"
+ #include "desktop/scrollbar.h"
+ #include "desktop/textarea.h"
+ #include "desktop/gui_internal.h"
+@@ -7686,6 +7687,41 @@ static inline void layout_walk_add(struct box *b, int x, int y)
+ 	b->y += y;
+ }
+ 
++/**
++ * What the walk moves the boxes around the one it is at by (VitaSurf):
++ * by position: relative, and by transforms. A fixed box was placed from
++ * the viewport, and the first moves none of it, nor does the second one
++ * in the top layer.
++ */
++static struct layout_moved {
++	int rel_x, rel_y;
++	int turn_x, turn_y;
++} layout_moved;
++
++/**
++ * Which way a box is placed from the viewport, and so stays where it is
++ * when what it is in moves: not one with no offset that way, which is
++ * where it would be in the flow (VitaSurf).
++ */
++static bool layout_fixed_axes(const struct box *box, bool *x, bool *y)
++{
++	css_fixed v = 0;
++	css_unit u = CSS_UNIT_PX;
++
++	*x = *y = false;
++	if (box->style == NULL || (box->flags & ANCHORED) ||
++			css_computed_position(box->style) !=
++					CSS_POSITION_FIXED)
++		return false;
++	*x = css_computed_left(box->style, &v, &u) == CSS_LEFT_SET ||
++			css_computed_right(box->style, &v, &u) ==
++					CSS_RIGHT_SET;
++	*y = css_computed_top(box->style, &v, &u) == CSS_TOP_SET ||
++			css_computed_bottom(box->style, &v, &u) ==
++					CSS_BOTTOM_SET;
++	return *x || *y;
++}
++
+ /**
+  * Adjust positions of relatively positioned boxes.
+  *
+@@ -7716,6 +7752,8 @@ layout_position_relative(
+ 	int x, y;	 /* for the offsets resulting from any relative
+ 			  * positioning on the current block */
+ 	int fnx, fny;    /* for affsets which apply to flat children of "box" */
++	struct layout_moved moved = layout_moved;
++	bool held_x, held_y;
+ 
+ 	/**\todo ensure containing box is large enough after moving boxes */
+ 
+@@ -7736,6 +7774,29 @@ layout_position_relative(
+ 		else
+ 			x = y = 0;
+ 
++		/* a fixed box stays where the viewport has it, and what is in
++		 * it is moved by none of what is around it either */
++		layout_moved = moved;
++		if (layout_fixed_axes(box, &held_x, &held_y)) {
++			bool top = nscss_top_layer_rank(box->node) > 0;
++
++			if (held_x) {
++				x -= moved.rel_x + (top ? moved.turn_x : 0);
++				layout_moved.rel_x = 0;
++				if (top)
++					layout_moved.turn_x = 0;
++			}
++			if (held_y) {
++				y -= moved.rel_y + (top ? moved.turn_y : 0);
++				layout_moved.rel_y = 0;
++				if (top)
++					layout_moved.turn_y = 0;
++			}
++		} else {
++			layout_moved.rel_x += x;
++			layout_moved.rel_y += y;
++		}
++
+ 		/*
+ 		 * A transform that only moves the box is the same kind of
+ 		 * adjustment as position: relative, so it is applied in the
+@@ -7751,6 +7812,8 @@ layout_position_relative(
+ 					&tx, &ty);
+ 			x += tx;
+ 			y += ty;
++			layout_moved.turn_x += tx;
++			layout_moved.turn_y += ty;
+ 		}
+ 
+ 		/* Adjust float coordinates.
+@@ -7785,6 +7848,7 @@ layout_position_relative(
+ 
+ 		/* recurse first */
+ 		layout_position_relative(unit_len_ctx, box, fn, fnx, fny);
++		layout_moved = moved;
+ 
+ 		/* Ignore things we're not interested in. A transformed box
+ 		 * is moved whatever its position property says, so the test
+@@ -7801,7 +7865,9 @@ layout_position_relative(
+ 			struct box *b;
+ 			for (b = box->next; b && b != box->inline_end;
+ 					b = b->next) {
+-				layout_walk_add(b, x, y);
++				layout_fixed_axes(b, &held_x, &held_y);
++				layout_walk_add(b, held_x ? 0 : x,
++						held_y ? 0 : y);
+ 			}
+ 		}
+ 	}
+diff --git a/content/handlers/html/private.h b/content/handlers/html/private.h
+index 02ff8fb..1b6f1ae 100644
+--- a/content/handlers/html/private.h
++++ b/content/handlers/html/private.h
+@@ -236,10 +236,12 @@ typedef struct html_content {
+ 	 * made, or tied to it, once the tree is laid out (html_reformat) */
+ 	bool iframes_unplaced;
+ 
+-	/** The page shown for a video or audio file opened by itself, and
+-	 * whether it has been given to the parser (VitaSurf). */
++	/** The page shown for a video or audio file opened by itself,
++	 * whether it has been given to the parser, and whether it is being:
++	 * nothing else is, what came of the file least of all (VitaSurf). */
+ 	bool media_document;
+ 	bool media_written;
++	bool media_writing;
+ 	/** Document background colour. */
+ 	colour background_colour;
+ 
+diff --git a/content/handlers/html/redraw.c b/content/handlers/html/redraw.c
+index 87cd763..0846a40 100644
+--- a/content/handlers/html/redraw.c
++++ b/content/handlers/html/redraw.c
+@@ -54,6 +54,7 @@
+ #include "content/textsearch.h"
+ #include "content/hlcache.h"
+ #include "css/utils.h"
++#include "css/select.h"
+ #include "desktop/selection.h"
+ #include "desktop/print.h"
+ #include "desktop/scrollbar.h"
+@@ -3025,7 +3026,7 @@ static bool html_redraw_media(struct box *box, bool video, int x, int y,
+ 			}
+ 		}
+ 	}
+-	if (!controls || !have_ui) {
++	if (!controls || !have_ui || ui.controls_hidden) {
+ 		return true;
+ 	}
+ 	{
+@@ -3121,6 +3122,41 @@ static bool html_redraw_media(struct box *box, bool video, int x, int y,
+ 		/* how far it has played, over what has come */
+ 		tx0 += tw + pad;
+ 		tx1 = x + width - pad;
++		/* the button to fill the screen, or to leave it: a frame's
++		 * four corners, pointing out or in */
++		if (video) {
++			int s = bar / 2, q = s / 3, w = s / 8 > 1 ? s / 8 : 2;
++			int fx = x + width - bar + (bar - s) / 2;
++			int fy = by + (bar - s) / 2, k;
++
++			for (k = 0; k < 4; k++) {
++				bool right = k & 1, low = k & 2;
++				int cx = right ? fx + s : fx;
++				int cy = low ? fy + s : fy;
++				struct rect h, v;
++
++				if (ui.fullscreen) {
++					cx += right ? -q : q;
++					cy += low ? -q : q;
++				}
++				/* the corner's arms run inwards, or outwards
++				 * from it */
++				h.x0 = right != ui.fullscreen ? cx - q : cx;
++				h.x1 = h.x0 + q;
++				h.y0 = low != ui.fullscreen ? cy - w : cy;
++				h.y1 = h.y0 + w;
++				v.x0 = right != ui.fullscreen ? cx - w : cx;
++				v.x1 = v.x0 + w;
++				v.y0 = low != ui.fullscreen ? cy - q : cy;
++				v.y1 = v.y0 + q;
++				if (ctx->plot->rectangle(ctx, &fore, &h) !=
++						NSERROR_OK ||
++				    ctx->plot->rectangle(ctx, &fore, &v) !=
++						NSERROR_OK)
++					return false;
++			}
++			tx1 = x + width - bar - pad;
++		}
+ 		if (tx1 - tx0 > (int)(20 * scale) && dur == dur && dur > 0) {
+ 			int ty = by + bar / 2 - (int)(2 * scale);
+ 			int th = (int)(4 * scale) > 1 ? (int)(4 * scale) : 1;
+@@ -8751,6 +8787,59 @@ static void html_redraw_fixed_below(const html_content *html,
+ 	}
+ }
+ 
++/** The top layer's element being painted (VitaSurf). */
++static const struct dom_node *html_top_painting;
++
++/** Whether a box is its element's own, not one inside it that the element
++ * is noted on as well: an inline's or a table's inner box. */
++static bool html_top_box(const struct box *box)
++{
++	return box->node != NULL && nscss_top_layer_rank(box->node) > 0 &&
++			(box->parent == NULL ||
++			 box->parent->node != box->node);
++}
++
++/**
++ * Set a box of the top layer aside, to be painted once everything else is
++ * (VitaSurf).
++ *
++ * \return true if it was, and is not to be painted now
++ */
++static bool html_top_layer_defer(const html_content *html, struct box *box,
++		int x_parent, int y_parent)
++{
++	html_content *mh = (html_content *) html;
++
++	if (!html_top_box(box) || box->node == html_top_painting ||
++			mh->n_fixed >= HTML_FIXED_DEFER_MAX)
++		return false;
++	mh->fixed_box[mh->n_fixed] = box;
++	mh->fixed_x[mh->n_fixed] = x_parent;
++	mh->fixed_y[mh->n_fixed] = y_parent;
++	/* nothing of its ancestors' cuts it */
++	mh->fixed_cp_set[mh->n_fixed] = false;
++	mh->n_fixed++;
++	return true;
++}
++
++/** Fill the view behind an element of the top layer (VitaSurf). */
++static bool html_redraw_backdrop_fill(const html_content *html,
++		unsigned kinds, const struct rect *clip,
++		const struct redraw_context *ctx)
++{
++	plot_style_t fill = {
++		.fill_type = PLOT_OP_TYPE_SOLID,
++		/* the user agent's: rgba(0,0,0,0.1), and black behind what
++		 * is full screen */
++		.fill_colour = (kinds & NSCSS_TOP_FULLSCREEN) ? 0 : 0xe6000000
++	};
++
++	if ((kinds & (NSCSS_TOP_FULLSCREEN | NSCSS_TOP_MODAL)) == 0)
++		return true;
++	return ctx->plot->clip(ctx, clip) == NSERROR_OK &&
++			ctx->plot->rectangle(ctx, &fill, clip) == NSERROR_OK;
++}
++
+ static bool html_redraw_box_inner(const html_content *html, struct box *box,
+ 		int x_parent, int y_parent,
+ 		const struct rect *clip, const float scale,
+@@ -8801,9 +8890,13 @@ static bool html_redraw_box_inner(const html_content *html, struct box *box,
+ 					y_parent);
+ 			box->sticky_dx = html_sticky_offset_x(html, box,
+ 					x_parent);
++		} else if (html_top_layer_defer(html, box, x_parent,
++				y_parent)) {
++			return true;
+ 		} else if (position == CSS_POSITION_FIXED &&
+ 				!(box->flags & ANCHORED) &&
+-				!html_in_fixed(box)) {
++				(!html_in_fixed(box) ||
++				 nscss_top_layer_rank(box->node) > 0)) {
+ 			/* one placed against an anchor stays with it in the
+ 			 * page (VitaSurf); one inside a fixed box is pinned
+ 			 * with it, the scroll already added once: speedtest's
+@@ -10298,6 +10391,52 @@ static bool html_redraw_fixed(const html_content *html, int i,
+ 	return ok;
+ }
+ 
++/**
++ * Paint the boxes a redraw set aside (VitaSurf): the fixed ones in the
++ * order they were met, then the top layer's from the bottom, each of
++ * which may set more aside.
++ */
++static bool html_redraw_set_aside(html_content *html, const struct rect *clip,
++		float scale, colour bg, const struct redraw_context *ctx)
++{
++	bool ok = true;
++	unsigned last = 0;
++	int i;
++
++	html->drawing_fixed = true;
++	for (i = 0; i < html->n_fixed; i++) {
++		if (!html_top_box(html->fixed_box[i]))
++			ok &= html_redraw_fixed(html, i, clip, scale, bg, ctx);
++	}
++	for (;;) {
++		unsigned least = UINT_MAX;
++		int at = -1;
++
++		for (i = 0; i < html->n_fixed; i++) {
++			unsigned rank = html_top_box(html->fixed_box[i]) ?
++				nscss_top_layer_rank(html->fixed_box[i]->node) :
++				0;
++
++			if (rank > last && rank < least) {
++				least = rank;
++				at = i;
++			}
++		}
++		if (at < 0)
++			break;
++		last = least;
++		html_top_painting = html->fixed_box[at]->node;
++		if (!html_probe_active)
++			ok &= html_redraw_backdrop_fill(html,
++				nscss_top_layer_kinds(html_top_painting),
++				clip, ctx);
++		ok &= html_redraw_fixed(html, at, clip, scale, bg, ctx);
++		html_top_painting = NULL;
++	}
++	html->drawing_fixed = false;
++	return ok;
++}
++
+ /* exported interface documented in html/private.h */
+ uint32_t html_redraw_rank(html_content *html, int x, int y)
+ {
+@@ -10310,7 +10449,6 @@ uint32_t html_redraw_rank(html_content *html, int x, int y)
+ 	struct rect clip = { x, y, x + 1, y + 1 };
+ 	int saved_view[6];
+ 	int vx, vy, vw, vh;
+-	int i;
+ 
+ 	if (html->layout == NULL || html_z_top != NULL)
+ 		return 0;
+@@ -10347,11 +10485,7 @@ uint32_t html_redraw_rank(html_content *html, int x, int y)
+ 	html_cp_set = false;
+ 	html_redraw_box(html, html->layout, 0, 0, &clip, 1.0, 0xffffff,
+ 			&ctx);
+-	html->drawing_fixed = true;
+-	for (i = 0; i < html->n_fixed; i++) {
+-		html_redraw_fixed(html, i, &clip, 1.0, 0xffffff, &ctx);
+-	}
+-	html->drawing_fixed = false;
++	html_redraw_set_aside(html, &clip, 1.0, 0xffffff, &ctx);
+ 	html->n_fixed = 0;
+ 
+ 	html->view_x = saved_view[0];
+@@ -10528,18 +10662,8 @@ static bool html_redraw_content(struct content *c,
+ 
+ 		/* the fixed boxes set aside above, on top of everything
+ 		 * (VitaSurf) */
+-		html->drawing_fixed = true;
+-		{
+-			int i;
+-
+-			for (i = 0; i < html->n_fixed; i++) {
+-				result &= html_redraw_fixed(html, i, clip,
+-						data->scale,
+-						pstyle_fill_bg.fill_colour,
+-						ctx);
+-			}
+-		}
+-		html->drawing_fixed = false;
++		result &= html_redraw_set_aside(html, clip, data->scale,
++				pstyle_fill_bg.fill_colour, ctx);
+ 		html->n_fixed = 0;
+ 	}
+ 
+diff --git a/content/handlers/javascript/js.h b/content/handlers/javascript/js.h
+index f4e01c0..200487b 100644
+--- a/content/handlers/javascript/js.h
++++ b/content/handlers/javascript/js.h
+@@ -287,6 +287,10 @@ struct js_media_ui {
+ 	/** the id the frontend draws its picture by, over the page, or 0
+ 	 * when the page draws it (VitaSurf) */
+ 	int gpu_id;
++	/** shown full screen, where its controls go while it plays
++	 * untouched (VitaSurf) */
++	bool fullscreen;
++	bool controls_hidden;
+ };
+ 
+ /** A media element's player state, or false when it has none. */
+@@ -299,4 +303,11 @@ bool js_media_ui(struct dom_node *node, struct js_media_ui *ui);
+  */
+ void js_media_drawn(struct dom_node *node, int w, int h);
+ 
++/**
++ * Have the page showing an element full screen leave it (VitaSurf).
++ *
++ * \return false if no page is
++ */
++bool js_leave_fullscreen(void);
++
+ #endif /* NETSURF_JAVASCRIPT_JS_H_ */
+diff --git a/frontends/framebuffer/gui.c b/frontends/framebuffer/gui.c
+index 48ae575..a7b2620 100644
+--- a/frontends/framebuffer/gui.c
++++ b/frontends/framebuffer/gui.c
+@@ -3180,6 +3180,36 @@ resize_normal_browser_window(struct gui_window *gw, int furniture_width)
+ 			height - furniture_width - toolbar_height);
+ }
+ 
++/* Whether a page has the whole screen (VitaSurf) */
++static bool fb_fullscreen;
++
++/* exported interface documented in framebuffer/gui.h */
++void vitasurf_set_fullscreen(bool on)
++{
++	struct gui_window *gw = window_list;
++	int furniture = nsoption_int(fb_furniture_size);
++	int width, height, top;
++
++	if (gw == NULL || fb_fullscreen == on)
++		return;
++	fb_fullscreen = on;
++	width = fbtk_get_width(gw->window);
++	height = fbtk_get_height(gw->window);
++	top = on || gw->toolbar == NULL ? 0 : fbtk_get_height(gw->toolbar);
++	if (gw->toolbar != NULL)
++		fbtk_set_mapping(gw->toolbar, !on);
++	fbtk_set_mapping(gw->status, !on);
++	fbtk_set_mapping(gw->hscroll, !on);
++	fbtk_set_mapping(gw->bottom_right, !on);
++#ifndef __vita__
++	fbtk_set_mapping(gw->vscroll, !on);
++	width -= on ? 0 : furniture;
++#endif
++	resize_browser_widget(gw, 0, top, width,
++			height - top - (on ? 0 : furniture));
++	fbtk_request_redraw(gw->window);
++}
++
+ static void gui_window_add_to_window_list(struct gui_window *gw)
+ {
+ 	gw->next = NULL;
+diff --git a/frontends/framebuffer/gui.h b/frontends/framebuffer/gui.h
+index abb27c4..2d1f14f 100644
+--- a/frontends/framebuffer/gui.h
++++ b/frontends/framebuffer/gui.h
+@@ -57,6 +57,12 @@ extern struct gui_window *window_list;
+ 
+ void gui_resize(struct fbtk_widget_s *root, int width, int height);
+ 
++/**
++ * Give the page the whole screen, or the browser its toolbar and status bar
++ * back (VitaSurf), for the script engine.
++ */
++void vitasurf_set_fullscreen(bool on);
++
+ #endif /* NETSURF_FB_GUI_H */
+ 
+ /*
+diff --git a/resources/default.css b/resources/default.css
+index 36851ef..b73249c 100644
+--- a/resources/default.css
++++ b/resources/default.css
+@@ -181,6 +181,41 @@ mark {
+  * outright is closer to what the page intends than showing it. */
+ [hidden] { display: none; }
+ dialog:not([open]) { display: none; }
++/* HTML's rendering rules for a dialog, and Fullscreen's for the element
++ * shown so (VitaSurf); both are drawn over the page (redraw.c) */
++dialog {
++	position: absolute;
++	inset-inline-start: 0;
++	inset-inline-end: 0;
++	width: fit-content;
++	height: fit-content;
++	margin: auto;
++	border: solid;
++	padding: 1em;
++	background-color: Canvas;
++	color: CanvasText;
++}
++dialog:modal {
++	position: fixed;
++	overflow: auto;
++	inset-block: 0;
++	max-width: calc(100% - 6px - 2em);
++	max-height: calc(100% - 6px - 2em);
++}
++:fullscreen {
++	position: fixed !important;
++	inset: 0 !important;
++	margin: 0 !important;
++	box-sizing: border-box !important;
++	min-width: 0 !important;
++	max-width: none !important;
++	min-height: 0 !important;
++	max-height: none !important;
++	width: 100% !important;
++	height: 100% !important;
++	transform: none !important;
++	object-fit: contain;
++}
+ /* A popover that is not shown has no box, and one that is gets the UA's
+  * popover styles, as HTML's rendering rules have them (VitaSurf); there
+  * is no top layer here. GitHub keeps each tooltip in the page as a

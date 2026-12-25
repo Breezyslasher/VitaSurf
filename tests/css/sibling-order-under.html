@@ -1,0 +1,19 @@
+<!doctype html><title>Rules that read a sibling's place, and what is under it</title>
+<style>li:last-child a{color:rgb(1,1,1)}.k:first-child b{color:rgb(2,2,2)}#w > div:nth-last-child(2) i{color:rgb(3,3,3)}
+.p + .q u{color:rgb(4,4,4)}:is(section,p):last-child s{color:rgb(5,5,5)}div:not(.n):last-child em{color:rgb(6,6,6)}</style>
+<ul id=l><li><a id=a1>1</a><li><a id=a2>2</a></ul>
+<div id=w><div class=k><b id=b1>b</b><i id=i1>i</i></div><section><s id=s1>s</s></section></div>
+<div id=x><div class=q><u id=u1>u</u></div></div><div id=y><div><em id=e1>e</em></div></div>
+<script>
+/* what a child put in or taken out changes under its siblings; every answer
+   is Chrome's */
+var bad=0;function is(w,id,x){var g=getComputedStyle(document.getElementById(id)).color,k=g===x?'PASS ':'FAIL ';console.log(k+w+' '+g+(g===x?'':', want '+x));}
+function put(p,html,before){var t=document.createElement('template');t.innerHTML=html;p.insertBefore(t.content.firstChild,before);document.body.offsetHeight;}
+var K='rgb(0, 0, 0)',l=document.getElementById('l'),w=document.getElementById('w'),x=document.getElementById('x'),y=document.getElementById('y');
+onload=function(){document.body.offsetHeight;
+is('last li','a2','rgb(1, 1, 1)');put(l,'<li>3',null);is('no longer last','a2',K);l.lastChild.remove();document.body.offsetHeight;is('last again','a2','rgb(1, 1, 1)');
+is('first .k','b1','rgb(2, 2, 2)');put(w,'<div>z</div>',w.firstChild);is('no longer first','b1',K);
+is('second from the end','i1','rgb(3, 3, 3)');is('last section','s1','rgb(5, 5, 5)');put(w,'<div>z</div>',null);is('moved up','i1',K);is('not last','s1',K);
+is('no .p before','u1',K);put(x,'<div class=p></div>',x.firstChild);is('a .p before','u1','rgb(4, 4, 4)');
+is(':not and last','e1','rgb(6, 6, 6)');put(y,'<p></p>',null);is(':not, not last','e1',K);};
+</script>

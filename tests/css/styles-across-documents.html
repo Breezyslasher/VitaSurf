@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<!-- A STYLE, a LINK and an element a page made, put into its frame's document and back. The expected lines are Chrome's. -->
+
+<body style="width:400px"><div id=a>one</div><script>var out=[];function note(s){out.push(s);}</script>
+<script>
+var f=document.createElement('iframe');f.src='about:blank';
+var s=document.createElement('style');s.textContent='div{width:16px;height:17px}';
+var p=document.createElement('div');
+document.body.appendChild(f);
+f.contentDocument.head.appendChild(s);f.contentDocument.body.appendChild(p);
+function say(n){note(''+n+' page '+getComputedStyle(a).width+' frame '+f.contentWindow.getComputedStyle(p).width+' '+f.contentWindow.getComputedStyle(p).height+' sheets '+document.styleSheets.length+' '+f.contentDocument.styleSheets.length+' owner '+(s.ownerDocument===f.contentDocument)+' '+!!s.sheet)}
+say('put');
+s.textContent='div{width:26px;height:17px}';say('changed');
+s.remove();say('removed');
+f.contentDocument.head.appendChild(s);say('back');
+document.head.appendChild(s);say('moved to the page');
+f.contentDocument.head.appendChild(s);say('moved to the frame');
+var l=document.createElement('link');l.rel='stylesheet';l.href='data:text/css,div{width:33px}';l.onload=function(){say('link');
+var t=f.contentDocument.createElement('style');t.textContent='div{width:44px}';document.head.appendChild(t);say('frame style in the page');
+f.remove();say2();};
+function say2(){note(''+'gone '+getComputedStyle(a).width)}
+f.contentDocument.head.appendChild(l);
+</script>
+<script>setTimeout(function(){var want=[
+ "put page 400px frame 16px 17px sheets 0 1 owner true true",
+ "changed page 400px frame 26px 17px sheets 0 1 owner true true",
+ "removed page 400px frame 284px 0px sheets 0 0 owner true false",
+ "back page 400px frame 26px 17px sheets 0 1 owner true true",
+ "moved to the page page 26px frame 284px 0px sheets 1 0 owner false true",
+ "moved to the frame page 400px frame 26px 17px sheets 0 1 owner true true",
+ "link page 400px frame 33px 17px sheets 0 2 owner true true",
+ "frame style in the page page 44px frame 33px 17px sheets 1 2 owner true true",
+ "gone 44px"
+ ];
+ for(var i=0;i<Math.max(out.length,want.length);i++)console.log((out[i]===want[i]?'PASS ':'FAIL ')+out[i]+(out[i]===want[i]?'':', Chrome: '+want[i]));},900);</script>

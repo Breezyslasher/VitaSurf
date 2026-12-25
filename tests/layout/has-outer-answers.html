@@ -1,0 +1,89 @@
+<!DOCTYPE html>
+<title>Rules by another element's :has(), as the page changes</title>
+<!-- What a :has() left of a combinator styles is selected again only where
+     it answers otherwise than when it was last asked. Random changes, one to
+     four at a time, each checked against what matches() says of every rule. -->
+<style>
+#r { width: 600px }
+.b { box-sizing: content-box; width: 10px; height: 10px; margin: 0; padding: 0; border: 0 solid; overflow: hidden }
+.z:has(.x) .b { width: 21px }
+.z:has(> .y) > .b { height: 22px }
+.z:not(:has(.x)) .b { padding-left: 3px }
+.w:has(.x .y) .b { padding-top: 4px }
+.z:has(.x):has(.y) .b { padding-right: 5px }
+.w:has([data-k="1"]) .z .b { padding-bottom: 6px }
+.z:has(+ .z) .b { border-left-width: 7px }
+.w:has(.x:last-child) .b { border-top-width: 8px }
+:is(.z, .w):has(.y.x) .b { border-right-width: 9px }
+.z:has(.x) + .z .b { border-bottom-width: 2px }
+.b:not(.z:not(:has(.x)) .b) { margin-left: 1px }
+</style>
+<div id=r class=w></div>
+<script>
+var rules = [
+ ['.z:has(.x) .b', 'w', 21, 10], ['.z:has(> .y) > .b', 'h', 22, 10],
+ ['.z:not(:has(.x)) .b', 'pl', 3, 0],
+ ['.w:has(.x .y) .b', 'pt', 4, 0], ['.z:has(.x):has(.y) .b', 'pr', 5, 0],
+ ['.w:has([data-k="1"]) .z .b', 'pb', 6, 0], ['.z:has(+ .z) .b', 'bl', 7, 0],
+ ['.w:has(.x:last-child) .b', 'bt', 8, 0],
+ ['.z:has(.y.x) .b, .w:has(.y.x) .b', 'br', 9, 0],
+ ['.z:has(.x) + .z .b', 'bb', 2, 0],
+ ['.b:not(.z:not(:has(.x)) .b)', 'ml', 1, 0]];
+var seed = +(location.hash.slice(1) || 7);
+function rnd(n) { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return (seed >> 8) % n; }
+var r = document.getElementById('r');
+function mk() {
+  var d = document.createElement('div'), k = rnd(6);
+  if (k == 0) d.className = 'z'; else if (k == 1) d.className = 'w z';
+  else if (k == 2) d.className = 'x'; else if (k == 3) d.className = 'y';
+  else if (k == 4) d.className = 'b'; else d.className = 'b';
+  if (rnd(8) == 0) d.setAttribute('data-k', rnd(2));
+  if (k < 2) for (var i = rnd(4); i > 0; i--) d.appendChild(mk());
+  if (k == 2 && rnd(2)) { var y = document.createElement('i'); y.className = 'y'; d.appendChild(y); }
+  return d;
+}
+for (var i = 0; i < 12; i++) r.appendChild(mk());
+function all() { return r.querySelectorAll('div'); }
+function step() {
+  var l = all(), e = l[rnd(l.length)], k = rnd(9), p;
+  if (!e) { r.appendChild(mk()); return 'fill'; }
+  switch (k) {
+  case 0: case 1: e.appendChild(mk()); return 'append';
+  case 2: e.parentNode.insertBefore(mk(), e); return 'insert';
+  case 3: case 4: e.remove(); return 'remove';
+  case 5: e.classList.toggle('x'); return 'x';
+  case 6: e.classList.toggle('y'); return 'y';
+  case 7: e.setAttribute('data-k', rnd(2)); return 'data';
+  default: p = l[rnd(l.length)]; if (!e.contains(p)) p.appendChild(e); return 'move';
+  }
+}
+function check(what) {
+  var bs = r.querySelectorAll('.b'), bad = 0;
+  for (var i = 0; i < bs.length; i++) {
+    var b = bs[i], want = { w: 10, h: 10, pl: 0, pt: 0, pr: 0, pb: 0, bl: 0, bt: 0, br: 0, bb: 0, ml: 0 };
+    rules.forEach(function (q) { if (b.matches(q[0])) want[q[1]] = q[2]; });
+    var ml = Math.round(b.getBoundingClientRect().left - b.parentNode.getBoundingClientRect().left - b.parentNode.clientLeft - parseFloat(getComputedStyle(b.parentNode).paddingLeft));
+    var bl = b.clientLeft, bt = b.clientTop, cw = b.clientWidth, ch = b.clientHeight;
+    var ow = b.offsetWidth, oh = b.offsetHeight;
+    var W = want.w + want.pl + want.pr, H = want.h + want.pt + want.pb;
+    if (ml != want.ml || bl != want.bl || bt != want.bt || cw != W || ch != H ||
+        ow != W + want.bl + want.br || oh != H + want.bt + want.bb) {
+      if (!bad++) console.log('bad after ' + what + ': ' + [ml, bl, bt, cw, ch, ow, oh] + ' want ' +
+         [want.ml, want.bl, want.bt, W, H, W + want.bl + want.br, H + want.bt + want.bb]);
+    }
+  }
+  return bad;
+}
+var bad = check('start'), n = 0;
+function run() {
+  for (var j = 0; j < 20 && n < 150; j++, n++) {
+    var w = [];
+    for (var i = 1 + rnd(3); i > 0; i--) w.push(step());
+    if (check(n + ' ' + w.join()) && ++bad > 5) n = 1000;
+    while (r.children.length > 25) r.lastChild.remove();
+  }
+  if (n < 150) setTimeout(run, 0);
+  else console.log((bad ? 'FAIL ' : 'PASS ') + 'outer :has() after ' + n + ' rounds of changes, ' + bad + ' wrong');
+}
+onload = function () { setTimeout(run, 50); };
+</script>

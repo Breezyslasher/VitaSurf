@@ -31,10 +31,13 @@ over a stub SDK.
   answers Chrome gave (`WANT`); set it to `null` and the page prints its own.
   `tests/harness/expected.txt` names those that cannot pass in the harness.
 - `tests/bench/*.html`: timings, printed on the console.
-- `*-test.sh NSMONKEY`: a page driven by commands; each says what it must print.
+- `*-test.sh NSMONKEY`: a page driven by commands, or one from a server of its
+  own; each says what it must print and exits so. `tests/run.sh commands` runs them.
 - `*-server.py PORT`: a server with pages of its own to open, for what a file
   cannot show (headers, redirects, slow answers); each says how to run it.
-- `run.sh` in `media`, `surface`, `net`, `linux`, `cdm`: native tests of C code,
+- `paint/*.html`: the colours on top at points of the page, which
+  `tests/paint/run.py` works out from what the harness is asked to fill.
+- `run.sh` in `media`, `surface`, `net`, `linux`, `cdm`, `font`, `jit`: native tests of C code,
   under AddressSanitizer and as 32-bit ARM where those are installed.
 
 ## Environment

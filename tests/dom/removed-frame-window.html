@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<!-- The window of an iframe that was taken out of the document, which script
+     may still hold: it keeps its address and its interfaces, and has nothing
+     around it. Its location was undefined once its page had closed, so what
+     the prelude reads there threw, as on homedepot.com, whose bot check takes
+     navigator from such a window. Expected values are Chrome's. -->
+<body><iframe id=f></iframe><iframe id=g srcdoc="<p>x"></iframe><iframe id=h></iframe>
+<script>
+function is(n, got, want) {
+  console.log((got === want ? 'PASS ' : 'FAIL ') + n +
+    (got === want ? '' : ': got ' + got + ', want ' + want)); }
+function look(n, w, doc, nav, loc, url) {
+  function read(k, f, want) {
+    var r; try { r = f(); } catch (e) { r = '!' + e; }
+    is(n + ' ' + k, r, want); }
+  read('location', function () { return w.location === loc; }, true);
+  read('href', function () { return w.location.href; }, url);
+  read('string', function () { return String(loc); }, url);
+  read('protocol', function () { return loc.protocol; }, 'about:');
+  read('origin', function () { return w.origin; }, window.origin);
+  read('isSecureContext', function () { return w.isSecureContext; }, isSecureContext);
+  read('geolocation', function () { return typeof nav.geolocation; }, 'object');
+  read('userAgent', function () { return nav.userAgent; }, navigator.userAgent);
+  read('parent', function () { return w.parent; }, null);
+  read('top', function () { return w.top; }, null);
+  read('closed', function () { return w.closed; }, true);
+  read('frameElement', function () { return w.frameElement; }, null);
+  read('self', function () { return w.self === w; }, true);
+  read('defaultView', function () { return doc.defaultView; }, null); }
+onload = function () {
+  var f = document.getElementById('f'), g = document.getElementById('g'),
+    h = document.getElementById('h'), a = f.contentWindow, b = g.contentWindow,
+    c = h.contentWindow, ad = a.document, bd = b.document, an = a.navigator,
+    bn = b.navigator, al = a.location, bl = b.location;
+  is('closed, in the document', a.closed, false);
+  is('parent, in the document', a.parent, window);
+  is('frameElement, in the document', a.frameElement, f);
+  is('defaultView, in the document', ad.defaultView, a);
+  f.remove(); g.remove();
+  look('blank, at once,', a, ad, an, al, 'about:blank');
+  look('srcdoc, at once,', b, bd, bn, bl, 'about:srcdoc');
+  setTimeout(function () {
+    look('blank, later,', a, ad, an, al, 'about:blank');
+    look('srcdoc, later,', b, bd, bn, bl, 'about:srcdoc');
+    is('innerWidth, later', a.innerWidth, 0);
+    is('one still there', c.closed, false);
+    is('its parent', c.parent, window);
+    is('this window', window.closed, false);
+    is('this window\'s parent', window.parent, window); }, 400); };
+</script>

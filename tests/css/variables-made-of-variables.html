@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<!-- Variables made of others are worked out when they are read, where they were declared: through cycles, fallbacks, inherit and initial, pseudo-elements and style attributes, and after each kind of change. The expected lines are Chrome's. -->
+
+<script>var out=[];function note(s){out.push(s);}</script>
+<style>
+:root{--a:var(--b);--b:1;--c:var(--c);--d:var(--e);--e:var(--d,9);--f:var(--nope);--g:var(--nope,7);--h:initial;--i:var(--h,5);--j:var(--k) x;--k: ;--l:var(--f,4)}
+.p{--b:2;--m:var(--a);--n:var(--b);--o:var(--m) var(--n);--f:3}
+.q{--a:inherit;--n:var(--g);--b:var(--o)}
+.r{--n:unset;--p:var(--q);--q:var(--r);--r:var(--p);--s:var(--p,8)}
+.s{--b:4;--t:calc(var(--b) + var(--a))}
+.t{--b:4!important;--b:5}
+i{z-index:var(--b);order:var(--a)}
+i::before{--b:6;--u:var(--b)var(--a);content:"x"}
+</style>
+<div class=p><div class=q><div class=r><i class=s id=x1></i><i class=t style="--b:7;--v:var(--b)" id=x2></i></div></div><i id=x3></i><i class=t style="--b:7!important;--v:var(--b)" id=x4></i></div><div class="p r"><i id=x5 class=q></i></div><i id=x6></i>
+<script>
+const names='abcdefghiklmnopqrstv'.split('');
+function dump(w){for(const e of document.querySelectorAll('.p,.q,.r,i'))for(const ps of [null,'::before']){if(ps&&e.tagName!=='I')continue;const s=getComputedStyle(e,ps);note(''+w+' '+(e.id||e.className)+(ps||'')+' '+names.map(n=>n+'='+s.getPropertyValue('--'+n)).join('|')+' '+s.zIndex+' '+s.order);}}
+dump('first');document.documentElement.style.setProperty('--b','11');dump('root');document.querySelector('.p').className='';dump('class');
+const st=document.createElement('style');st.textContent='i{--a:var(--b);--b:var(--e)}';document.body.append(st);dump('sheet');st.remove();dump('gone');
+</script>
+<script>onload=function(){var want=[
+ "first p a=1|b=2|c=|d=|e=|f=3|g=7|h=|i=5|k=|l=4|m=1|n=2|o=1 2|p=|q=|r=|s=|t=|v= auto 0",
+ "first q a=1|b=1 2|c=|d=|e=|f=3|g=7|h=|i=5|k=|l=4|m=1|n=7|o=1 2|p=|q=|r=|s=|t=|v= auto 0",
+ "first r a=1|b=1 2|c=|d=|e=|f=3|g=7|h=|i=5|k=|l=4|m=1|n=7|o=1 2|p=|q=|r=|s=8|t=|v= auto 0",
+ "first x1 a=1|b=4|c=|d=|e=|f=3|g=7|h=|i=5|k=|l=4|m=1|n=7|o=1 2|p=|q=|r=|s=8|t=calc(4 + 1)|v= 4 1",
+ "first x1::before a=1|b=6|c=|d=|e=|f=3|g=7|h=|i=5|k=|l=4|m=1|n=7|o=1 2|p=|q=|r=|s=8|t=calc(4 + 1)|v= auto 0",
+ "first x2 a=1|b=4|c=|d=|e=|f=3|g=7|h=|i=5|k=|l=4|m=1|n=7|o=1 2|p=|q=|r=|s=8|t=|v=4 4 1",
+ "first x2::before a=1|b=6|c=|d=|e=|f=3|g=7|h=|i=5|k=|l=4|m=1|n=7|o=1 2|p=|q=|r=|s=8|t=|v=4 auto 0",
+ "first x3 a=1|b=2|c=|d=|e=|f=3|g=7|h=|i=5|k=|l=4|m=1|n=2|o=1 2|p=|q=|r=|s=|t=|v= 2 1",
+ "first x3::before a=1|b=6|c=|d=|e=|f=3|g=7|h=|i=5|k=|l=4|m=1|n=2|o=1 2|p=|q=|r=|s=|t=|v= auto 0",
+ "first x4 a=1|b=7|c=|d=|e=|f=3|g=7|h=|i=5|k=|l=4|m=1|n=2|o=1 2|p=|q=|r=|s=|t=|v=7 7 1",
+ "first x4::before a=1|b=6|c=|d=|e=|f=3|g=7|h=|i=5|k=|l=4|m=1|n=2|o=1 2|p=|q=|r=|s=|t=|v=7 auto 0",
+ "first p r a=1|b=2|c=|d=|e=|f=3|g=7|h=|i=5|k=|l=4|m=1|n=|o=|p=|q=|r=|s=8|t=|v= auto 0",
+ "first x5 a=1|b=|c=|d=|e=|f=3|g=7|h=|i=5|k=|l=4|m=1|n=7|o=|p=|q=|r=|s=8|t=|v= auto 1",
+ "first x5::before a=1|b=6|c=|d=|e=|f=3|g=7|h=|i=5|k=|l=4|m=1|n=7|o=|p=|q=|r=|s=8|t=|v= auto 0",
+ "first x6 a=1|b=1|c=|d=|e=|f=|g=7|h=|i=5|k=|l=4|m=|n=|o=|p=|q=|r=|s=|t=|v= 1 1",
+ "first x6::before a=1|b=6|c=|d=|e=|f=|g=7|h=|i=5|k=|l=4|m=|n=|o=|p=|q=|r=|s=|t=|v= auto 0",
+ "root p a=11|b=2|c=|d=|e=|f=3|g=7|h=|i=5|k=|l=4|m=11|n=2|o=11 2|p=|q=|r=|s=|t=|v= auto 0",
+ "root q a=11|b=11 2|c=|d=|e=|f=3|g=7|h=|i=5|k=|l=4|m=11|n=7|o=11 2|p=|q=|r=|s=|t=|v= auto 0",
+ "root r a=11|b=11 2|c=|d=|e=|f=3|g=7|h=|i=5|k=|l=4|m=11|n=7|o=11 2|p=|q=|r=|s=8|t=|v= auto 0",
+ "root x1 a=11|b=4|c=|d=|e=|f=3|g=7|h=|i=5|k=|l=4|m=11|n=7|o=11 2|p=|q=|r=|s=8|t=calc(4 + 11)|v= 4 11",
+ "root x1::before a=11|b=6|c=|d=|e=|f=3|g=7|h=|i=5|k=|l=4|m=11|n=7|o=11 2|p=|q=|r=|s=8|t=calc(4 + 11)|v= auto 0",
+ "root x2 a=11|b=4|c=|d=|e=|f=3|g=7|h=|i=5|k=|l=4|m=11|n=7|o=11 2|p=|q=|r=|s=8|t=|v=4 4 11",
+ "root x2::before a=11|b=6|c=|d=|e=|f=3|g=7|h=|i=5|k=|l=4|m=11|n=7|o=11 2|p=|q=|r=|s=8|t=|v=4 auto 0",
+ "root x3 a=11|b=2|c=|d=|e=|f=3|g=7|h=|i=5|k=|l=4|m=11|n=2|o=11 2|p=|q=|r=|s=|t=|v= 2 11",
+ "root x3::before a=11|b=6|c=|d=|e=|f=3|g=7|h=|i=5|k=|l=4|m=11|n=2|o=11 2|p=|q=|r=|s=|t=|v= auto 0",
+ "root x4 a=11|b=7|c=|d=|e=|f=3|g=7|h=|i=5|k=|l=4|m=11|n=2|o=11 2|p=|q=|r=|s=|t=|v=7 7 11",
+ "root x4::before a=11|b=6|c=|d=|e=|f=3|g=7|h=|i=5|k=|l=4|m=11|n=2|o=11 2|p=|q=|r=|s=|t=|v=7 auto 0",
+ "root p r a=11|b=2|c=|d=|e=|f=3|g=7|h=|i=5|k=|l=4|m=11|n=|o=|p=|q=|r=|s=8|t=|v= auto 0",
+ "root x5 a=11|b=|c=|d=|e=|f=3|g=7|h=|i=5|k=|l=4|m=11|n=7|o=|p=|q=|r=|s=8|t=|v= auto 11",
+ "root x5::before a=11|b=6|c=|d=|e=|f=3|g=7|h=|i=5|k=|l=4|m=11|n=7|o=|p=|q=|r=|s=8|t=|v= auto 0",
+ "root x6 a=11|b=11|c=|d=|e=|f=|g=7|h=|i=5|k=|l=4|m=|n=|o=|p=|q=|r=|s=|t=|v= 11 11",
+ "root x6::before a=11|b=6|c=|d=|e=|f=|g=7|h=|i=5|k=|l=4|m=|n=|o=|p=|q=|r=|s=|t=|v= auto 0",
+ "class q a=11|b=|c=|d=|e=|f=|g=7|h=|i=5|k=|l=4|m=|n=7|o=|p=|q=|r=|s=|t=|v= auto 0",
+ "class r a=11|b=|c=|d=|e=|f=|g=7|h=|i=5|k=|l=4|m=|n=7|o=|p=|q=|r=|s=8|t=|v= auto 0",
+ "class x1 a=11|b=4|c=|d=|e=|f=|g=7|h=|i=5|k=|l=4|m=|n=7|o=|p=|q=|r=|s=8|t=calc(4 + 11)|v= 4 11",
+ "class x1::before a=11|b=6|c=|d=|e=|f=|g=7|h=|i=5|k=|l=4|m=|n=7|o=|p=|q=|r=|s=8|t=calc(4 + 11)|v= auto 0",
+ "class x2 a=11|b=4|c=|d=|e=|f=|g=7|h=|i=5|k=|l=4|m=|n=7|o=|p=|q=|r=|s=8|t=|v=4 4 11",
+ "class x2::before a=11|b=6|c=|d=|e=|f=|g=7|h=|i=5|k=|l=4|m=|n=7|o=|p=|q=|r=|s=8|t=|v=4 auto 0",
+ "class x3 a=11|b=11|c=|d=|e=|f=|g=7|h=|i=5|k=|l=4|m=|n=|o=|p=|q=|r=|s=|t=|v= 11 11",
+ "class x3::before a=11|b=6|c=|d=|e=|f=|g=7|h=|i=5|k=|l=4|m=|n=|o=|p=|q=|r=|s=|t=|v= auto 0",
+ "class x4 a=11|b=7|c=|d=|e=|f=|g=7|h=|i=5|k=|l=4|m=|n=|o=|p=|q=|r=|s=|t=|v=7 7 11",
+ "class x4::before a=11|b=6|c=|d=|e=|f=|g=7|h=|i=5|k=|l=4|m=|n=|o=|p=|q=|r=|s=|t=|v=7 auto 0",
+ "class p r a=11|b=2|c=|d=|e=|f=3|g=7|h=|i=5|k=|l=4|m=11|n=|o=|p=|q=|r=|s=8|t=|v= auto 0",
+ "class x5 a=11|b=|c=|d=|e=|f=3|g=7|h=|i=5|k=|l=4|m=11|n=7|o=|p=|q=|r=|s=8|t=|v= auto 11",
+ "class x5::before a=11|b=6|c=|d=|e=|f=3|g=7|h=|i=5|k=|l=4|m=11|n=7|o=|p=|q=|r=|s=8|t=|v= auto 0",
+ "class x6 a=11|b=11|c=|d=|e=|f=|g=7|h=|i=5|k=|l=4|m=|n=|o=|p=|q=|r=|s=|t=|v= 11 11",
+ "class x6::before a=11|b=6|c=|d=|e=|f=|g=7|h=|i=5|k=|l=4|m=|n=|o=|p=|q=|r=|s=|t=|v= auto 0",
+ "sheet q a=11|b=|c=|d=|e=|f=|g=7|h=|i=5|k=|l=4|m=|n=7|o=|p=|q=|r=|s=|t=|v= auto 0",
+ "sheet r a=11|b=|c=|d=|e=|f=|g=7|h=|i=5|k=|l=4|m=|n=7|o=|p=|q=|r=|s=8|t=|v= auto 0",
+ "sheet x1 a=4|b=4|c=|d=|e=|f=|g=7|h=|i=5|k=|l=4|m=|n=7|o=|p=|q=|r=|s=8|t=calc(4 + 4)|v= 4 4",
+ "sheet x1::before a=4|b=6|c=|d=|e=|f=|g=7|h=|i=5|k=|l=4|m=|n=7|o=|p=|q=|r=|s=8|t=calc(4 + 4)|v= auto 0",
+ "sheet x2 a=4|b=4|c=|d=|e=|f=|g=7|h=|i=5|k=|l=4|m=|n=7|o=|p=|q=|r=|s=8|t=|v=4 4 4",
+ "sheet x2::before a=4|b=6|c=|d=|e=|f=|g=7|h=|i=5|k=|l=4|m=|n=7|o=|p=|q=|r=|s=8|t=|v=4 auto 0",
+ "sheet x3 a=|b=|c=|d=|e=|f=|g=7|h=|i=5|k=|l=4|m=|n=|o=|p=|q=|r=|s=|t=|v= auto 0",
+ "sheet x3::before a=|b=6|c=|d=|e=|f=|g=7|h=|i=5|k=|l=4|m=|n=|o=|p=|q=|r=|s=|t=|v= auto 0",
+ "sheet x4 a=7|b=7|c=|d=|e=|f=|g=7|h=|i=5|k=|l=4|m=|n=|o=|p=|q=|r=|s=|t=|v=7 7 7",
+ "sheet x4::before a=7|b=6|c=|d=|e=|f=|g=7|h=|i=5|k=|l=4|m=|n=|o=|p=|q=|r=|s=|t=|v=7 auto 0",
+ "sheet p r a=11|b=2|c=|d=|e=|f=3|g=7|h=|i=5|k=|l=4|m=11|n=|o=|p=|q=|r=|s=8|t=|v= auto 0",
+ "sheet x5 a=11|b=|c=|d=|e=|f=3|g=7|h=|i=5|k=|l=4|m=11|n=7|o=|p=|q=|r=|s=8|t=|v= auto 11",
+ "sheet x5::before a=11|b=6|c=|d=|e=|f=3|g=7|h=|i=5|k=|l=4|m=11|n=7|o=|p=|q=|r=|s=8|t=|v= auto 0",
+ "sheet x6 a=|b=|c=|d=|e=|f=|g=7|h=|i=5|k=|l=4|m=|n=|o=|p=|q=|r=|s=|t=|v= auto 0",
+ "sheet x6::before a=|b=6|c=|d=|e=|f=|g=7|h=|i=5|k=|l=4|m=|n=|o=|p=|q=|r=|s=|t=|v= auto 0",
+ "gone q a=11|b=|c=|d=|e=|f=|g=7|h=|i=5|k=|l=4|m=|n=7|o=|p=|q=|r=|s=|t=|v= auto 0",
+ "gone r a=11|b=|c=|d=|e=|f=|g=7|h=|i=5|k=|l=4|m=|n=7|o=|p=|q=|r=|s=8|t=|v= auto 0",
+ "gone x1 a=11|b=4|c=|d=|e=|f=|g=7|h=|i=5|k=|l=4|m=|n=7|o=|p=|q=|r=|s=8|t=calc(4 + 11)|v= 4 11",
+ "gone x1::before a=11|b=6|c=|d=|e=|f=|g=7|h=|i=5|k=|l=4|m=|n=7|o=|p=|q=|r=|s=8|t=calc(4 + 11)|v= auto 0",
+ "gone x2 a=11|b=4|c=|d=|e=|f=|g=7|h=|i=5|k=|l=4|m=|n=7|o=|p=|q=|r=|s=8|t=|v=4 4 11",
+ "gone x2::before a=11|b=6|c=|d=|e=|f=|g=7|h=|i=5|k=|l=4|m=|n=7|o=|p=|q=|r=|s=8|t=|v=4 auto 0",
+ "gone x3 a=11|b=11|c=|d=|e=|f=|g=7|h=|i=5|k=|l=4|m=|n=|o=|p=|q=|r=|s=|t=|v= 11 11",
+ "gone x3::before a=11|b=6|c=|d=|e=|f=|g=7|h=|i=5|k=|l=4|m=|n=|o=|p=|q=|r=|s=|t=|v= auto 0",
+ "gone x4 a=11|b=7|c=|d=|e=|f=|g=7|h=|i=5|k=|l=4|m=|n=|o=|p=|q=|r=|s=|t=|v=7 7 11",
+ "gone x4::before a=11|b=6|c=|d=|e=|f=|g=7|h=|i=5|k=|l=4|m=|n=|o=|p=|q=|r=|s=|t=|v=7 auto 0",
+ "gone p r a=11|b=2|c=|d=|e=|f=3|g=7|h=|i=5|k=|l=4|m=11|n=|o=|p=|q=|r=|s=8|t=|v= auto 0",
+ "gone x5 a=11|b=|c=|d=|e=|f=3|g=7|h=|i=5|k=|l=4|m=11|n=7|o=|p=|q=|r=|s=8|t=|v= auto 11",
+ "gone x5::before a=11|b=6|c=|d=|e=|f=3|g=7|h=|i=5|k=|l=4|m=11|n=7|o=|p=|q=|r=|s=8|t=|v= auto 0",
+ "gone x6 a=11|b=11|c=|d=|e=|f=|g=7|h=|i=5|k=|l=4|m=|n=|o=|p=|q=|r=|s=|t=|v= 11 11",
+ "gone x6::before a=11|b=6|c=|d=|e=|f=|g=7|h=|i=5|k=|l=4|m=|n=|o=|p=|q=|r=|s=|t=|v= auto 0"
+ ];
+ for(var i=0;i<Math.max(out.length,want.length);i++)console.log((out[i]===want[i]?'PASS ':'FAIL ')+out[i]+(out[i]===want[i]?'':', Chrome: '+want[i]));};</script>

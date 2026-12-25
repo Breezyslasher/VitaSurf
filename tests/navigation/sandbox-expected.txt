@@ -1,0 +1,164 @@
+sandbox: srcdoc | from http://127.0.0.1:PORT, a document, its window true
+sandbox: srcdoc | origin=http://127.0.0.1:PORT true 127.0.0.1
+sandbox: srcdoc | localStorage=kept
+sandbox: srcdoc | sessionStorage=object
+sandbox: srcdoc | cookie=lax=1; strict=1
+sandbox: srcdoc | set cookie=set
+sandbox: srcdoc | indexedDB=object
+sandbox: srcdoc | databases=there
+sandbox: srcdoc | caches=there
+sandbox: srcdoc | locks=1
+sandbox: srcdoc | estimate=there
+sandbox: srcdoc | parent=object
+sandbox: srcdoc | frameElement=IFRAME
+sandbox: srcdoc | confirm=not asked
+sandbox: srcdoc | open=not asked
+sandbox: srcdoc | top=not asked
+sandbox: srcdoc | a frame of its own=http://127.0.0.1:PORT
+sandbox: srcdoc | object URL=blob:http:
+sandbox: srcdoc | object fetched=x
+sandbox: srcdoc | worker=http://127.0.0.1:PORT
+sandbox: srcdoc | its site=plain
+sandbox: srcdoc | echo=origin None, cookies frame lax strict, same-origin, cors
+sandbox: srcdoc | echo include=origin None, cookies frame lax strict, same-origin, cors
+sandbox: srcdoc | to its own origin=heard
+sandbox: blob | from http://127.0.0.1:PORT, a document, its window true
+sandbox: blob | origin=http://127.0.0.1:PORT true 127.0.0.1
+sandbox: blob | localStorage=kept
+sandbox: blob | sessionStorage=object
+sandbox: blob | cookie=
+sandbox: blob | set cookie=set
+sandbox: blob | indexedDB=object
+sandbox: blob | databases=there
+sandbox: blob | caches=there
+sandbox: blob | locks=1
+sandbox: blob | estimate=there
+sandbox: blob | parent=object
+sandbox: blob | frameElement=IFRAME
+sandbox: blob | confirm=not asked
+sandbox: blob | open=not asked
+sandbox: blob | top=not asked
+sandbox: blob | a frame of its own=http://127.0.0.1:PORT
+sandbox: blob | object URL=blob:http:
+sandbox: blob | object fetched=x
+sandbox: blob | worker=http://127.0.0.1:PORT
+sandbox: blob | its site=plain
+sandbox: blob | echo=origin None, cookies frame lax strict, same-origin, cors
+sandbox: blob | echo include=origin None, cookies frame lax strict, same-origin, cors
+sandbox: blob | to its own origin=heard
+sandbox: written | from http://127.0.0.1:PORT, a document, its window true
+sandbox: written | origin=http://127.0.0.1:PORT true 127.0.0.1
+sandbox: written | localStorage=kept
+sandbox: written | sessionStorage=object
+sandbox: written | cookie=lax=1; strict=1; frame=1
+sandbox: written | set cookie=set
+sandbox: written | indexedDB=object
+sandbox: written | databases=there
+sandbox: written | caches=there
+sandbox: written | locks=1
+sandbox: written | estimate=there
+sandbox: written | parent=object
+sandbox: written | frameElement=IFRAME
+sandbox: written | confirm=not asked
+sandbox: written | open=not asked
+sandbox: written | top=not asked
+sandbox: written | a frame of its own=http://127.0.0.1:PORT
+sandbox: written | object URL=blob:http:
+sandbox: written | object fetched=x
+sandbox: written | worker=http://127.0.0.1:PORT
+sandbox: written | its site=plain
+sandbox: written | echo=origin None, cookies frame lax strict, same-origin, cors
+sandbox: written | echo include=origin None, cookies frame lax strict, same-origin, cors
+sandbox: written | to its own origin=heard
+sandbox: nothing allowed | no script
+sandbox: scripts | from null, no document, its window true
+sandbox: scripts | origin=null true 
+sandbox: scripts | localStorage=SecurityError: Failed to read the 'localStorage' property from 'Window': The document is sandboxed and lacks the 'allow-same-origin' flag.
+sandbox: scripts | sessionStorage=SecurityError: Failed to read the 'sessionStorage' property from 'Window': The document is sandboxed and lacks the 'allow-same-origin' flag.
+sandbox: scripts | cookie=SecurityError: Failed to read the 'cookie' property from 'Document': The document is sandboxed and lacks the 'allow-same-origin' flag.
+sandbox: scripts | set cookie=SecurityError: Failed to set the 'cookie' property on 'Document': The document is sandboxed and lacks the 'allow-same-origin' flag.
+sandbox: scripts | indexedDB=SecurityError: Failed to execute 'open' on 'IDBFactory': access to the Indexed Database API is denied in this context.
+sandbox: scripts | databases=SecurityError: Failed to execute 'databases' on 'IDBFactory': Access to the IndexedDB API is denied in this context.
+sandbox: scripts | caches=SecurityError: Failed to read the 'caches' property from 'Window': Cache storage is disabled because the context is sandboxed and lacks the 'allow-same-origin' flag.
+sandbox: scripts | locks=SecurityError: Failed to execute 'request' on 'LockManager': Access to the Locks API is denied in this context.
+sandbox: scripts | estimate=TypeError: Failed to execute 'estimate' on 'StorageManager': The operation is not supported in this context.
+sandbox: scripts | parent=SecurityError
+sandbox: scripts | frameElement=null
+sandbox: scripts | confirm=false
+sandbox: scripts | open=null
+sandbox: scripts | top=SecurityError
+sandbox: scripts | a frame of its own=apart
+sandbox: scripts | object URL=blob:null
+sandbox: scripts | object fetched=x
+sandbox: scripts | worker=null
+sandbox: scripts | its site=TypeError: Failed to fetch
+sandbox: scripts | echo=origin null, cookies none, cross-site, cors
+sandbox: scripts | echo include=origin null, cookies none, cross-site, cors
+sandbox: scripts | to its own origin=heard
+sandbox: blob, scripts | from null, no document, its window true
+sandbox: blob, scripts | origin=null true 
+sandbox: blob, scripts | localStorage=SecurityError: Failed to read the 'localStorage' property from 'Window': The document is sandboxed and lacks the 'allow-same-origin' flag.
+sandbox: blob, scripts | sessionStorage=SecurityError: Failed to read the 'sessionStorage' property from 'Window': The document is sandboxed and lacks the 'allow-same-origin' flag.
+sandbox: blob, scripts | cookie=SecurityError: Failed to read the 'cookie' property from 'Document': The document is sandboxed and lacks the 'allow-same-origin' flag.
+sandbox: blob, scripts | set cookie=SecurityError: Failed to set the 'cookie' property on 'Document': The document is sandboxed and lacks the 'allow-same-origin' flag.
+sandbox: blob, scripts | indexedDB=SecurityError: Failed to execute 'open' on 'IDBFactory': access to the Indexed Database API is denied in this context.
+sandbox: blob, scripts | databases=SecurityError: Failed to execute 'databases' on 'IDBFactory': Access to the IndexedDB API is denied in this context.
+sandbox: blob, scripts | caches=SecurityError: Failed to read the 'caches' property from 'Window': Cache storage is disabled because the context is sandboxed and lacks the 'allow-same-origin' flag.
+sandbox: blob, scripts | locks=SecurityError: Failed to execute 'request' on 'LockManager': Access to the Locks API is denied in this context.
+sandbox: blob, scripts | estimate=TypeError: Failed to execute 'estimate' on 'StorageManager': The operation is not supported in this context.
+sandbox: blob, scripts | parent=SecurityError
+sandbox: blob, scripts | frameElement=null
+sandbox: blob, scripts | confirm=false
+sandbox: blob, scripts | open=null
+sandbox: blob, scripts | top=SecurityError
+sandbox: blob, scripts | a frame of its own=apart
+sandbox: blob, scripts | object URL=blob:null
+sandbox: blob, scripts | object fetched=x
+sandbox: blob, scripts | worker=null
+sandbox: blob, scripts | its site=TypeError: Failed to fetch
+sandbox: blob, scripts | echo=origin null, cookies none, cross-site, cors
+sandbox: blob, scripts | echo include=origin null, cookies none, cross-site, cors
+sandbox: blob, scripts | to its own origin=heard
+sandbox: scripts and origin | from http://127.0.0.1:PORT, a document, its window true
+sandbox: scripts and origin | origin=http://127.0.0.1:PORT true 127.0.0.1
+sandbox: scripts and origin | localStorage=kept
+sandbox: scripts and origin | sessionStorage=object
+sandbox: scripts and origin | cookie=lax=1; strict=1; frame=1
+sandbox: scripts and origin | set cookie=set
+sandbox: scripts and origin | indexedDB=object
+sandbox: scripts and origin | databases=there
+sandbox: scripts and origin | caches=there
+sandbox: scripts and origin | locks=1
+sandbox: scripts and origin | estimate=there
+sandbox: scripts and origin | parent=object
+sandbox: scripts and origin | frameElement=IFRAME
+sandbox: scripts and origin | confirm=false
+sandbox: scripts and origin | open=null
+sandbox: scripts and origin | top=not asked
+sandbox: scripts and origin | a frame of its own=http://127.0.0.1:PORT
+sandbox: scripts and origin | object URL=blob:http:
+sandbox: scripts and origin | object fetched=x
+sandbox: scripts and origin | worker=http://127.0.0.1:PORT
+sandbox: scripts and origin | its site=plain
+sandbox: scripts and origin | echo=origin None, cookies frame lax strict, same-origin, cors
+sandbox: scripts and origin | echo include=origin None, cookies frame lax strict, same-origin, cors
+sandbox: scripts and origin | to its own origin=heard
+sandbox: a blank one | its document null
+sandbox: own site, omit | basic 200 true origin None, cookies none, same-origin, cors
+sandbox: own site, same-origin | basic 200 true origin None, cookies frame lax strict, same-origin, cors
+sandbox: own site, include | basic 200 true origin None, cookies frame lax strict, same-origin, cors
+sandbox: other site, omit | cors 200 true origin http://127.0.0.1:PORT, cookies none, cross-site, cors
+sandbox: other site, same-origin | cors 200 true origin http://127.0.0.1:PORT, cookies none, cross-site, cors
+sandbox: other site, include | cors 200 true origin http://127.0.0.1:PORT, cookies none, cross-site, cors
+sandbox: other origin, omit | cors 200 true origin http://127.0.0.1:PORT, cookies none, same-site, cors
+sandbox: other origin, same-origin | cors 200 true origin http://127.0.0.1:PORT, cookies none, same-site, cors
+sandbox: other origin, include | cors 200 true origin http://127.0.0.1:PORT, cookies frame lax strict, same-site, cors
+sandbox: other site, any origin | cors 200 true any
+sandbox: other site, any origin, include | TypeError
+sandbox: other site, no permission | TypeError
+sandbox: other site, no-cors | opaque 0 false 
+sandbox: own site, no-cors | basic 200 true plain
+sandbox: XMLHttpRequest | origin http://127.0.0.1:PORT, cookies none, same-site, cors
+sandbox: XMLHttpRequest withCredentials | origin http://127.0.0.1:PORT, cookies frame lax strict, same-site, cors
+sandbox: a Request made of one | omit
+sandbox: done

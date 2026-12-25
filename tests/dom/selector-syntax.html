@@ -1,0 +1,207 @@
+<!DOCTYPE html>
+<html lang=en-GB>
+<meta charset=utf-8>
+<title>Which selectors are selectors</title>
+<!-- A selector that is none throws, which jQuery reads to answer its own
+     :visible and :contains() itself: each had matched every element. 0 is a
+     SyntaxError, 1 no match and 2 one, as Chrome has them; then which
+     controls and elements each state pseudo-class finds. -->
+<body>
+<div id=a class=x></div>
+<form id=f><fieldset id=fs disabled><legend id=lg><input id=il></legend><input id=i1></fieldset><input id=i2 required><input id=i3 placeholder=p><input id=i4 type=number min=3 max=5 value=9><input id=i5 type=range><input id=i6 type=checkbox checked><input id=i7 type=radio name=r><button id=b1>x</button><input type=submit id=b2><select id=s1><optgroup disabled id=og><option id=o1>1</option></optgroup><option id=o2 selected>2</option></select><textarea id=t1 readonly placeholder=x></textarea><textarea id=t2 placeholder=q></textarea><input id=i8 type=email value=foo><input id=i9 type=hidden><input id=i10 type=button></form>
+<div id=d1 contenteditable><p id=p1 lang=fr>x</p></div><div id=d2 dir=rtl><b id=bb></b></div><dialog id=dl>x</dialog><dialog id=dm>y</dialog><x-y id=xy></x-y><a id=a1 href=#>l</a><a id=a2>l</a><details id=de open></details><meter id=m></meter><object id=ob></object><output id=ou></output><label id=la></label><progress id=pr></progress><video id=v muted></video>
+<script>
+var L = [
+ ["[t=1]", 0],
+ ["[t=a b]", 0],
+ ["[t='1' i]", 1],
+ ["[t=a i]", 1],
+ ["[t=a x]", 0],
+ ["[*|t]", 1],
+ ["[|t]", 1],
+ ["[x|t]", 0],
+ ["|div", 1],
+ ["*|div", 2],
+ ["[a", 1],
+ ["[a=\"b", 1],
+ [":not(.x", 1],
+ [".x:hover:not(.y", 1],
+ [".-1", 0],
+ [".--1", 1],
+ [".-a", 1],
+ ["#-1", 0],
+ ["#--", 1],
+ [".\u00e9", 1],
+ ["a\\:b", 1],
+ [".x/**/", 2],
+ ["/**/.x", 2],
+ [".x/* c */.y", 1],
+ [".x, /**/", 0],
+ [".x::before.y", 0],
+ [".x::before:hover", 0],
+ ["::before::after", 0],
+ [":is(::before)", 1],
+ [":not(::before)", 0],
+ [":has(:has(a))", 0],
+ [":has(::before)", 0],
+ [":is()", 1],
+ [":where()", 1],
+ [":nth-child( 2n + 1 )", 2],
+ [":nth-child(2n+)", 0],
+ [":nth-child(-n+3)", 2],
+ [":nth-child(+3)", 1],
+ [":nth-child(n of)", 0],
+ [":nth-child(EVEN)", 1],
+ [":nth-child(+ 3)", 0],
+ [":nth-child(2 n)", 0],
+ [":HOVER", 1],
+ [":Not(.x)", 1],
+ [":lang()", 0],
+ [":lang(\"en\")", 0],
+ [":lang(en, fr)", 0],
+ [":dir()", 0],
+ [":hover()", 0],
+ ["div:", 0],
+ ["div::", 0],
+ [".x  .y ", 1],
+ ["\t.x\n", 2],
+ [".x >> .y", 0],
+ [".x || .y", 0],
+ ["& > a", 1],
+ ["&.x", 2],
+ [".x&", 2],
+ ["div&", 2],
+ ["*&", 2],
+ ["&div", 0],
+ ["100%", 0],
+ [".5", 0],
+ ["@x", 0],
+ ["{}", 0],
+ [".x{", 0],
+ [".x;", 0],
+ ["a!b", 0],
+ ["a=b", 0],
+ ["\"a\"", 0],
+ ["(a)", 0],
+ [":is(.x", 2],
+ [".x)", 0],
+ [":not(.x,)", 0],
+ [":not(,)", 0],
+ [":is(.x,)", 2],
+ [":state(x)", 1],
+ [":host(.x)", 1],
+ [":host-context(.x)", 1],
+ ["::slotted(*)", 1],
+ ["::part(a b)", 1],
+ ["::part()", 0],
+ [".a\\ b", 1],
+ [".x + + .y", 0],
+ ["+ .x", 0],
+ ["~", 0],
+ [">", 0],
+ ["*.x", 2],
+ [".x*", 0],
+ ["a*", 0],
+ ["**", 0],
+ ["div#a.x", 2],
+ ["#a#b", 1],
+ ["#a#a", 2],
+ ["[t][t]", 1],
+ ["[ t ]", 1],
+ ["[t = \"a\"]", 1],
+ ["[t=\"a\"i]", 1],
+ ["[data-x~=y]", 1],
+ ["[t!=a]", 0],
+ ["[t=\"a\"]b", 0],
+ [":checked:not(:disabled)", 1],
+ [":root > *", 1],
+ [":scope", 2],
+ [":scope > .x", 1],
+ [":foo", 0],
+ ["> .x", 0],
+ [".x >", 0],
+ ["..x", 0],
+ [".x,", 0],
+ [",.x", 0],
+ [":has(> .x)", 1],
+ ["#1a", 0],
+ [":not()", 0],
+ [":has()", 0],
+ [".x:nth-child(foo)", 0],
+ ["", 0],
+ [" ", 0],
+ ["*,:x", 0],
+ [":enabled", 1],
+ ["a:contains(\"x\")", 0],
+ [".x:visible", 0],
+ [".x:eq(0)", 0],
+ [":first", 0],
+ [":checkbox", 0],
+ [":-webkit-autofill", 1],
+ [":host", 1],
+ [":nth-child(2n + 1 of .x)", 2],
+ [".x::-webkit-foo", 1],
+ [".x::-moz-foo", 0],
+ [":is(.x, :foo)", 2],
+ [":not(:foo)", 0],
+ ["*|*", 2],
+ [":not(:not(.x))", 2],
+ [":not(:has(.x))", 2],
+ [":has(.x .y, > .z)", 1]
+];
+var a = document.getElementById('a'), bad = 0;
+L.forEach(function (c) {
+  var r;
+  try { r = a.matches(c[0]) ? 2 : 1; } catch (e) { r = e.name === 'SyntaxError' && e.code === 12 && e instanceof DOMException ? 0 : String(e); }
+  if (r !== c[1]) { bad++; console.log('FAIL ' + JSON.stringify(c[0]) + ' is ' + r + ', want ' + c[1]); }
+});
+console.log((bad ? 'FAIL ' : 'PASS ') + L.length + ' selectors, ' + bad + ' taken otherwise than Chrome takes them');
+function said(f) { try { f(); return 'nothing'; } catch (e) { return e.message; } }
+function is(what, got, want) { console.log((got === want ? 'PASS ' : 'FAIL ') + what + (got === want ? '' : ': ' + got + ', want ' + want)); }
+is('matches says', said(function () { a.matches('a:b'); }), "Failed to execute 'matches' on 'Element': 'a:b' is not a valid selector.");
+is('closest says', said(function () { a.closest('a:b'); }), "Failed to execute 'closest' on 'Element': 'a:b' is not a valid selector.");
+is('document.querySelector says', said(function () { document.querySelector('a:b'); }), "Failed to execute 'querySelector' on 'Document': 'a:b' is not a valid selector.");
+is('document.querySelectorAll says', said(function () { document.querySelectorAll('a:b'); }), "Failed to execute 'querySelectorAll' on 'Document': 'a:b' is not a valid selector.");
+is('a fragment says', said(function () { document.createDocumentFragment().querySelector(''); }), "Failed to execute 'querySelector' on 'DocumentFragment': The provided selector is empty.");
+
+document.getElementById('dl').setAttribute('open', '');
+document.getElementById('dm').showModal();
+location.hash = 'bb';
+[
+ ["enabled", "il i2 i3 i4 i5 i6 i7 b1 b2 s1 o2 t1 t2 i8 i9 i10"],
+ ["disabled", "fs i1 og o1"],
+ ["required", "i2"],
+ ["optional", "il i1 i3 i4 i5 i6 i7 b1 b2 s1 t1 t2 i8 i9 i10"],
+ ["read-only", "HTML BODY f fs lg i1 i5 i6 i7 b1 b2 s1 og o1 o2 t1 i9 i10 d2 bb dl dm xy a1 a2 de m ob ou la pr v"],
+ ["read-write", "il i2 i3 i4 t2 i8 d1 p1"],
+ ["valid", "fs il i3 i5 i6 i7 b1 b2 s1 t2"],
+ ["invalid", "f i2 i4 i8"],
+ ["in-range", "i5"],
+ ["out-of-range", "i4"],
+ ["placeholder-shown", "i3 t1 t2"],
+ ["default", "i6 b1 o2"],
+ ["checked", "i6 o2"],
+ ["indeterminate", "i7 pr"],
+ ["lang(en)", "HTML BODY f fs lg il i1 i2 i3 i4 i5 i6 i7 b1 b2 s1 og o1 o2 t1 t2 i8 i9 i10 d1 d2 bb dl dm xy a1 a2 de m ob ou la pr v"],
+ ["lang(fr)", "p1"],
+ ["lang(en-gb)", "HTML BODY f fs lg il i1 i2 i3 i4 i5 i6 i7 b1 b2 s1 og o1 o2 t1 t2 i8 i9 i10 d1 d2 bb dl dm xy a1 a2 de m ob ou la pr v"],
+ ["dir(rtl)", "d2 bb"],
+ ["modal", "dm"],
+ ["open", "dl dm de"],
+ ["defined", "HTML BODY f fs lg il i1 i2 i3 i4 i5 i6 i7 b1 b2 s1 og o1 o2 t1 t2 i8 i9 i10 d1 p1 d2 bb dl dm a1 a2 de m ob ou la pr v"],
+ ["link", "a1"],
+ ["any-link", "a1"],
+ ["target", "bb"],
+ ["playing", ""],
+ ["paused", "v"],
+ ["muted", "v"],
+ ["autofill", ""],
+ ["host", ""],
+ ["fullscreen", ""],
+ ["user-invalid", ""],
+ ["visited", ""],
+ ["hover", ""]
+].forEach(function (c) {
+  is(':' + c[0], [].map.call(document.querySelectorAll(':' + c[0]), function (e) { return e.id || e.tagName; }).filter(function (n) { return n !== 'a' && !/^(HEAD|META|TITLE|SCRIPT)$/.test(n); }).join(' '), c[1]);
+});
+</script>

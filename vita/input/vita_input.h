@@ -21,6 +21,29 @@ struct nsfb_event_s;
  */
 void vita_input_attach(struct gui_window *gw);
 
+/** A window is going: if it is the one shown, another is. */
+void vita_input_detach(struct gui_window *gw);
+
+/** Show a window, the others behind it. */
+void vita_window_front(struct gui_window *gw);
+
+/** Close a window, soon; not the last one. */
+void vita_window_close(struct gui_window *gw);
+
+/** Open a window on an address: false if there is no room for one. */
+bool vita_window_new(const char *address);
+
+/* the page a window of its own begins with */
+#define GUIDE_URL        "file:///resources/vitasurf.html"
+
+/** The windows there are of the kind now browsed with, private or not, from
+ * 0; NULL past the last. */
+struct browser_window *vita_window_nth(int i);
+
+/** Begin or end private browsing (browser_windows_set_private): a window of
+ * its own, and back to the one it was begun from. false if there is no room. */
+bool vita_private_set(bool on);
+
 /**
  * Handle a key event that reached the browser widget: D-pad link focus
  * and Cross activation. Returns true if the event was consumed.
@@ -49,6 +72,12 @@ struct form_control;
 /** A control asked for a value: a colour input opens the keyboard. */
 void vita_input_gadget_open(struct gui_window *gw, struct form_control *g);
 
+/** A field's value, chosen from its list, or NULL for the keyboard. */
+void vita_input_field_give(const char *text);
+
+/** Ask what to find in the page, and go to it (VitaSurf). */
+void vita_input_find(void);
+
 /** The browser window the input layer is attached to, or NULL. */
 struct gui_window *vita_input_window(void);
 
@@ -61,14 +90,34 @@ void vita_input_url_entry(void);
  */
 bool vita_input_choose_image(int x, int y);
 
+/** Whether the page has the buttons (the Gamepad API), and give them to it
+ * or take them back. Start stays the browser's. */
+bool vita_input_page_buttons(void);
+void vita_input_give_buttons(bool given);
+
 /** Whether an image was found by the last choose. */
 bool vita_input_image_chosen(void);
 
 /** Save the chosen image, if it is still where it was. */
 void vita_input_save_image(void);
 
+/** The link a long press was on, in a window of its own, or on the
+ * clipboard. */
+void vita_input_open_link(void);
+void vita_input_copy_link(void);
+
+/** The text a finger selected: copied, and no longer selected; all of the
+ * document's instead, false if there is none; or none. */
+void vita_input_copy_text(void);
+bool vita_input_select_all(void);
+void vita_input_select_none(void);
+
 /** The window started loading (throbber on). */
 void vita_input_load_started(struct gui_window *gw);
+
+/** When the page being loaded, or last loaded, had its load event, in
+ * milliseconds from the start of the load, or 0 if it has not. */
+unsigned int vita_input_load_event_ms(void);
 
 /** The window finished loading: logs the URL, elapsed time and heap. */
 void vita_input_load_finished(struct gui_window *gw);

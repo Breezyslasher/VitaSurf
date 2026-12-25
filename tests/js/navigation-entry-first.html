@@ -1,0 +1,19 @@
+<!DOCTYPE html>
+<!-- The page's own entry is in the performance timeline from the start; marca.com reads getEntries()[0].type in its head. The expected lines are Chrome's. -->
+
+<head><script>var out=[];function note(s){if(!/NOTHINGDROPPED/.test(s))out.push(s);}</script>
+<script>
+function e(n){var l=performance.getEntries(),t=performance.getEntriesByType('navigation');
+note(''+n+' '+l[0].entryType+' '+l[0].type+' '+(l[0].name===location.href)+' '+t.length+' '+(t[0]===l[0])+' '+performance.getEntriesByName(location.href).length+' '+(t[0]===window.first||!window.first)+' '+(l[0].loadEventEnd>0)+' '+(l[0] instanceof PerformanceNavigationTiming));window.first=t[0];}
+e('head');var told=0;new PerformanceObserver(function(l){told+=l.getEntries().length;}).observe({type:'navigation',buffered:true});
+</script></head><body><script>e('body');
+onload=function(){e('load');setTimeout(function(){e('later');note('told '+told);},300);};
+</script>
+<script>setTimeout(function(){var want=[
+ "head navigation navigate true 1 true 1 true false true",
+ "body navigation navigate true 1 true 1 true false true",
+ "load navigation navigate true 1 true 1 true false true",
+ "later navigation navigate true 1 true 1 true true true",
+ "told 2"
+ ];
+ for(var i=0;i<Math.max(out.length,want.length);i++)console.log((out[i]===want[i]?'PASS ':'FAIL ')+out[i]+(out[i]===want[i]?'':', Chrome: '+want[i]));},1800);</script>

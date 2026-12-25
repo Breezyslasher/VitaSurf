@@ -1,0 +1,58 @@
+diff --git a/quickjs.c b/quickjs.c
+index 051081d..2f7ff04 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -6667,6 +6667,36 @@ exception:
+     return JS_EXCEPTION;
+ }
+ 
++/* see quickjs.h (VitaSurf) */
++JSValue JS_NewStaticList(JSContext *ctx, JSValue array, JSValueConst proto)
++{
++    JSObject *a, *p;
++    JSValue obj;
++
++    if (JS_VALUE_GET_TAG(array) != JS_TAG_OBJECT)
++        return array;
++    a = JS_VALUE_GET_OBJ(array);
++    if (a->class_id != JS_CLASS_ARRAY || !a->fast_array)
++        return array;
++    /* what an arguments object is, whose elements are kept as an array's */
++    obj = JS_NewObjectProtoClass(ctx, proto, JS_CLASS_ARGUMENTS);
++    if (JS_IsException(obj) ||
++        JS_DefinePropertyValue(ctx, obj, JS_ATOM_length,
++                               js_uint32(a->u.array.count), 0) < 0) {
++        JS_FreeValue(ctx, array);
++        JS_FreeValue(ctx, obj);
++        return JS_EXCEPTION;
++    }
++    p = JS_VALUE_GET_OBJ(obj);
++    p->u.array = a->u.array;
++    a->u.array.u.values = NULL;
++    a->u.array.count = 0;
++    a->u.array.u1.size = 0;
++    a->prop[0].u.value = js_int32(0);
++    JS_FreeValue(ctx, array);
++    return obj;
++}
++
+ JSValue JS_NewObject(JSContext *ctx)
+ {
+     /* inline JS_NewObjectClass(ctx, JS_CLASS_OBJECT); */
+diff --git a/quickjs.h b/quickjs.h
+index f3d942a..edbb0c3 100644
+--- a/quickjs.h
++++ b/quickjs.h
+@@ -994,6 +994,12 @@ JS_EXTERN bool JS_IsDataView(JSValueConst val);
+ 
+ JS_EXTERN JSValue JS_NewArray(JSContext *ctx);
+ // takes ownership of the values
++/* A list the DOM gives, a NodeList say (VitaSurf): the elements of an array,
++   which is taken and must have been just made with JS_NewArray and filled,
++   in an object that is not an array, with the prototype given. It is read as
++   fast as an array. Its length is its own, hidden and not writable. */
++JS_EXTERN JSValue JS_NewStaticList(JSContext *ctx, JSValue array,
++                                   JSValueConst proto);
+ JS_EXTERN JSValue JS_NewArrayFrom(JSContext *ctx, int count,
+                                   const JSValue *values);
+ // reader beware: JS_IsArray used to "punch" through proxies and check

@@ -1,0 +1,77 @@
+diff --git a/content/handlers/html/redraw.c b/content/handlers/html/redraw.c
+index d550cec..d951b05 100644
+--- a/content/handlers/html/redraw.c
++++ b/content/handlers/html/redraw.c
+@@ -2689,6 +2689,33 @@ static bool html_redraw_decoration_line(const struct html_decoration *d,
+ 			NSERROR_OK;
+ }
+ 
++/** Whether nothing follows a box of text on its line, whatever ends of
++ * inlines there are after it (VitaSurf): the space after it hangs there. */
++static bool html_text_ends_line(const struct box *c)
++{
++	const struct box *n;
++
++	for (n = c->next; n != NULL && !(n->flags & NEW_LINE); n = n->next) {
++		if (n->type == BOX_BR)
++			return true;
++		if ((n->type == BOX_INLINE && n->object == NULL &&
++				n->gadget == NULL && !(n->flags &
++				(REPLACE_DIM | IS_REPLACED | IFRAME))) ||
++				n->type == BOX_INLINE_END ||
++				n->type == BOX_FLOAT_LEFT ||
++				n->type == BOX_FLOAT_RIGHT ||
++				(n->type == BOX_TEXT && n->length == 0))
++			continue;
++		if (n->style != NULL && (css_computed_position(n->style) ==
++				CSS_POSITION_ABSOLUTE ||
++				css_computed_position(n->style) ==
++				CSS_POSITION_FIXED))
++			continue;
++		return false;
++	}
++	return true;
++}
++
+ /** The decorations of one box of text. */
+ static bool html_redraw_decoration_text(const struct html_decoration *d,
+ 		struct box *c, int x, int y, const struct redraw_context *ctx)
+@@ -2702,7 +2729,7 @@ static bool html_redraw_decoration_text(const struct html_decoration *d,
+ 	unsigned int i;
+ 
+ 	/* the space after it is decorated too, but not at a line's end */
+-	if (c->space > 0 && c->next != NULL && !(c->next->flags & NEW_LINE))
++	if (c->space > 0 && !html_text_ends_line(c))
+ 		width += c->space;
+ 	x0 = (x + c->x) * s;
+ 	x1 = (x + c->x + width) * s;
+@@ -8627,12 +8654,28 @@ static bool html_composite_boxes_draw(const struct redraw_context *ctx,
+ 		zl->neg_x = b->x_parent - dx;
+ 		zl->neg_y = b->y_parent - dy;
+ 	}
++	/*
++	 * The boxes with a negative z-index the box paints before its
++	 * children, being a stacking context, go here with them (VitaSurf):
++	 * they were left out, the list of this drawing having none. The
++	 * glow behind the picture at the top of firefox.com is one, in a
++	 * section that clips to its rounded corners. Not marked as painted,
++	 * for this may be drawn again.
++	 */
++	ok = true;
++	if (!b->whole && z_outer != NULL && z_outer->root == b->box &&
++			!z_outer->neg_done) {
++		html_z_top = z_outer;
++		ok = html_z_paint_negatives(b->html, b->box, b->x_parent - dx,
++				b->y_parent - dy, clip, b->scale, b->bg, ctx);
++		z_outer->neg_done = false;
++	}
+ 	html_z_top = zl;
+ 	if (b->whole)
+ 		ok = html_redraw_box(b->html, b->box, b->x_parent - dx,
+ 				b->y_parent - dy, clip, b->scale, b->bg, ctx);
+ 	else
+-		ok = html_redraw_box_children(b->html, b->box,
++		ok &= html_redraw_box_children(b->html, b->box,
+ 				b->x_parent - dx, b->y_parent - dy, clip,
+ 				b->scale, b->bg, ctx);
+ 	if (zl != NULL) {

@@ -1,0 +1,22 @@
+<!DOCTYPE html>
+<!-- A private method long enough to be compiled at its call, in a script long
+     enough to be compiled on another thread, which compiles it ahead: it had
+     lost its class, and every call of it was a TypeError, "not an object".
+     figma.com showed its error page. -->
+<script src="private-methods-ahead.js"></script>
+<script src="private-methods-ahead.js?again"></script>
+<script>
+var want = { method: 151, expression: 152, getter: 304, stat: 157,
+	async: '[object Promise]', generator: '157,1', callback: '153,156',
+	parent: 155, stranger: 'TypeError150' };
+function run(when) {
+	for (var k in want) {
+		var got;
+		try { got = makes[k]({}, {}, {}); } catch (e) { got = String(e); }
+		console.log((got === want[k] ? 'PASS ' : 'FAIL ') + when + ' ' + k +
+			(got === want[k] ? '' : ': ' + got + ', not ' + want[k]));
+	}
+}
+run('at once');
+setTimeout(run, 100, 'again');
+</script>

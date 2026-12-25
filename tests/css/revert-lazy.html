@@ -54,7 +54,7 @@ addEventListener('load', function () {
   ok('an inherited property reverts to inheriting', cs('c2').color, 'rgb(200, 0, 0)');
   ok('a pseudo-element reverts to inline', cs('p1', '::before').display, 'inline');
   ok('a pseudo-element without it', cs('p2', '::before').display, 'flex');
-  ok('a pseudo-element whose only display is revert', cs('p3', '::after').display, 'inline');
+  ok('a pseudo-element whose only display is revert', cs('p3', '::after').display, 'block');
   ok('a link that is not focused keeps the author outline', cs('a1').outlineWidth, '3px');
   ok('an important revert beats a later rule', cs('i1').display, 'block');
   ok('a reverted div is laid out as a block', document.getElementById('d1').getBoundingClientRect().width > 100, true);

@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<!-- Boxes fixed to the viewport among the page's other layers, in painting order (elementFromPoint); the answers are Chrome's. -->
+<meta charset=utf-8><script>var out=[];function note(s){if(!/NOTHINGDROPPED/.test(s))out.push(s);}</script>
+<style>
+body{margin:0;height:3000px;position:relative}
+.c{position:absolute;left:0;width:300px;height:60px}
+.n .A,.n .B{width:300px;height:40px}
+.f{position:fixed;left:0;background:#fcc}
+.a{position:absolute;background:#ccf;left:20px}
+.r{position:relative;background:#cfc}
+</style><body><div id=w></div><script>
+// each case is a pair at its own height; the hit at their overlap names the upper
+var cases=[
+['fixed 5, then absolute 10','<div class="f A" style="z-index:5"></div><div class="a B" style="z-index:10"></div>'],
+['fixed 10, then absolute 5','<div class="f A" style="z-index:10"></div><div class="a B" style="z-index:5"></div>'],
+['fixed 5, then absolute 5','<div class="f A" style="z-index:5"></div><div class="a B" style="z-index:5"></div>'],
+['absolute 5, then fixed 5','<div class="a B" style="z-index:5"></div><div class="f A" style="z-index:5"></div>'],
+['fixed auto, then relative auto','<div class="f A"></div><div class="r B"></div>'],
+['relative auto, then fixed auto','<div class="r B"></div><div class="f A"></div>'],
+['fixed auto, then plain','<div class="f A"></div><div class="B" style="background:#cfc"></div>'],
+['fixed 20 in a context of 1, then fixed 5','<div style="position:relative;z-index:1"><div class="f A" style="z-index:20"></div></div><div class="f B" style="z-index:5"></div>'],
+['fixed 20 under auto, then fixed 5','<div style="position:relative"><div class="f A" style="z-index:20"></div></div><div class="f B" style="z-index:5"></div>'],
+['fixed 1 in a context of 9, then absolute 5','<div style="position:relative;z-index:9"><div class="f A" style="z-index:1"></div></div><div class="a B" style="z-index:5"></div>'],
+['fixed under opacity, then absolute 1','<div style="opacity:.99"><div class="f A" style="z-index:50"></div></div><div class="a B" style="z-index:1"></div>'],
+['two in one context','<div style="position:relative;z-index:3"><div class="f A" style="z-index:9"></div><div class="f B" style="z-index:2"></div></div>'],
+['absolute 5 and fixed 3 in one context','<div style="position:relative;z-index:3"><div class="a B" style="z-index:5"></div><div class="f A" style="z-index:3"></div></div>'],
+['fixed 2 with a child of 99, then absolute 5','<div class="f A" style="z-index:2"><div class="A" style="position:absolute;inset:0;z-index:99"></div></div><div class="a B" style="z-index:5"></div>'],
+['fixed auto with a child of 99, then absolute 5','<div class="f A"><div class="A" style="position:absolute;inset:0;z-index:99"></div></div><div class="a B" style="z-index:5"></div>'],
+['sticky auto with a child of 99, then absolute 5','<div class="A" style="position:sticky;top:0;width:300px;height:40px"><div class="A" style="position:absolute;inset:0;z-index:99"></div></div><div class="a B" style="z-index:5;top:0"></div>'],
+['fixed -1, then plain','<div class="f A" style="z-index:-1"></div><div class="B" style="background:#cfc"></div>'],
+['fixed in fixed, then fixed 3','<div class="f A" style="z-index:2"><div class="f A" style="z-index:9"></div></div><div class="f B" style="z-index:3"></div>'],
+['fixed in a flex item of 7, then absolute 5','<div style="display:flex"><div style="z-index:7;width:300px"><div class="f A" style="z-index:1"></div></div></div><div class="a B" style="z-index:5;top:0"></div>'],
+];
+onload=function(){var w=document.getElementById('w');cases.forEach(function(c){
+  w.innerHTML='<div class=n style="position:absolute;top:0;left:0;width:300px">'+c[1]+'</div>';
+  [].forEach.call(w.querySelectorAll('.f'),function(e){e.style.top='0'});
+  [].forEach.call(w.querySelectorAll('.a'),function(e){e.style.top='0'});
+  var e=document.elementFromPoint(100,20);var n=/\bA\b/.test(e.className)?'fixed first':/\bB\b/.test(e.className)?'other':e.tagName;
+  note(''+c[0]+': '+n);});}
+</script>
+<script>setTimeout(function(){var want=[
+ "fixed 5, then absolute 10: other",
+ "fixed 10, then absolute 5: fixed first",
+ "fixed 5, then absolute 5: other",
+ "absolute 5, then fixed 5: fixed first",
+ "fixed auto, then relative auto: other",
+ "relative auto, then fixed auto: fixed first",
+ "fixed auto, then plain: fixed first",
+ "fixed 20 in a context of 1, then fixed 5: other",
+ "fixed 20 under auto, then fixed 5: fixed first",
+ "fixed 1 in a context of 9, then absolute 5: fixed first",
+ "fixed under opacity, then absolute 1: other",
+ "two in one context: fixed first",
+ "absolute 5 and fixed 3 in one context: other",
+ "fixed 2 with a child of 99, then absolute 5: other",
+ "fixed auto with a child of 99, then absolute 5: other",
+ "sticky auto with a child of 99, then absolute 5: other",
+ "fixed -1, then plain: other",
+ "fixed in fixed, then fixed 3: other",
+ "fixed in a flex item of 7, then absolute 5: fixed first"
+ ];
+ for(var i=0;i<Math.max(out.length,want.length);i++)console.log((out[i]===want[i]?'PASS ':'FAIL ')+out[i]+(out[i]===want[i]?'':', Chrome: '+want[i]));},900);</script>

@@ -1,0 +1,41 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>What is under a point where one box is over another</title>
+<!-- The boxes of tests/paint/stacking.html; every answer is Chrome's. -->
+<style>
+body{margin:0;background:#fff}.g{position:absolute;width:140px;height:110px}
+.a{width:70px;height:60px;background:#c22}.b{width:70px;height:60px;background:#22c;margin:-30px 0 0 30px}
+.f{display:flex}.f .b{margin:20px 0 0 -30px}
+</style>
+<div class=g style="left:10px;top:10px"><div class=a style="opacity:.99"></div><div class=b></div></div>
+<div class=g style="left:160px;top:10px"><div class=a style="transform:scale(1.1)"></div><div class=b></div></div>
+<div class=g style="left:310px;top:10px"><div class=a style="transform:translateX(5px)"></div><div class=b></div></div>
+<div class=g style="left:460px;top:10px"><div class=a style="filter:brightness(1)"></div><div class=b></div></div>
+<div class=g style="left:610px;top:10px"><div class=a style="isolation:isolate"></div><div class=b></div></div>
+<div class=g style="left:760px;top:10px"><div class=a style="will-change:transform"></div><div class=b></div></div>
+<div class=g style="left:10px;top:140px"><div class=a style="clip-path:inset(0)"></div><div class=b></div></div>
+<div class=g style="left:160px;top:140px"><div class=a style="mix-blend-mode:multiply"></div><div class=b></div></div>
+<div class=g style="left:310px;top:140px"><div class=a style="perspective:100px"></div><div class=b></div></div>
+<div class=g style="left:460px;top:140px"><div class=a style="contain:paint"></div><div class=b></div></div>
+<div class=g style="left:610px;top:140px"><div class=a style="-webkit-mask-image:linear-gradient(#000,#000)"></div><div class=b></div></div>
+<div class=g style="left:760px;top:140px"><div class=a style="contain:layout"></div><div class=b></div></div>
+<div class="g f" style="left:10px;top:270px"><div class=a style="z-index:1"></div><div class=b></div></div>
+<div class="g f" style="left:160px;top:270px;display:grid"><div class=a style="z-index:1;grid-area:1/1"></div><div class=b style="grid-area:1/1;margin:20px 0 0 20px"></div></div>
+<div class="g f" style="left:310px;top:270px"><div class=a></div><div class=b style="z-index:-1"></div></div>
+<div class=g style="left:460px;top:270px"><div class=a style="opacity:.99"></div><div class=b style="position:relative"></div></div>
+<div class=g style="left:610px;top:270px"><div class=a style="position:relative"></div><div class=b style="opacity:.99"></div></div>
+<div class=g style="left:760px;top:270px"><div class=a style="opacity:.99"><div style="position:relative;z-index:5;width:80px;height:50px;background:#0a0"></div></div><div class=b style="position:relative;z-index:1"></div></div>
+<div class=g style="left:10px;top:400px"><div class=a style="float:left;transform:rotate(10deg)"></div><div style="width:60px;height:60px;float:left;margin:20px 0 0 -30px;background:#22c"></div></div>
+<div class=g style="left:160px;top:400px"><span class=a style="display:inline-block;transform:rotate(10deg)"></span><span class=b style="display:inline-block;margin:0 0 -20px -30px"></span></div>
+<div class=g style="left:310px;top:400px"><div class=a style="opacity:.99"><div style="position:relative;z-index:-1;left:20px;top:10px;width:80px;height:50px;background:#0a0"></div></div></div>
+<div class=g style="left:460px;top:400px"><div class=a style="backdrop-filter:blur(2px)"></div><div class=b></div></div>
+<div class=g style="left:610px;top:400px"><div class=a style="container-type:inline-size"></div><div class=b></div></div>
+<div class=g style="left:760px;top:400px"><div class=a style="translate:4px"></div><div class=b></div></div>
+<script>
+var want = 'aaaaaaaaaaaaaaabbbaaxaba', got = '';
+[].forEach.call(document.querySelectorAll('.g'), function (g) {
+  var r = g.getBoundingClientRect(), e = document.elementFromPoint(r.left + 55, r.top + 48);
+  got += e ? e.className || 'x' : '-';
+});
+console.log(got === want ? 'PASS stacking hits' : 'FAIL stacking hits: ' + got + ', not ' + want);
+</script>

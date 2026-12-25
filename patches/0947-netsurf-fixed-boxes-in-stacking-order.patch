@@ -1,0 +1,387 @@
+diff --git a/content/handlers/html/private.h b/content/handlers/html/private.h
+index a8902c0..97b013c 100644
+--- a/content/handlers/html/private.h
++++ b/content/handlers/html/private.h
+@@ -405,14 +405,16 @@ typedef struct html_content {
+ 	unsigned rebuilt_left;
+ 
+ 	/**
+-	 * Fixed boxes met during a redraw, drawn after everything else
+-	 * so nothing paints over them (VitaSurf). Beyond the list's
++	 * Fixed boxes met during a redraw, drawn where their stacking
++	 * contexts put them among the page's layers (VitaSurf). Beyond the list's
+ 	 * capacity they are drawn in place.
+ 	 */
+ #define HTML_FIXED_DEFER_MAX 16
+ 	struct box *fixed_box[HTML_FIXED_DEFER_MAX];
+ 	int fixed_x[HTML_FIXED_DEFER_MAX];
+ 	int fixed_y[HTML_FIXED_DEFER_MAX];
++	/** its place among the page's own layers (VitaSurf) */
++	int32_t fixed_z[HTML_FIXED_DEFER_MAX];
+ 	/* the clip-path insets of its ancestors, where it was met: a
+ 	 * fixed box is cut by them though it leaves their overflow
+ 	 * clips (VitaSurf) */
+diff --git a/content/handlers/html/redraw.c b/content/handlers/html/redraw.c
+index a3eb185..42030f5 100644
+--- a/content/handlers/html/redraw.c
++++ b/content/handlers/html/redraw.c
+@@ -11307,6 +11307,18 @@ static void html_z_merge(struct html_z_list *l, unsigned from,
+ 	free(tmp);
+ }
+ 
++/** What the page's own context is painted with, for the fixed boxes
++ * painted in it (VitaSurf). */
++struct html_z_page {
++	const struct rect *clip;
++	colour bg;
++	const struct redraw_context *ctx;
++};
++static const struct html_z_page *html_z_page;
++
++static bool html_redraw_fixed_under(const html_content *html,
++		const struct html_z_entry *e, bool page_own, float scale);
++
+ static bool html_z_flush(const html_content *html, struct html_z_list *l,
+ 		float scale)
+ {
+@@ -11323,6 +11335,12 @@ static bool html_z_flush(const html_content *html, struct html_z_list *l,
+ 		}
+ 		struct html_z_entry *was_entry = html_z_painting_entry;
+ 
++		/* not where the context is painted aside, or turned */
++		if (html->n_fixed > 0 && html_z_page != NULL &&
++				l->e[i].ctx.plot == html_z_page->ctx->plot)
++			ok &= html_redraw_fixed_under(html, &l->e[i],
++					l->root == html->layout, scale);
++
+ 		e = l->e[i++];
+ 		html_z_painting = e.box;
+ 		html_z_painting_entry = &e;
+@@ -11338,7 +11356,11 @@ static bool html_z_flush(const html_content *html, struct html_z_list *l,
+  * ahead. */
+ static bool html_z_own_context(const struct box *box)
+ {
+-	return (html_z_applies(box) && css_computed_z_index(box->style,
++	uint8_t position = css_computed_position(box->style);
++
++	return position == CSS_POSITION_FIXED ||
++			position == CSS_POSITION_STICKY ||
++			(html_z_applies(box) && css_computed_z_index(box->style,
+ 				&(int32_t){0}) == CSS_Z_INDEX_SET) ||
+ 			box_isolates(box);
+ }
+@@ -12029,7 +12051,16 @@ static bool html_redraw_box_work(const html_content *html, struct box *box,
+ 				clip, scale, current_background_color, ctx);
+ 
+ 	if (zl != NULL) {
++		const struct html_z_page page = {
++			.clip = clip,
++			.bg = current_background_color,
++			.ctx = ctx,
++		}, *was_page = html_z_page;
++
++		if (box == html->layout)
++			html_z_page = &page;
+ 		ok &= html_z_flush(html, zl, scale);
++		html_z_page = was_page;
+ 		/* after the flush: a box set aside paints its children,
+ 		 * which may hold the negative ones */
+ 		html_z_neg_release(zl);
+@@ -12168,6 +12199,21 @@ static void html_redraw_fixed_below(const html_content *html,
+ 	}
+ }
+ 
++/** The z-index a box has among those of the page's own stacking context:
++ * that of the outermost context it is in (VitaSurf). */
++static int32_t html_z_page_index(const html_content *html,
++		const struct box *box)
++{
++	const struct box *b, *outer = box;
++
++	for (b = box->parent; b != NULL && b != html->layout; b = b->parent) {
++		if (b->style != NULL && !html_box_borrows_style(b) &&
++				html_z_own_context(b))
++			outer = b;
++	}
++	return html_z_index(outer);
++}
++
+ /** The top layer's element being painted (VitaSurf). */
+ static const struct dom_node *html_top_painting;
+ 
+@@ -12199,6 +12245,7 @@ static bool html_top_layer_defer(const html_content *html, struct box *box,
+ 	mh->fixed_y[mh->n_fixed] = y_parent;
+ 	/* nothing of its ancestors' cuts it */
+ 	mh->fixed_cp_set[mh->n_fixed] = false;
++	mh->fixed_z[mh->n_fixed] = 0;	/* not looked at */
+ 	mh->n_fixed++;
+ 	return true;
+ }
+@@ -12422,6 +12469,8 @@ static bool html_redraw_box_inner(const html_content *html, struct box *box,
+ 				mh->fixed_box[mh->n_fixed] = box;
+ 				mh->fixed_x[mh->n_fixed] = x_parent;
+ 				mh->fixed_y[mh->n_fixed] = y_parent;
++				mh->fixed_z[mh->n_fixed] =
++						html_z_page_index(html, box);
+ 				mh->fixed_cp[mh->n_fixed] = html_cp_rect;
+ 				mh->fixed_cp_set[mh->n_fixed] = html_cp_set &&
+ 						html_transform_depth == 0;
+@@ -14084,13 +14133,17 @@ static const struct plotter_table html_probe_plotters = {
+ 
+ /**
+  * Draw the i-th fixed box set aside in this redraw, cut to the
+- * clip-path insets of the ancestors it was met in (VitaSurf).
++ * clip-path insets of the ancestors it was met in and faded by their
++ * opacity (VitaSurf).
+  */
+ static bool html_redraw_fixed(const html_content *html, int i,
+ 		const struct rect *clip, float scale, colour bg,
+ 		const struct redraw_context *ctx)
+ {
+ 	struct rect c = *clip;
++	struct redraw_context fctx;
++	const struct box *a;
++	int alpha = 256;
+ 	bool ok;
+ 
+ 	if (html->fixed_cp_set[i]) {
+@@ -14103,17 +14156,215 @@ static bool html_redraw_fixed(const html_content *html, int i,
+ 		if (c.x0 >= c.x1 || c.y0 >= c.y1)
+ 			return true;
+ 	}
++	/* faded with what it is in; the top layer is in nothing */
++	if (!html_top_box(html->fixed_box[i])) {
++		for (a = html->fixed_box[i]->parent; a != NULL; a = a->parent) {
++			css_fixed op = INTTOFIX(1);
++
++			if (a->style != NULL && !html_box_borrows_style(a) &&
++					css_computed_opacity(a->style, &op) ==
++						CSS_OPACITY_SET && op >= 0 &&
++					op < INTTOFIX(1))
++				alpha = alpha * FIXTOINT(FMUL(op,
++						INTTOFIX(256))) / 256;
++		}
++	}
++	if (alpha <= 0 && !html_probe_active)
++		return true;
+ 	html_cp_rect = html->fixed_cp[i];
+ 	html_cp_set = html->fixed_cp_set[i];
+-	ok = html_redraw_box(html, html->fixed_box[i], html->fixed_x[i],
+-			html->fixed_y[i], &c, scale, bg, ctx);
++	if (alpha > 0 && alpha < 256 && !html_probe_active &&
++			html_filter_depth < HTML_FILTER_DEPTH) {
++		struct html_filter_level *lv =
++				&html_filter_stack[html_filter_depth++];
++
++		lv->real = ctx->plot;
++		lv->alpha = alpha;
++		lv->m = NULL;
++		lv->bg = bg;
++		lv->blur = 0;
++		lv->outer = c;
++		fctx = *ctx;
++		fctx.plot = &html_filter_plotters;
++		ok = html_redraw_box(html, html->fixed_box[i],
++				html->fixed_x[i], html->fixed_y[i], &c, scale,
++				bg, &fctx);
++		html_filter_depth--;
++	} else {
++		ok = html_redraw_box(html, html->fixed_box[i],
++				html->fixed_x[i], html->fixed_y[i], &c, scale,
++				bg, ctx);
++	}
+ 	html_cp_set = false;
+ 	return ok;
+ }
+ 
++/** How many stacking contexts deep two boxes are told apart. */
++#define HTML_Z_CONTEXTS 16
++
++/**
++ * The stacking contexts a box is in, itself for the last, the outermost
++ * first (VitaSurf). One nested deeper than \a at has room for is told by
++ * the outermost ones.
++ */
++static unsigned html_z_contexts(const html_content *html,
++		const struct box *box, const struct box **at)
++{
++	const struct box *b;
++	unsigned n = 0, i;
++
++	for (b = box; b != NULL && b != html->layout; b = b->parent) {
++		if (b != box && (b->style == NULL ||
++				html_box_borrows_style(b) ||
++				!html_z_own_context(b)))
++			continue;
++		if (n == HTML_Z_CONTEXTS) {
++			memmove(at, at + 1, (n - 1) * sizeof(*at));
++			n--;
++		}
++		at[n++] = b;
++	}
++	for (i = 0; i < n / 2; i++) {
++		b = at[i];
++		at[i] = at[n - 1 - i];
++		at[n - 1 - i] = b;
++	}
++	return n;
++}
++
++/** Whether box a comes before box b in the tree, neither being inside the
++ * other (VitaSurf). */
++static bool html_box_before(const struct box *a, const struct box *b)
++{
++	const struct box *x;
++	int da = 0, db = 0;
++
++	for (x = a; x->parent != NULL; x = x->parent)
++		da++;
++	for (x = b; x->parent != NULL; x = x->parent)
++		db++;
++	for (; da > db; da--)
++		a = a->parent;
++	for (; db > da; db--)
++		b = b->parent;
++	while (a->parent != b->parent) {
++		a = a->parent;
++		b = b->parent;
++	}
++	for (x = a->next; x != NULL; x = x->next) {
++		if (x == b)
++			return true;
++	}
++	return false;
++}
++
++/**
++ * Whether box a is painted before box b (VitaSurf), each having a place of
++ * its own in the painting order: by the z-index of the outermost stacking
++ * contexts that differ, then by the tree.
++ */
++static bool html_z_before(const html_content *html, const struct box *a,
++		const struct box *b)
++{
++	const struct box *ca[HTML_Z_CONTEXTS], *cb[HTML_Z_CONTEXTS];
++	unsigned na = html_z_contexts(html, a, ca);
++	unsigned nb = html_z_contexts(html, b, cb);
++	unsigned i;
++
++	for (i = 0; i < na && i < nb; i++) {
++		int32_t za, zb;
++
++		if (ca[i] == cb[i])
++			continue;
++		za = html_z_index(ca[i]);
++		zb = html_z_index(cb[i]);
++		if (za != zb)
++			return za < zb;
++		return html_box_before(ca[i], cb[i]);
++	}
++	/* one is inside the other, which is painted first */
++	return na < nb;
++}
++
++/**
++ * Paint the fixed boxes a redraw has set aside that come before one a
++ * stacking context is about to paint, or all of them, and take
++ * them off the list (VitaSurf). They were painted after the whole page in
++ * the order they were met: pinterest.com's log in dialog, z-index 10001,
++ * left the button after it, z-index 5, over itself, and took no tap there.
++ *
++ * \param box  the box about to be painted, or NULL for all
++ */
++static bool html_redraw_fixed_before(html_content *html,
++		const struct box *box, const struct rect *clip, float scale,
++		colour bg, const struct redraw_context *ctx)
++{
++	bool ok = true;
++
++	for (;;) {
++		int i, at = -1;
++
++		for (i = 0; i < html->n_fixed; i++) {
++			if (html->fixed_box[i] == NULL ||
++					html_top_box(html->fixed_box[i]))
++				continue;
++			if (at < 0 || html_z_before(html, html->fixed_box[i],
++					html->fixed_box[at]))
++				at = i;
++		}
++		if (at < 0 || (box != NULL &&
++				!html_z_before(html, html->fixed_box[at], box)))
++			return ok;
++		ok &= html_redraw_fixed(html, at, clip, scale, bg, ctx);
++		html->fixed_box[at] = NULL;
++	}
++}
++
++/** html_redraw_fixed_before() from inside a stacking context; \a page_own
++ * is whether that is the page's own (VitaSurf). */
++static bool html_redraw_fixed_under(const html_content *html,
++		const struct html_z_entry *e, bool page_own, float scale)
++{
++	html_content *mh = (html_content *) html;
++	const struct html_z_page *page = html_z_page;
++	struct html_z_list *was_top = html_z_top;
++	struct box *was_painting = html_z_painting;
++	struct html_z_entry *was_entry = html_z_painting_entry;
++	const struct rect was_cp = html_cp_rect;
++	bool was_cp_set = html_cp_set;
++	int32_t z;
++	bool ok;
++	int i;
++
++	if (mh->drawing_fixed)
++		return true;
++	z = page_own ? e->z : html_z_page_index(html, e->box);
++	/* asked for every positioned box of the page, so the box itself is
++	 * looked at only when one may go under it */
++	for (i = 0; i < mh->n_fixed; i++) {
++		if (mh->fixed_box[i] != NULL && mh->fixed_z[i] <= z)
++			break;
++	}
++	if (i == mh->n_fixed)
++		return true;
++	html_z_top = NULL;
++	html_z_painting = NULL;
++	html_z_painting_entry = NULL;
++	mh->drawing_fixed = true;
++	ok = html_redraw_fixed_before(mh, e->box, page->clip, scale, page->bg,
++			page->ctx);
++	mh->drawing_fixed = false;
++	html_z_top = was_top;
++	html_z_painting = was_painting;
++	html_z_painting_entry = was_entry;
++	html_cp_rect = was_cp;
++	html_cp_set = was_cp_set;
++	return ok;
++}
++
+ /**
+- * Paint the boxes a redraw set aside (VitaSurf): the fixed ones in the
+- * order they were met, then the top layer's from the bottom, each of
++ * Paint the boxes a redraw set aside (VitaSurf): the fixed ones that go
++ * over all the page's own, then the top layer's from the bottom, each of
+  * which may set more aside.
+  */
+ static bool html_redraw_set_aside(html_content *html, const struct rect *clip,
+@@ -14124,16 +14375,14 @@ static bool html_redraw_set_aside(html_content *html, const struct rect *clip,
+ 	int i;
+ 
+ 	html->drawing_fixed = true;
+-	for (i = 0; i < html->n_fixed; i++) {
+-		if (!html_top_box(html->fixed_box[i]))
+-			ok &= html_redraw_fixed(html, i, clip, scale, bg, ctx);
+-	}
++	ok &= html_redraw_fixed_before(html, NULL, clip, scale, bg, ctx);
+ 	for (;;) {
+ 		unsigned least = UINT_MAX;
+ 		int at = -1;
+ 
+ 		for (i = 0; i < html->n_fixed; i++) {
+-			unsigned rank = html_top_box(html->fixed_box[i]) ?
++			unsigned rank = html->fixed_box[i] != NULL &&
++				html_top_box(html->fixed_box[i]) ?
+ 				nscss_top_layer_rank(html->fixed_box[i]->node) :
+ 				0;
+ 

@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<!-- What replaceChild puts in is put in as any other: its sheets, images, links and frames load, and what it takes out goes. The expected lines are Chrome's. -->
+<meta charset=utf-8><script>var out=[];function note(s){if(!/NOTHINGDROPPED/.test(s))out.push(s);}</script>
+<style>div{width:10px}</style><body><div id=h><span id=a></span></div><div id=m></div><script>
+var got=[],lg=function(x){note(''+x)};
+onload=function(){var h=document.getElementById('h'),m=document.getElementById('m'),s;
+ var mo=new MutationObserver(function(l){l.forEach(function(r){lg('mut '+r.target.id+' +'+[].map.call(r.addedNodes,function(n){return n.nodeName}).join()+' -'+[].map.call(r.removedNodes,function(n){return n.nodeName}).join()+' '+(r.previousSibling&&r.previousSibling.nodeName)+' '+(r.nextSibling&&r.nextSibling.nodeName))})});
+ mo.observe(h,{childList:true});
+ s=document.createElement('style');s.textContent='#m{width:33px}';h.replaceChild(s,h.firstChild);lg('w '+m.offsetWidth);
+ var t=document.createElement('b');h.replaceChild(t,s);lg('w '+m.offsetWidth);
+ h.innerHTML='<i></i><b></b><u></u>';h.replaceChild(document.createDocumentFragment(),h.children[1]);lg(h.innerHTML+' '+h.firstChild.nextSibling.nodeName+' '+h.lastChild.previousSibling.nodeName);
+ h.innerHTML='<i></i><b></b><u></u>';h.replaceChild(h.children[2],h.children[1]);lg(h.innerHTML);
+ h.innerHTML='<i></i><b></b><u></u>';h.replaceChild(h.children[0],h.children[1]);lg(h.innerHTML);
+  h.innerHTML='<i></i>';t=document.createElement('iframe');t.srcdoc='x';t.onload=function(){got.push('iframe loaded')};h.replaceChild(t,h.firstChild);
+ h=document.createElement('div');h.id='z';document.body.appendChild(h);h.innerHTML='<i></i>';t=new Image;t.onload=function(){got.push('img loaded')};t.src='data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==';h.replaceChild(t,h.firstChild);
+ h.innerHTML='<i></i>';t=document.createElement('link');t.rel='stylesheet';t.href='data:text/css,%23m{height:44px}';t.onload=function(){got.push('link loaded '+m.offsetHeight)};h.replaceChild(t,h.firstChild);
+ var d=document.implementation.createHTMLDocument('x');var r=d.createElement('html');r.innerHTML='<body>new';d.replaceChild(r,d.documentElement);lg(d.documentElement.outerHTML+' '+(d.documentElement===r));
+ try{d.replaceChild(d.createElement('p'),d.doctype);lg('no throw')}catch(e){lg(e.name)}
+ try{r.replaceChild(r,r.firstChild);lg('no throw')}catch(e){lg(e.name)}
+ s=document.createElement('div');h=document.body.appendChild(s);var sh=s.attachShadow({mode:'open'});sh.innerHTML='<i></i><p id=p>x';t=document.createElement('style');t.textContent='p{width:21px}';sh.replaceChild(t,sh.firstChild);lg('shadow '+sh.getElementById('p').offsetWidth);
+};</script><script>setTimeout(function(){got.sort().forEach(lg)},1200)</script>
+<script>setTimeout(function(){var want=[
+ "w 33",
+ "w 10",
+ "<i></i><u></u> U I",
+ "<i></i><u></u>",
+ "<i></i><u></u>",
+ "<html><head></head><body>new</body></html> true",
+ "HierarchyRequestError",
+ "HierarchyRequestError",
+ "shadow 21",
+ "mut h +STYLE -SPAN null null",
+ "mut h +B -STYLE null null",
+ "mut h +I,B,U -B null null",
+ "mut h + -B I U",
+ "mut h +I,B,U -I,U null null",
+ "mut h + -U B null",
+ "mut h +U -B I null",
+ "mut h +I,B,U -I,U null null",
+ "mut h + -I null B",
+ "mut h +I -B null U",
+ "mut h +I -I,U null null",
+ "mut h +IFRAME -I null null",
+ "iframe loaded",
+ "img loaded",
+ "link loaded 44"
+ ];
+ for(var i=0;i<Math.max(out.length,want.length);i++)console.log((out[i]===want[i]?'PASS ':'FAIL ')+out[i]+(out[i]===want[i]?'':', Chrome: '+want[i]));},2200);</script>

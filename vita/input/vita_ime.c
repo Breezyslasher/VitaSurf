@@ -26,6 +26,8 @@
 static SceWChar16 ime_title[64];
 static SceWChar16 ime_text[VITA_IME_MAX_LENGTH + 1];
 static bool ime_running;
+static bool ime_multiline;
+static SceWChar16 ime_initial[VITA_IME_MAX_LENGTH + 1];
 
 /** Convert UTF-8 to UTF-16, stopping at the buffer limit. */
 static void utf8_to_utf16(const char *in, SceWChar16 *out, size_t out_units)
@@ -132,6 +134,11 @@ int vita_ime_start_kind(const char *title, const char *initial,
 	if (ime_running) {
 		return 0;
 	}
+	/* on the card before the system has it: a dialog that stops the
+	 * browser leaves nothing after it */
+	vita_log("ime: opening for \"%s\", asked for at 0x%08x", title,
+		 (unsigned int)(uintptr_t)__builtin_return_address(0));
+	vita_log_flush();
 
 	memset(ime_title, 0, sizeof(ime_title));
 	memset(ime_text, 0, sizeof(ime_text));
@@ -141,6 +148,8 @@ int vita_ime_start_kind(const char *title, const char *initial,
 			      sizeof(ime_text) / sizeof(ime_text[0]));
 	}
 
+	memcpy(ime_initial, ime_text, sizeof(ime_initial));
+	ime_multiline = multiline;
 	sceImeDialogParamInit(&param);
 	param.supportedLanguages = 0;
 	param.languagesForced = SCE_FALSE;
@@ -214,7 +223,11 @@ enum vita_ime_status vita_ime_poll(char *out, size_t outlen)
 	ime_running = false;
 	vita_surface_set_dialog(false);
 
-	if (result.button == SCE_IME_DIALOG_BUTTON_ENTER) {
+	/* the multi-line keyboard's Enter breaks the line, so closing it is
+	 * how one finishes: take what was changed */
+	if (result.button == SCE_IME_DIALOG_BUTTON_ENTER ||
+	    (ime_multiline && memcmp(ime_text, ime_initial,
+				     sizeof(ime_text)) != 0)) {
 		utf16_to_utf8(ime_text, out, outlen);
 		vita_log("ime: entered '%s'", out);
 		return VITA_IME_DONE;

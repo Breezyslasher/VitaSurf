@@ -1,0 +1,1106 @@
+diff --git a/content/handlers/css/hints.c b/content/handlers/css/hints.c
+index 0c35679..e14beaf 100644
+--- a/content/handlers/css/hints.c
++++ b/content/handlers/css/hints.c
+@@ -1704,6 +1704,69 @@ static void css_hint_width_input(
+ 	}
+ }
+ 
++/** The border attribute of an image or an object: that wide, and solid
++ * (VitaSurf). */
++static void css_hint_image_border(
++		nscss_select_ctx *ctx,
++		dom_node *node)
++{
++	struct css_hint *hint = &hint_ctx.hints[hint_ctx.len];
++	css_hint_length width;
++	uint32_t prop;
++	dom_string *s = NULL;
++
++	if (dom_element_get_attribute(node, corestring_dom_border, &s) !=
++			DOM_NO_ERR || s == NULL)
++		return;
++	if (parse_dimension(dom_string_data(s), false, &width.value,
++			&width.unit) && width.unit == CSS_UNIT_PX) {
++		for (prop = CSS_PROP_BORDER_TOP_STYLE;
++				prop <= CSS_PROP_BORDER_LEFT_STYLE; prop++) {
++			hint->prop = prop;
++			hint->status = CSS_BORDER_STYLE_SOLID;
++			css_hint_advance(&hint);
++		}
++		for (prop = CSS_PROP_BORDER_TOP_WIDTH;
++				prop <= CSS_PROP_BORDER_LEFT_WIDTH; prop++) {
++			hint->prop = prop;
++			hint->data.length.value = width.value;
++			hint->data.length.unit = width.unit;
++			hint->status = CSS_BORDER_WIDTH_WIDTH;
++			css_hint_advance(&hint);
++		}
++	}
++	dom_string_unref(s);
++}
++
++/** An iframe's border goes where its frameborder is not a number other than
++ * 0 (VitaSurf), as Chrome reads it. */
++static void css_hint_frameborder(
++		nscss_select_ctx *ctx,
++		dom_node *node)
++{
++	struct css_hint *hint = &hint_ctx.hints[hint_ctx.len];
++	static const enum css_properties_e sides[4] = {
++		CSS_PROP_BORDER_TOP_WIDTH, CSS_PROP_BORDER_RIGHT_WIDTH,
++		CSS_PROP_BORDER_BOTTOM_WIDTH, CSS_PROP_BORDER_LEFT_WIDTH
++	};
++	dom_string *s = NULL;
++	int i;
++
++	if (dom_element_get_attribute(node, corestring_dom_frameborder, &s) !=
++			DOM_NO_ERR || s == NULL)
++		return;
++	if (atoi(dom_string_data(s)) == 0) {
++		for (i = 0; i < 4; i++) {
++			hint->prop = sides[i];
++			hint->data.length.value = 0;
++			hint->data.length.unit = CSS_UNIT_PX;
++			hint->status = CSS_BORDER_WIDTH_WIDTH;
++			css_hint_advance(&hint);
++		}
++	}
++	dom_string_unref(s);
++}
++
+ static void css_hint_anchor_color(
+ 		nscss_select_ctx *ctx,
+ 		dom_node *node)
+@@ -2057,6 +2120,11 @@ css_error node_presentational_hint(void *pw, void *node,
+ 	case DOM_HTML_ELEMENT_TYPE_OBJECT:
+ 		css_hint_height(pw, node);
+ 		css_hint_width(pw, node);
++		if (tag_type == DOM_HTML_ELEMENT_TYPE_IFRAME)
++			css_hint_frameborder(pw, node);
++		if (tag_type == DOM_HTML_ELEMENT_TYPE_IMG ||
++				tag_type == DOM_HTML_ELEMENT_TYPE_OBJECT)
++			css_hint_image_border(pw, node);
+ 		css_hint_vertical_align_replaced(pw, node);
+ 		css_hint_float(pw, node);
+ 		break;
+diff --git a/content/handlers/html/box_construct.h b/content/handlers/html/box_construct.h
+index 679e195..e1355bc 100644
+--- a/content/handlers/html/box_construct.h
++++ b/content/handlers/html/box_construct.h
+@@ -72,6 +72,8 @@
+ #ifndef NETSURF_HTML_BOX_CONSTRUCT_H
+ #define NETSURF_HTML_BOX_CONSTRUCT_H
+ 
++struct content_html_iframe;
++
+ /**
+  * Construct a box tree from a dom and html content
+  *
+@@ -378,4 +380,17 @@ struct css_select_results *html_select_style(struct html_content *c,
+ 		const struct css_computed_style *root_style,
+ 		struct dom_node *n);
+ 
++/** Note whether an image is shown at a size known before it is fetched, or
++ * at its picture's (VitaSurf). */
++void box_image_dim(struct box *box);
++
++/**
++ * Read how an iframe's element says its frame looks: its scrolling, its
++ * border and its margins (VitaSurf).
++ *
++ * \param n       the IFRAME element
++ * \param iframe  its box's record, updated
++ */
++void box_iframe_frame(struct dom_node *n, struct content_html_iframe *iframe);
++
+ #endif
+diff --git a/content/handlers/html/box_special.c b/content/handlers/html/box_special.c
+index 6eeab0a..5dc3cf2 100644
+--- a/content/handlers/html/box_special.c
++++ b/content/handlers/html/box_special.c
+@@ -1067,6 +1067,59 @@ box_frameset(dom_node *n,
+ }
+ 
+ 
++/* exported function documented in html/box_construct.h */
++void box_iframe_frame(dom_node *n, struct content_html_iframe *iframe)
++{
++	dom_string *s = NULL;
++	dom_exception err;
++	int i;
++
++	iframe->margin_width = 0;
++	iframe->margin_height = 0;
++	iframe->scrolling = BW_SCROLLING_AUTO;
++	iframe->border = true;
++
++	err = dom_element_get_attribute(n, corestring_dom_frameborder, &s);
++	if (err == DOM_NO_ERR && s != NULL) {
++		i = atoi(dom_string_data(s));
++		iframe->border = (i != 0);
++		dom_string_unref(s);
++	}
++
++	err = dom_element_get_attribute(n, corestring_dom_bordercolor, &s);
++	if (err == DOM_NO_ERR && s != NULL) {
++		css_color color;
++
++		if (nscss_parse_colour(dom_string_data(s), &color))
++			iframe->border_colour = nscss_color_to_ns(color);
++
++		dom_string_unref(s);
++	}
++
++	err = dom_element_get_attribute(n, corestring_dom_scrolling, &s);
++	if (err == DOM_NO_ERR && s != NULL) {
++		if (dom_string_caseless_lwc_isequal(s,
++				corestring_lwc_yes))
++			iframe->scrolling = BW_SCROLLING_YES;
++		else if (dom_string_caseless_lwc_isequal(s,
++				corestring_lwc_no))
++			iframe->scrolling = BW_SCROLLING_NO;
++		dom_string_unref(s);
++	}
++
++	err = dom_element_get_attribute(n, corestring_dom_marginwidth, &s);
++	if (err == DOM_NO_ERR && s != NULL) {
++		iframe->margin_width = atoi(dom_string_data(s));
++		dom_string_unref(s);
++	}
++
++	err = dom_element_get_attribute(n, corestring_dom_marginheight, &s);
++	if (err == DOM_NO_ERR && s != NULL) {
++		iframe->margin_height = atoi(dom_string_data(s));
++		dom_string_unref(s);
++	}
++}
++
+ /**
+  * Inline subwindow [16.5].
+  */
+@@ -1080,7 +1133,6 @@ box_iframe(dom_node *n,
+ 	dom_string *s;
+ 	dom_exception err;
+ 	struct content_html_iframe *iframe;
+-	int i;
+ 
+ 	if (box->style && ns_computed_display(box->style,
+ 			box_is_root(n)) == CSS_DISPLAY_NONE)
+@@ -1111,12 +1163,8 @@ box_iframe(dom_node *n,
+ 	talloc_set_destructor(iframe, box_iframes_talloc_destructor);
+ 
+ 	iframe->box = box;
+-	iframe->margin_width = 0;
+-	iframe->margin_height = 0;
+ 	iframe->name = NULL;
+ 	iframe->url = url;
+-	iframe->scrolling = BW_SCROLLING_AUTO;
+-	iframe->border = true;
+ 
+ 	/* Add this iframe to the linked list of iframes */
+ 	iframe->next = content->iframe;
+@@ -1129,45 +1177,7 @@ box_iframe(dom_node *n,
+ 		dom_string_unref(s);
+ 	}
+ 
+-	err = dom_element_get_attribute(n, corestring_dom_frameborder, &s);
+-	if (err == DOM_NO_ERR && s != NULL) {
+-		i = atoi(dom_string_data(s));
+-		iframe->border = (i != 0);
+-		dom_string_unref(s);
+-	}
+-
+-	err = dom_element_get_attribute(n, corestring_dom_bordercolor, &s);
+-	if (err == DOM_NO_ERR && s != NULL) {
+-		css_color color;
+-
+-		if (nscss_parse_colour(dom_string_data(s), &color))
+-			iframe->border_colour = nscss_color_to_ns(color);
+-
+-		dom_string_unref(s);
+-	}
+-
+-	err = dom_element_get_attribute(n, corestring_dom_scrolling, &s);
+-	if (err == DOM_NO_ERR && s != NULL) {
+-		if (dom_string_caseless_lwc_isequal(s,
+-				corestring_lwc_yes))
+-			iframe->scrolling = BW_SCROLLING_YES;
+-		else if (dom_string_caseless_lwc_isequal(s,
+-				corestring_lwc_no))
+-			iframe->scrolling = BW_SCROLLING_NO;
+-		dom_string_unref(s);
+-	}
+-
+-	err = dom_element_get_attribute(n, corestring_dom_marginwidth, &s);
+-	if (err == DOM_NO_ERR && s != NULL) {
+-		iframe->margin_width = atoi(dom_string_data(s));
+-		dom_string_unref(s);
+-	}
+-
+-	err = dom_element_get_attribute(n, corestring_dom_marginheight, &s);
+-	if (err == DOM_NO_ERR && s != NULL) {
+-		iframe->margin_height = atoi(dom_string_data(s));
+-		dom_string_unref(s);
+-	}
++	box_iframe_frame(n, iframe);
+ 
+ 	/* box */
+ 	assert(box->style);
+@@ -1196,6 +1206,38 @@ static bool box_image_lazy(dom_node *n)
+ 	return lazy;
+ }
+ 
++/* exported function documented in html/box_construct.h */
++void box_image_dim(struct box *box)
++{
++	css_fixed value = 0;
++	css_unit wunit = CSS_UNIT_PX;
++	css_unit hunit = CSS_UNIT_PX;
++
++	if (css_computed_width(box->style, &value, &wunit) == CSS_WIDTH_SET &&
++			wunit != CSS_UNIT_PCT &&
++			css_computed_height(box->style, &value, &hunit) ==
++				CSS_HEIGHT_SET &&
++			hunit != CSS_UNIT_PCT)
++		box->flags |= REPLACE_DIM;
++	else
++		box->flags &= ~REPLACE_DIM;
++}
++
++/**
++ * An image with no source: with nothing to say in its place it is a picture
++ * of no size of its own, which the style may give it one (VitaSurf). It had
++ * been an empty inline, so one a script gives its source as it comes near,
++ * as most sites have them, held no place until then.
++ */
++static void box_image_no_source(struct box *box)
++{
++	if (box->length > 0 || box->style == NULL)
++		return;
++	box->text = NULL;
++	/* its size is all given, by its style or as nothing */
++	box->flags |= IS_REPLACED | REPLACE_DIM;
++}
++
+ /**
+  * Embedded image [13.2].
+  */
+@@ -1209,11 +1251,6 @@ box_image(dom_node *n,
+ 	dom_string *s;
+ 	dom_exception err;
+ 	nsurl *url;
+-	enum css_width_e wtype;
+-	enum css_height_e htype;
+-	css_fixed value = 0;
+-	css_unit wunit = CSS_UNIT_PX;
+-	css_unit hunit = CSS_UNIT_PX;
+ 
+ 	/* nothing a script puts in an <img> is drawn (VitaSurf): a run of
+ 	 * text in one was given a box layout never gave a width, which the
+@@ -1255,8 +1292,10 @@ box_image(dom_node *n,
+ 			return false;
+ 	} else {
+ 		err = dom_element_get_attribute(n, corestring_dom_src, &s);
+-		if (err != DOM_NO_ERR || s == NULL)
++		if (err != DOM_NO_ERR || s == NULL) {
++			box_image_no_source(box);
+ 			return true;
++		}
+ 
+ 		if (box_extract_link(content, s, content->base_url,
+ 				&url) == false) {
+@@ -1267,8 +1306,10 @@ box_image(dom_node *n,
+ 		dom_string_unref(s);
+ 	}
+ 
+-	if (url == NULL)
++	if (url == NULL) {
++		box_image_no_source(box);
+ 		return true;
++	}
+ 
+ 	/* start fetch: a lazy one when it comes near the viewport
+ 	 * (VitaSurf) */
+@@ -1279,17 +1320,7 @@ box_image(dom_node *n,
+ 		ok = html_fetch_object(content, url, box, image_types, false);
+ 	nsurl_unref(url);
+ 
+-	wtype = css_computed_width(box->style, &value, &wunit);
+-	htype = css_computed_height(box->style, &value, &hunit);
+-
+-	if (wtype == CSS_WIDTH_SET &&
+-	    wunit != CSS_UNIT_PCT &&
+-	    htype == CSS_HEIGHT_SET &&
+-	    hunit != CSS_UNIT_PCT) {
+-		/* We know the dimensions the image will be shown at
+-		 * before it's fetched. */
+-		box->flags |= REPLACE_DIM;
+-	}
++	box_image_dim(box);
+ 
+ 	return ok;
+ }
+diff --git a/content/handlers/html/forms.c b/content/handlers/html/forms.c
+index 897baf6..dd92e3c 100644
+--- a/content/handlers/html/forms.c
++++ b/content/handlers/html/forms.c
+@@ -31,11 +31,8 @@
+ #include "html/form_internal.h"
+ #include "html/private.h"
+ 
+-/**
+- * process form element from dom
+- */
+-static struct form *
+-parse_form_element(const char *docenc, dom_node *node)
++/* exported function documented in html/private.h */
++struct form *html_form_from_node(const char *docenc, dom_node *node)
+ {
+ 	dom_string *ds_action = NULL;
+ 	dom_string *ds_charset = NULL;
+@@ -148,7 +145,7 @@ struct form *html_forms_get_forms(const char *docenc, dom_html_document *doc)
+ 		if (dom_html_collection_item(forms, n, &node) != DOM_NO_ERR) {
+ 			goto out;
+ 		}
+-		newf = parse_form_element(docenc, node);
++		newf = html_form_from_node(docenc, node);
+ 		dom_node_unref(node);
+ 		if (newf == NULL) {
+ 			goto err;
+diff --git a/content/handlers/html/html.c b/content/handlers/html/html.c
+index aa92d84..4aa5ab6 100644
+--- a/content/handlers/html/html.c
++++ b/content/handlers/html/html.c
+@@ -1592,6 +1592,63 @@ bool html_can_begin_conversion(html_content *htmlc)
+ 	return true;
+ }
+ 
++/** Make a form's action absolute, as its document's address is. */
++static nserror html_form_action_absolute(html_content *htmlc, struct form *f)
++{
++	nsurl *action;
++	nserror error;
++	char *text;
++
++	/* one with none is sent to the document's own address: HTML5
++	 * 4.10.22.3 step 9 */
++	error = nsurl_join(htmlc->base_url,
++			f->action == NULL || f->action[0] == '\0' ?
++			nsurl_access(content_get_url(&htmlc->base)) :
++			f->action, &action);
++	if (error != NSERROR_OK)
++		return error;
++
++	text = strdup(nsurl_access(action));
++	nsurl_unref(action);
++	if (text == NULL)
++		return NSERROR_NOMEM;
++	free(f->action);
++	f->action = text;
++	return NSERROR_OK;
++}
++
++/**
++ * Take a FORM element's new action, method, enctype, target and character
++ * sets into its record (VitaSurf); its controls stay as they are. The page
++ * had been built again for each.
++ */
++static void html_form_refresh(html_content *c, dom_node *node)
++{
++	struct form *f, *now;
++	char *t;
++
++	for (f = c->forms; f != NULL && f->node != node; f = f->prev)
++		;
++	if (f == NULL)
++		return;
++	now = html_form_from_node(c->encoding, node);
++	if (now == NULL)
++		return;
++	if (html_form_action_absolute(c, now) == NSERROR_OK) {
++		t = f->action;
++		f->action = now->action;
++		now->action = t;
++		t = f->target;
++		f->target = now->target;
++		now->target = t;
++		t = f->accept_charsets;
++		f->accept_charsets = now->accept_charsets;
++		now->accept_charsets = t;
++		f->method = now->method;
++	}
++	form_free(now);
++}
++
+ /**
+  * Retrieve the forms from the document and make their actions absolute.
+  *
+@@ -1606,36 +1663,12 @@ static bool html_forms_from_dom(html_content *htmlc)
+ 	htmlc->forms = html_forms_get_forms(htmlc->encoding,
+ 			(dom_html_document *) htmlc->document);
+ 	for (f = htmlc->forms; f != NULL; f = f->prev) {
+-		nsurl *action;
+-
+-		/* Make all actions absolute */
+-		if (f->action == NULL || f->action[0] == '\0') {
+-			/* HTML5 4.10.22.3 step 9 */
+-			nsurl *doc_addr = content_get_url(&htmlc->base);
+-			ns_error = nsurl_join(htmlc->base_url,
+-					      nsurl_access(doc_addr),
+-					      &action);
+-		} else {
+-			ns_error = nsurl_join(htmlc->base_url,
+-					      f->action,
+-					      &action);
+-		}
+-
++		ns_error = html_form_action_absolute(htmlc, f);
+ 		if (ns_error != NSERROR_OK) {
+ 			content_broadcast_error(&htmlc->base, ns_error, NULL);
+ 			return false;
+ 		}
+ 
+-		free(f->action);
+-		f->action = strdup(nsurl_access(action));
+-		nsurl_unref(action);
+-		if (f->action == NULL) {
+-			content_broadcast_error(&htmlc->base,
+-						NSERROR_NOMEM,
+-						NULL);
+-			return false;
+-		}
+-
+ 		/* Ensure each form has a document encoding */
+ 		if (f->document_charset == NULL) {
+ 			f->document_charset = strdup(htmlc->encoding);
+@@ -7628,35 +7661,84 @@ struct has_ask {
+ 	nscss_select_ctx ctx;
+ };
+ 
++/** Most siblings a :has() that looks at them is asked of again. */
++#define HAS_ASK_SIBLINGS 512
++
++/** The same of an element and the siblings before it (VitaSurf), whose
++ * :has(+ ...) and :has(~ ...) look at it and what is in it. */
++static bool html_has_asked_siblings(struct has_ask *a, dom_node *last,
++		const void *args, unsigned *left)
++{
++	dom_node *at = dom_node_ref(last), *prev;
++	dom_node_type type;
++	bool changed = false;
++
++	while (at != NULL) {
++		if (*left == 0) {
++			dom_node_unref(at);
++			return true;
++		}
++		(*left)--;
++		if (dom_node_get_node_type(at, &type) == DOM_NO_ERR &&
++				type == DOM_ELEMENT_NODE &&
++				nscss_has_subject(at) &&
++				nscss_has_answer_changed(&a->ctx, at, args,
++					a->round))
++			changed = true;
++		prev = NULL;
++		if (dom_node_get_previous_sibling(at, &prev) != DOM_NO_ERR)
++			prev = NULL;
++		dom_node_unref(at);
++		at = prev;
++	}
++	return changed;
++}
++
+ /**
+  * Whether a :has() left of a combinator that asks about a change answers
+  * otherwise for it of any element it was asked of (VitaSurf), as
+  * css_has_asked: it is asked again of the element's ancestors, whose
+- * subtrees the change is in. One that looks at siblings is taken to, as
+- * the elements asked are siblings of those.
++ * subtrees the change is in, and one that looks at siblings of theirs
++ * before them, and of the element's children. That had been taken to
++ * answer otherwise, and what cnn.com's rules with one style was selected
++ * again for each child a script put in its body.
+  */
+ static bool html_has_asked(void *pw, const void *args, bool siblings)
+ {
+ 	struct has_ask *a = pw;
+ 	dom_node *at, *next;
+ 	dom_node_type type;
++	unsigned left = HAS_ASK_SIBLINGS;
+ 	bool changed = false;
+ 
+-	if (siblings || a->ctx.ctx == NULL)
++	if (a->ctx.ctx == NULL)
+ 		return true;
+-	if (a->self)
++	if (siblings) {
++		if (dom_node_get_last_child(a->n, &at) != DOM_NO_ERR)
++			return true;
++		if (at != NULL) {
++			changed = html_has_asked_siblings(a, at, args, &left);
++			dom_node_unref(at);
++		}
++		at = dom_node_ref(a->n);
++	} else if (a->self) {
+ 		at = dom_node_ref(a->n);
+-	else if (dom_node_get_parent_node(a->n, &at) != DOM_NO_ERR)
++	} else if (dom_node_get_parent_node(a->n, &at) != DOM_NO_ERR) {
+ 		return true;
++	}
+ 	while (at != NULL) {
+ 		if (dom_node_get_node_type(at, &type) != DOM_NO_ERR ||
+ 				type != DOM_ELEMENT_NODE)
+ 			break;
+ 		/* every one, so that each answer kept is the one it gives
+ 		   now */
+-		if (nscss_has_subject(at) && nscss_has_answer_changed(
+-				&a->ctx, at, args, a->round))
++		if (siblings) {
++			if (html_has_asked_siblings(a, at, args, &left))
++				changed = true;
++		} else if (nscss_has_subject(at) && nscss_has_answer_changed(
++				&a->ctx, at, args, a->round)) {
+ 			changed = true;
++		}
+ 		if (dom_node_get_parent_node(at, &next) != DOM_NO_ERR)
+ 			next = NULL;
+ 		dom_node_unref(at);
+@@ -8454,6 +8536,9 @@ static int html_img_reselect(html_content *c, dom_node *img,
+ 	}
+ 	if (url != NULL) {
+ 		got = html_object_set_src(c, box, url);
++		/* one with no source had all its size given */
++		if (got == 1)
++			box_image_dim(box);
+ 		nsurl_unref(url);
+ 	}
+ 	return got;
+@@ -8521,6 +8606,54 @@ static bool html_attr_any(const char *name)
+ 	return false;
+ }
+ 
++/**
++ * Whether an attribute's name is one HTML gives a meaning (VitaSurf), which
++ * box construction, a form or a style's hint may read. Any other is a
++ * script's own mark, which only selectors read: "actioned" on reddit.com's
++ * links and slots had its page built again, 1.3 s on the Vita.
++ */
++static bool html_attr_known(const char *name)
++{
++	static const char *const names[] = {
++		"abbr", "accept", "accept-charset", "action", "align",
++		"alink", "allowfullscreen", "alt", "archive", "autocomplete",
++		"autoplay", "axis", "background", "behavior", "bgcolor",
++		"border", "bordercolor", "bottommargin", "capture",
++		"cellpadding", "cellspacing", "char", "charoff", "charset",
++		"checked", "cite", "classid", "clear", "code", "codebase",
++		"codetype", "color", "cols", "colspan", "compact", "content",
++		"contenteditable", "controls", "coords", "crossorigin",
++		"data", "datetime", "declare", "default", "defer", "dirname",
++		"disabled", "download", "enctype", "enterkeyhint", "exportparts",
++		"face", "for", "form", "formaction", "formenctype",
++		"formmethod", "formnovalidate", "formtarget", "frame",
++		"frameborder", "headers", "height", "high", "href",
++		"hreflang", "hspace", "http-equiv", "imagesizes",
++		"imagesrcset", "inputmode", "is", "ismap", "kind", "label",
++		"language", "leftmargin", "link", "list", "longdesc", "loop",
++		"low", "lowsrc", "marginheight", "marginwidth", "max",
++		"maxlength", "media", "method", "min", "minlength",
++		"multiple", "muted", "name", "nohref", "noresize", "noshade",
++		"novalidate", "nowrap", "object", "open", "optimum", "part",
++		"pattern", "ping", "placeholder", "popover", "poster",
++		"preload", "profile", "prompt", "readonly", "referrerpolicy",
++		"rel", "required", "rev", "reversed", "rightmargin", "rows",
++		"rowspan", "rules", "sandbox", "scheme", "scope",
++		"scrolling", "selected", "shape", "size", "slot", "span",
++		"src", "srcdoc", "srclang", "standby", "start", "step",
++		"summary", "target", "text", "topmargin", "type", "usemap",
++		"valign", "value", "valuetype", "version", "viewbox",
++		"vlink", "vspace", "width", "wrap",
++	};
++	size_t i;
++
++	for (i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
++		if (strcasecmp(name, names[i]) == 0)
++			return true;
++	}
++	return false;
++}
++
+ /**
+  * Whether an attribute of an element of an inline <svg> changes nothing
+  * the picture is drawn from (VitaSurf): the picture is made from the
+@@ -9455,6 +9588,49 @@ content_done:
+ 			form_control_state_sync(c, ch->node);
+ 			special = false;
+ 		}
++		/* a script's own mark (VitaSurf) */
++		if (special && !html_attr_known(name))
++			special = false;
++		/* where and how a form is sent, which draws nothing: its
++		 * record takes it. weather.com's page was built again for an
++		 * action (VitaSurf) */
++		if (special && strcasecmp(dom_string_data(tag), "FORM") == 0 &&
++				(strcasecmp(name, "action") == 0 ||
++				 strcasecmp(name, "method") == 0 ||
++				 strcasecmp(name, "enctype") == 0 ||
++				 strcasecmp(name, "target") == 0 ||
++				 strcasecmp(name, "accept-charset") == 0 ||
++				 strcasecmp(name, "name") == 0 ||
++				 strcasecmp(name, "novalidate") == 0 ||
++				 strcasecmp(name, "autocomplete") == 0 ||
++				 strcasecmp(name, "rel") == 0)) {
++			html_form_refresh(c, ch->node);
++			special = false;
++		}
++		/* how an iframe's frame looks: its record and its window take
++		 * it, and its scrollbars are settled after the layout
++		 * (VitaSurf); BBC's page was built again for a scrolling */
++		if (special && strcasecmp(dom_string_data(tag), "IFRAME") ==
++				0 && (strcasecmp(name, "scrolling") == 0 ||
++				 strcasecmp(name, "frameborder") == 0 ||
++				 strcasecmp(name, "marginwidth") == 0 ||
++				 strcasecmp(name, "marginheight") == 0)) {
++			struct content_html_iframe *f;
++
++			for (f = c->iframe; box != NULL && f != NULL;
++					f = f->next) {
++				if (f->box != box)
++					continue;
++				box_iframe_frame(ch->node, f);
++				if (box->iframe != NULL)
++					browser_window_iframe_look(box->iframe,
++							f);
++				abs_only = false;
++				if (res < BOX_RESTYLE_REFLOW)
++					res = BOX_RESTYLE_REFLOW;
++			}
++			special = false;
++		}
+ 		/* What an iframe's element says that draws nothing: its
+ 		 * browsing context's name, which takes the new one in place,
+ 		 * and what it lets its page do. The whole page had been built
+diff --git a/content/handlers/html/layout.c b/content/handlers/html/layout.c
+index ba3b59a..b1f52da 100644
+--- a/content/handlers/html/layout.c
++++ b/content/handlers/html/layout.c
+@@ -310,6 +310,11 @@ layout_replaced_natural(struct box *box, int *w, int *h)
+ 		*w = 300;
+ 		*h = 54;
+ 		return true;
++	case DOM_HTML_ELEMENT_TYPE_IMG:
++		/* with no source, or not here yet and sized by its style */
++		*w = 0;
++		*h = 0;
++		return true;
+ 	case DOM_HTML_ELEMENT_TYPE_CANVAS: {
+ 		dom_string *attr = NULL;
+ 
+@@ -378,6 +383,12 @@ layout_intrinsic_height(struct box *box)
+ 	return h;
+ }
+ 
++/** One side of a picture from the other by its ratio, to the nearest pixel. */
++static int layout_ratio(int side, int num, int den)
++{
++	return (int) (((long long) side * num + den / 2) / den);
++}
++
+ static void
+ layout_get_object_dimensions(struct box *box,
+ 			     int *width, int *height,
+@@ -428,8 +439,8 @@ layout_get_object_dimensions(struct box *box,
+ 
+ 		if (scaled && (intrinsic_width != 0)) {
+ 			/* Update height */
+-			*height = (*width * intrinsic_height) /
+-					intrinsic_width;
++			*height = layout_ratio(*width, intrinsic_height,
++					intrinsic_width);
+ 		}
+ 
+ 		scaled = false;
+@@ -445,8 +456,8 @@ layout_get_object_dimensions(struct box *box,
+ 
+ 		if (scaled && (intrinsic_height != 0)) {
+ 			/* Update width */
+-			*width = (*height * intrinsic_width) /
+-					intrinsic_height;
++			*width = layout_ratio(*height, intrinsic_width,
++					intrinsic_height);
+ 		}
+ 
+ 	} else if (*width == AUTO) {
+@@ -456,8 +467,8 @@ layout_get_object_dimensions(struct box *box,
+ 		int intrinsic_height = layout_intrinsic_height(box);
+ 
+ 		if (intrinsic_height != 0)
+-			*width = (*height * intrinsic_width) /
+-					intrinsic_height;
++			*width = layout_ratio(*height, intrinsic_width,
++					intrinsic_height);
+ 		else
+ 			*width = intrinsic_width;
+ 
+@@ -478,8 +489,8 @@ layout_get_object_dimensions(struct box *box,
+ 			*width = max_width;
+ 
+ 		if (intrinsic_width != 0)
+-			*height = (*width * intrinsic_height) /
+-					intrinsic_width;
++			*height = layout_ratio(*width, intrinsic_height,
++					intrinsic_width);
+ 		else
+ 			*height = intrinsic_height;
+ 	}
+@@ -5108,7 +5119,13 @@ layout_line(struct box *first,
+ 
+ 			content_reformat(b->object, false, b->width, b->height);
+ 
+-			if (htype == CSS_HEIGHT_AUTO)
++			/* a page's height is what its width made it; a
++			 * picture's is by its ratio, worked out above
++			 * (VitaSurf): an SVG given a width alone was as
++			 * tall as it is by itself */
++			if (htype == CSS_HEIGHT_AUTO &&
++					content_get_type(b->object) ==
++					CONTENT_HTML)
+ 				b->height = content_get_height(b->object);
+ 		}
+ 
+diff --git a/content/handlers/html/private.h b/content/handlers/html/private.h
+index 5e6e48e..070d9b6 100644
+--- a/content/handlers/html/private.h
++++ b/content/handlers/html/private.h
+@@ -964,6 +964,9 @@ void html_memory_report(void);
+ 
+ /* in html/forms.c */
+ struct form *html_forms_get_forms(const char *docenc, dom_html_document *doc);
++
++/** Make the record of one FORM element, its action as written. */
++struct form *html_form_from_node(const char *docenc, dom_node *node);
+ /**
+  * Give the caret to the text field a DOM node stands for (VitaSurf), as a
+  * tap in it would, for element.focus(). Nothing is clicked.
+diff --git a/desktop/frames.c b/desktop/frames.c
+index 98eb500..7dd4f4d 100644
+--- a/desktop/frames.c
++++ b/desktop/frames.c
+@@ -350,6 +350,17 @@ frame_node_page(struct browser_window *bw, struct dom_node *node)
+ 	return found;
+ }
+ 
++/* exported function documented in desktop/frames.h */
++void browser_window_iframe_look(struct browser_window *window,
++				const struct content_html_iframe *cur)
++{
++	window->scrolling = cur->scrolling;
++	window->border = cur->border;
++	window->border_colour = cur->border_colour;
++	window->margin_width = cur->margin_width;
++	window->margin_height = cur->margin_height;
++}
++
+ /**
+  * Tie an iframe window to its box and give it the box's place.
+  */
+@@ -359,11 +370,7 @@ iframe_window_place(struct browser_window *window,
+ {
+ 	struct rect rect;
+ 
+-	window->scrolling = cur->scrolling;
+-	window->border = cur->border;
+-	window->border_colour = cur->border_colour;
+-	window->margin_width = cur->margin_width;
+-	window->margin_height = cur->margin_height;
++	browser_window_iframe_look(window, cur);
+ 	window->box = cur->box;
+ 	window->box->iframe = window;
+ 
+diff --git a/desktop/frames.h b/desktop/frames.h
+index f7061f2..a087dbf 100644
+--- a/desktop/frames.h
++++ b/desktop/frames.h
+@@ -92,6 +92,16 @@ void browser_window_start_hidden_iframes(struct browser_window *bw);
+  */
+ void browser_window_iframe_rename(struct browser_window *bw, const char *name);
+ 
++/**
++ * Give an iframe's window what its box's record says of its scrollbars,
++ * border and margins (VitaSurf).
++ *
++ * \param window  the iframe's window
++ * \param cur     the record
++ */
++void browser_window_iframe_look(struct browser_window *window,
++				const struct content_html_iframe *cur);
++
+ /**
+  * The same for the frame of an iframe element of bw's page, if it has
+  * one (VitaSurf): one with no box, not displayed or made by script
+diff --git a/resources/default.css b/resources/default.css
+index b73249c..9dedaad 100644
+--- a/resources/default.css
++++ b/resources/default.css
+@@ -90,10 +90,10 @@ tr { display: table-row; vertical-align: inherit; }
+ td, th { display: table-cell; vertical-align: inherit; padding: 1px; }
+ th { font-weight: bold; text-align: center; }
+ 
+-a:link { color: #00f; text-decoration: underline; }
+-a:visited { color: #609; }
++a:link { color: #0000ee; text-decoration: underline; }
++a:visited { color: #551a8b; }
++
+ 
+-img { color: #888; }
+ 
+ center { display: block; }
+ 
+@@ -110,7 +110,7 @@ hr[noshade] { border-style: solid; }
+ 
+ noframes { display: none; }
+ 
+-iframe { width: 19em; height: 10em; }
++iframe { width: 300px; height: 150px; border: 2px inset; }
+ 
+ form { display: block; }
+ 
+diff --git a/utils/nsurl/nsurl.c b/utils/nsurl/nsurl.c
+index 0654195..e9a82d0 100644
+--- a/utils/nsurl/nsurl.c
++++ b/utils/nsurl/nsurl.c
+@@ -89,6 +89,9 @@ void nsurl_unref(nsurl *url)
+ 	if (--url->count > 0)
+ 		return;
+ 
++	if (url->kept)
++		nsurl__data_forget(url);
++
+ 	/* Release lwc strings */
+ 	nsurl__components_destroy(&url->components);
+ 
+@@ -525,6 +528,7 @@ nserror nsurl_defragment(const nsurl *url, nsurl **no_frag)
+ 
+ 	/* Give the URL a reference */
+ 	(*no_frag)->count = 1;
++	(*no_frag)->kept = false;
+ 
+ 	return NSERROR_OK;
+ }
+@@ -593,6 +597,7 @@ nserror nsurl_refragment(const nsurl *url, lwc_string *frag, nsurl **new_url)
+ 
+ 	/* Give the URL a reference */
+ 	(*new_url)->count = 1;
++	(*new_url)->kept = false;
+ 
+ 	return NSERROR_OK;
+ }
+@@ -688,6 +693,7 @@ nserror nsurl_replace_query(const nsurl *url, const char *query,
+ 
+ 	/* Give the URL a reference */
+ 	(*new_url)->count = 1;
++	(*new_url)->kept = false;
+ 
+ 	return NSERROR_OK;
+ }
+@@ -775,6 +781,7 @@ nserror nsurl_replace_scheme(const nsurl *url, lwc_string *scheme,
+ 
+ 	/* Give the URL a reference */
+ 	(*new_url)->count = 1;
++	(*new_url)->kept = false;
+ 
+ 	return NSERROR_OK;
+ }
+@@ -978,6 +985,7 @@ nserror nsurl_parent(const nsurl *url, nsurl **new_url)
+ 
+ 	/* Give the URL a reference */
+ 	(*new_url)->count = 1;
++	(*new_url)->kept = false;
+ 
+ 	return NSERROR_OK;
+ }
+diff --git a/utils/nsurl/parse.c b/utils/nsurl/parse.c
+index ecf210b..caf8265 100644
+--- a/utils/nsurl/parse.c
++++ b/utils/nsurl/parse.c
+@@ -190,6 +190,82 @@ static bool nsurl__is_no_escape(unsigned char c)
+ }
+ 
+ 
++/*
++ * The long data: URLs in use, lately made (VitaSurf).
++ *
++ * One holds a picture, and a page names the same one many times: each name
++ * was read through some fifteen times to be taken apart, escaped, hashed and
++ * put together, and weather.com's restyles took 1.3 s on the Vita for a dozen
++ * of its icons. None is held here: one freed is forgotten.
++ */
++#define NSURL_DATA_KEPT 16
++#define NSURL_DATA_LEAST 256
++
++static nsurl *nsurl_data_kept[NSURL_DATA_KEPT];
++static unsigned int nsurl_data_next;
++
++/**
++ * Find the NetSurf URL a long data: URL was already made into.
++ *
++ * \param[in] s  a URL as text
++ * \return a new reference to it, or NULL
++ */
++static nsurl *nsurl__data_find(const char *s)
++{
++	size_t len;
++	int i;
++
++	if (strncmp(s, "data:", SLEN("data:")) != 0)
++		return NULL;
++
++	len = strlen(s);
++	if (len < NSURL_DATA_LEAST)
++		return NULL;
++
++	for (i = 0; i < NSURL_DATA_KEPT; i++) {
++		nsurl *url = nsurl_data_kept[i];
++
++		if (url != NULL && url->length == len &&
++				memcmp(url->string, s, len) == 0)
++			return nsurl_ref(url);
++	}
++	return NULL;
++}
++
++/**
++ * Note a NetSurf URL just made, for nsurl__data_find().
++ *
++ * \param[in] url  the URL
++ * \param[in] s    the text it was made of; kept only if nothing was escaped
++ */
++static void nsurl__data_note(nsurl *url, const char *s)
++{
++	url->kept = false;
++
++	if (url->components.scheme_type != NSURL_SCHEME_DATA ||
++			url->length < NSURL_DATA_LEAST ||
++			strcmp(url->string, s) != 0)
++		return;
++
++	if (nsurl_data_kept[nsurl_data_next] != NULL)
++		nsurl_data_kept[nsurl_data_next]->kept = false;
++	nsurl_data_kept[nsurl_data_next] = url;
++	nsurl_data_next = (nsurl_data_next + 1) % NSURL_DATA_KEPT;
++	url->kept = true;
++}
++
++/* exported interface, documented in private.h */
++void nsurl__data_forget(const nsurl *url)
++{
++	int i;
++
++	for (i = 0; i < NSURL_DATA_KEPT; i++) {
++		if (nsurl_data_kept[i] == url)
++			nsurl_data_kept[i] = NULL;
++	}
++}
++
++
+ /**
+  * Obtains a set of markers delimiting sections in a URL string
+  *
+@@ -696,6 +772,17 @@ static nserror nsurl__create_from_section(const char * const url_s,
+ 	pos = pos_url_s = url_s + start;
+ 	copy_len = 0;
+ 	for (; pos < url_s + end; pos++) {
++		if (section != URL_SCHEME && section != URL_HOST) {
++			/* past what stays as it is, at once (VitaSurf) */
++			const char *run = pos;
++
++			while (pos < url_s + end &&
++					nsurl__is_no_escape(*pos))
++				pos++;
++			copy_len += pos - run;
++			if (pos == url_s + end)
++				break;
++		}
+ 		if (*pos == '%' && (pos + 2 < url_s + end)) {
+ 			/* Might be an escaped character needing unescaped */
+ 
+@@ -1315,6 +1402,10 @@ nserror nsurl_create(const char * const url_s, nsurl **url)
+ 
+ 	assert(url_s != NULL);
+ 
++	*url = nsurl__data_find(url_s);
++	if (*url != NULL)
++		return NSERROR_OK;
++
+ 	/* Peg out the URL sections */
+ 	nsurl__get_string_markers(url_s, &m, false);
+ 
+@@ -1376,6 +1467,7 @@ nserror nsurl_create(const char * const url_s, nsurl **url)
+ 
+ 	/* Give the URL a reference */
+ 	(*url)->count = 1;
++	nsurl__data_note(*url, url_s);
+ 
+ 	return NSERROR_OK;
+ }
+@@ -1406,6 +1498,10 @@ nserror nsurl_join(const nsurl *base, const char *rel, nsurl **joined)
+ 	NSLOG(netsurf, DEEPDEBUG, "base: \"%s\", rel: \"%s\"",
+ 			nsurl_access(base), rel);
+ 
++	*joined = nsurl__data_find(rel);
++	if (*joined != NULL)
++		return NSERROR_OK;
++
+ 	/* Peg out the URL sections */
+ 	nsurl__get_string_markers(rel, &m, true);
+ 
+@@ -1557,6 +1653,14 @@ nserror nsurl_join(const nsurl *base, const char *rel, nsurl **joined)
+ 			return error;
+ 		}
+ 
++	} else if (c.scheme_type == NSURL_SCHEME_DATA) {
++		/* no path of segments, to take dots from (VitaSurf) */
++		error = nsurl__create_from_section(rel, URL_PATH, &m, buff, &c);
++		if (error != NSERROR_OK) {
++			free(buff);
++			return error;
++		}
++
+ 	} else {
+ 		struct url_markers m_path;
+ 		size_t new_length;
+@@ -1614,6 +1718,7 @@ nserror nsurl_join(const nsurl *base, const char *rel, nsurl **joined)
+ 
+ 	/* Give the URL a reference */
+ 	(*joined)->count = 1;
++	nsurl__data_note(*joined, rel);
+ 
+ 	return NSERROR_OK;
+ }
+diff --git a/utils/nsurl/private.h b/utils/nsurl/private.h
+index 388e70a..f4ebf10 100644
+--- a/utils/nsurl/private.h
++++ b/utils/nsurl/private.h
+@@ -59,12 +59,21 @@ struct nsurl {
+ 
+ 	int count;	/* Number of references to NetSurf URL object */
+ 	uint32_t hash;	/* Hash value for nsurl identification */
++	bool kept;	/* nsurl__data_find() may give it out (VitaSurf) */
+ 
+ 	size_t length;	/* Length of string */
+ 	char string[FLEX_ARRAY_LEN_DECL];	/* Full URL as a string */
+ };
+ 
+ 
++/**
++ * Forget a data: URL that is about to be freed (VitaSurf)
++ *
++ * \param[in] url  a NetSurf URL whose kept is set
++ */
++void nsurl__data_forget(const nsurl *url);
++
++
+ /** Marker set, indicating positions of sections within a URL string */
+ struct nsurl_component_lengths {
+ 	size_t scheme;

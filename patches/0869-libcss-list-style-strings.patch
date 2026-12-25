@@ -1,0 +1,153 @@
+diff --git a/include/libcss/computed.h b/include/libcss/computed.h
+index b0395b4..c6df363 100644
+--- a/include/libcss/computed.h
++++ b/include/libcss/computed.h
+@@ -458,6 +458,9 @@ uint8_t css_computed_left(
+ 		const css_computed_style *style,
+ 		css_fixed *length, css_unit *unit);
+ 
++/** A border's colour, resolved whatever the type returned is (VitaSurf):
++ * CSS_BORDER_COLOR_CURRENT_COLOR says that a groove, ridge, inset or outset
++ * one was given none. */
+ uint8_t css_computed_border_top_color(
+ 		const css_computed_style *style,
+ 		css_color *color);
+diff --git a/include/libcss/properties.h b/include/libcss/properties.h
+index 6544eed..9f646e2 100644
+--- a/include/libcss/properties.h
++++ b/include/libcss/properties.h
+@@ -1558,6 +1558,10 @@ enum css_list_style_position_e {
+ 	CSS_LIST_STYLE_POSITION_OUTSIDE		= 0x2
+ };
+ 
++/** The name css_computed_kept() has a list-style-type's string by, which no
++ * page can write (VitaSurf). */
++#define CSS_KEPT_LIST_STRING " list-style-string"
++
+ enum css_list_style_type_e {
+ 	CSS_LIST_STYLE_TYPE_INHERIT		= 0x0,
+ 	CSS_LIST_STYLE_TYPE_DISC		= 0x1,
+@@ -1613,7 +1617,10 @@ enum css_list_style_type_e {
+ 	CSS_LIST_STYLE_TYPE_KOREAN_HANJA_INFORMAL	= 0x33,
+ 	CSS_LIST_STYLE_TYPE_KOREAN_HANJA_FORMAL	= 0x34,
+ 	CSS_LIST_STYLE_TYPE_DISCLOSURE_OPEN	= 0x35,
+-	CSS_LIST_STYLE_TYPE_DISCLOSURE_CLOSED	= 0x36
++	CSS_LIST_STYLE_TYPE_DISCLOSURE_CLOSED	= 0x36,
++	/** a string of the page's (VitaSurf), kept as CSS_KEPT_LIST_STRING by
++	 * the style it was declared for, which an inheriting one is under */
++	CSS_LIST_STYLE_TYPE_STRING		= 0x37
+ };
+ 
+ enum css_margin_e {
+diff --git a/src/bytecode/opcodes.h b/src/bytecode/opcodes.h
+index 54ad0cd..25eaa1b 100644
+--- a/src/bytecode/opcodes.h
++++ b/src/bytecode/opcodes.h
+@@ -802,7 +802,8 @@ enum op_list_style_type {
+ 	LIST_STYLE_TYPE_KOREAN_HANJA_FORMAL	= 0x0033,
+ 	/* a details' summary (VitaSurf) */
+ 	LIST_STYLE_TYPE_DISCLOSURE_OPEN		= 0x0034,
+-	LIST_STYLE_TYPE_DISCLOSURE_CLOSED	= 0x0035
++	LIST_STYLE_TYPE_DISCLOSURE_CLOSED	= 0x0035,
++	LIST_STYLE_TYPE_STRING			= 0x0036
+ };
+ 
+ enum op_margin {
+diff --git a/src/parse/properties/list_style_type.c b/src/parse/properties/list_style_type.c
+index eb7f363..857b784 100644
+--- a/src/parse/properties/list_style_type.c
++++ b/src/parse/properties/list_style_type.c
+@@ -44,6 +44,21 @@ css_error css__parse_list_style_type(css_language *c,
+ 	 *	  none, inherit)
+ 	 */
+ 	ident = parserutils_vector_iterate(vector, ctx);
++	if (ident != NULL && ident->type == CSS_TOKEN_STRING) {
++		/* the marker is what the string says (VitaSurf) */
++		error = css__stylesheet_style_appendOPV(result,
++				CSS_PROP_LIST_STYLE_TYPE, 0,
++				LIST_STYLE_TYPE_STRING);
++		if (error == CSS_OK)
++			error = css__keep_value(c, result,
++					CSS_KEPT_LIST_STRING,
++					strlen(CSS_KEPT_LIST_STRING),
++					lwc_string_data(ident->idata),
++					lwc_string_length(ident->idata));
++		if (error != CSS_OK)
++			*ctx = orig_ctx;
++		return error;
++	}
+ 	if (ident == NULL || ident->type != CSS_TOKEN_IDENT) {
+ 		*ctx = orig_ctx;
+ 		return CSS_INVALID;
+diff --git a/src/select/computed.c b/src/select/computed.c
+index e40ade9..153e255 100644
+--- a/src/select/computed.c
++++ b/src/select/computed.c
+@@ -3972,6 +3972,15 @@ css_error compute_absolute_color(css_computed_style *style,
+ 	return error;
+ }
+ 
++/** What a border in the current colour is left as (VitaSurf): resolved, but
++ * for one of a style with shades of its own, which a client may draw in
++ * others than the text's where a page named no colour, as browsers do. */
++static uint8_t current_border_type(uint8_t style)
++{
++	return style >= CSS_BORDER_STYLE_GROOVE ?
++			CSS_BORDER_COLOR_CURRENT_COLOR : CSS_BORDER_COLOR_COLOR;
++}
++
+ /**
+  * Compute border colours, replacing any set to currentColor with
+  * the computed value of color.
+@@ -3987,29 +3996,29 @@ css_error compute_border_colors(css_computed_style *style)
+ 	css_computed_color(style, &color);
+ 
+ 	if (get_border_top_color(style, &bcol) == CSS_BORDER_COLOR_CURRENT_COLOR) {
+-		error = set_border_top_color(style,
+-				CSS_BORDER_COLOR_COLOR, color);
++		error = set_border_top_color(style, current_border_type(
++				get_border_top_style(style)), color);
+ 		if (error != CSS_OK)
+ 			return error;
+ 	}
+ 
+ 	if (get_border_right_color(style, &bcol) == CSS_BORDER_COLOR_CURRENT_COLOR) {
+-		error = set_border_right_color(style,
+-				CSS_BORDER_COLOR_COLOR, color);
++		error = set_border_right_color(style, current_border_type(
++				get_border_right_style(style)), color);
+ 		if (error != CSS_OK)
+ 			return error;
+ 	}
+ 
+ 	if (get_border_bottom_color(style, &bcol) == CSS_BORDER_COLOR_CURRENT_COLOR) {
+-		error = set_border_bottom_color(style,
+-				CSS_BORDER_COLOR_COLOR, color);
++		error = set_border_bottom_color(style, current_border_type(
++				get_border_bottom_style(style)), color);
+ 		if (error != CSS_OK)
+ 			return error;
+ 	}
+ 
+ 	if (get_border_left_color(style, &bcol) == CSS_BORDER_COLOR_CURRENT_COLOR) {
+-		error = set_border_left_color(style,
+-				CSS_BORDER_COLOR_COLOR, color);
++		error = set_border_left_color(style, current_border_type(
++				get_border_left_style(style)), color);
+ 		if (error != CSS_OK)
+ 			return error;
+ 	}
+diff --git a/src/select/properties/list_style_type.c b/src/select/properties/list_style_type.c
+index 3066b66..77180de 100644
+--- a/src/select/properties/list_style_type.c
++++ b/src/select/properties/list_style_type.c
+@@ -185,6 +185,9 @@ css_error css__cascade_list_style_type(uint32_t opv, css_style *style,
+ 		case LIST_STYLE_TYPE_DISCLOSURE_CLOSED:
+ 			value = CSS_LIST_STYLE_TYPE_DISCLOSURE_CLOSED;
+ 			break;
++		case LIST_STYLE_TYPE_STRING:
++			value = CSS_LIST_STYLE_TYPE_STRING;
++			break;
+ 		}
+ 	}
+ 

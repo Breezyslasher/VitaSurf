@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<!-- An inherited length of the font size is a length once computed, and what is
+     inside takes that and not as many of its own font size: a heading in a page
+     of line-height: 1.5em. A line-height that is a number, or a calc() of one,
+     is of each element's own. Each answer is Chrome's. -->
+<html><head><meta charset="utf-8"><title>Inherited lengths</title><style>
+body { margin: 0; font: 20px/30px sans-serif } p { margin: 0 }
+b { display: block; font-size: 40px; font-weight: 400 }
+</style></head><body><p id="z"></p><script>
+var P = [['line-height', '1.5em', '30px'], ['line-height', '150%', '30px'], ['line-height', '1.5', '60px'],
+ ['line-height', 'calc(1.5)', '60px'], ['line-height', 'calc(1em + 4px)', '24px'], ['line-height', '2rem', '32px'],
+ ['line-height', 'calc(100% + 5px)', '25px'], ['line-height', 'calc(3 / 2)', '60px'],
+ ['letter-spacing', '.1em', '2px'], ['letter-spacing', '-.05em', '-1px'], ['word-spacing', '1em', '20px'], ['text-indent', '2em', '40px'],
+ ['border-spacing', '1em 2em', '20px 40px'], ['tab-size', '3em', '60px'], ['text-underline-offset', '.3em', '6px'],
+ ['text-shadow', '.1em .2em .3em red', 'rgb(255, 0, 0) 2px 4px 6px'], ['stroke-width', '.1em', '2px'],
+ ['font-size', '1.5em', '40px']];
+function near(a, b) {
+  a = a.split(' '); b = b.split(' ');
+  return a.length == b.length && a.every(function (x, i) {
+    return x == b[i] || Math.abs(parseFloat(x) - parseFloat(b[i])) < 0.02 && /px$/.test(x);
+  });
+}
+function t(n, g, w) { var ok = near(String(g), String(w)); console.log('inherited-lengths: ' + (ok ? 'PASS ' : 'FAIL ') + n + (ok ? '' : ': ' + g + ' want ' + w)); }
+onload = function () {
+  P.forEach(function (p) {
+    var a = document.createElement('div'), m = document.createElement('p'), b = document.createElement('b');
+    a.style.setProperty(p[0], p[1]); b.textContent = 'x'; m.appendChild(b); a.appendChild(m); document.body.appendChild(a);
+    t(p[0] + ': ' + p[1], getComputedStyle(b).getPropertyValue(p[0]), p[2]);
+    if (p[0] == 'line-height') t('its line', b.offsetHeight, parseFloat(p[2]));
+  });
+  var d = document.createElement('div');
+  d.innerHTML = '<table style="line-height:1.5em;border-spacing:0"><tr><th style="font-size:40px;padding:0">x</table>' +
+    '<div style="line-height:1.5em"><i style="display:inline-block;font-size:40px">x</i></div>' +
+    '<div style="zoom:2;line-height:1.5em"><b>x</b></div><div style="line-height:1.5em"><b style="line-height:inherit">x</b></div><div style="line-height:1.5em"><b style="line-height:1.5em">x</b></div>';
+  document.body.appendChild(d);
+  t('a cell', d.querySelector('th').offsetHeight, 30); t('an inline-block', d.querySelector('i').offsetHeight, 30);
+  t('zoomed', getComputedStyle(d.children[2].firstChild).lineHeight, '30px');
+  t('said to be inherited', d.children[3].firstChild.offsetHeight, 30); t('its own', d.children[4].firstChild.offsetHeight, 60);
+  console.log('inherited-lengths: done');
+};
+</script></body></html>

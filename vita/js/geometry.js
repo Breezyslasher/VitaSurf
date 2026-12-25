@@ -18,7 +18,7 @@ var W=window;
 function num(v){return +v;}
 function def(v,d){return v===undefined?d:+v;}
 function syntax(m){
- return W.DOMException?new W.DOMException(m,'SyntaxError'):new SyntaxError(m);}
+ return REAL.DOMException?new REAL.DOMException(m,'SyntaxError'):new SyntaxError(m);}
 
 /* --- points --------------------------------------------------------- */
 var setPoint;
@@ -259,7 +259,7 @@ class DOMMatrixReadOnly{
    p=parseTransform(init,"construct '"+new.target.name+"'");
    this.#m=p.m;this.#is2D=p.is2D;return;}
   if(init!==null&&typeof init==='object'&&typeof init[Symbol.iterator]==='function'){
-   var a=Array.from(init,Number);
+   var a=arrayFrom(init,Number);
    if(a.length===6){this.#m=identity();
     this.#m[0]=a[0];this.#m[1]=a[1];this.#m[4]=a[2];this.#m[5]=a[3];
     this.#m[12]=a[4];this.#m[13]=a[5];this.#is2D=true;return;}
@@ -312,8 +312,8 @@ class DOMMatrixReadOnly{
   return o;}
  toString(){
   var m=this.#m;
-  if(!m.every(isFinite))throw W.DOMException
-   ?new W.DOMException('Cannot be serialized with NaN or Infinity values.','InvalidStateError')
+  if(!m.every(isFinite))throw REAL.DOMException
+   ?new REAL.DOMException('Cannot be serialized with NaN or Infinity values.','InvalidStateError')
    :new Error('InvalidStateError');
   return this.#is2D?'matrix('+[m[0],m[1],m[4],m[5],m[12],m[13]].join(', ')+')'
                    :'matrix3d('+m.join(', ')+')';}
@@ -324,7 +324,7 @@ class DOMMatrixReadOnly{
 function copy(o){var s=getM(o),r=new DOMMatrix();setM(r,s[0].slice(),s[1]);return r;}
 function fromArray(C,a,T){
  if(!(a instanceof T))throw new TypeError("Failed to execute 'from"+T.name+"' on '"+C.name+"': parameter 1 is not of type '"+T.name+"'.");
- return new C(Array.from(a));}
+ return new C(arrayFrom(a));}
 /* a DOMMatrixInit, checked as the specification fills it in */
 function fromInit(C,o){
  var r=new C(),m=identity(),is2D,k;
@@ -442,6 +442,6 @@ function wrapBoxes(proto){
     var a=l.call(this),out=[],i;
     for(i=0;a&&i<a.length;i++)out.push(asRect(a[i]));
     return rectList(out);}});}
-wrapBoxes(W.HTMLElement&&W.HTMLElement.prototype);
-wrapBoxes(W.Range&&W.Range.prototype);
+wrapBoxes(REAL.HTMLElement&&REAL.HTMLElement.prototype);
+wrapBoxes(REAL.Range&&REAL.Range.prototype);
 })();

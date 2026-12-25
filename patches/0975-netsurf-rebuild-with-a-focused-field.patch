@@ -1,0 +1,291 @@
+diff --git a/content/handlers/html/html.c b/content/handlers/html/html.c
+index 7b549a2..fdde002 100644
+--- a/content/handlers/html/html.c
++++ b/content/handlers/html/html.c
+@@ -3361,6 +3361,8 @@ nserror html_relayout(html_content *htmlc)
+ 	dom_exception exc;
+ 	struct content_html_object *old_objects;
+ 	nserror err;
++	dom_node *field = NULL;
++	int caret = -1;
+ 
+ 	/* a focused text field a script took out of the document gives
+ 	 * the focus back to the page, as a browser's focus goes to the
+@@ -3385,7 +3387,6 @@ nserror html_relayout(html_content *htmlc)
+ 	    htmlc->had_initial_layout == false ||
+ 	    htmlc->frameset != NULL ||
+ 	    htmlc->drag_type != HTML_DRAG_NONE ||
+-	    htmlc->focus_type == HTML_FOCUS_TEXTAREA ||
+ 	    htmlc->base.textsearch.context != NULL ||
+ 	    (htmlc->base.status != CONTENT_STATUS_READY &&
+ 	     htmlc->base.status != CONTENT_STATUS_DONE)) {
+@@ -3401,6 +3402,21 @@ nserror html_relayout(html_content *htmlc)
+ 
+ 	NSLOG(netsurf, INFO, "rebuilding layout (content %p)", htmlc);
+ 
++	/* a text field that has the focus keeps it, and its caret, in the new
++	 * tree (VitaSurf): no page was built again while one had, so
++	 * naver.com, which focuses its search field as it loads, stayed at
++	 * its first few boxes, and nothing put beside such a field showed */
++	if (htmlc->focus_type == HTML_FOCUS_TEXTAREA &&
++	    htmlc->focus_owner.textarea != NULL &&
++	    htmlc->focus_owner.textarea->gadget != NULL &&
++	    htmlc->focus_owner.textarea->gadget->node != NULL) {
++		struct form_control *g = htmlc->focus_owner.textarea->gadget;
++
++		field = dom_node_ref((dom_node *) g->node);
++		if (g->data.text.ta != NULL)
++			caret = textarea_caret_index(g->data.text.ta);
++	}
++
+ 	/* input state that points into the old box tree */
+ 	htmlc->drag_type = HTML_DRAG_NONE;
+ 	htmlc->drag_owner.no_owner = true;
+@@ -3452,6 +3468,8 @@ nserror html_relayout(html_content *htmlc)
+ 
+ 	if (html_forms_from_dom(htmlc) == false) {
+ 		dom_node_unref(html);
++		if (field != NULL)
++			dom_node_unref(field);
+ 		return NSERROR_NOMEM;
+ 	}
+ 
+@@ -3466,6 +3484,26 @@ nserror html_relayout(html_content *htmlc)
+ 	/* the new tree now holds its own references, so let these go */
+ 	html_object_free_list(htmlc, html_object_reuse_end(htmlc));
+ 
++	if (field != NULL) {
++		html_caret_kept = true;
++		if (!html_focus_control(htmlc, field)) {
++			/* it has no box any more */
++			union content_msg_data msg;
++
++			memset(&msg, 0, sizeof(msg));
++			msg.caret.type = CONTENT_CARET_REMOVE;
++			content_broadcast(&htmlc->base, CONTENT_MSG_CARET,
++					&msg);
++		} else if (caret >= 0) {
++			struct box *b = box_for_node(field);
++
++			(void) textarea_set_caret(b->gadget->data.text.ta,
++					caret);
++		}
++		html_caret_kept = false;
++		dom_node_unref(field);
++	}
++
+ 	return err;
+ }
+ 
+diff --git a/content/handlers/html/html.h b/content/handlers/html/html.h
+index 39146aa..5e31a04 100644
+--- a/content/handlers/html/html.h
++++ b/content/handlers/html/html.h
+@@ -329,6 +329,11 @@ struct content_html_object *html_get_objects(struct hlcache_handle *h,
+  */
+ void html_focus_at_point(struct content *c, int x, int y);
+ 
++/** Whether the caret is being put back where it was, in a field whose boxes
++ * were built again (VitaSurf): the page hears of no focus, and no keyboard
++ * opens for it. */
++extern bool html_caret_kept;
++
+ /*
+  * A drag the page is told of (VitaSurf): the press, each move and the
+  * release of the pointer's button or a finger, at x, y in the top
+diff --git a/content/handlers/html/interaction.c b/content/handlers/html/interaction.c
+index 60a86e4..9625656 100644
+--- a/content/handlers/html/interaction.c
++++ b/content/handlers/html/interaction.c
+@@ -1208,6 +1208,9 @@ gadget_mouse_action(html_content *html,
+ }
+ 
+ 
++/* exported interface documented in html/private.h */
++bool html_caret_kept;
++
+ /* exported interface documented in html/private.h (VitaSurf) */
+ bool html_focus_control(struct html_content *html, struct dom_node *node)
+ {
+@@ -1217,6 +1220,15 @@ bool html_focus_control(struct html_content *html, struct dom_node *node)
+ 	 * outside any had never been given the caret */
+ 	struct form_control *ctl = box != NULL ? box->gadget : NULL;
+ 
++	/* the focus went to something with no caret, or to nothing */
++	if (node == NULL && html != NULL &&
++			html->focus_type == HTML_FOCUS_TEXTAREA) {
++		union html_focus_owner fo;
++
++		fo.self = true;
++		html_set_focus(html, HTML_FOCUS_SELF, fo, true, 0, 0, 0, NULL);
++		return true;
++	}
+ 	if (ctl == NULL || ctl->box == NULL) {
+ 		return false;
+ 	}
+@@ -3175,7 +3187,9 @@ void html_set_focus(html_content *html, html_focus_type focus_type,
+ 		 * Tell the page which of its elements has the focus, as
+ 		 * a browser does: a field that styles itself while it is
+ 		 * being typed into, or a menu that closes when the focus
+-		 * leaves it, waits for these (VitaSurf).
++		 * leaves it, waits for these (VitaSurf). The page's own
++		 * focus is the script's to move, and to tell of once: a
++		 * field focused by script or a tap had heard it twice.
+ 		 */
+ 		dom_node *was = html_focused_node(html);
+ 		dom_node *now;
+@@ -3184,15 +3198,21 @@ void html_set_focus(html_content *html, html_focus_type focus_type,
+ 		html->focus_owner = focus_owner;
+ 
+ 		now = html_focused_node(html);
+-		if (was != now) {
+-			if (was != NULL) {
+-				fire_generic_dom_event(corestring_dom_blur,
+-						was, false, false);
+-			}
+-			if (now != NULL) {
+-				fire_generic_dom_event(corestring_dom_focus,
+-						now, false, false);
+-			}
++		if (was != now && !html_caret_kept) {
++			dom_node *w = was != NULL ? dom_node_ref(was) : NULL;
++			dom_node *n = now != NULL ? dom_node_ref(now) : NULL;
++			bool moved;
++
++			if (html->jsthread != NULL)
++				js_focus_moved(html->jsthread, w, n);
++			/* the page may have moved it again */
++			moved = html_focused_node(html) != n;
++			if (w != NULL)
++				dom_node_unref(w);
++			if (n != NULL)
++				dom_node_unref(n);
++			if (moved)
++				return;
+ 		}
+ 	}
+ 
+diff --git a/content/handlers/javascript/js.h b/content/handlers/javascript/js.h
+index b1fb987..9da6494 100644
+--- a/content/handlers/javascript/js.h
++++ b/content/handlers/javascript/js.h
+@@ -175,6 +175,13 @@ bool js_fragment_offset(jsthread *thread, struct dom_node *node, int *x,
+  */
+ void js_box_scrolled(jsthread *thread, struct dom_node *node);
+ 
++/**
++ * The caret went from one field to another, either of them NULL (VitaSurf):
++ * the page's focus follows it, with its events, unless script put it there.
++ */
++void js_focus_moved(jsthread *thread, struct dom_node *was,
++		struct dom_node *now);
++
+ /**
+  * A checkbox, radio button or option is in another state (VitaSurf): it is
+  * restyled with the page's other changes, as for a change of attr.
+diff --git a/content/handlers/javascript/none/none.c b/content/handlers/javascript/none/none.c
+index 7b31c21..3a149a7 100644
+--- a/content/handlers/javascript/none/none.c
++++ b/content/handlers/javascript/none/none.c
+@@ -110,6 +110,11 @@ void js_box_scrolled(jsthread *thread, struct dom_node *node)
+ {
+ }
+ 
++void js_focus_moved(jsthread *thread, struct dom_node *was,
++		struct dom_node *now)
++{
++}
++
+ bool js_page_leaving(jsthread *thread, bool asking)
+ {
+ 	return false;
+diff --git a/desktop/textarea.c b/desktop/textarea.c
+index 75e9fe3..d2dd0de 100644
+--- a/desktop/textarea.c
++++ b/desktop/textarea.c
+@@ -2148,6 +2148,16 @@ bool textarea_set_caret(struct textarea *ta, int caret)
+ }
+ 
+ 
++/* exported interface, documented in textarea.h */
++int textarea_caret_index(struct textarea *ta)
++{
++	if (ta->caret_pos.byte_off < 0)
++		return -1;
++	return (int) utf8_bounded_length(ta->show->data,
++			textarea_get_caret(ta));
++}
++
++
+ /* exported interface, documented in textarea.h */
+ void textarea_redraw(struct textarea *ta, int x, int y, colour bg, float scale,
+ 		const struct rect *clip, const struct redraw_context *ctx)
+diff --git a/desktop/textarea.h b/desktop/textarea.h
+index da07846..2b25d44 100644
+--- a/desktop/textarea.h
++++ b/desktop/textarea.h
+@@ -234,6 +234,15 @@ const char * textarea_data(struct textarea *ta, unsigned int *len);
+ bool textarea_set_caret(struct textarea *ta, int caret);
+ 
+ 
++/**
++ * Get where the caret is, for textarea_set_caret() to put it back (VitaSurf).
++ *
++ * \param ta	Text area
++ * \return the 0-based character index of the caret, or -1 if it has none
++ */
++int textarea_caret_index(struct textarea *ta);
++
++
+ /**
+  * Handle redraw requests for text areas
+  *
+diff --git a/frontends/framebuffer/gui.c b/frontends/framebuffer/gui.c
+index 45290b7..92e4b6b 100644
+--- a/frontends/framebuffer/gui.c
++++ b/frontends/framebuffer/gui.c
+@@ -3717,8 +3717,10 @@ gui_window_place_caret(struct gui_window *g, int x, int y, int height,
+ 			gui_window_remove_caret_cb);
+ 
+ #ifdef __vita__
+-	/* VitaSurf: a form field took the caret; maybe open the keyboard */
+-	vita_input_caret(g, x, y, height);
++	/* VitaSurf: a form field took the caret; maybe open the keyboard,
++	 * but not for one that had it and whose boxes were built again */
++	if (!html_caret_kept)
++		vita_input_caret(g, x, y, height);
+ #endif
+ 
+ 	/* redraw new caret pos */
+diff --git a/utils/filepath.c b/utils/filepath.c
+index b87e2bf..0af1554 100644
+--- a/utils/filepath.c
++++ b/utils/filepath.c
+@@ -275,12 +275,16 @@ expand_path(const char *path, int pathlen)
+ 			if (envv == NULL) {
+ 				memmove(exp + cstart,
+ 					exp + cloop + 1,
+-					explen - cloop);
++					explen - cloop - 1);
+ 				explen -= replen;
+ 			} else {
+ 				char *tmp;
+ 				envlen = strlen(envv);
+-				tmp = realloc(exp, explen + envlen - replen);
++				/* not made smaller before the rest is moved
++				 * down, which was read past its end
++				 * (VitaSurf) */
++				tmp = envlen > replen ? realloc(exp,
++						explen + envlen - replen) : exp;
+ 				if (tmp == NULL) {
+ 					free(exp);
+ 					return NULL;
+@@ -288,7 +292,7 @@ expand_path(const char *path, int pathlen)
+ 				exp = tmp;
+ 				memmove(exp + cstart + envlen,
+ 					exp + cloop + 1,
+-					explen - cloop );
++					explen - cloop - 1);
+ 				memmove(exp + cstart, envv, envlen);
+ 				explen += envlen - replen;
+ 			}

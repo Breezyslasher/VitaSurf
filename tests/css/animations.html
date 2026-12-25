@@ -1,0 +1,176 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>What moves on a page</title>
+<!-- CSS animations held at points along them, a script's, values between
+two of each kind of property, and transitions (html/motion.c, libcss's
+select/blend.c, webanim.js). Every answer is Chrome's, its numbers to one
+part in fifty. -->
+<style>
+@keyframes f{from{opacity:0;margin-left:0}50%{margin-left:80px}to{opacity:1;margin-left:100px}}
+@keyframes c{to{color:rgb(200,100,0);width:var(--w)}}
+@keyframes e{from{margin-left:0;animation-timing-function:step-end}50%{margin-left:40px;animation-timing-function:linear}to{margin-left:100px}}
+@keyframes spin{to{transform:rotate(360deg)}}
+.b{width:50px;height:20px;background:#ccc}
+</style>
+<div id=a class=b></div><div id=b class=b style="--w:150px"></div><div id=c class=b></div><div id=d class=b></div><div id=t class=b></div>
+<script>
+var OUT={};
+function $(i){return document.getElementById(i);}
+function g(e,p,q){return getComputedStyle(e,q)[p];}
+function L(n,v){OUT[n]=typeof v==='string'?v:JSON.stringify(v);}
+function run(done){
+ var a=$('a'),b=$('b'),c=$('c'),d=$('d'),t=$('t');
+ /* CSS animations held where they are by a negative delay */
+ function css(n,v){a.style.animation=v;L(n,[g(a,'opacity'),g(a,'marginLeft')]);}
+ css('a quarter','f 1s linear -250ms both paused');
+ css('three quarters','f 1s linear -750ms both paused');
+ css('steps','f 1s steps(4) -760ms both paused');
+ css('steps at both ends','f 1s steps(4,jump-both) -500ms both paused');
+ css('linear()','f 1s linear(0, 0.5 25%, 1) -500ms both paused');
+ css('a second time, back','f 1s linear -1.25s 2 alternate both paused');
+ css('reversed, half a time','f 1s linear -1.25s 1.5 reverse both paused');
+ css('over, filling','f 1s linear -5s 1.5 both paused');
+ css('over, not filling','f 1s linear -5s 1.5 paused');
+ css('not begun','f 1s linear 5s paused');
+ css('not begun, filling','f 1s linear 5s both paused');
+ css('each keyframe its own easing, first half','e 1s linear -250ms paused');
+ css('each keyframe its own easing, second half','e 1s linear -750ms paused');
+ css('none','none');
+ b.style.animation='c 1s linear -500ms paused';
+ L('from no keyframe, and a variable',[g(b,'color'),g(b,'width')]);
+ b.style.animation='c 1s linear -500ms paused, f 2s linear -500ms paused';
+ L('two at once',[g(b,'color'),g(b,'width'),g(b,'opacity'),g(b,'marginLeft')]);
+ L('two read back',[g(b,'animationName'),g(b,'animationDuration'),g(b,'animationPlayState'),g(b,'animationDelay')]);
+ b.style.animation='spin 1s linear -250ms infinite paused';
+ L('a quarter turn',g(b,'transform'));
+ b.style.animation='';
+ /* a script's */
+ var an=c.animate([{transform:'translateX(0)',opacity:0},{transform:'translateX(100px)',opacity:1}],{duration:1000,fill:'both'});
+ an.pause();an.currentTime=250;
+ L('script, a quarter',[g(c,'transform'),g(c,'opacity'),an.playState,an.currentTime]);
+ an.currentTime=1000;L('script, its end, held',[g(c,'transform'),g(c,'opacity'),an.playState]);
+ L('timing',an.effect.getTiming());
+ var p=an.effect.getComputedTiming();L('computed timing',[p.progress,p.currentIteration,p.endTime,p.activeDuration,p.localTime]);
+ L('listed',[c.getAnimations().length,c.getAnimations()[0]===an]);
+ an.cancel();L('cancelled',[g(c,'transform'),g(c,'opacity'),an.playState,an.currentTime,c.getAnimations().length]);
+ an=c.animate({width:['10px','20px','40px'],easing:['linear','step-end']},1000);an.pause();
+ [0,250,500,750].forEach(function(x){an.currentTime=x;L('width at '+x,g(c,'width'));});
+ an.cancel();
+ an=c.animate({opacity:0},{duration:1000,delay:500,endDelay:300,iterations:2,direction:'alternate'});an.pause();
+ [250,500,1000,1500,2000,2400,2600].forEach(function(x){an.currentTime=x;L('delayed at '+x,[g(c,'opacity'),an.effect.getComputedTiming().progress]);});
+ L('its end',an.effect.getComputedTiming().endTime);
+ an.finish();L('finished',[an.playState,an.currentTime]);an.cancel();
+ function refused(n,f){try{f();L(n,'taken');}catch(x){L(n,x.name);}}
+ refused('a bad easing',function(){c.animate({opacity:0},{easing:'nonsense'});});
+ refused('offsets out of order',function(){c.animate([{offset:.5,opacity:0},{offset:.2,opacity:1}],1);});
+ refused('a negative duration',function(){c.animate({opacity:0},-1);});
+ refused('no new',function(){KeyframeEffect(c,null);});
+ L('keyframes',new KeyframeEffect(c,{opacity:[0,.5,1],easing:'ease'},1).getKeyframes().map(function(k){return [k.computedOffset,k.opacity,k.easing];}));
+ [['height',['10px','30px']],['boxShadow',['0 0 0 red','10px 10px 4px blue']],['backgroundColor',['rgba(255,0,0,0)','rgba(0,0,255,1)']],
+  ['visibility',['hidden','visible']],['zIndex',[1,4]],['transform',['translate(10px,20%)','translate(30px,40%)']],['borderTopLeftRadius',['0px','20px']],
+  ['paddingTop',['0px','20px']],['display',['none','flex']],['fontSize',['10px','50px']],['lineHeight',['1','2']],['maxHeight',['none','100px']],
+  ['fontWeight',[100,900]],['clipPath',['inset(0 0 0 0)','inset(20px 20px 0 4px)']],['letterSpacing',['normal','4px']],['textAlign',['left','right']],
+  ['textShadow',['none','4px 4px 8px red']],['order',['1','5']],['flexGrow',['0','2']],['borderTopColor',['red','currentcolor']]
+ ].forEach(function(q){
+  var o={},x,r=[];o[q[0]]=q[1];x=d.animate(o,1000);x.pause();
+  [250,500,750].forEach(function(y){x.currentTime=y;r.push(g(d,q[0]));});
+  x.cancel();L('between two of '+q[0],r);});
+ /* transitions */
+ t.style.transition='opacity 10s linear, width 10s';
+ t.style.opacity='0';t.style.width='200px';
+ L('a transition starts from what was',[+g(t,'opacity')>.9,parseFloat(g(t,'width'))<60]);
+ L('its objects',t.getAnimations().map(function(x){return [x.constructor.name,x.transitionProperty,x.playState,x.effect.getTiming().duration];}));
+ var tr=t.getAnimations();
+ tr[0].currentTime=5000;L('half way',g(t,'opacity'));
+ tr[1].finish();tr[0].cancel();
+ L('cancelled is where it leads',g(t,'opacity'));
+ t.style.transition='none';t.style.opacity='.25';g(t,'opacity');
+ t.style.transition='opacity 10s linear';t.style.opacity='1';
+ L('set back with none, then on',[+g(t,'opacity')<.3,t.getAnimations().length]);
+ t.style.transition='none';L('none again',[g(t,'opacity'),t.getAnimations().length]);
+ t.style.transition='width 1s';t.style.width='auto';L('auto is at once',t.getAnimations().length);
+ /* on time */
+ var said=[],q=c.animate({opacity:[0,1]},100);
+ q.onfinish=function(e){said.push('finish',e instanceof AnimationPlaybackEvent,q.playState);};
+ q.finished.then(function(x){said.push('finished',x===q);
+  setTimeout(function(){L('on time',said);L('gone when done',[g(c,'opacity'),c.getAnimations().length]);done();},100);});}
+var WANT={
+ "a quarter":"[\"0.25\",\"40px\"]",
+ "three quarters":"[\"0.75\",\"90px\"]",
+ "steps":"[\"0.75\",\"90px\"]",
+ "steps at both ends":"[\"0.6\",\"84px\"]",
+ "linear()":"[\"0.666667\",\"80px\"]",
+ "a second time, back":"[\"0.75\",\"90px\"]",
+ "reversed, half a time":"[\"0.75\",\"90px\"]",
+ "over, filling":"[\"0.5\",\"80px\"]",
+ "over, not filling":"[\"1\",\"0px\"]",
+ "not begun":"[\"1\",\"0px\"]",
+ "not begun, filling":"[\"0\",\"0px\"]",
+ "each keyframe its own easing, first half":"[\"1\",\"0px\"]",
+ "each keyframe its own easing, second half":"[\"1\",\"70px\"]",
+ "none":"[\"1\",\"0px\"]",
+ "from no keyframe, and a variable":"[\"rgb(100, 50, 0)\",\"100px\"]",
+ "two at once":"[\"rgb(100, 50, 0)\",\"100px\",\"0.25\",\"40px\"]",
+ "two read back":"[\"c, f\",\"1s, 2s\",\"paused, paused\",\"-0.5s, -0.5s\"]",
+ "a quarter turn":"matrix(0, 1, -1, 0, 0, 0)",
+ "script, a quarter":"[\"matrix(1, 0, 0, 1, 25, 0)\",\"0.25\",\"paused\",250]",
+ "script, its end, held":"[\"matrix(1, 0, 0, 1, 100, 0)\",\"1\",\"paused\"]",
+ "timing":"{\"delay\":0,\"direction\":\"normal\",\"duration\":1000,\"easing\":\"linear\",\"endDelay\":0,\"fill\":\"both\",\"iterationStart\":0,\"iterations\":1}",
+ "computed timing":"[1,0,1000,1000,1000]",
+ "listed":"[1,true]",
+ "cancelled":"[\"none\",\"1\",\"idle\",null,0]",
+ "width at 0":"10px",
+ "width at 250":"15px",
+ "width at 500":"20px",
+ "width at 750":"20px",
+ "delayed at 250":"[\"1\",null]",
+ "delayed at 500":"[\"1\",0]",
+ "delayed at 1000":"[\"0.5\",0.5]",
+ "delayed at 1500":"[\"0\",1]",
+ "delayed at 2000":"[\"0.5\",0.5]",
+ "delayed at 2400":"[\"0.9\",0.10000000000000009]",
+ "delayed at 2600":"[\"1\",null]",
+ "its end":"2800",
+ "finished":"[\"finished\",2800]",
+ "a bad easing":"TypeError",
+ "offsets out of order":"TypeError",
+ "a negative duration":"TypeError",
+ "no new":"TypeError",
+ "keyframes":"[[0,\"0\",\"ease\"],[0.5,\"0.5\",\"ease\"],[1,\"1\",\"ease\"]]",
+ "between two of height":"[\"15px\",\"20px\",\"25px\"]",
+ "between two of boxShadow":"[\"rgb(191, 0, 64) 2.5px 2.5px 1px 0px\",\"rgb(128, 0, 128) 5px 5px 2px 0px\",\"rgb(64, 0, 191) 7.5px 7.5px 3px 0px\"]",
+ "between two of backgroundColor":"[\"rgba(0, 0, 255, 0.25)\",\"rgba(0, 0, 255, 0.5)\",\"rgba(0, 0, 255, 0.75)\"]",
+ "between two of visibility":"[\"visible\",\"visible\",\"visible\"]",
+ "between two of zIndex":"[\"2\",\"3\",\"3\"]",
+ "between two of transform":"[\"matrix(1, 0, 0, 1, 15, 5)\",\"matrix(1, 0, 0, 1, 20, 6)\",\"matrix(1, 0, 0, 1, 25, 7)\"]",
+ "between two of borderTopLeftRadius":"[\"5px\",\"10px\",\"15px\"]",
+ "between two of paddingTop":"[\"5px\",\"10px\",\"15px\"]",
+ "between two of display":"[\"flex\",\"flex\",\"flex\"]",
+ "between two of fontSize":"[\"20px\",\"30px\",\"40px\"]",
+ "between two of lineHeight":"[\"20px\",\"24px\",\"28px\"]",
+ "between two of maxHeight":"[\"none\",\"100px\",\"100px\"]",
+ "between two of fontWeight":"[\"300\",\"500\",\"700\"]",
+ "between two of clipPath":"[\"inset(5px 5px 0px 1px)\",\"inset(10px 10px 0px 2px)\",\"inset(15px 15px 0px 3px)\"]",
+ "between two of letterSpacing":"[\"1px\",\"2px\",\"3px\"]",
+ "between two of textAlign":"[\"left\",\"right\",\"right\"]",
+ "between two of textShadow":"[\"rgba(255, 0, 0, 0.25) 1px 1px 2px\",\"rgba(255, 0, 0, 0.5) 2px 2px 4px\",\"rgba(255, 0, 0, 0.75) 3px 3px 6px\"]",
+ "between two of order":"[\"2\",\"3\",\"4\"]",
+ "between two of flexGrow":"[\"0.5\",\"1\",\"1.5\"]",
+ "between two of borderTopColor":"[\"rgb(191, 0, 0)\",\"rgb(128, 0, 0)\",\"rgb(64, 0, 0)\"]",
+ "a transition starts from what was":"[true,true]",
+ "its objects":"[[\"CSSTransition\",\"opacity\",\"running\",10000],[\"CSSTransition\",\"width\",\"running\",10000]]",
+ "half way":"0.5",
+ "cancelled is where it leads":"0",
+ "set back with none, then on":"[true,1]",
+ "none again":"[\"1\",0]",
+ "auto is at once":"0",
+ "on time":"[\"finished\",true,\"finish\",true,\"finished\"]",
+ "gone when done":"[\"1\",0]"};
+onload=function(){run(function(){
+ function same(x,y){
+  var n=/-?\d+(?:\.\d+)?/g,p=x.match(n)||[],q=y.match(n)||[];
+  return x.replace(n,'#')===y.replace(n,'#')&&p.every(function(v,i){return Math.abs(v-q[i])<=.02*Math.max(1,Math.abs(v));});}
+ for(var k in WANT){var ok=OUT[k]!==undefined&&same(OUT[k],WANT[k]);
+  console.log((ok?'PASS ':'FAIL ')+k+(ok?'':': '+OUT[k]+' not '+WANT[k]));}
+});};
+</script>

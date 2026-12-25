@@ -1,0 +1,717 @@
+diff --git a/include/libcss/properties.h b/include/libcss/properties.h
+index 9f646e2..182c6a7 100644
+--- a/include/libcss/properties.h
++++ b/include/libcss/properties.h
+@@ -649,12 +649,23 @@ enum css_box_shadow_2_e {
+ };
+ 
+ /**
+- * clip-path (VitaSurf). inset() is the one shape that is applied: the
+- * four values are the insets from the border box's top, right, bottom
+- * and left edges, lengths or percentages of the box. Any other shape
+- * -- circle(), polygon(), a url() -- is kept as SHAPE so the
+- * declaration survives, and drawn as though it were none.
++ * clip-path (VitaSurf). For inset() the four values are the insets from the
++ * border box's top, right, bottom and left edges, lengths or percentages of
++ * the box. A shape that is more than its lengths can say is kept as text,
++ * which css_computed_kept() has as CSS_KEPT_CLIP_PATH, each length in it its
++ * css_fixed and its css_unit as "v:u":
++ *
++ *   "Pn x,y x,y ..."  polygon(), Pe by the even-odd rule
++ *   "R a b c d e f g h"  inset()'s corners from the top left clockwise, the
++ *                     four radii across and then the four down
++ *   "Dn..."           path(), in SVG's syntax, De by the even-odd rule
++ *
++ * INSET_SHAPE is such a shape inside the inset its lengths say: inset() with
++ * corners, or a polygon in percentages. SHAPE is any other, and has no text
++ * where it is one that is not drawn, like a url().
+  */
++#define CSS_KEPT_CLIP_PATH " clip-path"
++
+ enum css_clip_path_e {
+ 	CSS_CLIP_PATH_INHERIT			= 0x0,
+ 	CSS_CLIP_PATH_NONE			= 0x1,
+@@ -664,7 +675,8 @@ enum css_clip_path_e {
+ 	 * across and down, then the centre's x and y. A radius of -1px
+ 	 * is closest-side and -2px farthest-side. */
+ 	CSS_CLIP_PATH_CIRCLE			= 0x4,
+-	CSS_CLIP_PATH_ELLIPSE			= 0x5
++	CSS_CLIP_PATH_ELLIPSE			= 0x5,
++	CSS_CLIP_PATH_INSET_SHAPE		= 0x6
+ };
+ 
+ /**
+diff --git a/src/bytecode/opcodes.h b/src/bytecode/opcodes.h
+index 25eaa1b..54ea743 100644
+--- a/src/bytecode/opcodes.h
++++ b/src/bytecode/opcodes.h
+@@ -1399,7 +1399,8 @@ enum op_clip_path {
+ 	CLIP_PATH_INSET			= 0x0001,
+ 	CLIP_PATH_SHAPE			= 0x0002,
+ 	CLIP_PATH_CIRCLE		= 0x0003,
+-	CLIP_PATH_ELLIPSE		= 0x0004
++	CLIP_PATH_ELLIPSE		= 0x0004,
++	CLIP_PATH_INSET_SHAPE		= 0x0005
+ };
+ 
+ enum op_line_clamp {
+diff --git a/src/parse/properties/clip_path.c b/src/parse/properties/clip_path.c
+index 9bb15cc..01a45ab 100644
+--- a/src/parse/properties/clip_path.c
++++ b/src/parse/properties/clip_path.c
+@@ -6,6 +6,7 @@
+  */
+ 
+ #include <assert.h>
++#include <stdio.h>
+ #include <string.h>
+ #include <strings.h>
+ 
+@@ -13,6 +14,10 @@
+ #include "bytecode/opcodes.h"
+ #include "parse/properties/properties.h"
+ #include "parse/properties/utils.h"
++#include "select/helpers.h"
++
++/* the most of a shape that is kept, in characters */
++#define CLIP_TEXT 4096
+ 
+ /**
+  * Step over the rest of a function's arguments, brackets and all.
+@@ -53,12 +58,12 @@ static css_error skip_function(const parserutils_vector *vector,
+  *
+  * none | inset( <length-percentage>{1,4} [ round <radius> ]? ) is
+  * understood. inset() is what the visually-hidden pattern uses --
+- * "clip-path: inset(50%)" leaves nothing of the box -- and the only
+- * shape a rectangular clip can honour. circle() and ellipse() are kept
+- * with their radii and centre, for a renderer that can cut a box to
+- * them, and polygon() as the box around its points. Any other shape or
+- * a url() is accepted as SHAPE, which the renderer treats as none, so
+- * the rule it sits in keeps its other declarations.
++ * "clip-path: inset(50%)" leaves nothing of the box. circle() and
++ * ellipse() are kept with their radii and centre. polygon(), path() and
++ * an inset()'s corners are kept as text beside the box they are in, as
++ * properties.h says. Any other shape or a url() is accepted as SHAPE,
++ * which the renderer treats as none, so the rule it sits in keeps its
++ * other declarations.
+  */
+ /** Whether a token is the identifier or function name given. */
+ static bool clip_path_name_is(const css_token *token, bool function,
+@@ -172,6 +177,88 @@ static css_error clip_path_position(css_language *c,
+ 	return CSS_OK;
+ }
+ 
++/** Add a length to a shape's text; it says so where there is no room. */
++static bool clip_path_note(char *text, size_t *at, char before, css_fixed len,
++		uint32_t unit)
++{
++	int n = snprintf(text + *at, CLIP_TEXT - *at, "%c%d:%d", before,
++			(int) len, (int) css__to_css_unit(unit));
++
++	if (n < 0 || (size_t) n >= CLIP_TEXT - *at)
++		return false;
++	*at += n;
++	return true;
++}
++
++/** Keep a shape's text. */
++static css_error clip_path_keep(css_language *c, css_style *result,
++		const char *text, size_t len)
++{
++	return css__keep_value(c, result, CSS_KEPT_CLIP_PATH,
++			strlen(CSS_KEPT_CLIP_PATH), text, len);
++}
++
++/**
++ * The radii after an inset()'s "round" (border-radius's own syntax), up to
++ * and with its closing bracket.
++ */
++static css_error clip_path_corners(css_language *c,
++		const parserutils_vector *vector, int32_t *ctx, char *text,
++		size_t *len)
++{
++	css_fixed v[2][4];
++	uint32_t u[2][4];
++	int n[2] = { 0, 0 }, axis = 0, i;
++
++	for (;;) {
++		const css_token *token;
++		css_error error;
++
++		consumeWhitespace(vector, ctx);
++		token = parserutils_vector_peek(vector, *ctx);
++		if (token == NULL)
++			return CSS_INVALID;
++		if (tokenIsChar(token, ')')) {
++			parserutils_vector_iterate(vector, ctx);
++			break;
++		}
++		if (tokenIsChar(token, '/')) {
++			if (axis == 1 || n[0] == 0)
++				return CSS_INVALID;
++			axis = 1;
++			parserutils_vector_iterate(vector, ctx);
++			continue;
++		}
++		i = n[axis];
++		if (i == 4)
++			return CSS_INVALID;
++		error = css__parse_unit_specifier(c, vector, ctx, UNIT_PX,
++				&v[axis][i], &u[axis][i]);
++		if (error != CSS_OK)
++			return error;
++		if (v[axis][i] < 0 || ((u[axis][i] & (UNIT_LENGTH |
++				UNIT_PCT)) == 0 && v[axis][i] != 0))
++			return CSS_INVALID;
++		n[axis]++;
++	}
++	if (n[0] == 0 || (axis == 1 && n[1] == 0))
++		return CSS_INVALID;
++	*len = 0;
++	text[(*len)++] = 'R';
++	for (axis = 0; axis < 2; axis++) {
++		/* no second list is the first again */
++		int from = n[1] > 0 ? axis : 0, m = n[from];
++
++		for (i = 0; i < 4; i++) {
++			/* the third is the first, the fourth the second */
++			int k = i < m ? i : i == 3 && m > 1 ? 1 : 0;
++
++			clip_path_note(text, len, ' ', v[from][k], u[from][k]);
++		}
++	}
++	return CSS_OK;
++}
++
+ css_error css__parse_clip_path(css_language *c,
+ 		const parserutils_vector *vector, int32_t *ctx,
+ 		css_style *result)
+@@ -185,6 +272,10 @@ css_error css__parse_clip_path(css_language *c,
+ 	css_error error;
+ 	bool match;
+ 	int i;
++	/* what is kept of a shape, and how long it is */
++	char shape[CLIP_TEXT];
++	size_t at = 0;
++	bool keep = true;
+ 
+ 	token = parserutils_vector_iterate(vector, ctx);
+ 	if (token == NULL) {
+@@ -206,8 +297,10 @@ css_error css__parse_clip_path(css_language *c,
+ 	}
+ 
+ 	if (token->type == CSS_TOKEN_URI) {
+-		return css__stylesheet_style_appendOPV(result,
++		error = css__stylesheet_style_appendOPV(result,
+ 				CSS_PROP_CLIP_PATH, 0, CLIP_PATH_SHAPE);
++		return error != CSS_OK ? error :
++				clip_path_keep(c, result, "", 0);
+ 	}
+ 
+ 	if (token->type != CSS_TOKEN_FUNCTION) {
+@@ -218,17 +311,18 @@ css_error css__parse_clip_path(css_language *c,
+ 	if (lwc_string_caseless_isequal(token->idata, c->strings[POLYGON_FN],
+ 			&match) == lwc_error_ok && match) {
+ 		/*
+-		 * polygon(): the box around its points is cut to, which
+-		 * is exact for the visually-hidden rectangle sites write
+-		 * as a polygon and a fair bound for a slanted edge. Only
+-		 * percentages can say where the right and bottom edges
+-		 * are without the box's size, so a polygon in pixels is
+-		 * read as a shape that does not cut (VitaSurf).
++		 * polygon(): its points are kept, and the box around them
++		 * too where they are all percentages, which say where the
++		 * right and bottom edges are without the box's size: that
++		 * is a clip any renderer can make, and exact for the
++		 * visually-hidden rectangle sites write as a polygon.
+ 		 */
+ 		css_fixed minx = 0, maxx = 0, miny = 0, maxy = 0;
+ 		int points = 0;
+ 		bool pct = true;
+ 
++		shape[at++] = 'P';
++		shape[at++] = 'n';
+ 		for (;;) {
+ 			css_fixed px, py;
+ 			uint32_t ux, uy;
+@@ -246,6 +340,8 @@ css_error css__parse_clip_path(css_language *c,
+ 			if (token->type == CSS_TOKEN_IDENT ||
+ 					tokenIsChar(token, ',')) {
+ 				/* nonzero, evenodd, or the comma */
++				if (clip_path_name_is(token, false, "evenodd"))
++					shape[1] = 'e';
+ 				parserutils_vector_iterate(vector, ctx);
+ 				continue;
+ 			}
+@@ -262,6 +358,8 @@ css_error css__parse_clip_path(css_language *c,
+ 				*ctx = orig_ctx;
+ 				return error;
+ 			}
++			keep = keep && clip_path_note(shape, &at, ' ', px, ux) &&
++				clip_path_note(shape, &at, ',', py, uy);
+ 			/* a bare 0 is 0%, whatever its unit came out as */
+ 			if ((px != 0 && ux != UNIT_PCT) ||
+ 					(py != 0 && uy != UNIT_PCT))
+@@ -276,10 +374,21 @@ css_error css__parse_clip_path(css_language *c,
+ 			if (points == 0 || py > maxy) maxy = py;
+ 			points++;
+ 		}
++		if (points == 0) {
++			*ctx = orig_ctx;
++			return CSS_INVALID;
++		}
+ 
+-		if (points < 3 || pct == false) {
+-			return css__stylesheet_style_appendOPV(result,
++		if (pct == false) {
++			error = css__stylesheet_style_appendOPV(result,
+ 					CSS_PROP_CLIP_PATH, 0, CLIP_PATH_SHAPE);
++			/* one too long to keep leaves none of another's */
++			if (error == CSS_OK)
++				error = clip_path_keep(c, result, shape,
++						keep ? at : 0);
++			if (error != CSS_OK)
++				*ctx = orig_ctx;
++			return error;
+ 		}
+ 
+ 		length[0] = miny;
+@@ -377,13 +486,38 @@ css_error css__parse_clip_path(css_language *c,
+ 			*ctx = orig_ctx;
+ 			return CSS_INVALID;
+ 		}
++		if (s == 0) {
++			/* path( [ <fill-rule> , ]? <string> ) */
++			int32_t look = *ctx;
++			const css_token *t;
++
++			shape[at++] = 'D';
++			shape[at++] = 'n';
++			while ((t = parserutils_vector_iterate(vector,
++					&look)) != NULL && !tokenIsChar(t, ')')) {
++				if (clip_path_name_is(t, false, "evenodd"))
++					shape[1] = 'e';
++				if (t->type != CSS_TOKEN_STRING)
++					continue;
++				if (lwc_string_length(t->idata) >=
++						CLIP_TEXT - at)
++					break;
++				memcpy(shape + at, lwc_string_data(t->idata),
++						lwc_string_length(t->idata));
++				at += lwc_string_length(t->idata);
++			}
++			if (at == 2)
++				at = 0;
++		}
+ 		error = skip_function(vector, ctx);
+-		if (error != CSS_OK) {
++		if (error == CSS_OK)
++			error = css__stylesheet_style_appendOPV(result,
++					CSS_PROP_CLIP_PATH, 0, CLIP_PATH_SHAPE);
++		if (error == CSS_OK)
++			error = clip_path_keep(c, result, shape, at);
++		if (error != CSS_OK)
+ 			*ctx = orig_ctx;
+-			return error;
+-		}
+-		return css__stylesheet_style_appendOPV(result,
+-				CSS_PROP_CLIP_PATH, 0, CLIP_PATH_SHAPE);
++		return error;
+ 	}
+ 
+ 	/* inset( <length-percentage>{1,4} [ round <border-radius> ]? ) */
+@@ -399,15 +533,15 @@ css_error css__parse_clip_path(css_language *c,
+ 			break;
+ 		}
+ 		if (token->type == CSS_TOKEN_IDENT) {
+-			/* "round <radius>": the corners are not cut, so the
+-			 * radii are stepped over */
++			/* "round <radius>" */
+ 			if (lwc_string_caseless_isequal(token->idata,
+ 					c->strings[ROUND], &match) !=
+ 					lwc_error_ok || match == false) {
+ 				*ctx = orig_ctx;
+ 				return CSS_INVALID;
+ 			}
+-			error = skip_function(vector, ctx);
++			parserutils_vector_iterate(vector, ctx);
++			error = clip_path_corners(c, vector, ctx, shape, &at);
+ 			if (error != CSS_OK) {
+ 				*ctx = orig_ctx;
+ 				return error;
+@@ -451,7 +585,8 @@ css_error css__parse_clip_path(css_language *c,
+ 
+ emit:
+ 	error = css__stylesheet_style_appendOPV(result, CSS_PROP_CLIP_PATH,
+-			0, CLIP_PATH_INSET);
++			0, at > 0 && keep ? CLIP_PATH_INSET_SHAPE :
++			CLIP_PATH_INSET);
+ 	if (error != CSS_OK) {
+ 		*ctx = orig_ctx;
+ 		return error;
+@@ -465,5 +600,12 @@ emit:
+ 		}
+ 	}
+ 
++	if (at > 0 && keep) {
++		error = clip_path_keep(c, result, shape, at);
++		if (error != CSS_OK)
++			*ctx = orig_ctx;
++		return error;
++	}
++
+ 	return CSS_OK;
+ }
+diff --git a/src/select/blend.c b/src/select/blend.c
+index 2db4568..d8b5607 100644
+--- a/src/select/blend.c
++++ b/src/select/blend.c
+@@ -20,6 +20,7 @@
+ #include "bytecode/bytecode.h"
+ #include "select/blend.h"
+ #include "select/computed.h"
++#include "select/kept.h"
+ #include "select/propget.h"
+ #include "select/propset.h"
+ #include "utils/utils.h"
+@@ -789,10 +790,78 @@ static void blend_text_shadow(struct blend *c)
+ 	c->ok = true;
+ }
+ 
++/** A clip-path's text between two others of as many points or commands. */
++static bool mix_clip_text(struct blend *c, const char *a, const char *b,
++		char *out, size_t room, size_t *len)
++{
++	size_t at = 0;
++	int n;
++
++	/* the kind and the rule */
++	if (a[0] != b[0] || (a[0] != 'R' && a[1] != b[1]))
++		return false;
++	while (*a != '\0' && *b != '\0') {
++		char *ea, *eb;
++
++		if (at + 48 >= room)
++			return false;
++		if (out[0] == 'D' && at > 2 && (*a == ' ' || *a == ',')) {
++			a++;
++			continue;
++		}
++		if (out[0] == 'D' && at > 2 && (*b == ' ' || *b == ',')) {
++			b++;
++			continue;
++		}
++		if ((*a >= '0' && *a <= '9') || *a == '-' || *a == '.' ||
++				*a == '+') {
++			if (out[0] == 'D') {
++				float x = strtof(a, &ea), y = strtof(b, &eb);
++
++				if (ea == a || eb == b)
++					return false;
++				n = snprintf(out + at, room - at, " %.3f",
++						(double) (x + (y - x) * c->f));
++			} else {
++				struct blend_len x, y, m;
++
++				x.v = strtol(a, &ea, 10);
++				y.v = strtol(b, &eb, 10);
++				if (ea == a || eb == b || *ea != ':' ||
++						*eb != ':')
++					return false;
++				x.u = strtol(ea + 1, &ea, 10);
++				y.u = strtol(eb + 1, &eb, 10);
++				if (!mix_len(c, x, y, &m))
++					return false;
++				n = snprintf(out + at, room - at, "%d:%d",
++						(int) m.v, (int) m.u);
++			}
++			a = ea;
++			b = eb;
++			at += n;
++			continue;
++		}
++		if (*a != *b)
++			return false;
++		out[at++] = *a++;
++		b++;
++	}
++	while (*a == ' ')
++		a++;
++	while (*b == ' ')
++		b++;
++	*len = at;
++	return *a == '\0' && *b == '\0';
++}
++
+ static void blend_clip_path(struct blend *c)
+ {
++	static const char square[] = "R 0:0 0:0 0:0 0:0 0:0 0:0 0:0 0:0";
+ 	struct blend_len a[4], b[4];
+-	uint8_t at, bt;
++	uint8_t at, bt, type;
++	const char *ta = NULL, *tb = NULL;
++	lwc_string *s;
+ 	int i;
+ 
+ 	memset(a, 0, sizeof(a));
+@@ -801,14 +870,50 @@ static void blend_clip_path(struct blend *c)
+ 			&a[2].v, &a[2].u, &a[3].v, &a[3].u);
+ 	bt = get_clip_path(c->b, &b[0].v, &b[0].u, &b[1].v, &b[1].u,
+ 			&b[2].v, &b[2].u, &b[3].v, &b[3].u);
+-	if (at != bt || (at != CSS_CLIP_PATH_INSET &&
+-			at != CSS_CLIP_PATH_CIRCLE &&
+-			at != CSS_CLIP_PATH_ELLIPSE))
++	if (at == CSS_CLIP_PATH_INSET_SHAPE || at == CSS_CLIP_PATH_SHAPE) {
++		s = css_computed_kept(c->a, CSS_KEPT_CLIP_PATH,
++				strlen(CSS_KEPT_CLIP_PATH));
++		ta = s != NULL ? lwc_string_data(s) : "";
++	}
++	if (bt == CSS_CLIP_PATH_INSET_SHAPE || bt == CSS_CLIP_PATH_SHAPE) {
++		s = css_computed_kept(c->b, CSS_KEPT_CLIP_PATH,
++				strlen(CSS_KEPT_CLIP_PATH));
++		tb = s != NULL ? lwc_string_data(s) : "";
++	}
++	/* square corners and round ones, and points of which some are in
++	 * pixels */
++	type = at;
++	if (at != bt && at == CSS_CLIP_PATH_INSET && tb != NULL &&
++			tb[0] == 'R') {
++		ta = square;
++		type = bt;
++	} else if (at != bt && bt == CSS_CLIP_PATH_INSET && ta != NULL &&
++			ta[0] == 'R') {
++		tb = square;
++	} else if (at != bt && ta != NULL && tb != NULL) {
++		type = CSS_CLIP_PATH_SHAPE;
++	} else if (at != bt) {
+ 		return;
+-	for (i = 0; i < 4; i++)
+-		if (!mix_len(c, a[i], b[i], &a[i]))
++	}
++	if (type == CSS_CLIP_PATH_NONE || type == CSS_CLIP_PATH_INHERIT)
++		return;
++	if (type != CSS_CLIP_PATH_SHAPE)
++		for (i = 0; i < 4; i++)
++			if (!mix_len(c, a[i], b[i], &a[i]))
++				return;
++	if (ta != NULL) {
++		char text[4200];
++		size_t len = 0;
++
++		text[0] = ta[0];
++		if (ta[0] == '\0' || !mix_clip_text(c, ta, tb, text,
++				sizeof(text), &len))
+ 			return;
+-	c->error = set_clip_path(c->out, at, a[0].v, a[0].u, a[1].v, a[1].u,
++		c->error = css__kept_set(c->out, CSS_KEPT_CLIP_PATH, text, len);
++		if (c->error != CSS_OK)
++			return;
++	}
++	c->error = set_clip_path(c->out, type, a[0].v, a[0].u, a[1].v, a[1].u,
+ 			a[2].v, a[2].u, a[3].v, a[3].u);
+ 	c->ok = true;
+ }
+diff --git a/src/select/kept.c b/src/select/kept.c
+index 93167de..b7051f1 100644
+--- a/src/select/kept.c
++++ b/src/select/kept.c
+@@ -59,6 +59,41 @@ css_kept *css__kept_intern(css_kept_entry *e, uint32_t n)
+ 	return k;
+ }
+ 
++/* documented in kept.h */
++css_error css__kept_set(css_computed_style *style, const char *name,
++		const char *value, size_t len)
++{
++	css_kept_entry e[CSS_KEPT_MAX];
++	css_kept *was = style->kept;
++	lwc_string *n = NULL, *v = NULL;
++	uint32_t i, count = 0;
++	css_error error = CSS_NOMEM;
++
++	if (value == NULL && was == NULL)
++		return CSS_OK;
++	if (lwc_intern_string(name, strlen(name), &n) != lwc_error_ok)
++		return CSS_NOMEM;
++	if (value == NULL ||
++			lwc_intern_string(value, len, &v) == lwc_error_ok) {
++		for (i = 0; was != NULL && i < was->count &&
++				count < CSS_KEPT_MAX - 1; i++)
++			if (was->entry[i].name != n)
++				e[count++] = was->entry[i];
++		if (v != NULL) {
++			e[count].name = n;
++			e[count++].value = v;
++		}
++		style->kept = css__kept_intern(e, count);
++		css__kept_unref(was);
++		error = style->kept != NULL || count == 0 ? CSS_OK :
++				CSS_NOMEM;
++	}
++	lwc_string_unref(n);
++	if (v != NULL)
++		lwc_string_unref(v);
++	return error;
++}
++
+ css_kept *css__kept_ref(css_kept *k)
+ {
+ 	if (k != NULL)
+diff --git a/src/select/kept.h b/src/select/kept.h
+index dda2bf5..722df83 100644
+--- a/src/select/kept.h
++++ b/src/select/kept.h
+@@ -19,6 +19,8 @@
+ 
+ #include <libwapcaplet/libwapcaplet.h>
+ 
++#include <libcss/errors.h>
++
+ #include "bytecode/bytecode.h"
+ 
+ /* The opcode of a kept declaration: past every property's, so that no table
+@@ -57,6 +59,14 @@ typedef struct css_kept {
+  */
+ css_kept *css__kept_intern(css_kept_entry *e, uint32_t n);
+ 
++/**
++ * Give a style a value of one name, in place of one it has or beside them.
++ *
++ * \param value  the value, or NULL to take it away
++ */
++css_error css__kept_set(struct css_computed_style *style, const char *name,
++		const char *value, size_t len);
++
+ css_kept *css__kept_ref(css_kept *k);
+ void css__kept_unref(css_kept *k);
+ 
+diff --git a/src/select/properties/clip_path.c b/src/select/properties/clip_path.c
+index 9068a82..08fdc13 100644
+--- a/src/select/properties/clip_path.c
++++ b/src/select/properties/clip_path.c
+@@ -5,10 +5,13 @@
+  * Copyright 2026 VitaSurf contributors
+  */
+ 
++#include <string.h>
++
+ #include "bytecode/bytecode.h"
+ #include "bytecode/opcodes.h"
+ #include "select/propset.h"
+ #include "select/propget.h"
++#include "select/kept.h"
+ #include "utils/utils.h"
+ 
+ #include "select/properties/properties.h"
+@@ -39,11 +42,15 @@ css_error css__cascade_clip_path(uint32_t opv, css_style *style,
+ 		case CLIP_PATH_ELLIPSE:
+ 			value = CSS_CLIP_PATH_ELLIPSE;
+ 			break;
++		case CLIP_PATH_INSET_SHAPE:
++			value = CSS_CLIP_PATH_INSET_SHAPE;
++			break;
+ 		}
+ 	}
+ 
+ 	if (value == CSS_CLIP_PATH_INSET || value == CSS_CLIP_PATH_CIRCLE ||
+-			value == CSS_CLIP_PATH_ELLIPSE) {
++			value == CSS_CLIP_PATH_ELLIPSE ||
++			value == CSS_CLIP_PATH_INSET_SHAPE) {
+ 		for (i = 0; i < 4; i++) {
+ 			length[i] = *((css_fixed *) style->bytecode);
+ 			advance_bytecode(style, sizeof(length[i]));
+@@ -96,6 +103,18 @@ css_error css__copy_clip_path(
+ 		return CSS_OK;
+ 	}
+ 
++	if (type == CSS_CLIP_PATH_SHAPE || type == CSS_CLIP_PATH_INSET_SHAPE) {
++		/* the shape is beside it */
++		lwc_string *text = css_computed_kept(from, CSS_KEPT_CLIP_PATH,
++				strlen(CSS_KEPT_CLIP_PATH));
++		css_error error = css__kept_set(to, CSS_KEPT_CLIP_PATH,
++				text != NULL ? lwc_string_data(text) : NULL,
++				text != NULL ? lwc_string_length(text) : 0);
++
++		if (error != CSS_OK)
++			return error;
++	}
++
+ 	return set_clip_path(to, type, a, ua, b, ub, c, uc, d, ud);
+ }
+ 
+diff --git a/src/select/select.c b/src/select/select.c
+index 8ffe8bd..b6a3e71 100644
+--- a/src/select/select.c
++++ b/src/select/select.c
+@@ -699,6 +699,38 @@ struct anim_frame {
+ 	lwc_string *easing;	/**< not referenced; NULL for the element's */
+ };
+ 
++/** Take what a keyframe keeps of a property that is animated. */
++static css_error anim_keep(const css_style *s, css_select_state *state)
++{
++	static const struct {
++		const char *name;
++		enum css_properties_e prop;
++	} parts[] = {
++		{ CSS_KEPT_CLIP_PATH, CSS_PROP_CLIP_PATH },
++		{ CSS_KEPT_MASK_SIZE, CSS_PROP_MASK_SIZE },
++		{ CSS_KEPT_MASK_POSITION, CSS_PROP_MASK_POSITION }
++	};
++	const css_code_t *code = (const css_code_t *) s->bytecode;
++	lwc_string *name = NULL, *value = NULL;
++	size_t i;
++
++	css__stylesheet_string_get(s->sheet, code[0], &name);
++	css__stylesheet_string_get(s->sheet, code[1], &value);
++	if (name == NULL || value == NULL || lwc_string_data(name)[0] != ' ')
++		return CSS_OK;
++	for (i = 0; i < sizeof(parts) / sizeof(parts[0]); i++) {
++		if (strcmp(lwc_string_data(name), parts[i].name) != 0)
++			continue;
++		if (state->only != NULL && !prop_in(state->only,
++				parts[i].prop))
++			return CSS_OK;
++		return css__kept_set(state->computed, parts[i].name,
++				lwc_string_data(value),
++				lwc_string_length(value));
++	}
++	return CSS_OK;
++}
++
+ /**
+  * Go through a keyframe's bytecode: cascade what state->only asks for, or,
+  * with \a frame given, only note what it sets.
+@@ -719,7 +751,10 @@ static css_error anim_cascade_code(const css_style *style,
+ 
+ 		advance_bytecode(&s, sizeof(opv));
+ 		if (op == CSS_OP_KEPT) {
+-			/* a declaration kept only for a script to read */
++			/* a declaration kept only for a script to read, or
++			 * more of a property than its own bytecode has */
++			if (frame == NULL)
++				error = anim_keep(&s, state);
+ 			advance_bytecode(&s, 2 * sizeof(css_code_t));
+ 			continue;
+ 		}
+@@ -3524,6 +3559,11 @@ static css_error select_style(css_select_ctx *ctx, void *node,
+ 	if (error != CSS_OK)
+ 		goto cleanup;
+ 
++	/* before its animations, which may start from a value kept, and leave
++	 * another in its place */
++	if (state.n_kept > 0)
++		finish_kept(&state);
++
+ 	/* Where its animations have it (VitaSurf) */
+ 	error = apply_animations(ctx, &state, ctx->parent_style, unit_ctx);
+ 	if (error != CSS_OK)
+@@ -3559,8 +3599,6 @@ static css_error select_style(css_select_ctx *ctx, void *node,
+ 			}
+ 		}
+ 	}
+-	if (state.n_kept > 0)
+-		finish_kept(&state);
+ 	/* and hand them on, so this element's children inherit them: the
+ 	 * one map kept for these variables, so styles that read the same
+ 	 * hold the same (VitaSurf) */

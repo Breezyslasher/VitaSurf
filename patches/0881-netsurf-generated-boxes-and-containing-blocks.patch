@@ -1,0 +1,2759 @@
+diff --git a/content/handlers/html/Makefile b/content/handlers/html/Makefile
+index a120c64..37217f9 100644
+--- a/content/handlers/html/Makefile
++++ b/content/handlers/html/Makefile
+@@ -8,6 +8,7 @@ S_HTML := box_construct.c	\
+ 	webfont.c		\
+ 	box_textarea.c		\
+ 	clip_path.c		\
++	control_parts.c		\
+ 	css.c			\
+ 	css_fetcher.c		\
+ 	dom_event.c		\
+diff --git a/content/handlers/html/box.h b/content/handlers/html/box.h
+index 748d063..f84e615 100644
+--- a/content/handlers/html/box.h
++++ b/content/handlers/html/box.h
+@@ -614,6 +614,14 @@ struct box {
+ 	 */
+ 	const void *text_of;
+ 
++	/** For the end of a positioned inline, the one round it, while
++	 * layout_position_absolute() walks the line (VitaSurf). */
++	struct box *prev_holder;
++
++	/** The parts of a slider or a progress bar, out of the tree
++	 * (VitaSurf): see html/control_parts.h. */
++	struct box *parts;
++
+ 	/**
+ 	 * Link, or NULL.
+ 	 */
+diff --git a/content/handlers/html/box_construct.c b/content/handlers/html/box_construct.c
+index a356eb5..ba79779 100644
+--- a/content/handlers/html/box_construct.c
++++ b/content/handlers/html/box_construct.c
+@@ -54,6 +54,7 @@
+ #include "html/html.h"
+ #include "html/object.h"
+ #include "html/box.h"
++#include "html/box_inspect.h"
+ #include "html/box_manipulate.h"
+ #include "content/fetch.h"
+ #include "content/hlcache.h"
+@@ -1174,20 +1175,162 @@ box_generated_text_until(dom_node *n,
+ 
+ 
+ /**
+- * Add a pseudo element's content to an inline container (VitaSurf): its
+- * text as text boxes in its style, and each url() as an image, an
+- * anonymous inline replaced box of the image's own size (CSS Content 3).
++ * Whether an element is a select the page draws itself (VitaSurf):
++ * with appearance: none the browser's arrow, which is this build's
++ * select::after in default.css, goes, and the page's own (a background
++ * image, mostly) is the only one. Both had been drawn. Chrome draws no
++ * ::before or ::after on a select at all.
++ */
++static bool box_select_drawn_by_page(dom_node *n)
++{
++	struct box *b = box_for_node(n);
++
++	return b != NULL && b->gadget != NULL &&
++			b->gadget->type == GADGET_SELECT && b->style != NULL &&
++			css_computed_appearance(b->style) ==
++				CSS_APPEARANCE_NONE;
++}
++
++/** What kind of element of MathML a node is (VitaSurf): asked of every
++ * element, so what is HTML's is told apart by its tag first. */
++static enum math_kind box_math_kind(dom_node *n)
++{
++	dom_html_element_type tag;
++
++	if (dom_html_element_get_tag_type(n, &tag) == DOM_NO_ERR &&
++			tag != DOM_HTML_ELEMENT_TYPE__UNKNOWN)
++		return MATH_NONE;
++	return mathml_kind(n);
++}
++
++/** Whether an element has a ::before and an ::after at all (VitaSurf): a
++ * replaced one has none, but a button, which is made as one here, does. */
++static bool box_generates(const struct box *box, dom_node *n)
++{
++	dom_html_element_type tag;
++
++	if (!(box->flags & IS_REPLACED))
++		return true;
++	return box->gadget != NULL &&
++			dom_html_element_get_tag_type(n, &tag) ==
++				DOM_NO_ERR &&
++			tag == DOM_HTML_ELEMENT_TYPE_BUTTON;
++}
++
++static bool box_construct_text_data(struct box_construct_ctx *ctx,
++		struct box_construct_props *props, const char *data,
++		size_t length);
++static bool box_fetch_style_images(html_content *content, struct box *box);
++static struct html_paint_filter *box_parse_filter(struct box *box,
++		const char *spec);
++static void box_pin(html_content *hc, struct box *box);
++
++/** The line inline content of a construction goes in, begun if there is
++ * none (VitaSurf). */
++static struct box *box_generate_line(struct box_construct_ctx *ctx,
++		struct box_construct_props *props, bool in_flow)
++{
++	struct box *cb = props->containing_block;
++
++	if (props->inline_container == NULL && in_flow)
++		props->inline_container = box_line_rejoin(cb);
++	if (props->inline_container == NULL) {
++		props->inline_container = box_create(NULL, NULL, false, NULL,
++				NULL, NULL, NULL, ctx->bctx);
++		if (props->inline_container == NULL)
++			return NULL;
++		props->inline_container->type = BOX_INLINE_CONTAINER;
++		box_add_child(cb, props->inline_container);
++	}
++	return props->inline_container;
++}
++
++/**
++ * Whether a pseudo element's content has anything in it (VitaSurf): not
++ * the empty string, which only a box with a size of its own shows.
+  *
+- * \return true if anything was added
++ * \param space  set to whether that is no more than white space
+  */
+-static bool
+-box_generated_add_items(dom_node *n,
+-		html_content *content,
+-		struct box *container,
+-		const css_computed_style *style,
++static bool box_generated_any(dom_node *n,
++		const css_computed_content_item *item, bool *space)
++{
++	bool any = false;
++
++	*space = true;
++	for (; item != NULL && item->type != CSS_COMPUTED_CONTENT_NONE;
++			item++) {
++		dom_string *name, *value = NULL;
++		const char *t = NULL;
++		size_t len = 0, i;
++
++		if (item->type == CSS_COMPUTED_CONTENT_STRING) {
++			t = lwc_string_data(item->data.string);
++			len = lwc_string_length(item->data.string);
++		} else if (item->type == CSS_COMPUTED_CONTENT_ATTR) {
++			if (dom_string_create_interned((const uint8_t *)
++					lwc_string_data(item->data.attr),
++					lwc_string_length(item->data.attr),
++					&name) != DOM_NO_ERR)
++				continue;
++			if (dom_element_get_attribute(n, name, &value) ==
++					DOM_NO_ERR && value != NULL) {
++				t = dom_string_data(value);
++				len = dom_string_byte_length(value);
++			}
++			dom_string_unref(name);
++		} else if (item->type != CSS_COMPUTED_CONTENT_NO_OPEN_QUOTE &&
++				item->type !=
++					CSS_COMPUTED_CONTENT_NO_CLOSE_QUOTE) {
++			any = true;
++			*space = false;
++		}
++		if (len > 0)
++			any = true;
++		for (i = 0; i < len && *space; i++)
++			*space = ascii_is_space(t[i]);
++		if (value != NULL)
++			dom_string_unref(value);
++	}
++	return any;
++}
++
++/** Whether an inline box with nothing in it takes room in its line, by its
++ * margins, borders or padding (VitaSurf). */
++static bool box_generated_edges(const css_computed_style *style)
++{
++	css_fixed v = 0;
++	css_unit u = CSS_UNIT_PX;
++
++	if (css_computed_padding_left(style, &v, &u) == CSS_PADDING_SET &&
++			v != 0)
++		return true;
++	if (css_computed_padding_right(style, &v, &u) == CSS_PADDING_SET &&
++			v != 0)
++		return true;
++	if (css_computed_margin_left(style, &v, &u) == CSS_MARGIN_SET &&
++			v != 0)
++		return true;
++	if (css_computed_margin_right(style, &v, &u) == CSS_MARGIN_SET &&
++			v != 0)
++		return true;
++	return css_computed_border_left_style(style) >
++				CSS_BORDER_STYLE_HIDDEN ||
++			css_computed_border_right_style(style) >
++				CSS_BORDER_STYLE_HIDDEN;
++}
++
++/**
++ * Put a pseudo element's content where props say (VitaSurf): its text as
++ * the text of an element in its style is put, white space and line ends
++ * and all, and each url() as an image, an anonymous inline replaced box
++ * of the image's own size (CSS Content 3).
++ */
++static void box_generate_items(struct box_construct_ctx *ctx, dom_node *n,
++		struct box_construct_props *props,
+ 		const css_computed_content_item *item)
+ {
+-	bool added = false;
++	html_content *content = ctx->content;
++	const css_computed_style *style = props->parent_style;
+ 
+ 	while (item != NULL) {
+ 		const css_computed_content_item *stop = NULL;
+@@ -1195,26 +1338,12 @@ box_generated_add_items(dom_node *n,
+ 				content->bctx, &stop);
+ 
+ 		if (text != NULL) {
+-			/** \todo Not wise to drop const from the style */
+-			struct box *text_box = box_create(NULL,
+-					(css_computed_style *) style, false,
+-					NULL, NULL, NULL, NULL,
+-					content->bctx);
++			bool ok = box_construct_text_data(ctx, props, text,
++					strlen(text));
+ 
+-			if (text_box == NULL)
+-				return added;
+-			text_box->type = BOX_TEXT;
+-			text_box->text = text;
+-			text_box->length = strlen(text);
+-			if (css_computed_text_transform(style) !=
+-					CSS_TEXT_TRANSFORM_NONE)
+-				text_box->length = box_text_transform(
+-						text_box->text,
+-						text_box->length,
+-						css_computed_text_transform(
+-							style));
+-			box_add_child(container, text_box);
+-			added = true;
++			talloc_free(text);
++			if (!ok)
++				return;
+ 		}
+ 		if (stop == NULL)
+ 			break;
+@@ -1223,7 +1352,7 @@ box_generated_add_items(dom_node *n,
+ 				nsoption_bool(foreground_images) == true) {
+ 			nscss_select_ctx sctx;
+ 			css_computed_style *istyle;
+-			struct box *img;
++			struct box *img, *line;
+ 			nsurl *url = NULL;
+ 
+ 			sctx.ctx = content->select_ctx;
+@@ -1237,12 +1366,13 @@ box_generated_add_items(dom_node *n,
+ 			istyle = nscss_get_blank_style(&sctx,
+ 					&content->unit_len_ctx, style);
+ 			if (istyle == NULL)
+-				return added;
+-			img = box_create(NULL, istyle, true, NULL, NULL, NULL,
+-					NULL, content->bctx);
++				return;
++			img = box_create(NULL, istyle, true, props->href,
++					props->target, props->title, NULL,
++					content->bctx);
+ 			if (img == NULL) {
+ 				css_computed_style_destroy(istyle);
+-				return added;
++				return;
+ 			}
+ 			img->type = BOX_INLINE;
+ 			img->flags |= IS_REPLACED;
+@@ -1250,9 +1380,10 @@ box_generated_add_items(dom_node *n,
+ 					lwc_string_data(stop->data.uri),
+ 					&url) == NSERROR_OK &&
+ 					html_fetch_object(content, url, img,
+-						image_types, false)) {
+-				box_add_child(container, img);
+-				added = true;
++						image_types, false) &&
++					(line = box_generate_line(ctx, props,
++						true)) != NULL) {
++				box_add_child(line, img);
+ 			} else {
+ 				box_free(img);
+ 			}
+@@ -1261,183 +1392,170 @@ box_generated_add_items(dom_node *n,
+ 		}
+ 		item = stop + 1;
+ 	}
+-	return added;
+-}
+-
+-
+-/**
+- * Put a pseudo element's text in an inline box inside its own box.
+- */
+-static void
+-box_generated_add_text(dom_node *n,
+-		       html_content *content,
+-		       struct box *parent,
+-		       const css_computed_style *style,
+-		       const css_computed_content_item *item)
+-{
+-	struct box *container;
+-
+-	/*
+-	 * ::after text belongs on the last line of the element rather
+-	 * than on a line of its own, so it joins the run of inline
+-	 * content already there; ::before runs before the element has
+-	 * any children and starts a run.
+-	 */
+-	container = css_computed_float(style) == CSS_FLOAT_NONE &&
+-			css_computed_position(style) != CSS_POSITION_ABSOLUTE &&
+-			css_computed_position(style) != CSS_POSITION_FIXED ?
+-			box_line_rejoin(parent) : parent->last;
+-	if (container == NULL || container->type != BOX_INLINE_CONTAINER) {
+-		/* a new run is added only if there is something in it */
+-		container = box_create(NULL, NULL, false, NULL, NULL, NULL,
+-				NULL, content->bctx);
+-		if (container == NULL) {
+-			return;
+-		}
+-		container->type = BOX_INLINE_CONTAINER;
+-		if (box_generated_add_items(n, content, container, style,
+-				item))
+-			box_add_child(parent, container);
+-		return;
+-	}
+-
+-	box_generated_add_items(n, content, container, style, item);
+ }
+ 
+-
+ /**
+- * Whether an element is a select the page draws itself (VitaSurf):
+- * with appearance: none the browser's arrow, which is this build's
+- * select::after in default.css, goes, and the page's own (a background
+- * image, mostly) is the only one. Both had been drawn. Chrome draws no
+- * ::before or ::after on a select at all.
+- */
+-static bool box_select_drawn_by_page(dom_node *n)
+-{
+-	struct box *b = box_for_node(n);
+-
+-	return b != NULL && b->gadget != NULL &&
+-			b->gadget->type == GADGET_SELECT && b->style != NULL &&
+-			css_computed_appearance(b->style) ==
+-				CSS_APPEARANCE_NONE;
+-}
+-
+-/** What kind of element of MathML a node is (VitaSurf): asked of every
+- * element, so what is HTML's is told apart by its tag first. */
+-static enum math_kind box_math_kind(dom_node *n)
+-{
+-	dom_html_element_type tag;
+-
+-	if (dom_html_element_get_tag_type(n, &tag) == DOM_NO_ERR &&
+-			tag != DOM_HTML_ELEMENT_TYPE__UNKNOWN)
+-		return MATH_NONE;
+-	return mathml_kind(n);
+-}
+-
+-/**
+- * Construct the box required for a generated element.
++ * Construct the box of a ::before or an ::after (VitaSurf), as an element
++ * of its style would have it: in the line or out of it, floated, a flex or
++ * grid container, an item of one, with its backgrounds. Whatever its
++ * display said it had been the text of its content and no more, or a block
++ * if it was one: icons, carets, badges and the underlines of links, which
++ * are empty strings with a size and a background, were not there.
+  *
+- * \param n        XML node of type XML_ELEMENT_NODE
+- * \param content  Content of type CONTENT_HTML that is being processed
+- * \param box      Box which may have generated content
+- * \param style    Complete computed style for pseudo element, or NULL
++ * \param n        the element the pseudo element is of
++ * \param content  its document
++ * \param owner    the element's box, whose link the content is in
++ * \param cb       the block the content goes at the end of: the element's
++ *                 box, or for an inline element the block it is in
++ * \param style    the pseudo element's style, or NULL
+  */
+ static void
+ box_construct_generate(dom_node *n,
+ 		       html_content *content,
+-		       struct box *box,
++		       struct box *owner,
++		       struct box *cb,
+ 		       const css_computed_style *style)
+ {
+-	struct box *gen = NULL;
+-	enum css_display_e computed_display;
+-	const css_computed_content_item *c_item = NULL;
++	const css_computed_content_item *item = NULL;
++	struct box_construct_props props;
++	struct box_construct_ctx ctx;
++	struct box *gen, *line = NULL, *into = cb, *end;
++	enum css_display_e display;
++	enum css_position_e position;
++	lwc_string *spec = NULL;
++	bool in_flex, floated, aside, any, space;
++	box_type type;
++
++	/* one whose content is normal or none is not made: only set gives
++	 * the items */
++	if (cb == NULL || style == NULL || css_computed_content(style,
++			&item) != CSS_CONTENT_SET || box_select_drawn_by_page(n))
++		return;
+ 
+-	if (box_select_drawn_by_page(n))
++	/* in a table's parts there is nowhere for theirs */
++	if (cb == owner && cb->type != BOX_BLOCK && cb->type != BOX_INLINE_BLOCK &&
++			cb->type != BOX_TABLE_CELL && cb->type != BOX_FLEX &&
++			cb->type != BOX_INLINE_FLEX)
+ 		return;
+ 
+-	/* Nothing to generate if the parent box holds block level
+-	 * children of its own */
+-	if (box->type != BOX_BLOCK &&
+-	    box->type != BOX_INLINE_BLOCK &&
+-	    box->type != BOX_TABLE_CELL &&
+-	    box->type != BOX_FLEX &&
+-	    box->type != BOX_INLINE_FLEX) {
++	display = ns_computed_display_static(style);
++	if (display == CSS_DISPLAY_NONE)
+ 		return;
++
++	/* its counters, before its content reads them */
++	box_counters_apply(content, style, display == CSS_DISPLAY_LIST_ITEM,
++			n);
++
++	position = css_computed_position(style);
++	aside = position == CSS_POSITION_ABSOLUTE ||
++			position == CSS_POSITION_FIXED;
++	in_flex = cb->type == BOX_FLEX || cb->type == BOX_INLINE_FLEX;
++	floated = !in_flex && !aside &&
++			(css_computed_float(style) == CSS_FLOAT_LEFT ||
++			 css_computed_float(style) == CSS_FLOAT_RIGHT);
++	any = box_generated_any(n, item, &space);
++
++	if (aside && !in_flex && (display == CSS_DISPLAY_INLINE ||
++			display == CSS_DISPLAY_INLINE_BLOCK ||
++			display == CSS_DISPLAY_INLINE_TABLE ||
++			display == CSS_DISPLAY_INLINE_FLEX ||
++			display == CSS_DISPLAY_INLINE_GRID)) {
++		/* where it would have been in the line, as an element is */
++		type = display == CSS_DISPLAY_INLINE_FLEX ||
++				display == CSS_DISPLAY_INLINE_GRID ?
++				BOX_INLINE_FLEX : BOX_INLINE_BLOCK;
++	} else {
++		type = box_map[aside || floated ?
++				ns_computed_display(style, false) : display];
++	}
++	if (in_flex) {
++		if (type == BOX_INLINE_FLEX)
++			type = BOX_FLEX;
++		else if (type != BOX_FLEX && type != BOX_TABLE &&
++				type != BOX_NONE)
++			type = BOX_BLOCK;
+ 	}
++	if (type == BOX_NONE)
++		return;
+ 
+-	/* To determine if an element has a pseudo element, we select
+-	 * for it and test to see if the returned style's content
+-	 * property is set to items: normal and none generate nothing,
+-	 * and only for items is c_item given (VitaSurf; content: none
+-	 * had gone on to build text from whatever c_item held) */
+-	if (style == NULL ||
+-			css_computed_content(style, &c_item) !=
+-			CSS_CONTENT_SET) {
+-		/* No pseudo element */
++	memset(&ctx, 0, sizeof(ctx));
++	ctx.content = content;
++	ctx.bctx = content->bctx;
++	ctx.sync = true;
++	memset(&props, 0, sizeof(props));
++	props.containing_block = cb;
++	props.parent_style = style;
++	if (owner != NULL) {
++		props.href = owner->href;
++		props.target = owner->target;
++		props.title = owner->title;
++	}
++	if (cb->last != NULL && cb->last->type == BOX_INLINE_CONTAINER)
++		props.inline_container = cb->last;
++
++	/* an inline of nothing, or of a space alone, has no box to see */
++	if (type == BOX_INLINE && (!any || space) &&
++			!box_generated_edges(style)) {
++		if (any)
++			box_generate_items(&ctx, n, &props, item);
+ 		return;
+ 	}
+ 
+-	/* create box for this element */
+-	computed_display = ns_computed_display(style, box_is_root(n));
+-	if (computed_display == CSS_DISPLAY_NONE) {
+-		return;
++	if (floated || type == BOX_INLINE || type == BOX_INLINE_BLOCK ||
++			type == BOX_INLINE_FLEX) {
++		line = box_generate_line(&ctx, &props, !floated && !aside);
++		if (line == NULL)
++			return;
++		into = line;
+ 	}
+ 
+-	/* its counters, before its content reads them (VitaSurf) */
+-	box_counters_apply(content, style,
+-			computed_display == CSS_DISPLAY_LIST_ITEM, n);
++	/** \todo Not wise to drop const from the computed style */
++	gen = box_create(NULL, (css_computed_style *) style, false,
++			props.href, props.target, props.title, NULL,
++			ctx.bctx);
++	if (gen == NULL)
++		return;
++	gen->type = type;
++	if (display == CSS_DISPLAY_GRID || display == CSS_DISPLAY_INLINE_GRID)
++		gen->flags |= GRID_CONTAINER;
++	if (position == CSS_POSITION_STICKY || position == CSS_POSITION_FIXED)
++		box_pin(content, gen);
++	if (css_computed_filter(style, &spec) == CSS_FILTER_SET &&
++			spec != NULL)
++		gen->filter = box_parse_filter(gen, lwc_string_data(spec));
++	box_fetch_style_images(content, gen);
+ 
+-	if (computed_display == CSS_DISPLAY_BLOCK ||
+-			computed_display == CSS_DISPLAY_TABLE) {
+-		/* a block level pseudo element gets a box of its own */
++	if (floated) {
++		struct box *flt = box_create(NULL, NULL, false, props.href,
++				props.target, props.title, NULL, ctx.bctx);
+ 
+-		/** \todo Not wise to drop const from the computed style */
+-		gen = box_create(NULL, (css_computed_style *) style,
+-				false, NULL, NULL, NULL, NULL, content->bctx);
+-		if (gen == NULL) {
++		if (flt == NULL)
+ 			return;
+-		}
+-
+-		/* set box type from computed display */
+-		gen->type = box_map[ns_computed_display(
+-				style, box_is_root(n))];
+-
+-		box_add_child(box, gen);
++		flt->type = css_computed_float(style) == CSS_FLOAT_LEFT ?
++				BOX_FLOAT_LEFT : BOX_FLOAT_RIGHT;
++		box_add_child(into, flt);
++		into = flt;
++	}
++	box_add_child(into, gen);
+ 
+-		box_generated_add_text(n, content, gen, style, c_item);
++	if (type != BOX_INLINE) {
++		props.containing_block = gen;
++		props.inline_container = NULL;
++		if (any)
++			box_generate_items(&ctx, n, &props, item);
+ 		return;
+ 	}
+ 
+-	/* anything else lays out as inline content of the element */
+-	box_generated_add_text(n, content, box, style, c_item);
+-}
+-
+-
+-/**
+- * Generated content of an inline element (VitaSurf): its ::before or
+- * ::after as a run of text in the element's line, in the pseudo
+- * element's style, between the element's start and its end. Whatever
+- * display the pseudo element asks for, it is laid out as that text.
+- *
+- * \return true if text was added
+- */
+-static bool
+-box_construct_generate_inline(dom_node *n, html_content *content,
+-		struct box *container, const css_computed_style *style)
+-{
+-	const css_computed_content_item *c_item;
+-
+-	if (container == NULL || style == NULL ||
+-			box_select_drawn_by_page(n) ||
+-			css_computed_content(style, &c_item) !=
+-				CSS_CONTENT_SET ||
+-			ns_computed_display(style, false) == CSS_DISPLAY_NONE)
+-		return false;
+-
+-	box_counters_apply(content, style,
+-			ns_computed_display(style, false) ==
+-				CSS_DISPLAY_LIST_ITEM, n);
+-	return box_generated_add_items(n, content, container, style, c_item);
++	if (any)
++		box_generate_items(&ctx, n, &props, item);
++	end = box_create(NULL, (css_computed_style *) style, false,
++			props.href, props.target, props.title, NULL, ctx.bctx);
++	if (end == NULL)
++		return;
++	end->type = BOX_INLINE_END;
++	box_add_child(props.inline_container, end);
++	gen->inline_end = end;
++	end->inline_end = gen;
+ }
+ 
+ 
+@@ -1936,6 +2054,109 @@ static struct html_paint_filter *box_parse_filter(struct box *box,
+ 	return f;
+ }
+ 
++/**
++ * Fetch the images a box's style names (VitaSurf): its backgrounds, its
++ * mask and its border's.
++ */
++static bool box_fetch_style_images(html_content *content, struct box *box)
++{
++	lwc_string *maskimage_uri = NULL;
++
++	/* Kick off fetches for the background's images: a gradient is
++	 * painted, not fetched (VitaSurf) */
++	if (nsoption_bool(background_images) == true) {
++		struct css_background_layer layer;
++		unsigned int i;
++
++		for (i = 0; i < BOX_BACKGROUND_LAYERS &&
++				css_computed_background_layer(box->style, i,
++					&layer); i++) {
++			char *address;
++			nsurl *url;
++			nserror error;
++
++			if (layer.image == NULL || (layer.image_length >= 9 &&
++					strncmp(layer.image, "gradient:",
++						9) == 0))
++				continue;
++			address = strndup(layer.image, layer.image_length);
++			if (address == NULL)
++				return false;
++			error = nsurl_create(address, &url);
++			free(address);
++			if (error != NSERROR_OK)
++				continue;
++			/* Fetch image if we got a valid URL */
++			if (html_fetch_background(content, url, box,
++					image_types, i) == false) {
++				nsurl_unref(url);
++				return false;
++			}
++			nsurl_unref(url);
++		}
++	}
++
++	/* Kick off fetch for any CSS mask image (VitaSurf): the box then
++	 * paints its background colour through the image's alpha. */
++	if (css_computed_mask_image(box->style, &maskimage_uri) ==
++			CSS_MASK_IMAGE_IMAGE && maskimage_uri != NULL &&
++			nsoption_bool(background_images) == true) {
++		struct css_mask_layer layer;
++		unsigned int i;
++
++		/* the first layer that is one; gradients are painted */
++		for (i = 0; css_computed_mask_layer(box->style, i, &layer);
++				i++) {
++			lwc_string *address;
++			nsurl *url = NULL;
++			bool ok = true;
++
++			if (layer.place.image == NULL ||
++					strncmp(layer.place.image, "gradient:",
++						9) == 0)
++				continue;
++			if (lwc_intern_string(layer.place.image,
++					layer.place.image_length, &address) !=
++					lwc_error_ok)
++				return false;
++			if (nsurl_create(lwc_string_data(address), &url) ==
++					NSERROR_OK) {
++				ok = html_fetch_mask(content, url, box);
++				nsurl_unref(url);
++			}
++			lwc_string_unref(address);
++			if (!ok)
++				return false;
++			break;
++		}
++	}
++
++	/* and any border-image source that is not a gradient (VitaSurf) */
++	{
++		lwc_string *bisrc = NULL;
++
++		if (css_computed_border_image_source(box->style, &bisrc) ==
++				CSS_BORDER_IMAGE_SOURCE_SET && bisrc != NULL &&
++				strncmp(lwc_string_data(bisrc), "gradient:",
++						9) != 0 &&
++				nsoption_bool(background_images) == true) {
++			nsurl *url;
++
++			if (nsurl_create(lwc_string_data(bisrc), &url) ==
++					NSERROR_OK) {
++				if (html_fetch_border_image(content, url,
++						box) == false) {
++					nsurl_unref(url);
++					return false;
++				}
++				nsurl_unref(url);
++			}
++		}
++	}
++
++	return true;
++}
++
+ static bool
+ box_construct_element(struct box_construct_ctx *ctx, bool *convert_children)
+ {
+@@ -1944,7 +2165,6 @@ box_construct_element(struct box_construct_ctx *ctx, bool *convert_children)
+ 	enum css_display_e css_display;
+ 	struct box *box = NULL, *old_box;
+ 	css_select_results *styles = NULL;
+-	lwc_string *maskimage_uri;
+ 	dom_exception err;
+ 	struct box_construct_props props;
+ 	const css_computed_style *root_style = NULL;
+@@ -2323,7 +2543,7 @@ box_construct_element(struct box_construct_ctx *ctx, bool *convert_children)
+ 		/* its ::before is its first child, so it goes where its
+ 		 * children go: into the parent's flow */
+ 		if (box->styles != NULL)
+-			box_construct_generate(ctx->n, ctx->content,
++			box_construct_generate(ctx->n, ctx->content, box,
+ 					props.containing_block,
+ 					box->styles->styles[
+ 						CSS_PSEUDO_ELEMENT_BEFORE]);
+@@ -2355,10 +2575,11 @@ box_construct_element(struct box_construct_ctx *ctx, bool *convert_children)
+ 		*convert_children = false;
+ 
+ 	/* Handle the :before pseudo element */
+-	if (!(box->flags & IS_REPLACED) && !(box->style != NULL &&
++	if (box_generates(box, ctx->n) && box->type != BOX_INLINE &&
++			box->type != BOX_NONE && !(box->style != NULL &&
+ 			css_computed_content_visibility(box->style) ==
+ 				CSS_CONTENT_VISIBILITY_HIDDEN)) {
+-		box_construct_generate(ctx->n, ctx->content, box,
++		box_construct_generate(ctx->n, ctx->content, box, box,
+ 				box->styles->styles[CSS_PSEUDO_ELEMENT_BEFORE]);
+ 	}
+ 
+@@ -2436,97 +2657,8 @@ box_construct_element(struct box_construct_ctx *ctx, bool *convert_children)
+ 		box_add_child(props.containing_block, props.inline_container);
+ 	}
+ 
+-	/* Kick off fetches for the background's images: a gradient is
+-	 * painted, not fetched (VitaSurf) */
+-	if (nsoption_bool(background_images) == true) {
+-		struct css_background_layer layer;
+-		unsigned int i;
+-
+-		for (i = 0; i < BOX_BACKGROUND_LAYERS &&
+-				css_computed_background_layer(box->style, i,
+-					&layer); i++) {
+-			char *address;
+-			nsurl *url;
+-			nserror error;
+-
+-			if (layer.image == NULL || (layer.image_length >= 9 &&
+-					strncmp(layer.image, "gradient:",
+-						9) == 0))
+-				continue;
+-			address = strndup(layer.image, layer.image_length);
+-			if (address == NULL)
+-				return false;
+-			error = nsurl_create(address, &url);
+-			free(address);
+-			if (error != NSERROR_OK)
+-				continue;
+-			/* Fetch image if we got a valid URL */
+-			if (html_fetch_background(ctx->content, url, box,
+-					image_types, i) == false) {
+-				nsurl_unref(url);
+-				return false;
+-			}
+-			nsurl_unref(url);
+-		}
+-	}
+-
+-	/* Kick off fetch for any CSS mask image (VitaSurf): the box then
+-	 * paints its background colour through the image's alpha. */
+-	if (css_computed_mask_image(box->style, &maskimage_uri) ==
+-			CSS_MASK_IMAGE_IMAGE && maskimage_uri != NULL &&
+-			nsoption_bool(background_images) == true) {
+-		struct css_mask_layer layer;
+-		unsigned int i;
+-
+-		/* the first layer that is one; gradients are painted */
+-		for (i = 0; css_computed_mask_layer(box->style, i, &layer);
+-				i++) {
+-			lwc_string *address;
+-			nsurl *url = NULL;
+-			bool ok = true;
+-
+-			if (layer.place.image == NULL ||
+-					strncmp(layer.place.image, "gradient:",
+-						9) == 0)
+-				continue;
+-			if (lwc_intern_string(layer.place.image,
+-					layer.place.image_length, &address) !=
+-					lwc_error_ok)
+-				return false;
+-			if (nsurl_create(lwc_string_data(address), &url) ==
+-					NSERROR_OK) {
+-				ok = html_fetch_mask(ctx->content, url, box);
+-				nsurl_unref(url);
+-			}
+-			lwc_string_unref(address);
+-			if (!ok)
+-				return false;
+-			break;
+-		}
+-	}
+-
+-	/* and any border-image source that is not a gradient (VitaSurf) */
+-	{
+-		lwc_string *bisrc = NULL;
+-
+-		if (css_computed_border_image_source(box->style, &bisrc) ==
+-				CSS_BORDER_IMAGE_SOURCE_SET && bisrc != NULL &&
+-				strncmp(lwc_string_data(bisrc), "gradient:",
+-						9) != 0 &&
+-				nsoption_bool(background_images) == true) {
+-			nsurl *url;
+-
+-			if (nsurl_create(lwc_string_data(bisrc), &url) ==
+-					NSERROR_OK) {
+-				if (html_fetch_border_image(ctx->content, url,
+-						box) == false) {
+-					nsurl_unref(url);
+-					return false;
+-				}
+-				nsurl_unref(url);
+-			}
+-		}
+-	}
++	if (!box_fetch_style_images(ctx->content, box))
++		return false;
+ 
+ 	if (*convert_children)
+ 		box->flags |= CONVERT_CHILDREN;
+@@ -2543,8 +2675,8 @@ box_construct_element(struct box_construct_ctx *ctx, bool *convert_children)
+ 		/* an inline element's ::before starts its run (VitaSurf) */
+ 		if (box->type == BOX_INLINE && box->styles != NULL &&
+ 				!(box->flags & IS_REPLACED))
+-			box_construct_generate_inline(ctx->n, ctx->content,
+-					props.inline_container,
++			box_construct_generate(ctx->n, ctx->content, box,
++					props.containing_block,
+ 					box->styles->styles[
+ 						CSS_PSEUDO_ELEMENT_BEFORE]);
+ 	} else {
+@@ -2622,7 +2754,7 @@ static void box_construct_element_after_inner(dom_node *n,
+ 		if (box->styles != NULL) {
+ 			box_extract_properties(content, n, &props);
+ 			if (props.containing_block != NULL)
+-				box_construct_generate(n, content,
++				box_construct_generate(n, content, box,
+ 						props.containing_block,
+ 						box->styles->styles[
+ 						CSS_PSEUDO_ELEMENT_AFTER]);
+@@ -2660,6 +2792,18 @@ static void box_construct_element_after_inner(dom_node *n,
+ 			return;
+ 		}
+ 
++		if (want_after && props.containing_block != NULL) {
++			struct box *cb = props.containing_block;
++
++			box_construct_generate(n, content, box, cb,
++					box->styles->styles[
++						CSS_PSEUDO_ELEMENT_AFTER]);
++			/* the end goes in the line there is after it */
++			props.inline_container = cb->last != NULL &&
++					cb->last->type == BOX_INLINE_CONTAINER ?
++					cb->last : NULL;
++		}
++
+ 		if (props.inline_container == NULL) {
+ 			/*
+ 			 * An inline whose ancestors give it no containing
+@@ -2699,12 +2843,6 @@ static void box_construct_element_after_inner(dom_node *n,
+ 					props.inline_container);
+ 		}
+ 
+-		if (want_after)
+-			box_construct_generate_inline(n, content,
+-					props.inline_container,
+-					box->styles->styles[
+-						CSS_PSEUDO_ELEMENT_AFTER]);
+-
+ 		inline_end = box_create(NULL, box->style, false,
+ 				box->href, box->target, box->title,
+ 				box->id == NULL ? NULL :
+@@ -2719,11 +2857,11 @@ static void box_construct_element_after_inner(dom_node *n,
+ 			box->inline_end = inline_end;
+ 			inline_end->inline_end = box;
+ 		}
+-	} else if (!(box->flags & IS_REPLACED) && !(box->style != NULL &&
++	} else if (box_generates(box, n) && !(box->style != NULL &&
+ 			css_computed_content_visibility(box->style) ==
+ 				CSS_CONTENT_VISIBILITY_HIDDEN)) {
+ 		/* Handle the :after pseudo element */
+-		box_construct_generate(n, content, box,
++		box_construct_generate(n, content, box, box,
+ 				box->styles->styles[CSS_PSEUDO_ELEMENT_AFTER]);
+ 	}
+ }
+@@ -3127,38 +3265,29 @@ static void box_line_spaces(struct box *b, bool spaced)
+ }
+ 
+ 
+-static bool box_construct_text(struct box_construct_ctx *ctx)
++/**
++ * Build the boxes of some text (VitaSurf): a text node's, or a pseudo
++ * element's, for which \a ctx has no node.
++ *
++ * \param ctx     the construction
++ * \param props   where it goes and the style it has; the line it ends in
++ *                is left in it
++ * \param data    the text, ended by a NUL
++ * \param length  its bytes
++ */
++static bool box_construct_text_data(struct box_construct_ctx *ctx,
++		struct box_construct_props *props, const char *data,
++		size_t length)
+ {
+-	struct box_construct_props props;
+ 	struct box *box = NULL;
+-	dom_string *content;
+-	dom_exception err;
+-
+-	assert(ctx->n != NULL);
+ 
+-	box_extract_properties(ctx->content, ctx->n, &props);
+-
+-	assert(props.containing_block != NULL);
+-
+-	/* text of a details that is not open does not show (VitaSurf); its
+-	 * elements are hidden by the user agent's sheet */
+-	if (props.containing_block->node != NULL &&
+-			box_details_shut(props.containing_block->node, ctx->n))
+-		return true;
+-
+-	err = dom_characterdata_get_data(ctx->n, &content);
+-	if (err != DOM_NO_ERR || content == NULL)
+-		return false;
+-
+-	if (css_computed_white_space(props.parent_style) ==
++	if (css_computed_white_space(props->parent_style) ==
+ 			CSS_WHITE_SPACE_NORMAL ||
+-			css_computed_white_space(props.parent_style) ==
++			css_computed_white_space(props->parent_style) ==
+ 			CSS_WHITE_SPACE_NOWRAP) {
+ 		char *text;
+ 
+-		text = squash_whitespace(dom_string_data(content));
+-
+-		dom_string_unref(content);
++		text = squash_whitespace(data);
+ 
+ 		if (text == NULL)
+ 			return false;
+@@ -3174,17 +3303,17 @@ static bool box_construct_text(struct box_construct_ctx *ctx)
+ 		/* if the text is just a space, combine it with the preceding
+ 		 * text node, if any */
+ 		if (text[0] == ' ' && text[1] == 0) {
+-			if (props.inline_container == NULL)
+-				props.inline_container = box_line_behind(
+-						props.containing_block);
+-			if (props.inline_container != NULL) {
++			if (props->inline_container == NULL)
++				props->inline_container = box_line_behind(
++						props->containing_block);
++			if (props->inline_container != NULL) {
+ 				struct box *end = box_line_last(
+-						props.inline_container);
++						props->inline_container);
+ 
+ 				if (box_atomic_in_line(end)) {
+ 					free(text);
+ 					return box_space_after_atomic(ctx,
+-							&props);
++							props);
+ 				}
+ 				box_space_after(end);
+ 			}
+@@ -3196,44 +3325,44 @@ static bool box_construct_text(struct box_construct_ctx *ctx)
+ 
+ 		/* text after an atomic inline that starts with a space:
+ 		 * the space, then the text (VitaSurf) */
+-		if (props.inline_container == NULL)
+-			props.inline_container = box_line_rejoin(
+-					props.containing_block);
+-		if (text[0] == ' ' && props.inline_container != NULL &&
++		if (props->inline_container == NULL)
++			props->inline_container = box_line_rejoin(
++					props->containing_block);
++		if (text[0] == ' ' && props->inline_container != NULL &&
+ 				box_atomic_in_line(box_line_last(
+-					props.inline_container)) &&
+-				!box_space_after_atomic(ctx, &props)) {
++					props->inline_container)) &&
++				!box_space_after_atomic(ctx, props)) {
+ 			free(text);
+ 			return false;
+ 		}
+ 
+-		if (props.inline_container == NULL) {
++		if (props->inline_container == NULL) {
+ 			css_computed_style *fl_style = NULL;
+ 
+ 			/* Child of a block without a current container
+ 			 * (i.e. this box is the first child of its parent, or
+ 			 * was preceded by block-level siblings) */
+-			if (props.containing_block->children == NULL &&
+-					props.containing_block->styles != NULL &&
+-					(props.containing_block->type == BOX_BLOCK ||
+-					 props.containing_block->type ==
++			if (props->containing_block->children == NULL &&
++					props->containing_block->styles != NULL &&
++					(props->containing_block->type == BOX_BLOCK ||
++					 props->containing_block->type ==
+ 						BOX_INLINE_BLOCK ||
+-					 props.containing_block->type ==
++					 props->containing_block->type ==
+ 						BOX_TABLE_CELL))
+-				fl_style = props.containing_block->styles->
++				fl_style = props->containing_block->styles->
+ 						styles[CSS_PSEUDO_ELEMENT_FIRST_LETTER];
+ 
+-			props.inline_container = box_create(NULL, NULL, false,
++			props->inline_container = box_create(NULL, NULL, false,
+ 					NULL, NULL, NULL, NULL, ctx->bctx);
+-			if (props.inline_container == NULL) {
++			if (props->inline_container == NULL) {
+ 				free(text);
+ 				return false;
+ 			}
+ 
+-			props.inline_container->type = BOX_INLINE_CONTAINER;
++			props->inline_container->type = BOX_INLINE_CONTAINER;
+ 
+-			box_add_child(props.containing_block,
+-					props.inline_container);
++			box_add_child(props->containing_block,
++					props->inline_container);
+ 
+ 			/* the first letter of the block's first text goes in
+ 			 * a box of its own (VitaSurf) */
+@@ -3246,7 +3375,7 @@ static bool box_construct_text(struct box_construct_ctx *ctx)
+ 					bool space_after = start[len] == ' ';
+ 
+ 					if (!box_construct_first_letter(ctx,
+-							&props, fl_style, start,
++							props, fl_style, start,
+ 							len, space_after)) {
+ 						free(text);
+ 						return false;
+@@ -3268,8 +3397,8 @@ static bool box_construct_text(struct box_construct_ctx *ctx)
+ 
+ 		/** \todo Dropping const here is not clever */
+ 		box = box_create(NULL,
+-				(css_computed_style *) props.parent_style,
+-				false, props.href, props.target, props.title,
++				(css_computed_style *) props->parent_style,
++				false, props->href, props->target, props->title,
+ 				NULL, ctx->bctx);
+ 		if (box == NULL) {
+ 			free(text);
+@@ -3292,13 +3421,13 @@ static bool box_construct_text(struct box_construct_ctx *ctx)
+ 			box->length--;
+ 		}
+ 
+-		if (css_computed_text_transform(props.parent_style) !=
++		if (css_computed_text_transform(props->parent_style) !=
+ 				CSS_TEXT_TRANSFORM_NONE)
+ 			box->length = box_text_transform(box->text,
+ 				box->length, css_computed_text_transform(
+-					props.parent_style));
++					props->parent_style));
+ 
+-		box_add_child(props.inline_container, box);
++		box_add_child(props->inline_container, box);
+ 
+ 		if (box->text[0] == ' ') {
+ 			box->length--;
+@@ -3310,11 +3439,11 @@ static bool box_construct_text(struct box_construct_ctx *ctx)
+ 	} else {
+ 		/* white-space: pre */
+ 		char *text;
+-		size_t text_len = dom_string_byte_length(content);
++		size_t text_len = length;
+ 		size_t i;
+ 		char *current;
+ 		enum css_white_space_e white_space =
+-				css_computed_white_space(props.parent_style);
++				css_computed_white_space(props->parent_style);
+ 
+ 		/* note: pre-wrap/pre-line are unimplemented */
+ 		assert(white_space == CSS_WHITE_SPACE_PRE ||
+@@ -3328,23 +3457,23 @@ static bool box_construct_text(struct box_construct_ctx *ctx)
+ 		 * stops exactly in the monospace text tabs are written in;
+ 		 * a length is taken as spaces of half an em. */
+ 		{
+-			const char *src = dom_string_data(content);
++			const char *src = data;
+ 			css_fixed tl = INTTOFIX(8);
+ 			css_unit tu = CSS_UNIT_PX;
+ 			size_t tabs = 0, at = 0, col = 0;
+ 			int stop = 8;
+ 
+-			if (css_computed_tab_size(props.parent_style, &tl,
++			if (css_computed_tab_size(props->parent_style, &tl,
+ 					&tu) == CSS_TAB_SIZE_SET) {
+ 				css_fixed fs = 0;
+ 				css_unit fu = CSS_UNIT_PX;
+ 				int px = FIXTOINT(css_unit_len2device_px(
+-						props.parent_style,
++						props->parent_style,
+ 						&ctx->content->unit_len_ctx, tl, tu));
+ 
+-				css_computed_font_size(props.parent_style,
++				css_computed_font_size(props->parent_style,
+ 						&fs, &fu);
+-				fs = css_unit_len2device_px(props.parent_style,
++				fs = css_unit_len2device_px(props->parent_style,
+ 						&ctx->content->unit_len_ctx, fs, fu);
+ 				stop = FIXTOINT(fs) > 0 ? (px * 2 +
+ 						FIXTOINT(fs) / 2) / FIXTOINT(fs) :
+@@ -3361,10 +3490,8 @@ static bool box_construct_text(struct box_construct_ctx *ctx)
+ 					tabs++;
+ 
+ 			text = malloc(text_len + tabs * stop + 1);
+-			if (text == NULL) {
+-				dom_string_unref(content);
++			if (text == NULL)
+ 				return false;
+-			}
+ 			for (i = 0; i < text_len; i++) {
+ 				char ch = src[i];
+ 
+@@ -3386,7 +3513,6 @@ static bool box_construct_text(struct box_construct_ctx *ctx)
+ 			}
+ 			text[at] = '\0';
+ 			text_len = at;
+-			dom_string_unref(content);
+ 		}
+ 		/* its spaces are as they are in other text, and go from the
+ 		 * ends of its lines (VitaSurf) */
+@@ -3396,7 +3522,7 @@ static bool box_construct_text(struct box_construct_ctx *ctx)
+ 			for (i = 0; i < text_len; i++) {
+ 				bool start = at > 0 ? text[at - 1] == '\n' ||
+ 						text[at - 1] == '\r' :
+-						props.inline_container == NULL;
++						props->inline_container == NULL;
+ 
+ 				if (text[i] == ' ' && (start || (at > 0 &&
+ 						text[at - 1] == ' ')))
+@@ -3410,16 +3536,16 @@ static bool box_construct_text(struct box_construct_ctx *ctx)
+ 			text_len = at;
+ 		}
+ 
+-		if (css_computed_text_transform(props.parent_style) !=
++		if (css_computed_text_transform(props->parent_style) !=
+ 				CSS_TEXT_TRANSFORM_NONE)
+ 			text[box_text_transform(text, strlen(text),
+ 				css_computed_text_transform(
+-						props.parent_style))] = '\0';
++						props->parent_style))] = '\0';
+ 
+ 		current = text;
+ 
+ 		/* swallow a single leading new line */
+-		if (props.containing_block->flags & PRE_STRIP) {
++		if (props->containing_block->flags & PRE_STRIP) {
+ 			switch (*current) {
+ 			case '\n':
+ 				current++;
+@@ -3430,7 +3556,7 @@ static bool box_construct_text(struct box_construct_ctx *ctx)
+ 					current++;
+ 				break;
+ 			}
+-			props.containing_block->flags &= ~PRE_STRIP;
++			props->containing_block->flags &= ~PRE_STRIP;
+ 		}
+ 
+ 		do {
+@@ -3440,33 +3566,33 @@ static bool box_construct_text(struct box_construct_ctx *ctx)
+ 
+ 			current[len] = 0;
+ 
+-			if (props.inline_container == NULL)
+-				props.inline_container = box_line_rejoin(
+-						props.containing_block);
+-			if (props.inline_container == NULL) {
++			if (props->inline_container == NULL)
++				props->inline_container = box_line_rejoin(
++						props->containing_block);
++			if (props->inline_container == NULL) {
+ 				/* Child of a block without a current container
+ 				 * (i.e. this box is the first child of its
+ 				 * parent, or was preceded by block-level
+ 				 * siblings) */
+-				props.inline_container = box_create(NULL, NULL,
++				props->inline_container = box_create(NULL, NULL,
+ 						false, NULL, NULL, NULL, NULL,
+ 						ctx->bctx);
+-				if (props.inline_container == NULL) {
++				if (props->inline_container == NULL) {
+ 					free(text);
+ 					return false;
+ 				}
+ 
+-				props.inline_container->type =
++				props->inline_container->type =
+ 						BOX_INLINE_CONTAINER;
+ 
+-				box_add_child(props.containing_block,
+-						props.inline_container);
++				box_add_child(props->containing_block,
++						props->inline_container);
+ 			}
+ 
+ 			/** \todo Dropping const isn't clever */
+ 			box = box_create(NULL,
+-				(css_computed_style *) props.parent_style,
+-				false, props.href, props.target, props.title,
++				(css_computed_style *) props->parent_style,
++				false, props->href, props->target, props->title,
+ 				NULL, ctx->bctx);
+ 			if (box == NULL) {
+ 				free(text);
+@@ -3484,7 +3610,7 @@ static bool box_construct_text(struct box_construct_ctx *ctx)
+ 
+ 			box->length = strlen(box->text);
+ 
+-			box_add_child(props.inline_container, box);
++			box_add_child(props->inline_container, box);
+ 
+ 			current[len] = old;
+ 
+@@ -3492,19 +3618,19 @@ static bool box_construct_text(struct box_construct_ctx *ctx)
+ 
+ 			if (current[0] != '\0') {
+ 				/* Linebreak: create new inline container */
+-				props.inline_container = box_create(NULL, NULL,
++				props->inline_container = box_create(NULL, NULL,
+ 						false, NULL, NULL, NULL, NULL,
+ 						ctx->bctx);
+-				if (props.inline_container == NULL) {
++				if (props->inline_container == NULL) {
+ 					free(text);
+ 					return false;
+ 				}
+ 
+-				props.inline_container->type =
++				props->inline_container->type =
+ 						BOX_INLINE_CONTAINER;
+ 
+-				box_add_child(props.containing_block,
+-						props.inline_container);
++				box_add_child(props->containing_block,
++						props->inline_container);
+ 
+ 				if (current[0] == '\r' && current[1] == '\n')
+ 					current += 2;
+@@ -3520,6 +3646,36 @@ static bool box_construct_text(struct box_construct_ctx *ctx)
+ }
+ 
+ 
++static bool box_construct_text(struct box_construct_ctx *ctx)
++{
++	struct box_construct_props props;
++	dom_string *content;
++	dom_exception err;
++	bool ok;
++
++	assert(ctx->n != NULL);
++
++	box_extract_properties(ctx->content, ctx->n, &props);
++
++	assert(props.containing_block != NULL);
++
++	/* text of a details that is not open does not show (VitaSurf); its
++	 * elements are hidden by the user agent's sheet */
++	if (props.containing_block->node != NULL &&
++			box_details_shut(props.containing_block->node, ctx->n))
++		return true;
++
++	err = dom_characterdata_get_data(ctx->n, &content);
++	if (err != DOM_NO_ERR || content == NULL)
++		return false;
++
++	ok = box_construct_text_data(ctx, &props, dom_string_data(content),
++			dom_string_byte_length(content));
++	dom_string_unref(content);
++	return ok;
++}
++
++
+ /**
+  * Convert an ELEMENT node to a box tree fragment,
+  * then schedule conversion of the next ELEMENT node
+@@ -4144,6 +4300,19 @@ static bool pseudo_generates(const css_computed_style *style)
+ 			ns_computed_display(style, false) != CSS_DISPLAY_NONE;
+ }
+ 
++/** Whether a box is a line that holds an ::after and no more, which is
++ * positioned out of it. */
++static bool show_line_of_aside(const struct box *line,
++		const css_computed_style *after)
++{
++	return line->type == BOX_INLINE_CONTAINER && line->children != NULL &&
++			line->children == line->last &&
++			line->children->style == after &&
++			(css_computed_position(after) ==
++				CSS_POSITION_ABSOLUTE ||
++			 css_computed_position(after) == CSS_POSITION_FIXED);
++}
++
+ /** Where an element's boxes go among its parent box pb's children:
+  * before the box of its next sibling with one, which has to be one of
+  * pb's own, or at the end (next_box NULL). False if neither will do:
+@@ -4211,7 +4380,8 @@ static bool show_place(html_content *c, dom_node *n, struct box *pb,
+ 			pb->styles->styles[CSS_PSEUDO_ELEMENT_AFTER];
+ 
+ 		if (pb->last == NULL || pb->last->node != NULL ||
+-				pb->last->style != after ||
++				!(pb->last->style == after ||
++				  show_line_of_aside(pb->last, after)) ||
+ 				!show_after_plain(after)) {
+ 			show_why = "its parent has ::after content";
+ 			return false;
+@@ -4666,7 +4836,7 @@ static bool box_show_in_inline(html_content *c, dom_node *n,
+ 	if (anchor == NULL) {
+ 		/* the first child: after the inline's own box and its
+ 		 * ::before, whose boxes have no element and the pseudo
+-		 * element's style (box_generated_add_items), where a text
++		 * element's style (box_construct_generate), where a text
+ 		 * child's have the inline's and an element child's its
+ 		 * element; MediaWiki's reference links make their
+ 		 * brackets so */
+@@ -5965,6 +6135,9 @@ static void restyle_owned(html_content *c, struct box *b)
+ 	b->style = style;
+ }
+ 
++static void restyle_filter(struct box *box, const css_computed_style *old,
++		const css_computed_style *fresh);
++
+ /** Point a box at an element's new styles where it has its old ones. */
+ static void restyle_remap_one(html_content *c, struct box *b,
+ 		const css_select_results *old, const css_select_results *new)
+@@ -5979,8 +6152,13 @@ static void restyle_remap_one(html_content *c, struct box *b,
+ 	for (i = 0; i < CSS_PSEUDO_ELEMENT_COUNT; i++) {
+ 		if (old->styles[i] == NULL)
+ 			continue;
+-		if (b->style == old->styles[i])
+-			b->style = new->styles[i];
++		if (b->style != old->styles[i])
++			continue;
++		/* a ::before's or ::after's own box (VitaSurf) */
++		if (i != CSS_PSEUDO_ELEMENT_NONE && b->type != BOX_TEXT &&
++				b->type != BOX_INLINE_END)
++			restyle_filter(b, old->styles[i], new->styles[i]);
++		b->style = new->styles[i];
+ 	}
+ 	if (b->first_line_style != NULL)
+ 		restyle_first_line(c, b, old, new);
+@@ -6044,7 +6222,24 @@ static bool restyle_same_translation(const css_computed_style *a,
+ 	return true;
+ }
+ 
+-static bool restyle_same_layout(const css_select_results *a,
++/** Whether a positioned box is anywhere in a box, as its containing block
++ * may be the box (VitaSurf). */
++static bool restyle_holds_any(const struct box *box)
++{
++	const struct box *b;
++
++	for (b = box->children; b != NULL; b = b->next) {
++		if (box_out_of_flow(b))
++			return true;
++		if (b->children != NULL && box_holder(b) != BOX_HOLDS_FIXED &&
++				restyle_holds_any(b))
++			return true;
++	}
++	return false;
++}
++
++static bool restyle_same_layout(const struct box *box,
++		const css_select_results *a,
+ 		const css_select_results *b)
+ {
+ 	int i;
+@@ -6052,6 +6247,14 @@ static bool restyle_same_layout(const css_select_results *a,
+ 	for (i = 0; i < CSS_PSEUDO_ELEMENT_COUNT; i++) {
+ 		if ((a->styles[i] == NULL) != (b->styles[i] == NULL))
+ 			return false;
++		/* a transform that comes or goes makes a box the containing
++		 * block of what is positioned in it, or no longer */
++		if (i == CSS_PSEUDO_ELEMENT_NONE && a->styles[i] != NULL &&
++				a->styles[i] != b->styles[i] &&
++				style_holder(a->styles[i]) !=
++					style_holder(b->styles[i]) &&
++				restyle_holds_any(box))
++			return false;
+ 		if (a->styles[i] != NULL && (!css_computed_style_same_layout(
+ 				a->styles[i], b->styles[i]) ||
+ 				!restyle_same_translation(a->styles[i],
+@@ -6743,7 +6946,7 @@ static enum box_restyle restyle_element(html_content *c, dom_node *n,
+ 	}
+ 	/* a change of size or place lays the tree out again, but builds
+ 	 * it again only if the boxes themselves would differ (VitaSurf) */
+-	if (!restyle_same_layout(old, fresh)) {
++	if (!restyle_same_layout(box, old, fresh)) {
+ 		if (!restyle_same_boxes(c, box, old, fresh)) {
+ 			restyle_why = restyle_boxes_detail(box, old, fresh);
+ 			/* built again where it is, as a block around new
+diff --git a/content/handlers/html/box_inspect.c b/content/handlers/html/box_inspect.c
+index de993f2..7134657 100644
+--- a/content/handlers/html/box_inspect.c
++++ b/content/handlers/html/box_inspect.c
+@@ -34,6 +34,7 @@
+ #include "netsurf/types.h"
+ #include "netsurf/content.h"
+ #include "netsurf/mouse.h"
++#include "css/select.h"
+ #include "css/utils.h"
+ #include "css/dump.h"
+ #include "desktop/scrollbar.h"
+@@ -749,6 +750,8 @@ box_at_point(const css_unit_ctx *unit_len_ctx,
+ {
+ 	/* when set, only the boxes the one on top is inside (VitaSurf) */
+ 	struct box *limit = box_at_point_limit;
++	const struct box *from = box, *up;
++	bool floated = false;	/* whether from is in a float */
+ 
+ 	/* the point's shift in the last box's parent, and in the box */
+ 	const struct box *in;
+@@ -760,6 +763,9 @@ box_at_point(const css_unit_ctx *unit_len_ctx,
+ 
+ 	assert(box);
+ 
++	for (up = box; up != NULL && !floated; up = up->parent)
++		floated = box_is_float(up);
++
+ 	/* the box's place was given so that the point is where it is in what
+ 	 * is painted through its transforms: back to the walk's */
+ 	box_point_shift(unit_len_ctx, box, x, y, &sx, &sy);
+@@ -829,7 +835,11 @@ box_at_point(const css_unit_ctx *unit_len_ctx,
+ 				continue;
+ 			}
+ 
+-			if (physically) {
++			/* a float is reached before the boxes it is in, which
++			 * hold the point too and are under it (VitaSurf): a
++			 * click on a floated button had gone to the block
++			 * around it */
++			if (physically && !(floated && box_holds(box, from))) {
+ 				*box_x += sx;
+ 				*box_y += sy;
+ 				return box;
+@@ -1953,6 +1963,142 @@ void box_inline_letters(const css_unit_ctx *unit_len_ctx,
+ }
+ 
+ 
++/* exported interface documented in html/box_inspect.h */
++bool box_kept_names(const css_computed_style *style, const char *prop,
++		const char *const *names)
++{
++	lwc_string *kept = css_computed_kept(style, prop, strlen(prop));
++	const char *p;
++	int i;
++
++	if (kept == NULL)
++		return false;
++	for (p = lwc_string_data(kept); *p != '\0'; ) {
++		size_t n;
++
++		p += strspn(p, " ,\t\n");
++		n = strcspn(p, " ,\t\n");
++		for (i = 0; n > 0 && names[i] != NULL; i++) {
++			if (strlen(names[i]) == n &&
++					strncasecmp(names[i], p, n) == 0)
++				return true;
++		}
++		p += n;
++	}
++	return false;
++}
++
++
++/* exported interface documented in html/box_inspect.h */
++enum box_holder style_holder(const css_computed_style *style)
++{
++	static const char *const all[] = { "transform", "translate", "rotate",
++			"scale", "filter", "backdrop-filter", "perspective",
++			"contain", "-webkit-transform", "-webkit-filter",
++			NULL };
++	static const char *const some[] = { "position", NULL };
++	css_fixed v[2];
++	css_unit u[2];
++	lwc_string *str = NULL;
++	uint8_t t;
++
++	t = css_computed_transform(style, &v[0], &u[0], &v[1], &u[1]);
++	if (t != CSS_TRANSFORM_NONE && t != CSS_TRANSFORM_INHERIT)
++		return BOX_HOLDS_FIXED;
++	if (css_computed_filter(style, &str) == CSS_FILTER_SET && str != NULL)
++		return BOX_HOLDS_FIXED;
++	str = NULL;
++	if (css_computed_backdrop_filter(style, &str) ==
++			CSS_BACKDROP_FILTER_SET && str != NULL)
++		return BOX_HOLDS_FIXED;
++	t = css_computed_perspective(style, &v[0], &u[0]);
++	if (t != CSS_PERSPECTIVE_NONE && t != CSS_PERSPECTIVE_INHERIT)
++		return BOX_HOLDS_FIXED;
++	if (css_computed_transform_style(style) ==
++			CSS_TRANSFORM_STYLE_PRESERVE_3D)
++		return BOX_HOLDS_FIXED;
++	if (css_computed_has_kept(style)) {
++		if (box_kept_names(style, "will-change", all))
++			return BOX_HOLDS_FIXED;
++		if (box_kept_names(style, "will-change", some))
++			return BOX_HOLDS_ABSOLUTE;
++	}
++	return css_computed_position(style) != CSS_POSITION_STATIC ?
++			BOX_HOLDS_ABSOLUTE : BOX_HOLDS_NONE;
++}
++
++
++/* exported interface documented in html/box_inspect.h */
++enum box_holder box_holder(const struct box *box)
++{
++	switch (box->type) {
++	case BOX_BLOCK:
++	case BOX_INLINE_BLOCK:
++	case BOX_FLEX:
++	case BOX_INLINE_FLEX:
++	case BOX_TABLE:
++	case BOX_TABLE_ROW_GROUP:
++	case BOX_TABLE_ROW:
++	case BOX_TABLE_CELL:
++		break;
++	default:
++		return BOX_HOLDS_NONE;
++	}
++	if (box->style == NULL)
++		return BOX_HOLDS_NONE;
++	return box_contains_layout(box) ? BOX_HOLDS_FIXED :
++			style_holder(box->style);
++}
++
++
++/* exported interface documented in html/box_inspect.h */
++struct dom_node *box_line_node(const struct box *in_line)
++{
++	const struct box *b = in_line->prev, *line = in_line->parent;
++	int depth = 0, n = 0;
++
++	if (!box_beside_line(in_line))
++		return NULL;
++	if (line->type != BOX_INLINE_CONTAINER)
++		line = in_line;
++	for (; n < 5000; b = b->prev, n++) {
++		/* a block in an inline ends its line, and the inline goes on
++		 * in the one after the block */
++		while (b == NULL || line == in_line) {
++			line = line->prev;
++			if (line == NULL)
++				return NULL;
++			b = line->type == BOX_INLINE_CONTAINER ? line->last :
++					NULL;
++		}
++		if (b->type == BOX_INLINE_END) {
++			depth++;
++		} else if (b->type == BOX_INLINE && b->inline_end != NULL) {
++			if (depth > 0)
++				depth--;
++			else if (b->node != NULL)
++				return b->node;
++		}
++	}
++	return NULL;
++}
++
++
++/* exported interface documented in html/box_inspect.h */
++struct box *box_holding_fixed(const struct box *box)
++{
++	struct box *b;
++
++	/* what is in the top layer goes by the viewport all the same */
++	if (nscss_top_layer_rank(box->node) > 0)
++		return NULL;
++	for (b = box->parent; b != NULL; b = b->parent)
++		if (box_holder(b) == BOX_HOLDS_FIXED)
++			return b;
++	return NULL;
++}
++
++
+ /* exported interface documented in html/box_inspect.h */
+ bool box_groups_floats(const css_unit_ctx *unit_len_ctx, const struct box *box)
+ {
+diff --git a/content/handlers/html/box_inspect.h b/content/handlers/html/box_inspect.h
+index d9e2ecd..052f769 100644
+--- a/content/handlers/html/box_inspect.h
++++ b/content/handlers/html/box_inspect.h
+@@ -87,6 +87,58 @@ static inline bool box_contains_layout(const struct box *box)
+ 			(CSS_CONTAIN_LAYOUT | CSS_CONTAIN_PAINT)) != 0;
+ }
+ 
++/** What of the positioned boxes in it a box is the containing block of. */
++enum box_holder {
++	BOX_HOLDS_NONE = 0,
++	BOX_HOLDS_ABSOLUTE,	/**< the absolutely positioned */
++	BOX_HOLDS_FIXED		/**< and the fixed ones */
++};
++
++/**
++ * Whether an element of a style is the containing block of what is
++ * positioned in it (VitaSurf): one that is positioned itself, sticky or
++ * otherwise, and of fixed boxes too one with a transform, a filter, a
++ * perspective or a will-change of any of them, whatever its position.
++ */
++enum box_holder style_holder(const css_computed_style *style);
++
++/** The same of a box, which containment makes one as well; an inline that
++ * is not replaced is left to layout_position_absolute(). */
++enum box_holder box_holder(const struct box *box);
++
++/** The nearest box round one that holds its fixed boxes in place of the
++ * viewport, or NULL (VitaSurf). */
++struct box *box_holding_fixed(const struct box *box);
++
++/**
++ * The inline element a box in a line is in (VitaSurf), or NULL if it is
++ * straight in the block the line is in. The boxes of what is in an inline
++ * are its siblings, between its own and its end's, so for one with no
++ * element of its own, text or the box of a ::before or ::after, the box
++ * round it is the block's.
++ */
++struct dom_node *box_line_node(const struct box *in_line);
++
++/** Whether a box is in a line, or a block after one, which an inline that
++ * begins there may go on round (VitaSurf). */
++static inline bool box_beside_line(const struct box *b)
++{
++	return b->parent != NULL && (b->parent->type == BOX_INLINE_CONTAINER ||
++			(b->type != BOX_INLINE_CONTAINER && b->prev != NULL &&
++			 b->prev->type == BOX_INLINE_CONTAINER));
++}
++
++/**
++ * Whether a property kept as text, which is a list of words, has one of
++ * some names in it (VitaSurf).
++ *
++ * \param style  the style
++ * \param prop   the property
++ * \param names  the names, ended by NULL
++ */
++bool box_kept_names(const css_computed_style *style, const char *prop,
++		const char *const *names);
++
+ /**
+  * Whether a box's scrollbars are hidden by scrollbar-width: none
+  * (VitaSurf): it still scrolls, by touch, stick and script, but its
+diff --git a/content/handlers/html/box_manipulate.c b/content/handlers/html/box_manipulate.c
+index f493a7d..77b62c2 100644
+--- a/content/handlers/html/box_manipulate.c
++++ b/content/handlers/html/box_manipulate.c
+@@ -200,6 +200,9 @@ box_create(css_select_results *styles,
+ 	box->cached_place_below_level = 0;
+ 	box->list_value = 1;
+ 	box->list_marker = NULL;
++	box->text_of = NULL;
++	box->prev_holder = NULL;
++	box->parts = NULL;
+ 	box->symbol = 0;
+ 	box->legend = false;
+ 	box->grid_used = NULL;
+diff --git a/content/handlers/html/box_special.c b/content/handlers/html/box_special.c
+index 81830ca..7eafdef 100644
+--- a/content/handlers/html/box_special.c
++++ b/content/handlers/html/box_special.c
+@@ -54,6 +54,7 @@
+ #include "html/private.h"
+ #include "html/object.h"
+ #include "html/box.h"
++#include "html/control_parts.h"
+ #include "html/box_manipulate.h"
+ #include "html/box_construct.h"
+ #include "html/box_special.h"
+@@ -930,8 +931,13 @@ box_meter(dom_node *n,
+ 	  struct box *box,
+ 	  bool *convert_children)
+ {
++	dom_html_element_type type;
++
+ 	*convert_children = false;
+ 	box->flags |= IS_METER;
++	if (dom_html_element_get_tag_type(n, &type) == DOM_NO_ERR &&
++			type == DOM_HTML_ELEMENT_TYPE_PROGRESS)
++		return html_control_parts_make(content, box);
+ 	return true;
+ }
+ 
+@@ -1494,6 +1500,9 @@ box_input(dom_node *n,
+ 			gadget->type == GADGET_COLOR ||
+ 			gadget->type == GADGET_FILE) {
+ 		/* drawn by the redraw, as a checkbox is (VitaSurf) */
++		if (gadget->type == GADGET_RANGE &&
++				!html_control_parts_make(content, box))
++			goto no_memory;
+ 
+ 	} else if (dom_string_caseless_lwc_isequal(type,
+ 				corestring_lwc_submit) ||
+diff --git a/content/handlers/html/control_parts.c b/content/handlers/html/control_parts.c
+new file mode 100644
+index 0000000..1cd353e
+--- /dev/null
++++ b/content/handlers/html/control_parts.c
+@@ -0,0 +1,299 @@
++/*
++ * Copyright 2026 VitaSurf contributors
++ *
++ * This file is part of NetSurf, http://www.netsurf-browser.org/
++ *
++ * NetSurf is free software; you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License as published by
++ * the Free Software Foundation; version 2 of the License.
++ *
++ * NetSurf is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program.  If not, see <http://www.gnu.org/licenses/>.
++ */
++
++/**
++ * \file
++ * The parts of a slider or a progress bar that a page draws (VitaSurf).
++ *
++ * libcss keeps the styles of a control's two parts in the places of its
++ * ::first-letter (the outer part) and ::first-line (the inner), which a
++ * control has none of. The boxes are made with the control's and are not in
++ * the tree: nothing lays them out but this, whenever the control's extent is
++ * worked out or it is drawn, so its value may change without a layout.
++ */
++
++#include <assert.h>
++#include <stdlib.h>
++#include <string.h>
++
++#include <dom/dom.h>
++
++#include "utils/corestrings.h"
++#include "utils/utils.h"
++#include "css/utils.h"
++#include "html/private.h"
++#include "html/box.h"
++#include "html/box_manipulate.h"
++#include "html/box_inspect.h"
++#include "html/form_internal.h"
++#include "html/control_parts.h"
++#include "html/layout_internal.h"
++
++/** the browser's own thumb, in CSS pixels */
++#define THUMB_SIZE 16
++
++/* exported interface documented in html/control_parts.h */
++bool html_control_parts_make(struct html_content *content, struct box *box)
++{
++	struct box *outer, *inner;
++
++	outer = box_create(NULL, NULL, false, NULL, NULL, NULL, NULL,
++			content->bctx);
++	inner = box_create(NULL, NULL, false, NULL, NULL, NULL, NULL,
++			content->bctx);
++	if (outer == NULL || inner == NULL)
++		return false;
++	outer->type = inner->type = BOX_BLOCK;
++	outer->parent = box;
++	outer->last = inner;
++	inner->parent = outer;
++	box->parts = outer;
++	return true;
++}
++
++/** A number an attribute has, or what it is without one. */
++static double parts_number(dom_node *n, dom_string *name, double other)
++{
++	dom_string *s = NULL;
++	double v = other;
++	char *end;
++
++	if (dom_element_get_attribute(n, name, &s) == DOM_NO_ERR &&
++			s != NULL) {
++		v = strtod(dom_string_data(s), &end);
++		if (end == dom_string_data(s) || !(v > -1e300 && v < 1e300))
++			v = other;
++		dom_string_unref(s);
++	}
++	return v;
++}
++
++/* exported interface documented in html/control_parts.h */
++double html_progress_at(struct dom_node *node, bool *known)
++{
++	double hi = parts_number(node, corestring_dom_max, 1), v;
++
++	if (!(hi > 0))
++		hi = 1;
++	v = parts_number(node, corestring_dom_value, -1);
++	*known = true;
++	if (v < 0 && dom_element_has_attribute(node, corestring_dom_value,
++			known) != DOM_NO_ERR)
++		*known = true;
++	return v <= 0 ? 0 : v >= hi ? 1 : v / hi;
++}
++
++/**
++ * Size a part: its edges, and its content's width and height where its style
++ * says, else what is given. The browser's sheet gives the parts box-sizing:
++ * border-box, whatever the page's rules for elements say.
++ */
++static void parts_size(const css_unit_ctx *ctx, struct box *part, int room_w,
++		int room_h, int auto_w, int auto_h)
++{
++	int w = AUTO, h = 0, max_w = -1, min_w = -1, i, edges = 0;
++
++	layout_find_dimensions(ctx, room_w, -1, part, part->style, &w, NULL,
++			&max_w, &min_w, NULL, NULL, part->margin,
++			part->padding, part->border);
++	for (i = 0; i < 4; i++)
++		if (part->margin[i] == AUTO)
++			part->margin[i] = 0;
++	if (css_computed_box_sizing(part->style) !=
++			CSS_BOX_SIZING_BORDER_BOX)
++		edges = part->border[LEFT].width + part->padding[LEFT] +
++				part->padding[RIGHT] +
++				part->border[RIGHT].width;
++	max_w = max_w >= 0 ? max(max_w - edges, 0) : -1;
++	min_w = max(min_w - edges, 0);
++	if (w != AUTO)
++		w = max(w - edges, 0);
++	else
++		w = auto_w >= 0 ? auto_w : room_w - part->margin[LEFT] -
++				part->border[LEFT].width - part->padding[LEFT] -
++				part->padding[RIGHT] -
++				part->border[RIGHT].width - part->margin[RIGHT];
++	if (max_w >= 0 && w > max_w)
++		w = max_w;
++	if (w < min_w)
++		w = min_w;
++	if (css_computed_height_px(part->style, ctx, room_h, &h) ==
++			CSS_HEIGHT_SET)
++		h -= part->border[TOP].width + part->padding[TOP] +
++				part->padding[BOTTOM] +
++				part->border[BOTTOM].width;
++	else
++		h = auto_h >= 0 ? auto_h : room_h - part->margin[TOP] -
++				part->border[TOP].width - part->padding[TOP] -
++				part->padding[BOTTOM] -
++				part->border[BOTTOM].width -
++				part->margin[BOTTOM];
++	part->width = w > 0 ? w : 0;
++	part->height = h > 0 ? h : 0;
++}
++
++/** How much wider, or taller, than its content a part is, margins and all. */
++static int parts_edges(const struct box *b, int from, int to)
++{
++	return b->margin[from] + b->border[from].width + b->padding[from] +
++			b->padding[to] + b->border[to].width + b->margin[to];
++}
++
++/** The border box of a part from its parent's padding edge. */
++static void parts_rect(const struct box *b, int x, int y, int r[4])
++{
++	r[0] = x + b->x - b->border[LEFT].width;
++	r[1] = y + b->y - b->border[TOP].width;
++	r[2] = b->border[LEFT].width + b->padding[LEFT] + b->width +
++			b->padding[RIGHT] + b->border[RIGHT].width;
++	r[3] = b->border[TOP].width + b->padding[TOP] + b->height +
++			b->padding[BOTTOM] + b->border[BOTTOM].width;
++}
++
++/** Take the styles the parts have now, and none of their old edges. */
++static void parts_style(struct box *box, bool slider)
++{
++	struct box *outer = box->parts, *inner = outer->last;
++
++	outer->style = box->styles->styles[CSS_PSEUDO_ELEMENT_FIRST_LETTER];
++	inner->style = box->styles->styles[CSS_PSEUDO_ELEMENT_FIRST_LINE];
++	/* the thumb is the browser's until the page says it is not */
++	if (slider && inner->style != NULL && css_computed_appearance(
++			inner->style) != CSS_APPEARANCE_NONE)
++		inner->style = NULL;
++	memset(outer->margin, 0, sizeof(outer->margin));
++	memset(outer->padding, 0, sizeof(outer->padding));
++	memset(outer->border, 0, sizeof(outer->border));
++	memset(inner->margin, 0, sizeof(inner->margin));
++	memset(inner->padding, 0, sizeof(inner->padding));
++	memset(inner->border, 0, sizeof(inner->border));
++}
++
++/** Size a slider's thumb and its track, which is as tall as that. */
++static void parts_slider(const css_unit_ctx *ctx, struct box *box, int width,
++		int height)
++{
++	struct box *outer = box->parts, *inner = outer->last;
++	int h;
++
++	inner->width = inner->height = FIXTOINT(css_unit_css2device_px(
++			INTTOFIX(THUMB_SIZE), ctx->device_dpi));
++	if (inner->style != NULL)
++		parts_size(ctx, inner, width, height, 0, 0);
++	h = inner->height + parts_edges(inner, TOP, BOTTOM);
++	outer->width = width;
++	outer->height = h > 0 ? h : 0;
++	if (outer->style != NULL)
++		parts_size(ctx, outer, width, height, -1, outer->height);
++}
++
++/* exported interface documented in html/control_parts.h */
++int html_slider_parts_height(const css_unit_ctx *ctx, struct box *box)
++{
++	if (box->parts == NULL || box->styles == NULL || box->style == NULL ||
++			box->gadget == NULL || css_computed_appearance(
++				box->style) != CSS_APPEARANCE_NONE)
++		return -1;
++	parts_style(box, true);
++	parts_slider(ctx, box, 0, 0);
++	return max(0, box->parts->height + parts_edges(box->parts, TOP,
++			BOTTOM));
++}
++
++/* exported interface documented in html/control_parts.h */
++unsigned html_control_parts_place(const css_unit_ctx *ctx, struct box *box,
++		int inner_at[4], int outer_at[4])
++{
++	struct box *outer = box->parts, *inner;
++	bool slider = box->gadget != NULL, known = true, given;
++	unsigned draw = CONTROL_PARTS;
++	double at;
++	css_color bg = 0;
++	int w, h;
++
++	if (outer == NULL || box->styles == NULL || box->style == NULL ||
++			box->node == NULL || box->width <= 0)
++		return CONTROL_PARTS_NONE;
++	if (css_computed_appearance(box->style) != CSS_APPEARANCE_NONE &&
++			(slider || !(box->border[TOP].width > 0 ||
++			 box->border[LEFT].width > 0 ||
++			 (css_computed_background_color(box->style, &bg) ==
++				CSS_BACKGROUND_COLOR_COLOR &&
++			  !nscss_color_is_transparent(bg)))))
++		return CONTROL_PARTS_NONE;
++
++	inner = outer->last;
++	parts_style(box, slider);
++
++	if (slider) {
++		double lo, hi, v = form_range_value(box->gadget->node, &lo, &hi);
++
++		at = hi > lo ? (v - lo) / (hi - lo) : 0;
++		parts_slider(ctx, box, box->width, box->height);
++		h = outer->height + parts_edges(outer, TOP, BOTTOM);
++		outer->y = box->padding[TOP] + (box->height - h) / 2;
++		w = outer->width - inner->width -
++				parts_edges(inner, LEFT, RIGHT);
++		inner->x = (int) (at * w + (at * w < 0 ? -0.5 : 0.5));
++		given = false;
++	} else {
++		at = html_progress_at(box->node, &known);
++		outer->width = box->width;
++		outer->height = box->height;
++		if (outer->style != NULL)
++			parts_size(ctx, outer, box->width, box->height, -1, -1);
++		outer->y = box->padding[TOP];
++		inner->width = w = (int) (at * outer->width + 0.5);
++		inner->height = outer->height;
++		if (inner->style != NULL)
++			parts_size(ctx, inner, outer->width, outer->height,
++					0, -1);
++		/* its width is its value's, whatever its style says */
++		inner->width = w - inner->border[LEFT].width -
++				inner->padding[LEFT] - inner->padding[RIGHT] -
++				inner->border[RIGHT].width;
++		if (inner->width < 0)
++			inner->width = 0;
++		inner->x = 0;
++		given = known;
++	}
++	outer->x = box->padding[LEFT] + outer->margin[LEFT] +
++			outer->border[LEFT].width;
++	outer->y += outer->margin[TOP] + outer->border[TOP].width;
++	inner->x += outer->padding[LEFT] + inner->margin[LEFT] +
++			inner->border[LEFT].width;
++	inner->y = outer->padding[TOP] + inner->margin[TOP] +
++			inner->border[TOP].width;
++	if (css_computed_direction(box->style) == CSS_DIRECTION_RTL)
++		inner->x = outer->padding[LEFT] * 2 + outer->width -
++				inner->x - inner->padding[LEFT] -
++				inner->width - inner->padding[RIGHT];
++
++	/* a part of no style is not drawn as a box, nor is a value unknown */
++	outer->children = inner->style != NULL && known ? inner : NULL;
++	parts_rect(outer, 0, 0, outer_at);
++	parts_rect(inner, outer->x, outer->y, inner_at);
++
++	if (outer->style != NULL)
++		draw |= CONTROL_OUTER;
++	if (inner->style != NULL)
++		draw |= CONTROL_INNER;
++	if (given)
++		draw |= CONTROL_VALUE;
++	return draw;
++}
+diff --git a/content/handlers/html/control_parts.h b/content/handlers/html/control_parts.h
+new file mode 100644
+index 0000000..5d15d1c
+--- /dev/null
++++ b/content/handlers/html/control_parts.h
+@@ -0,0 +1,77 @@
++/*
++ * Copyright 2026 VitaSurf contributors
++ *
++ * This file is part of NetSurf, http://www.netsurf-browser.org/
++ *
++ * NetSurf is free software; you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License as published by
++ * the Free Software Foundation; version 2 of the License.
++ *
++ * NetSurf is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program.  If not, see <http://www.gnu.org/licenses/>.
++ */
++
++/**
++ * \file
++ * The parts of a slider or a progress bar that a page draws (VitaSurf).
++ *
++ * With appearance: none such a control is its box and the parts in it, each
++ * with a style of its own: a slider's ::-webkit-slider-runnable-track and
++ * the ::-webkit-slider-thumb in that, a progress bar's
++ * ::-webkit-progress-bar and the ::-webkit-progress-value in that.
++ */
++
++#ifndef NETSURF_HTML_CONTROL_PARTS_H
++#define NETSURF_HTML_CONTROL_PARTS_H
++
++#include <stdbool.h>
++#include <libcss/libcss.h>
++
++struct box;
++struct html_content;
++
++/** What of a control's parts there is to draw. */
++enum control_parts {
++	CONTROL_PARTS_NONE = 0,	/**< the browser draws the control */
++	CONTROL_PARTS = 1 << 0,	/**< the page does */
++	CONTROL_OUTER = 1 << 1,	/**< the track or the bar has a style */
++	CONTROL_INNER = 1 << 2,	/**< the thumb or the value has */
++	CONTROL_VALUE = 1 << 3	/**< a bar has a value to show */
++};
++
++/** Give a slider's or a progress bar's box its parts. */
++bool html_control_parts_make(struct html_content *content, struct box *box);
++
++/**
++ * Place a control's parts in it, at its value.
++ *
++ * \param ctx    the length conversion context
++ * \param box    the control's box, laid out
++ * \param inner  updated to the inner part's border box from the control's
++ *               padding edge: x, y, width and height, styled or not
++ * \param outer  updated to the outer part's likewise
++ * \return what there is to draw, a mask of enum control_parts
++ */
++unsigned html_control_parts_place(const css_unit_ctx *ctx, struct box *box,
++		int inner[4], int outer[4]);
++
++/**
++ * How tall a slider the page draws is of itself, as tall as its track, or -1
++ * for one the browser draws.
++ */
++int html_slider_parts_height(const css_unit_ctx *ctx, struct box *box);
++
++/**
++ * How far along a progress element is, from 0 to 1.
++ *
++ * \param node   the element
++ * \param known  set to whether it says so at all
++ */
++double html_progress_at(struct dom_node *node, bool *known);
++
++#endif
+diff --git a/content/handlers/html/interaction.c b/content/handlers/html/interaction.c
+index beb97f2..c87e454 100644
+--- a/content/handlers/html/interaction.c
++++ b/content/handlers/html/interaction.c
+@@ -793,7 +793,8 @@ get_mouse_action_node(html_content *html,
+ 	struct box *box;
+ 	int box_x = 0;
+ 	int box_y = 0;
+-	struct dom_node *text_node = NULL;
++	struct box *in_line = NULL;	/* the box in a line that is no
++					 * element's, under the last that is */
+ 
+ 	/* initialise the mouse action state data */
+ 	memset(man, 0, sizeof(struct mouse_action_state));
+@@ -829,6 +830,9 @@ get_mouse_action_node(html_content *html,
+ 
+ 		if (box->node != NULL) {
+ 			man->node = box->node;
++			in_line = NULL;
++		} else if (in_line == NULL && box_beside_line(box)) {
++			in_line = box;
+ 		}
+ 
+ 		if (box->object) {
+@@ -933,7 +937,6 @@ get_mouse_action_node(html_content *html,
+ 		if (box->text && !box->object) {
+ 			man->text.box = box;
+ 			man->text.box_x = box_x;
+-			text_node = man->node;
+ 		}
+ 
+ 	next_box:
+@@ -943,33 +946,14 @@ get_mouse_action_node(html_content *html,
+ 
+ 	box_at_point_limit = NULL;
+ 
+-	/*
+-	 * The element the text under the pointer is in (VitaSurf). A text
+-	 * box has no node of its own, so a click on a word of a span or a
+-	 * label went to the block around it, which is where a browser's
+-	 * goes only when the text is the block's own. An inline element's
+-	 * text follows its INLINE box among the container's children, up
+-	 * to its INLINE_END, so the innermost one still open before the
+-	 * text box is the element it is in.
+-	 */
+-	if (man->text.box != NULL && man->text.box->node == NULL &&
+-	    man->node == text_node) {
+-		struct box *b;
+-		int depth = 0;
+-
+-		for (b = man->text.box->prev; b != NULL; b = b->prev) {
+-			if (b->type == BOX_INLINE_END) {
+-				depth++;
+-			} else if (b->type == BOX_INLINE) {
+-				if (depth == 0) {
+-					if (b->node != NULL) {
+-						man->node = b->node;
+-					}
+-					break;
+-				}
+-				depth--;
+-			}
+-		}
++	/* the element the text or the generated box under the pointer is in
++	 * (VitaSurf), where that is an inline: an icon, a badge, or the box
++	 * a card's link covers the card with */
++	if (in_line != NULL) {
++		struct dom_node *node = box_line_node(in_line);
++
++		if (node != NULL)
++			man->node = node;
+ 	}
+ 
+ 	/* use of box_x, box_y, or content below this point is probably a
+diff --git a/content/handlers/html/layout.c b/content/handlers/html/layout.c
+index 9db95b1..2b046d2 100644
+--- a/content/handlers/html/layout.c
++++ b/content/handlers/html/layout.c
+@@ -69,6 +69,7 @@
+ #include "html/private.h"
+ #include "html/box.h"
+ #include "html/box_inspect.h"
++#include "html/control_parts.h"
+ #include "html/font.h"
+ #include "javascript/js.h"
+ #include "html/form_internal.h"
+@@ -352,6 +353,13 @@ layout_gadget_natural(const struct box *box, const css_unit_ctx *ctx,
+ 	int px = box->gadget->type == GADGET_RANGE ?
+ 		(width ? 129 : 16) : (width ? 6 : 10);
+ 
++	if (box->gadget->type == GADGET_RANGE && !width) {
++		int h = html_slider_parts_height(ctx, (struct box *) box);
++
++		if (h >= 0)
++			return h;
++	}
++
+ 	if (box->gadget->type == GADGET_FILE) {
+ 		if (box->style == NULL)
+ 			return width ? 253 : 21;
+@@ -9582,15 +9590,81 @@ static struct box *layout_initial_block(html_content *content,
+ /** Whether the root is the containing block of what is positioned in it. */
+ static bool layout_root_contains(const struct box *doc)
+ {
+-	return doc->style != NULL && (css_computed_position(doc->style) ==
+-				CSS_POSITION_RELATIVE ||
+-			css_computed_position(doc->style) ==
+-				CSS_POSITION_ABSOLUTE ||
+-			css_computed_position(doc->style) ==
+-				CSS_POSITION_FIXED ||
+-			css_computed_position(doc->style) ==
+-				CSS_POSITION_STICKY ||
+-			box_contains_layout(doc));
++	return box_holder(doc) != BOX_HOLDS_NONE;
++}
++
++static bool layout_position_absolute(struct box *box,
++		struct box *containing_block, int cx, int cy,
++		html_content *content);
++
++/** how many positioned inlines may be laid out one in another */
++#define LAYOUT_INLINE_HOLDERS 8
++
++/**
++ * Lay out and position what is absolutely positioned in a positioned
++ * inline (VitaSurf), whose containing block is the inline's: from the
++ * padding edge at the start of its first line to that at the end of its
++ * last (CSS 2.1 10.1). It had been the block around the line, so the
++ * underline a link draws under itself was as wide as the page.
++ *
++ * \param box      the box in the inline
++ * \param inl      the inline
++ * \param content  the document
++ */
++static bool layout_position_in_inline(struct box *box, struct box *inl,
++		html_content *content)
++{
++	/* not on the stack, as laying out a box may leave it its
++	 * containing block */
++	static struct box holders[LAYOUT_INLINE_HOLDERS];
++	static int depth;
++	struct box *cb, *b, *line = inl, *end = inl->inline_end;
++	const css_unit_ctx *ctx = &content->unit_len_ctx;
++	int top, height, x1;
++	bool ok = true;
++
++	for (b = inl->next; b != NULL && b != end; b = b->next)
++		if (b->flags & NEW_LINE)
++			line = b;
++	if (end->flags & NEW_LINE)
++		line = end;
++
++	cb = &holders[depth % LAYOUT_INLINE_HOLDERS];
++	memset(cb, 0, sizeof(*cb));
++	cb->type = BOX_BLOCK;
++	cb->style = inl->style;
++	cb->parent = inl->parent;
++	cb->x = inl->x;
++	box_inline_letters(ctx, inl, inl, &top, &height);
++	cb->y = top - inl->padding[TOP];
++	x1 = end->x + end->width + end->padding[RIGHT];
++	if (x1 > cb->x)
++		cb->width = x1 - cb->x;
++	if (line != inl)
++		box_inline_letters(ctx, inl, line, &top, &height);
++	top += height + inl->padding[BOTTOM];
++	if (top > cb->y)
++		cb->height = top - cb->y;
++
++	depth++;
++	if (box->style != NULL && layout_out_of_flow(box)) {
++		/* as if it were all there is in the line */
++		struct box only = *inl->parent;
++		struct box *next = box->next;
++
++		only.children = box;
++		box->next = NULL;
++		ok = layout_position_absolute(&only, cb, -cb->x, -cb->y,
++				content);
++		box->next = next;
++	} else if (box_holder(box) != BOX_HOLDS_NONE) {
++		ok = layout_position_absolute(box, box, 0, 0, content);
++	} else {
++		ok = layout_position_absolute(box, cb, box->x - cb->x,
++				box->y - cb->y, content);
++	}
++	depth--;
++	return ok;
+ }
+ 
+ /**
+@@ -9610,8 +9684,25 @@ layout_position_absolute(struct box *box,
+ 			 html_content *content)
+ {
+ 	struct box *c;
++	struct box *inl = NULL;	/* the innermost positioned inline c is in */
+ 
+ 	for (c = box->children; c; c = c->next) {
++		if (c->type == BOX_INLINE && c->inline_end != NULL &&
++				c->style != NULL &&
++				style_holder(c->style) == BOX_HOLDS_ABSOLUTE) {
++			c->inline_end->prev_holder = inl;
++			inl = c;
++			continue;
++		} else if (inl != NULL && c == inl->inline_end) {
++			inl = c->prev_holder;
++			continue;
++		}
++		if (inl != NULL && (c->children != NULL || (c->style != NULL &&
++				layout_out_of_flow(c)))) {
++			if (!layout_position_in_inline(c, inl, content))
++				return false;
++			continue;
++		}
+ 		if ((c->type == BOX_BLOCK || c->type == BOX_TABLE ||
+ 				c->type == BOX_INLINE_BLOCK ||
+ 				c->type == BOX_FLEX ||
+@@ -9635,7 +9726,29 @@ layout_position_absolute(struct box *box,
+ 			 */
+ 			int fx = cx, fy = cy;
+ 
++			struct box *held = NULL;
++
+ 			if (css_computed_position(c->style) ==
++					CSS_POSITION_FIXED) {
++				/* one in a box that is transformed is as an
++				 * absolute one in it, and scrolls with the
++				 * page (VitaSurf) */
++				held = box_holding_fixed(c);
++				if (held != NULL)
++					c->flags |= ANCHORED;
++				else
++					c->flags &= ~ANCHORED;
++			}
++			if (held != NULL && held != containing_block) {
++				int ax = 0, ay = 0, bx = 0, by = 0;
++
++				box_coords(containing_block, &ax, &ay);
++				box_coords(held, &bx, &by);
++				cb = held;
++				fx = cx + ax - bx;
++				fy = cy + ay - by;
++			} else if (held == NULL &&
++					css_computed_position(c->style) ==
+ 					CSS_POSITION_FIXED &&
+ 					content->viewport_h > 0) {
+ 				int ax = 0, ay = 0;
+@@ -9664,12 +9777,13 @@ layout_position_absolute(struct box *box,
+ 				return false;
+ 			if (!layout_position_absolute(c, c, 0, 0, content))
+ 				return false;
+-		} else if (c->style && (css_computed_position(c->style) ==
+-				CSS_POSITION_RELATIVE ||
+-				box_contains_layout(c))) {
+-			/* layout and paint containment make a box the
+-			 * containing block of what is absolutely positioned
+-			 * inside it, as a position does (VitaSurf) */
++		} else if (c->children == NULL && c->list_marker == NULL) {
++			continue;
++		} else if (box_holder(c) != BOX_HOLDS_NONE) {
++			/* a sticky box, one with a transform or a filter, and
++			 * layout and paint containment, make it the containing
++			 * block of what is absolutely positioned inside it, as
++			 * a position does (VitaSurf) */
+ 			if (!layout_position_absolute(c, c, 0, 0, content))
+ 				return false;
+ 		} else {
+@@ -10562,6 +10676,18 @@ static void layout_calculate_descendant_bboxes(
+ 	}
+ }
+ 
++/* exported interface documented in html/layout.h */
++unsigned layout_control_parts(const css_unit_ctx *unit_len_ctx,
++		struct box *box, int inner[4], int outer[4])
++{
++	unsigned has = html_control_parts_place(unit_len_ctx, box, inner,
++			outer);
++
++	if (has & (CONTROL_OUTER | CONTROL_INNER))
++		layout_calculate_descendant_bboxes(unit_len_ctx, box->parts);
++	return has;
++}
++
+ /** Have the box a float is painted with, though a block round it holds it, and
+  * the boxes between the two, cover it (VitaSurf): what is faded or filtered
+  * is no more than that. */
+@@ -10627,6 +10753,16 @@ static void layout_calculate_descendant_bboxes_inner(
+ 				box->width, box->height);
+ 	}
+ 
++	/* a slider's thumb may stand out of it */
++	if (box->parts != NULL) {
++		int inner[4], outer[4];
++
++		if (layout_control_parts(unit_len_ctx, box, inner, outer) &
++				(CONTROL_OUTER | CONTROL_INNER))
++			layout_update_descendant_bbox(unit_len_ctx, box,
++					box->parts, 0, 0);
++	}
++
+ 	if (box->type == BOX_INLINE || box->type == BOX_TEXT)
+ 		return;
+ 
+@@ -10967,6 +11103,40 @@ static void layout_descendant_bbox_shallow(const css_unit_ctx *unit_len_ctx,
+ 	}
+ }
+ 
++/**
++ * Whether a box in a line is inside an inline that a relative position
++ * or a translation moves: layout_position_relative() moves the boxes
++ * between an inline and its end with it, after the box was placed
++ * (VitaSurf).
++ */
++static bool layout_in_moved_inline(const css_unit_ctx *unit_len_ctx,
++		const struct box *box)
++{
++	const struct box *b, *e;
++
++	if (box->parent == NULL || box->parent->type != BOX_INLINE_CONTAINER)
++		return false;
++	for (b = box->parent->children; b != NULL && b != box; b = b->next) {
++		int x = 0, y = 0;
++
++		if (b->type != BOX_INLINE || b->inline_end == NULL ||
++				b->style == NULL)
++			continue;
++		for (e = b->next; e != NULL && e != b->inline_end; e = e->next)
++			if (e == box)
++				break;
++		if (e != box)
++			continue;
++		if (css_computed_position(b->style) == CSS_POSITION_RELATIVE)
++			return true;
++		layout_transform_offset(unit_len_ctx,
++				(struct box *) b, &x, &y);
++		if (x != 0 || y != 0)
++			return true;
++	}
++	return false;
++}
++
+ /* exported function documented in html/layout.h */
+ /**
+  * Where layout_position_absolute()'s walk finds an absolutely positioned
+@@ -10993,20 +11163,11 @@ static struct box *layout_absolute_cb(html_content *content,
+ 			}
+ 			break;
+ 		}
+-		if ((b->type == BOX_BLOCK || b->type == BOX_TABLE ||
+-				b->type == BOX_INLINE_BLOCK ||
+-				b->type == BOX_FLEX ||
+-				b->type == BOX_INLINE_FLEX) &&
+-				b->style != NULL &&
+-				(css_computed_position(b->style) ==
+-						CSS_POSITION_ABSOLUTE ||
+-				 css_computed_position(b->style) ==
+-						CSS_POSITION_FIXED))
+-			break;
+-		if (b->style != NULL && (css_computed_position(b->style) ==
+-				CSS_POSITION_RELATIVE ||
+-				box_contains_layout(b)))
++		if (box_holder(b) != BOX_HOLDS_NONE)
+ 			break;
++		/* a positioned inline's are placed by the whole layout */
++		if (layout_in_moved_inline(unit_len_ctx, b))
++			return NULL;
+ 		/* the walk reads a box's place before the translations and
+ 		 * float offsets layout_position_relative() then gives it,
+ 		 * which are in it now: such a box on the way leaves it to
+@@ -11033,40 +11194,6 @@ static struct box *layout_absolute_cb(html_content *content,
+ 	return b;
+ }
+ 
+-/**
+- * Whether a box in a line is inside an inline that a relative position
+- * or a translation moves: layout_position_relative() moves the boxes
+- * between an inline and its end with it, after the box was placed
+- * (VitaSurf).
+- */
+-static bool layout_in_moved_inline(const css_unit_ctx *unit_len_ctx,
+-		const struct box *box)
+-{
+-	const struct box *b, *e;
+-
+-	if (box->parent == NULL || box->parent->type != BOX_INLINE_CONTAINER)
+-		return false;
+-	for (b = box->parent->children; b != NULL && b != box; b = b->next) {
+-		int x = 0, y = 0;
+-
+-		if (b->type != BOX_INLINE || b->inline_end == NULL ||
+-				b->style == NULL)
+-			continue;
+-		for (e = b->next; e != NULL && e != b->inline_end; e = e->next)
+-			if (e == box)
+-				break;
+-		if (e != box)
+-			continue;
+-		if (css_computed_position(b->style) == CSS_POSITION_RELATIVE)
+-			return true;
+-		layout_transform_offset(unit_len_ctx,
+-				(struct box *) b, &x, &y);
+-		if (x != 0 || y != 0)
+-			return true;
+-	}
+-	return false;
+-}
+-
+ /**
+  * Whether a box in a list or under it is position: fixed: the walk
+  * places one against the viewport from where its containing block is
+diff --git a/content/handlers/html/layout.h b/content/handlers/html/layout.h
+index 95b43f1..eb3c53e 100644
+--- a/content/handlers/html/layout.h
++++ b/content/handlers/html/layout.h
+@@ -131,4 +131,12 @@ void layout_element_scroll_extent(const css_unit_ctx *unit_len_ctx,
+ void layout_transform_offset(const css_unit_ctx *unit_len_ctx,
+ 		const struct box *box, int *x, int *y);
+ 
++/**
++ * Place the parts of a slider or a progress bar that the page draws, and work
++ * out how far each paints (VitaSurf): html_control_parts_place(), whose
++ * arguments and answer these are.
++ */
++unsigned layout_control_parts(const css_unit_ctx *unit_len_ctx,
++		struct box *box, int inner[4], int outer[4]);
++
+ #endif
+diff --git a/content/handlers/html/layout_anchor.c b/content/handlers/html/layout_anchor.c
+index 11e077d..b011a1e 100644
+--- a/content/handlers/html/layout_anchor.c
++++ b/content/handlers/html/layout_anchor.c
+@@ -206,8 +206,13 @@ static void anchor_note(struct anchor_ctx *a, struct box *b)
+ {
+ 	lwc_string *s = NULL;
+ 
+-	/* placed again, or not, from this layout on */
+-	b->flags &= ~ANCHORED;
++	/* placed again, or not, from this layout on; a fixed box in one that
++	 * holds it is in the page all the same */
++	if ((b->flags & ANCHORED) && (b->style == NULL ||
++			css_computed_position(b->style) !=
++				CSS_POSITION_FIXED ||
++			box_holding_fixed(b) == NULL))
++		b->flags &= ~ANCHORED;
+ 	if (b->style == NULL || b->type == BOX_INLINE_END ||
+ 			b->type == BOX_TEXT)
+ 		return;
+diff --git a/content/handlers/html/redraw.c b/content/handlers/html/redraw.c
+index 0758d53..dcf3db8 100644
+--- a/content/handlers/html/redraw.c
++++ b/content/handlers/html/redraw.c
+@@ -65,6 +65,7 @@
+ #include "javascript/js.h"
+ #include "html/box.h"
+ #include "html/box_inspect.h"
++#include "html/control_parts.h"
+ #include "html/clip_path.h"
+ #include "html/box_manipulate.h"
+ #include "html/font.h"
+@@ -795,6 +796,77 @@ static bool html_redraw_meter(const struct box *box, int x, int y,
+ 	return ctx->plot->rectangle(ctx, &fill, &rect) == NSERROR_OK;
+ }
+ 
++bool html_redraw_box(const html_content *html, struct box *box,
++		int x_parent, int y_parent,
++		const struct rect *clip, float scale,
++		colour current_background_color,
++		const struct redraw_context *ctx);
++
++/**
++ * A slider or a progress bar the page draws (VitaSurf): its parts, each with
++ * its own background and borders, one in the other. A slider's thumb with no
++ * style of its own is the browser's still, and a bar's parts without one are
++ * grey and green, as Chrome's are.
++ *
++ * \param x, y  the control's padding edge
++ */
++static bool html_redraw_parts(const html_content *html, struct box *box,
++		int x, int y, const struct rect *clip, float scale,
++		colour current_background_color,
++		const struct redraw_context *ctx)
++{
++	plot_style_t fill = { .fill_type = PLOT_OP_TYPE_SOLID };
++	int inner[4], outer[4];
++	struct rect rect;
++	unsigned has;
++
++	has = layout_control_parts(&html->unit_len_ctx, box, inner, outer);
++	if (has == CONTROL_PARTS_NONE)
++		return true;
++
++	if (has & CONTROL_OUTER) {
++		if (!html_redraw_box(html, box->parts, x / scale, y / scale,
++				clip, scale, current_background_color, ctx))
++			return false;
++	} else if (box->gadget == NULL) {
++		fill.fill_colour = 0x808080;
++		rect.x0 = x + outer[0] * scale;
++		rect.y0 = y + outer[1] * scale;
++		rect.x1 = x + (outer[0] + outer[2]) * scale;
++		rect.y1 = y + (outer[1] + outer[3]) * scale;
++		if (ctx->plot->rectangle(ctx, &fill, &rect) != NSERROR_OK)
++			return false;
++	}
++	if (has & CONTROL_INNER) {
++		if (!(has & CONTROL_OUTER) && box->parts->children != NULL &&
++				!html_redraw_box(html, box->parts->children,
++					x / scale + box->parts->x,
++					y / scale + box->parts->y, clip, scale,
++					current_background_color, ctx))
++			return false;
++	} else if (box->gadget != NULL) {
++		colour accent = CONTROL_ACCENT;
++
++		if (html_control_off(box))
++			accent = 0xcbcbcb;
++		else
++			(void) html_accent(box, &accent);
++		return html_control_disc(x + (inner[0] + inner[2] / 2.0f) *
++				scale, y + (inner[1] + inner[3] / 2.0f) * scale,
++				inner[2] / 2.0f * scale, accent, 0, 0, ctx);
++	} else if (has & CONTROL_VALUE) {
++		fill.fill_colour = 0x008000;
++		rect.x0 = x + inner[0] * scale;
++		rect.y0 = y + inner[1] * scale;
++		rect.x1 = x + (inner[0] + inner[2]) * scale;
++		rect.y1 = y + (inner[1] + inner[3]) * scale;
++		if (rect.x1 > rect.x0 && ctx->plot->rectangle(ctx, &fill,
++				&rect) != NSERROR_OK)
++			return false;
++	}
++	return ctx->plot->clip(ctx, clip) == NSERROR_OK;
++}
++
+ /**
+  * A colour input's well (VitaSurf): its colour across the content box,
+  * outlined, as Chrome draws the swatch inside the button.
+@@ -3947,12 +4019,6 @@ static bool html_redraw_media(struct box *box, bool video, bool poster,
+ 	return true;
+ }
+ 
+-bool html_redraw_box(const html_content *html, struct box *box,
+-		int x_parent, int y_parent,
+-		const struct rect *clip, float scale,
+-		colour current_background_color,
+-		const struct redraw_context *ctx);
+-
+ /**
+  * Draw the various children of a box.
+  *
+@@ -4297,6 +4363,13 @@ static bool html_redraw_inset_shadow_one(const html_content *html,
+ 	hole.y0 = py0 + oy + spread;
+ 	hole.x1 = px1 + ox - spread;
+ 	hole.y1 = py1 + oy - spread;
++	/* a spread that closes the hole covers the box, once (VitaSurf):
++	 * Bootstrap tints a table's rows with one of 9999px, and the bands
++	 * from the two sides lay over each other */
++	if (hole.x1 <= hole.x0 || hole.y1 <= hole.y0) {
++		hole.x0 = hole.x1 = px0;
++		hole.y0 = hole.y1 = py0;
++	}
+ 
+ 	/* the solid part: between the padding edge and the hole */
+ 	{
+@@ -7539,31 +7612,6 @@ static struct html_z_entry *html_z_painting_entry;
+ static uint32_t html_probe_gen;
+ static uint32_t html_probe_count;
+ 
+-/** Whether a word is one of a list between commas, as a style keeps it. */
+-static bool html_kept_names(const css_computed_style *style, const char *prop,
+-		const char *const *names)
+-{
+-	lwc_string *kept = css_computed_kept(style, prop, strlen(prop));
+-	const char *p;
+-	int i;
+-
+-	if (kept == NULL)
+-		return false;
+-	for (p = lwc_string_data(kept); *p != '\0'; ) {
+-		size_t n;
+-
+-		p += strspn(p, " ,\t\n");
+-		n = strcspn(p, " ,\t\n");
+-		for (i = 0; n > 0 && names[i] != NULL; i++) {
+-			if (strlen(names[i]) == n &&
+-					strncasecmp(names[i], p, n) == 0)
+-				return true;
+-		}
+-		p += n;
+-	}
+-	return false;
+-}
+-
+ /** Whether z-index applies to a box (VitaSurf): a positioned one, and an item
+  * of a flex container or a grid. */
+ static bool html_z_applies(const struct box *box)
+@@ -7625,8 +7673,8 @@ static bool html_box_isolates(const struct box *box)
+ 			CSS_TRANSFORM_STYLE_PRESERVE_3D)
+ 		return true;
+ 	return css_computed_has_kept(style) &&
+-			(html_kept_names(style, "will-change", changes) ||
+-			 html_kept_names(style, "isolation", isolate));
++			(box_kept_names(style, "will-change", changes) ||
++			 box_kept_names(style, "isolation", isolate));
+ }
+ 
+ /** A positioned box's z-index for painting order: auto counts as 0. */
+@@ -12095,6 +12143,7 @@ static bool html_redraw_box_inner(const html_content *html, struct box *box,
+ 	const struct box *legend = NULL;
+ 	bool native;
+ 	int round = 0;
++	int parts_in[4], parts_out[4];
+ 	struct box *bg_box = NULL;
+ 	css_computed_clip_rect css_rect;
+ 	enum css_overflow_e overflow_x = CSS_OVERFLOW_VISIBLE;
+@@ -13431,6 +13480,16 @@ static bool html_redraw_box_inner(const html_content *html, struct box *box,
+ 				x + padding_left,
+ 				y + padding_top, &r, ctx);
+ 
++	} else if (box->parts != NULL && html_control_parts_place(
++			&html->unit_len_ctx, box, parts_in, parts_out) !=
++			CONTROL_PARTS_NONE) {
++		/* the thumb may stand out of a control that does not clip */
++		if (!html_redraw_parts(html, box, x, y,
++				overflow_x == CSS_OVERFLOW_VISIBLE ? clip : &r,
++				scale,
++				current_background_color, ctx))
++			return false;
++
+ 	} else if (box->flags & IS_METER) {
+ 		if (!html_redraw_meter(box, x + padding_left, y + padding_top,
+ 				width, height, ctx))
+diff --git a/resources/default.css b/resources/default.css
+index 68d137b..3250292 100644
+--- a/resources/default.css
++++ b/resources/default.css
+@@ -128,6 +128,7 @@ input, button { background-color: #fff; color: #000; text-align: left;
+ /* a button's content may overflow it, as in browsers; a field's is cut
+  * off (VitaSurf) */
+ input { overflow: hidden; }
++input[type=range] { overflow: visible; }
+ input:disabled { background-color: rgba(239,239,239,.3); color: #545454;
+ 	border-color: rgba(118,118,118,.3); }
+ input[type=button], input[type=reset], input[type=submit], button {

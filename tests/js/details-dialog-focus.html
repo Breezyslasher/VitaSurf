@@ -1,0 +1,110 @@
+<!doctype html>
+<!-- details' toggle and groups, a dialog's steps, and the focus and click events a script causes. The expected lines are Chrome's. --><meta charset=utf-8><body>
+<details id=d1 open>a</details><details id=d2>b</details><details id=d3 name=g>b</details><details id=d4 name=g open>b</details>
+<input id=i><input id=j><button id=b>x</button>
+<script>var out=[];function note(s){if(!/NOTHINGDROPPED/.test(s))out.push(s);}</script>
+<script>
+function nm(e){return Object.prototype.toString.call(e);}
+function L(s){note(''+s);}
+[1,2,3,4].forEach(function(n){var d=document.getElementById('d'+n);d.addEventListener('toggle',function(e){L('toggle '+n+nm(e)+e.oldState+'>'+e.newState+d.open+e.bubbles+e.cancelable+e.isTrusted);});});
+L(nm(document.body.childNodes)+Array.isArray(document.body.childNodes)+nm(document.querySelectorAll('p'))+Array.isArray(document.querySelectorAll('p'))+nm(document.styleSheets)+Array.isArray(document.styleSheets));
+new MutationObserver(function(l){L(nm(l[0].addedNodes)+(l[0].addedNodes instanceof NodeList)+nm(l[0].removedNodes)+Array.isArray(l[0].addedNodes)+(l[0].addedNodes===l[0].addedNodes)+l[0].addedNodes.length);this.disconnect&&this.disconnect();}).observe(document.body,{childList:true});
+document.body.appendChild(document.createElement('p'));
+var i=document.getElementById('i'),j=document.getElementById('j'),b=document.getElementById('b');
+['focus','blur','focusin','focusout'].forEach(function(t){document.addEventListener(t,function(e){L(t+' '+e.target.id+nm(e)+(e.relatedTarget&&e.relatedTarget.id)+(e.view===window)+e.bubbles+e.cancelable+e.composed+e.detail+e.isTrusted);},true);});
+i.focus();j.focus();j.blur();
+b.onclick=function(e){L('click '+nm(e)+e.pointerId+'|'+e.pointerType+'|'+e.detail+e.button+e.buttons+e.isTrusted+e.clientX+(e.view===window)+e.width+e.pressure+e.isPrimary+e.composed);};b.click();
+b.dispatchEvent(new MouseEvent('click'));
+new IntersectionObserver(function(l){var e=l[0];L('io '+nm(e)+nm(e.boundingClientRect)+nm(e.intersectionRect)+nm(e.rootBounds)+e.isVisible+e.isIntersecting+typeof e.time+(e instanceof IntersectionObserverEntry)+Object.keys(e).join()+nm(new IntersectionObserver(function(){}).takeRecords()));}).observe(b);
+var d2=document.getElementById('d2');
+setTimeout(function(){L('-- open/close');d2.open=true;d2.open=false;d2.open=true;},100);
+setTimeout(function(){L('-- attr');d2.removeAttribute('open');},200);
+setTimeout(function(){L('-- same');d2.setAttribute('open','');d2.setAttribute('open','a');},300);
+setTimeout(function(){L('-- group');document.getElementById('d3').open=true;L(document.getElementById('d4').open);},400);
+setTimeout(function(){L('-- made');var q=document.createElement('details');q.ontoggle=function(e){L('made '+e.newState);};q.open=true;},500);
+setTimeout(function(){L('-- summary');var q=document.createElement('details');q.innerHTML='<summary>x</summary>';q.ontoggle=function(e){L('sum '+nm(e)+e.oldState+e.newState);};document.body.appendChild(q);q.firstChild.click();L(q.open);},700);
+function dl(q,w){['toggle','beforetoggle','close','cancel'].forEach(function(t){q.addEventListener(t,function(e){L(w+t+nm(e)+e.oldState+e.newState+e.cancelable+e.bubbles);});});}
+setTimeout(function(){L('-- dialog');var q=document.createElement('dialog');q.id='dg';q.innerHTML='<p>x<input id=di><input id=da autofocus>';document.body.appendChild(q);dl(q,'show ');q.show();L(document.activeElement.id+q.open);q.show();try{q.showModal();}catch(e){L(e.name+e.message);}},900);
+setTimeout(function(){var q=document.getElementById('dg');q.close();L(q.open+q.returnValue+document.activeElement.id);q.close('no');L(q.returnValue);},1000);
+setTimeout(function(){var q=document.getElementById('dg');i.focus();q.showModal();L(document.activeElement.id);},1100);
+setTimeout(function(){var q=document.getElementById('dg');try{q.show();}catch(e){L(e.name+e.message);}q.close('yes');L(q.returnValue+document.activeElement.id);},1200);
+setTimeout(function(){L('-- refused');var q=document.createElement('dialog');q.addEventListener('beforetoggle',function(e){e.preventDefault();});document.body.appendChild(q);q.showModal();L(q.open);try{document.createElement('dialog').showModal();}catch(e){L(e.name+e.message);}q.requestClose();var r=document.createElement('dialog');document.body.appendChild(r);r.show();L(document.activeElement===r);r.close();},1300);
+</script>
+<script>onload=function(){var tries=0,want=[
+ "[object NodeList]false[object NodeList]false[object StyleSheetList]false",
+ "focus i[object FocusEvent]nulltruefalsefalsetrue0true",
+ "focusin i[object FocusEvent]nulltruetruefalsetrue0true",
+ "blur i[object FocusEvent]jtruefalsefalsetrue0true",
+ "focusout i[object FocusEvent]jtruetruefalsetrue0true",
+ "focus j[object FocusEvent]itruefalsefalsetrue0true",
+ "focusin j[object FocusEvent]itruetruefalsetrue0true",
+ "blur j[object FocusEvent]nulltruefalsefalsetrue0true",
+ "focusout j[object FocusEvent]nulltruetruefalsetrue0true",
+ "click [object PointerEvent]-1||000false0true10falsetrue",
+ "click [object MouseEvent]undefined|undefined|000false0falseundefinedundefinedundefinedfalse",
+ "[object NodeList]true[object NodeList]falsetrue1",
+ "toggle 1[object ToggleEvent]closed>opentruefalsefalsetrue",
+ "toggle 4[object ToggleEvent]closed>opentruefalsefalsetrue",
+ "io [object IntersectionObserverEntry][object DOMRectReadOnly][object DOMRectReadOnly][object DOMRectReadOnly]falsetruenumbertrue[object Array]",
+ "-- open/close",
+ "toggle 2[object ToggleEvent]closed>opentruefalsefalsetrue",
+ "-- attr",
+ "toggle 2[object ToggleEvent]open>closedfalsefalsefalsetrue",
+ "-- same",
+ "toggle 2[object ToggleEvent]closed>opentruefalsefalsetrue",
+ "-- group",
+ "false",
+ "toggle 3[object ToggleEvent]closed>opentruefalsefalsetrue",
+ "toggle 4[object ToggleEvent]open>closedfalsefalsefalsetrue",
+ "-- made",
+ "made open",
+ "-- summary",
+ "true",
+ "sum [object ToggleEvent]closedopen",
+ "-- dialog",
+ "show beforetoggle[object ToggleEvent]closedopentruefalse",
+ "focus da[object FocusEvent]nulltruefalsefalsetrue0true",
+ "focusin da[object FocusEvent]nulltruetruefalsetrue0true",
+ "datrue",
+ "InvalidStateErrorFailed to execute 'showModal' on 'HTMLDialogElement': The dialog is already open as a non-modal dialog, and therefore cannot be opened as a modal dialog.",
+ "show toggle[object ToggleEvent]closedopenfalsefalse",
+ "show beforetoggle[object ToggleEvent]openclosedfalsefalse",
+ "blur da[object FocusEvent]nulltruefalsefalsetrue0true",
+ "focusout da[object FocusEvent]nulltruetruefalsetrue0true",
+ "false",
+ "",
+ "show toggle[object ToggleEvent]openclosedfalsefalse",
+ "show close[object Event]undefinedundefinedfalsefalse",
+ "focus i[object FocusEvent]nulltruefalsefalsetrue0true",
+ "focusin i[object FocusEvent]nulltruetruefalsetrue0true",
+ "show beforetoggle[object ToggleEvent]closedopentruefalse",
+ "blur i[object FocusEvent]datruefalsefalsetrue0true",
+ "focusout i[object FocusEvent]datruetruefalsetrue0true",
+ "focus da[object FocusEvent]itruefalsefalsetrue0true",
+ "focusin da[object FocusEvent]itruetruefalsetrue0true",
+ "da",
+ "show toggle[object ToggleEvent]closedopenfalsefalse",
+ "InvalidStateErrorFailed to execute 'show' on 'HTMLDialogElement': The dialog is already open as a modal dialog, and therefore cannot be opened as a non-modal dialog.",
+ "show beforetoggle[object ToggleEvent]openclosedfalsefalse",
+ "blur da[object FocusEvent]itruefalsefalsetrue0true",
+ "focusout da[object FocusEvent]itruetruefalsetrue0true",
+ "focus i[object FocusEvent]datruefalsefalsetrue0true",
+ "focusin i[object FocusEvent]datruetruefalsetrue0true",
+ "yesi",
+ "show toggle[object ToggleEvent]openclosedfalsefalse",
+ "show close[object Event]undefinedundefinedfalsefalse",
+ "-- refused",
+ "false",
+ "InvalidStateErrorFailed to execute 'showModal' on 'HTMLDialogElement': The element is not in a Document.",
+ "blur i[object FocusEvent]truefalsefalsetrue0true",
+ "focusout i[object FocusEvent]truetruefalsetrue0true",
+ "focus [object FocusEvent]itruefalsefalsetrue0true",
+ "focusin [object FocusEvent]itruetruefalsetrue0true",
+ "true",
+ "blur [object FocusEvent]itruefalsefalsetrue0true",
+ "focusout [object FocusEvent]itruetruefalsetrue0true",
+ "focus i[object FocusEvent]truefalsefalsetrue0true",
+ "focusin i[object FocusEvent]truetruefalsetrue0true"
+ ];
+ (function look(){if(out.length<want.length&&++tries<60){setTimeout(look,100);return;}
+ for(var i=0;i<Math.max(out.length,want.length);i++)console.log((out[i]===want[i]?'PASS ':'FAIL ')+out[i]+(out[i]===want[i]?'':', Chrome: '+want[i]));})();};</script>

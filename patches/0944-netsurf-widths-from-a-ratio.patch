@@ -1,0 +1,299 @@
+diff --git a/content/handlers/html/layout.c b/content/handlers/html/layout.c
+index 4e7755e..2dd23a6 100644
+--- a/content/handlers/html/layout.c
++++ b/content/handlers/html/layout.c
+@@ -2699,6 +2699,37 @@ static void layout_minmax_block(
+ 			min = max = content_max;
+ 		} else if (type == CSS_WIDTH_MIN_CONTENT) {
+ 			min = max = content_min;
++		} else if (type == CSS_WIDTH_AUTO &&
++				!layout_flex_stretched_across(block)) {
++			/* what a ratio makes of a height it was given
++			 * (VitaSurf) */
++			enum css_overflow_e ox =
++					css_computed_overflow_x(block->style);
++			int h = 0;
++
++			if (css_computed_height_px(block->style,
++					&content->unit_len_ctx, 0, &h) ==
++					CSS_HEIGHT_SET &&
++			    !lh__length_needs_basis(css_computed_height_px,
++					block->style,
++					&content->unit_len_ctx)) {
++				layout_handle_box_sizing(
++						&content->unit_len_ctx,
++						block, 0, false, &h);
++				h = layout_ratio_width(&content->unit_len_ctx,
++						block->style, 0, max(h, 0));
++				if (h >= 0 && h < content_min &&
++						css_computed_min_width_is_auto(
++							block->style) &&
++						(ox == CSS_OVERFLOW_VISIBLE ||
++						 ox == CSS_OVERFLOW_CLIP))
++					h = content_min;
++				if (h >= 0) {
++					min = max = h;
++					using_max_border_box = false;
++					using_min_border_box = false;
++				}
++			}
+ 		}
+ 		raw_max = max;
+ 
+@@ -9540,6 +9571,7 @@ layout_absolute(struct box *box,
+ 	int available_width;
+ 	int space;
+ 	int size_x, size_y;
++	bool from_height = false;
+ 	enum layout_abs_place place_x, place_y, own;
+ 	bool rtl = containing_block->style != NULL &&
+ 			css_computed_direction(containing_block->style) ==
+@@ -9601,6 +9633,30 @@ layout_absolute(struct box *box,
+ 				min_width, max_width, min_height, max_height,
+ 				layout_ratio_only_width(box, available_width));
+ 
++	/* a top and a bottom make the height, and a ratio the width from it,
++	 * where no left and right do (VitaSurf) */
++	if (width == AUTO && height == AUTO && top != AUTO &&
++			bottom != AUTO && (left == AUTO || right == AUTO) &&
++			!layout_has_intrinsic(box)) {
++		int h = containing_block->height - top - bottom -
++				(margin[TOP] == AUTO ? 0 : margin[TOP]) -
++				(margin[BOTTOM] == AUTO ? 0 : margin[BOTTOM]) -
++				border[TOP].width - padding[TOP] -
++				padding[BOTTOM] - border[BOTTOM].width;
++
++		if (max_height >= 0 && h > max_height)
++			h = max_height;
++		if (h < min_height)
++			h = min_height;
++		h = layout_ratio_width(&content->unit_len_ctx, box->style,
++				available_width, max(h, 0));
++		if (h >= 0) {
++			width = layout_ratio_least(&content->unit_len_ctx,
++					box, box->style, h);
++			from_height = true;
++		}
++	}
++
+ 	/* the room it has is what its insets leave, or its static position
+ 	 * does of the containing block, on the side it grows to, or on the
+ 	 * nearer side twice (VitaSurf): a menu opened near the right edge had
+@@ -9857,11 +9913,9 @@ layout_absolute(struct box *box,
+ 		/** \todo inline ancestors */
+ 	}
+ 	box->width = width;
+-	/* the ratio's height for the width it came to, unless a top and a
+-	 * bottom make one (VitaSurf) */
+-	if (height == AUTO && !layout_has_intrinsic(box) &&
+-			(top == AUTO || bottom == AUTO ||
+-			 own != ABS_PLACE_NONE))
++	/* the ratio's height for the width it came to, unless that came of
++	 * its top and bottom (VitaSurf) */
++	if (height == AUTO && !layout_has_intrinsic(box) && !from_height)
+ 		height = layout_ratio_height(&content->unit_len_ctx, box,
+ 				box->style, containing_block->width, width);
+ 	box->height = height;
+diff --git a/content/handlers/html/layout_flex.c b/content/handlers/html/layout_flex.c
+index 91ef654..ff4858d 100644
+--- a/content/handlers/html/layout_flex.c
++++ b/content/handlers/html/layout_flex.c
+@@ -479,6 +479,29 @@ static inline bool layout_flex__base_and_main_sizes(
+ 	if (widened && item->base_size == item->max_main + 1)
+ 		item->max_main = item->base_size;
+ 
++	/* a row's height of its own, which stretches the item, makes its
++	 * width through its ratio (Flexbox 9.2.3, B) (VitaSurf) */
++	if (ctx->horizontal && b->width == AUTO && b->height == AUTO &&
++			replaced < 0 && ctx->available_cross != AUTO &&
++			ctx->flex->height != AUTO &&
++			ctx->wrap == CSS_FLEX_WRAP_NOWRAP &&
++			b->margin[TOP] != AUTO && b->margin[BOTTOM] != AUTO &&
++			lh__box_align_self(ctx->flex, b) ==
++				CSS_ALIGN_SELF_STRETCH &&
++			!lh__box_is_absolute(b)) {
++		int h = ctx->available_cross - lh__delta_outer_height(b);
++
++		if (item->max_cross >= 0 && h > item->max_cross)
++			h = item->max_cross;
++		if (h < item->min_cross)
++			h = item->min_cross;
++		h = layout_ratio_width(ctx->unit_len_ctx, b->style,
++				available_width, max(h, 0));
++		if (h >= 0)
++			b->width = layout_ratio_least(ctx->unit_len_ctx, b,
++					b->style, h);
++	}
++
+ 	if (item->basis == CSS_FLEX_BASIS_AUTO) {
+ 		item->base_size = ctx->horizontal ? b->width : b->height;
+ 	} else if (item->basis != CSS_FLEX_BASIS_SET) {
+@@ -1704,6 +1727,21 @@ static bool layout_flex__place_line_items_main(
+ 			int height = item->target_main_size -
+ 					lh__delta_outer_height(b);
+ 
++			/* the width its ratio makes of the height it came
++			 * to, unless it is stretched (VitaSurf) */
++			if (b->object == NULL && height != b->height &&
++					lh__box_size_cross_is_auto(false, b) &&
++					!layout_flex_stretched_across(b)) {
++				int w = layout_ratio_width(ctx->unit_len_ctx,
++						b->style, ctx->flex->width,
++						max(height, 0));
++
++				if (w >= 0 && item->max_cross >= 0 &&
++						w > item->max_cross)
++					w = item->max_cross;
++				if (w >= 0)
++					b->width = max(w, item->min_cross);
++			}
+ 			if (height != b->height) {
+ 				bool ok;
+ 
+diff --git a/content/handlers/html/layout_internal.h b/content/handlers/html/layout_internal.h
+index bfb02bf..656b61a 100644
+--- a/content/handlers/html/layout_internal.h
++++ b/content/handlers/html/layout_internal.h
+@@ -834,6 +834,27 @@ static inline int layout_ratio_width(
+ 	return (int) w > edges[0] ? (int) w - edges[0] : 0;
+ }
+ 
++/**
++ * Whether a box is stretched across its column of a flex container, which
++ * gives it its width whatever its ratio says (VitaSurf).
++ */
++static inline bool layout_flex_stretched_across(const struct box *box)
++{
++	css_fixed len = 0;
++	css_unit unit = CSS_UNIT_PX;
++
++	return lh__box_is_flex_item(box) &&
++			!(box->parent->flags & GRID_CONTAINER) &&
++			!lh__flex_main_is_horizontal(box->parent) &&
++			lh__box_align_self(box->parent, box) ==
++				CSS_ALIGN_SELF_STRETCH &&
++			!lh__box_is_absolute(box) &&
++			css_computed_margin_left(box->style, &len, &unit) !=
++				CSS_MARGIN_AUTO &&
++			css_computed_margin_right(box->style, &len, &unit) !=
++				CSS_MARGIN_AUTO;
++}
++
+ /**
+  * Bring a box's least and most height through its ratio to its least and
+  * most width (VitaSurf), for a width and height that are both automatic:
+@@ -917,30 +938,6 @@ static inline bool layout_ratio_grows(const struct box *box)
+  * \param  padding          filled with paddings, may be NULL
+  * \param  border           filled with border widths, may be NULL
+  */
+-/**
+- * Whether a box with width auto takes the width of its content rather
+- * than of its containing block (VitaSurf).
+- *
+- * CSS Sizing 4: an aspect ratio resolves an automatic width only for
+- * such a box. A block-level box in normal flow fills its containing
+- * block instead, whatever ratio it names.
+- */
+-static inline bool layout_shrink_to_fit_width(
+-		const struct box *box,
+-		const css_computed_style *style)
+-{
+-	if (css_computed_position(style) == CSS_POSITION_ABSOLUTE ||
+-	    css_computed_position(style) == CSS_POSITION_FIXED) {
+-		return true;
+-	}
+-	if (css_computed_float(style) == CSS_FLOAT_LEFT ||
+-	    css_computed_float(style) == CSS_FLOAT_RIGHT) {
+-		return true;
+-	}
+-	return box->type == BOX_INLINE_BLOCK ||
+-	       box->type == BOX_INLINE_FLEX;
+-}
+-
+ 
+ /**
+  * Whether a sizing property holds max-content, min-content or
+@@ -974,6 +971,23 @@ static inline int lh__measured_edges(const css_unit_ctx *unit_len_ctx,
+ 	return fixed;
+ }
+ 
++/**
++ * The width a ratio gives a box, but no less than what is in it needs, where
++ * its min-width is automatic and it is no scroll container (VitaSurf).
++ */
++static inline int layout_ratio_least(const css_unit_ctx *unit_len_ctx,
++		const struct box *box,
++		const css_computed_style *style, int width)
++{
++	int least = box->min_width_content < 0 ? 0 : box->min_width_content -
++			lh__measured_edges(unit_len_ctx, box);
++	enum css_overflow_e ox = css_computed_overflow_x(style);
++
++	return (ox == CSS_OVERFLOW_VISIBLE || ox == CSS_OVERFLOW_CLIP) &&
++			least > width && css_computed_min_width_is_auto(style) ?
++			least : width;
++}
++
+ /**
+  * A box's content width when it is as wide as what is in it asks for, within
+  * the width there is (CSS 2.1 10.3.5) (VitaSurf).
+@@ -1223,30 +1237,6 @@ static inline void layout_find_dimensions(
+ 			from_ratio = *height != AUTO;
+ 		}
+ 
+-		/*
+-		 * The ratio works the other way too, for a box whose
+-		 * width is its content's rather than its container's: an
+-		 * inline block, a float or an absolutely positioned box
+-		 * with a height and aspect-ratio and nothing in it had no
+-		 * width at all (VitaSurf). A block in normal flow keeps
+-		 * the width of its containing block, as CSS Sizing 4
+-		 * says, so the ratio gives it only its height.
+-		 */
+-		if (*height != AUTO && width != NULL && *width == AUTO &&
+-				layout_shrink_to_fit_width(box, style)) {
+-			css_fixed ar_w = 0, ar_h = 0;
+-
+-			if (css_computed_aspect_ratio(style, &ar_w, &ar_h) ==
+-					CSS_ASPECT_RATIO_SET &&
+-					ar_w > 0 && ar_h > 0) {
+-				*width = (int) (*height *
+-						FIXTOFLT(ar_w) /
+-						FIXTOFLT(ar_h));
+-				layout_handle_box_sizing(unit_len_ctx, box,
+-						available_width, true, width);
+-			}
+-		}
+-
+ 		/* a height from the ratio is the content box's already */
+ 		if (*height != AUTO && !from_ratio) {
+ 			layout_handle_box_sizing(unit_len_ctx, box,
+@@ -1387,6 +1377,28 @@ static inline void layout_find_dimensions(
+ 		}
+ 	}
+ 
++	/* and the ratio the other way, for a height that was asked for and an
++	 * automatic width (VitaSurf): only a float's, an inline block's or
++	 * an absolute box's had been, where Chromium has a block in normal
++	 * flow so too, and a round button, height: 44px and aspect-ratio: 1,
++	 * was as wide as the page */
++	if (width != NULL && *width == AUTO && width_kw == 0 &&
++			height != NULL && *height != AUTO) {
++		int h = *height;
++
++		if (max_height != NULL && *max_height >= 0 && h > *max_height)
++			h = *max_height;
++		if (min_height != NULL && *min_height > 0 && h < *min_height)
++			h = *min_height;
++		if (!layout_flex_stretched_across(box)) {
++			h = layout_ratio_width(unit_len_ctx, style,
++					available_width, h);
++			if (h >= 0)
++				*width = layout_ratio_least(unit_len_ctx, box,
++						style, h);
++		}
++	}
++
+ 	if (width_kw != 0 || min_width_kw != 0 || max_width_kw != 0) {
+ 		/* the box's own margins, borders and padding, which its
+ 		 * measured widths include; where the caller did not ask

@@ -1,0 +1,20 @@
+<!DOCTYPE html>
+<!-- A press goes to the box on top: a dialog in a body that is fixed while it
+     is open, over the page's own positioned boxes. Expected as in Chrome. -->
+<style>body{margin:0;position:fixed;top:-100px;width:100%;overflow:hidden}
+#page{position:relative;height:3000px}#bar{position:sticky;top:0;height:60px;z-index:30}
+#ad{position:fixed;left:0;top:0;width:50px;height:50px;z-index:6000001}
+#dialog{position:fixed;inset:0;z-index:2147483647}#close{position:fixed;right:10px;top:10px;width:40px;height:40px}</style>
+<body><div id=bar>bar</div><div id=page>page</div><div id=ad></div>
+<div id=dialog><button id=close>x</button><div id=in style="height:200px">text</div></div>
+<script>
+onload = function () {
+  function at(x, y, want) {
+    var e = document.elementFromPoint(x, y), id = e && e.id;
+    console.log((id === want ? 'PASS ' : 'FAIL ') + x + ',' + y + ' is ' + want +
+      (id === want ? '' : ', got ' + id)); }
+  at(300, 100, 'in'); at(20, 20, 'in'); at(300, 400, 'dialog');
+  at(innerWidth - 30, 30, 'close');
+  document.getElementById('dialog').style.display = 'none';
+  at(20, 20, 'ad'); at(300, 300, 'page'); };
+</script>

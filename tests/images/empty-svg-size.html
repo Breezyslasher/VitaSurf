@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<!-- An svg element that draws nothing has its size, and keeps it as script fills and empties it; the answers are Chrome's. -->
+<body><div id=w></div><script>var out=[];function note(s){if(!/at once 5/.test(s))out.push(s);}</script>
+<script>
+var c=['<svg width=30 height=20></svg>','<svg width=30 height=20 viewBox="0 0 10 10"><rect width=10 height=10 /></svg>','<svg></svg>','<svg style="display:block" width=30 height=20></svg>','<svg width=2em height=1em></svg>','<svg width=50><title>none</title></svg>'];
+function m(t){c.forEach(function(h,i){var e=document.getElementById('w'+i).querySelector('svg,img'),r=e.getBoundingClientRect();note(''+t+i+' '+Math.round(r.width*10)/10+'x'+Math.round(r.height*10)/10)})}
+onload=function(){var w=document.getElementById('w');w.innerHTML=c.map(function(h,i){return '<div id=w'+i+'>a<span>'+h+'</span>b</div>'}).join('');m('at once ');setTimeout(m,30,'later ');setTimeout(m,600,'end ')}</script>
+<script>addEventListener('load',function(){setTimeout(function(){var NS='http://www.w3.org/2000/svg',s=document.createElementNS(NS,'svg');s.setAttribute('width','120');s.setAttribute('height','60');document.body.appendChild(s);
+var r=s.getBoundingClientRect();note('made '+r.width+'x'+r.height+' '+(s.clientWidth)+'x'+s.clientHeight);var c=document.createElementNS(NS,'rect');c.setAttribute('width','60');c.setAttribute('height','60');c.setAttribute('fill','red');s.appendChild(c);
+setTimeout(function(){r=s.getBoundingClientRect();note('filled '+r.width+'x'+r.height);r=c.getBoundingClientRect();note('rect '+r.width+'x'+r.height);s.removeChild(c);setTimeout(function(){r=s.getBoundingClientRect();note('emptied '+r.width+'x'+r.height);s.appendChild(c)},100)},200)},700)})</script>
+<svg style="width:100%;height:50px"></svg><svg><defs><g id=x></g></defs></svg><p><svg viewBox="0 0 24 24" width=24><!--c--></svg>
+<script>setTimeout(function(){var want=[
+ "at once 0 30x20",
+ "at once 1 30x20",
+ "at once 2 300x150",
+ "at once 3 30x20",
+ "at once 4 32x16",
+ "later 0 30x20",
+ "later 1 30x20",
+ "later 2 300x150",
+ "later 3 30x20",
+ "later 4 32x16",
+ "later 5 50x150",
+ "end 0 30x20",
+ "end 1 30x20",
+ "end 2 300x150",
+ "end 3 30x20",
+ "end 4 32x16",
+ "end 5 50x150",
+ "made 120x60 120x60",
+ "filled 120x60",
+ "rect 60x60",
+ "emptied 120x60"
+ ];
+ for(var i=0;i<Math.max(out.length,want.length);i++)console.log((out[i]===want[i]?'PASS ':'FAIL ')+out[i]+(out[i]===want[i]?'':', Chrome: '+want[i]));},2500);</script>

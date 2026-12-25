@@ -1,0 +1,453 @@
+diff --git a/content/handlers/html/html.c b/content/handlers/html/html.c
+index 0795e9e..dfbc789 100644
+--- a/content/handlers/html/html.c
++++ b/content/handlers/html/html.c
+@@ -9120,15 +9120,28 @@ static enum box_restyle html_restyle_siblings(html_content *c, dom_node *n,
+ }
+ 
+ /* exported interface documented in html/html.h */
+-void html_fragment_navigated(struct hlcache_handle *h, nsurl *url)
++bool html_fragment_navigated(struct hlcache_handle *h, nsurl *url,
++		bool replace)
+ {
+ 	struct content *c = hlcache_handle_get_content(h);
+ 
+ 	if (c == NULL || url == NULL || content_get_type(h) != CONTENT_HTML)
+-		return;
+-	if (((html_content *) c)->jsthread != NULL)
+-		js_fragment_navigated(((html_content *) c)->jsthread,
+-				nsurl_access(url));
++		return false;
++	return ((html_content *) c)->jsthread != NULL &&
++			js_fragment_navigated(((html_content *) c)->jsthread,
++				nsurl_access(url), replace);
++}
++
++/* exported interface documented in html/html.h */
++bool html_history_step(struct hlcache_handle *h, int by, bool ask)
++{
++	struct content *c = hlcache_handle_get_content(h);
++
++	if (c == NULL || content_get_type(h) != CONTENT_HTML)
++		return false;
++	return ((html_content *) c)->jsthread != NULL &&
++			js_history_step(((html_content *) c)->jsthread, by,
++				ask);
+ }
+ 
+ /** The boxes from b on that were given a link's address was, given now
+diff --git a/content/handlers/html/html.h b/content/handlers/html/html.h
+index 65f5cd2..556a48c 100644
+--- a/content/handlers/html/html.h
++++ b/content/handlers/html/html.h
+@@ -379,9 +379,24 @@ bool html_scroll_anchor_take(struct hlcache_handle *h, int *dy);
+ 
+ /**
+  * The window moved to another fragment of this HTML content (VitaSurf);
+- * its script is told. Nothing for any other content.
++ * its script is told, before it is scrolled there. Nothing for any other
++ * content.
++ *
++ * \param replace  whether it takes the place of where the page was in the
++ *                 history the page keeps, or goes after it
++ * \return whether a script keeps it
++ */
++bool html_fragment_navigated(struct hlcache_handle *h, struct nsurl *url,
++		bool replace);
++
++/**
++ * Take a step through the history an HTML content's script keeps
++ * (VitaSurf): what it pushed, and the fragments it has been at.
++ *
++ * \param by   -1 for back, 1 for forward
++ * \param ask  only ask whether there is a step to take
+  */
+-void html_fragment_navigated(struct hlcache_handle *h, struct nsurl *url);
++bool html_history_step(struct hlcache_handle *h, int by, bool ask);
+ 
+ /**
+  * A value the user gave a control in a dialog of the frontend's, as its
+diff --git a/content/handlers/javascript/js.h b/content/handlers/javascript/js.h
+index 1338499..7dd81a3 100644
+--- a/content/handlers/javascript/js.h
++++ b/content/handlers/javascript/js.h
+@@ -255,8 +255,20 @@ void js_activate(jsthread *thread, struct dom_node *target, int x, int y);
+  *
+  * \param thread The script thread of the document.
+  * \param href   The new address, with its fragment.
++ * \param replace  Whether it takes the place of where the page was in the
++ *                 history its script keeps, or goes after it.
++ * \return whether the script keeps it.
+  */
+-void js_fragment_navigated(jsthread *thread, const char *href);
++bool js_fragment_navigated(jsthread *thread, const char *href, bool replace);
++
++/**
++ * Take a step through the history a page's script keeps (VitaSurf).
++ *
++ * \param by   -1 for back, 1 for forward
++ * \param ask  Only ask whether there is a step to take
++ * \return whether there is, and it was taken
++ */
++bool js_history_step(jsthread *thread, int by, bool ask);
+ 
+ /**
+  * Tell a page it is being left (VitaSurf): pagehide, and then its document
+diff --git a/content/handlers/javascript/none/none.c b/content/handlers/javascript/none/none.c
+index 0371388..5f7d506 100644
+--- a/content/handlers/javascript/none/none.c
++++ b/content/handlers/javascript/none/none.c
+@@ -120,8 +120,14 @@ bool js_leave_asked(void)
+ 	return true;
+ }
+ 
+-void js_fragment_navigated(jsthread *thread, const char *href)
++bool js_fragment_navigated(jsthread *thread, const char *href, bool replace)
+ {
++	return false;
++}
++
++bool js_history_step(jsthread *thread, int by, bool ask)
++{
++	return false;
+ }
+ 
+ void js_activate(jsthread *thread, struct dom_node *target, int x, int y)
+diff --git a/desktop/browser_history.c b/desktop/browser_history.c
+index ad3b76c..7c92a51 100644
+--- a/desktop/browser_history.c
++++ b/desktop/browser_history.c
+@@ -44,6 +44,7 @@
+ #include "desktop/browser_private.h"
+ #include "desktop/local_history_private.h"
+ #include "desktop/browser_history.h"
++#include "html/html.h"
+ 
+ /**
+  * Clone a history entry
+@@ -344,6 +345,31 @@ nserror browser_window_history_clone(const struct browser_window *existing,
+ }
+ 
+ 
++/* exported interface documented in desktop/browser_private.h (VitaSurf) */
++nserror browser_window_history_replace(struct browser_window *bw,
++		struct hlcache_handle *content, lwc_string *frag_id)
++{
++	struct history_entry *entry;
++	char *title;
++
++	if (bw->history == NULL || bw->history->current == NULL)
++		return NSERROR_INVALID;
++	entry = bw->history->current;
++	title = strdup(content_get_title(content));
++	if (title == NULL)
++		return NSERROR_NOMEM;
++	nsurl_unref(entry->page.url);
++	entry->page.url = nsurl_ref(hlcache_handle_get_url(content));
++	if (entry->page.frag_id != NULL)
++		lwc_string_unref(entry->page.frag_id);
++	entry->page.frag_id = frag_id != NULL ? lwc_string_ref(frag_id) : NULL;
++	free(entry->page.title);
++	entry->page.title = title;
++	entry->page.scroll_x = entry->page.scroll_y = 0;
++	return NSERROR_OK;
++}
++
++
+ /* exported interface documented in desktop/browser_history.h */
+ nserror
+ browser_window_history_add(struct browser_window *bw,
+@@ -554,9 +580,60 @@ void browser_window_history_destroy(struct browser_window *bw)
+ 
+ 
+ 
++/* exported interface documented in desktop/browser_history.h */
++/**
++ * A step through what a page's script put in the history (VitaSurf), which
++ * the page keeps itself: a page of a single page app, or a fragment.
++ *
++ * \param by   -1 for back, 1 for forward
++ * \param ask  only ask whether there is a step to take
++ * \return whether there is, and it was taken; if not, it is the window's own
++ *         history that is to move
++ */
++static bool history_page_step(struct browser_window *bw, int by, bool ask)
++{
++	return bw != NULL && bw->parent == NULL && !bw->internal_nav &&
++			bw->current_content != NULL &&
++			bw->loading_content == NULL &&
++			html_history_step(bw->current_content, by, ask);
++}
++
++/* exported interface documented in desktop/browser_history.h (VitaSurf) */
++void browser_window_history_around(struct browser_window *bw,
++		int *back, int *forward)
++{
++	struct history_entry *e;
++
++	*back = *forward = 0;
++	if (bw == NULL || bw->history == NULL || bw->history->current == NULL)
++		return;
++	for (e = bw->history->current->back; e != NULL; e = e->back)
++		(*back)++;
++	for (e = bw->history->current->forward_pref; e != NULL;
++			e = e->forward_pref)
++		(*forward)++;
++}
++
++/* exported interface documented in desktop/browser_history.h (VitaSurf) */
++nserror browser_window_history_step(struct browser_window *bw, int by)
++{
++	struct history_entry *e;
++
++	if (bw == NULL || bw->history == NULL)
++		return NSERROR_BAD_PARAMETER;
++	for (e = bw->history->current; e != NULL && by != 0;
++			by += by < 0 ? 1 : -1)
++		e = by < 0 ? e->back : e->forward_pref;
++	if (e == NULL || e == bw->history->current)
++		return NSERROR_BAD_PARAMETER;
++	return browser_window_history_go(bw, e, false);
++}
++
+ /* exported interface documented in desktop/browser_history.h */
+ nserror browser_window_history_back(struct browser_window *bw, bool new_window)
+ {
++	if (!new_window && history_page_step(bw, -1, false))
++		return NSERROR_OK;
+ 	if (bw != NULL && bw->internal_nav) {
+ 		/* All internal nav back operations ignore new_window */
+ 		if (bw->current_parameters.url != NULL) {
+@@ -589,6 +666,8 @@ nserror browser_window_history_back(struct browser_window *bw, bool new_window)
+ nserror browser_window_history_forward(struct browser_window *bw,
+ 				       bool new_window)
+ {
++	if (!new_window && history_page_step(bw, 1, false))
++		return NSERROR_OK;
+ 	if (!bw || !bw->history || !bw->history->current ||
+ 	    !bw->history->current->forward_pref) {
+ 		return NSERROR_BAD_PARAMETER;
+@@ -602,7 +681,8 @@ nserror browser_window_history_forward(struct browser_window *bw,
+ bool browser_window_history_back_available(struct browser_window *bw)
+ {
+ 	return (bw && bw->history && bw->history->current &&
+-			bw->history->current->back);
++			bw->history->current->back) ||
++			history_page_step(bw, -1, true);
+ }
+ 
+ 
+@@ -610,7 +690,8 @@ bool browser_window_history_back_available(struct browser_window *bw)
+ bool browser_window_history_forward_available(struct browser_window *bw)
+ {
+ 	return (bw && bw->history && bw->history->current &&
+-			bw->history->current->forward_pref);
++			bw->history->current->forward_pref) ||
++			history_page_step(bw, 1, true);
+ }
+ 
+ /* exported interface documented in desktop/browser_history.h */
+diff --git a/desktop/browser_history.h b/desktop/browser_history.h
+index 9b6f1fd..603b3f8 100644
+--- a/desktop/browser_history.h
++++ b/desktop/browser_history.h
+@@ -59,6 +59,19 @@ nserror browser_window_history_back(struct browser_window *bw, bool new_window);
+ nserror browser_window_history_forward(struct browser_window *bw, bool new_window);
+ 
+ 
++/**
++ * How many entries there are before and after the current one (VitaSurf).
++ */
++void browser_window_history_around(struct browser_window *bw,
++		int *back, int *forward);
++
++/**
++ * Go some entries back, by less than 0, or forward (VitaSurf).
++ *
++ * \return NSERROR_BAD_PARAMETER if there are not so many
++ */
++nserror browser_window_history_step(struct browser_window *bw, int by);
++
+ /**
+  * Check whether it is pssible to go back in the history.
+  *
+diff --git a/desktop/browser_private.h b/desktop/browser_private.h
+index e1336d8..a54beaf 100644
+--- a/desktop/browser_private.h
++++ b/desktop/browser_private.h
+@@ -179,6 +179,9 @@ struct browser_window {
+ 	bool throbbing;
+ 	/** Add loading_content to the window history when it loads. */
+ 	bool history_add;
++
++	/** it is to take the current entry's place (VitaSurf) */
++	bool history_replace;
+ 	/** Internal navigation, do not update URL etc */
+ 	bool internal_nav;
+ 
+@@ -447,6 +450,9 @@ nserror browser_window_history_clone(const struct browser_window *existing,
+  *
+  * The page is added after the current entry and becomes current.
+  */
++nserror browser_window_history_replace(struct browser_window *bw,
++		struct hlcache_handle *content, lwc_string *frag_id);
++
+ nserror browser_window_history_add(struct browser_window *bw,
+ 		struct hlcache_handle *content, lwc_string *frag_id);
+ 
+diff --git a/desktop/browser_window.c b/desktop/browser_window.c
+index e8953b1..35ff960 100644
+--- a/desktop/browser_window.c
++++ b/desktop/browser_window.c
+@@ -1154,8 +1154,13 @@ static nserror browser_window_content_ready(struct browser_window *bw)
+ 		 *  thumbnail (content_redraw), we need to do it after
+ 		 *  content_reformat.
+ 		 */
+-		browser_window_history_add(bw, bw->current_content, bw->frag_id);
++		if (!bw->history_replace || browser_window_history_replace(bw,
++				bw->current_content, bw->frag_id) !=
++				NSERROR_OK)
++			browser_window_history_add(bw, bw->current_content,
++					bw->frag_id);
+ 	}
++	bw->history_replace = false;
+ 
+ 	browser_window_remove_caret(bw, false);
+ 
+@@ -4218,24 +4223,25 @@ browser_window_navigate_body(struct browser_window *bw,
+ 		 */
+ 		if ((same_url) &&
+ 		    (fetch_is_post == false) &&
+-		    (nsurl_has_component(url, NSURL_QUERY) == false)) {
++		    (flags & BW_NAVIGATE_RELOAD) == 0) {
+ 			if (referrer != NULL) {
+ 				nsurl_unref(referrer);
+ 			}
+ 
+-			if ((flags & BW_NAVIGATE_HISTORY) != 0) {
++			/* the page's script sees where it is now, and keeps
++			 * the way back, with where it was scrolled to; a page
++			 * with none has the window's history keep it
++			 * (VitaSurf) */
++			if (!html_fragment_navigated(bw->current_content, url,
++					(flags & BW_NAVIGATE_HISTORY) == 0 ||
++					(flags & BW_NAVIGATE_REPLACE) != 0) &&
++					(flags & BW_NAVIGATE_HISTORY) != 0) {
+ 				browser_window_history_add(bw,
+ 							   bw->current_content,
+ 							   bw->frag_id);
+ 			}
+ 
+ 			browser_window_update(bw, false);
+-
+-			/* the page's script sees where it is now
+-			 * (VitaSurf) */
+-			if (bw->current_content != NULL)
+-				html_fragment_navigated(bw->current_content,
+-						url);
+ 			nsurl_unref(url);
+ 
+ 			if (bw->current_content != NULL) {
+@@ -4430,6 +4436,7 @@ navigate_internal_real(struct browser_window *bw,
+ 
+ 	browser_window_set_status(bw, messages_get("Loading"));
+ 	bw->history_add = (params->flags & BW_NAVIGATE_HISTORY);
++	bw->history_replace = (params->flags & BW_NAVIGATE_REPLACE);
+ 
+ 	/* Verifiable fetches may trigger a download */
+ 	if (!(params->flags & BW_NAVIGATE_UNVERIFIABLE)) {
+@@ -5030,7 +5037,7 @@ nserror browser_window_set_script_url(struct browser_window *bw,
+ 	}
+ 	was = bw->script_url != NULL ? bw->script_url :
+ 		hlcache_handle_get_url(bw->current_content);
+-	if (was != NULL && nsurl_compare(was, url, NSURL_COMPLETE)) {
++	if (was != NULL && nsurl_compare(was, url, NSURL_WITH_FRAGMENT)) {
+ 		return NSERROR_OK;
+ 	}
+ 	/* the global history: the new address was visited, and one that
+@@ -5101,10 +5108,21 @@ nserror browser_window_reload(struct browser_window *bw, bool all)
+ 		reload_url = bw->script_url;
+ 	}
+ 
++	/* and the fragment it is at, which may be a router's page */
++	if (bw->script_url == NULL && bw->frag_id != NULL &&
++			nsurl_refragment(reload_url, bw->frag_id,
++				&reload_url) == NSERROR_OK) {
++		nserror error = browser_window_navigate(bw, reload_url, NULL,
++				BW_NAVIGATE_RELOAD, NULL, NULL, NULL);
++
++		nsurl_unref(reload_url);
++		return error;
++	}
++
+ 	return browser_window_navigate(bw,
+ 				       reload_url,
+ 				       NULL,
+-				       BW_NAVIGATE_NONE,
++				       BW_NAVIGATE_RELOAD,
+ 				       NULL,
+ 				       NULL,
+ 				       NULL);
+diff --git a/frontends/monkey/browser.c b/frontends/monkey/browser.c
+index 9adb015..9239bbb 100644
+--- a/frontends/monkey/browser.c
++++ b/frontends/monkey/browser.c
+@@ -31,6 +31,7 @@
+ #include "netsurf/mouse.h"
+ #include "netsurf/keypress.h"
+ #include "netsurf/window.h"
++#include "desktop/browser_history.h"
+ #include "netsurf/browser_window.h"
+ #include "desktop/browser_private.h"
+ #include "netsurf/plotters.h"
+@@ -832,6 +833,28 @@ monkey_window_handle_command(int argc, char **argv)
+ 		moutf(MOUT_WINDOW, "GADGETTEXT %s", ok ? "TAKEN" : "REFUSED");
+ 	} else if (strcmp(argv[1], "CLICK") == 0) {
+ 		monkey_window_handle_click(argc, argv);
++	} else if (strcmp(argv[1], "BACK") == 0 ||
++			strcmp(argv[1], "FORWARD") == 0) {
++		/* `WINDOW BACK WIN` _%id%_, or `FORWARD`: a step through the
++		 * history, as the browser's own controls take it (VitaSurf) */
++		struct gui_window *gw = argc == 4 ?
++				monkey_find_window_by_num(atoi(argv[3])) :
++				NULL;
++		bool back = strcmp(argv[1], "BACK") == 0;
++
++		if (gw == NULL) {
++			moutf(MOUT_ERROR, "WINDOW NUM BAD");
++			return;
++		}
++		moutf(MOUT_WINDOW, "%s WIN %s RESULT %d", argv[1], argv[3],
++				(back ? browser_window_history_back_available(
++					gw->bw) :
++				browser_window_history_forward_available(
++					gw->bw)) ? 1 : 0);
++		if (back)
++			browser_window_history_back(gw->bw, false);
++		else
++			browser_window_history_forward(gw->bw, false);
+ 	} else if (strcmp(argv[1], "MOVE") == 0) {
+ 		/* `WINDOW MOVE WIN` _%id%_ `X` _%num%_ `Y` _%num%_: the
+ 		 * pointer moving with no button down (VitaSurf) */
+diff --git a/include/netsurf/browser_window.h b/include/netsurf/browser_window.h
+index e080a54..9e55861 100644
+--- a/include/netsurf/browser_window.h
++++ b/include/netsurf/browser_window.h
+@@ -149,7 +149,16 @@ enum browser_window_nav_flags {
+ 
+ 	/** A script asked, outside the user's input: not a navigation the
+ 	 * user started, for Fetch Metadata (VitaSurf) */
+-	BW_NAVIGATE_SCRIPT              = (1 << 5)
++	BW_NAVIGATE_SCRIPT              = (1 << 5),
++
++	/** The page again, though its address may have a fragment: not a
++	 * move to that fragment (VitaSurf) */
++	BW_NAVIGATE_RELOAD              = (1 << 6),
++
++	/** With BW_NAVIGATE_HISTORY, the new page takes the history entry of
++	 * the one it follows: location.replace, or a page that sends itself
++	 * on as it loads (VitaSurf) */
++	BW_NAVIGATE_REPLACE             = (1 << 7)
+ };
+ 
+ /**

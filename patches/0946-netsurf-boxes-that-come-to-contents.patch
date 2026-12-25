@@ -1,0 +1,36 @@
+diff --git a/content/handlers/html/box_construct.c b/content/handlers/html/box_construct.c
+index 0d6f901..669baaa 100644
+--- a/content/handlers/html/box_construct.c
++++ b/content/handlers/html/box_construct.c
+@@ -7522,8 +7522,13 @@ static enum box_restyle restyle_element(html_content *c, dom_node *n,
+ 	 * again (VitaSurf): a late sheet styling one had cnn.com's page
+ 	 * built again, 3.2 s on the Vita in build 817's log; a form
+ 	 * control's own drawing keeps the colours it was made with, but
+-	 * its box takes the rest */
+-	if ((box->flags & DISPLAY_CONTENTS) != 0) {
++	 * its box takes the rest. One that comes to it as well, which has
++	 * no box of its own to be built in the place of the one it has */
++	if ((box->flags & DISPLAY_CONTENTS) != 0 ||
++			(fresh->styles[CSS_PSEUDO_ELEMENT_NONE] != NULL &&
++			 ns_computed_display(fresh->styles[
++				CSS_PSEUDO_ELEMENT_NONE],
++				props.node_is_root) == CSS_DISPLAY_CONTENTS)) {
+ 		restyle_why = "display: contents";
+ 		css_select_results_destroy(fresh);
+ 		if (restyle_rebuild_around(c, n)) {
+@@ -7590,8 +7595,13 @@ static enum box_restyle restyle_element(html_content *c, dom_node *n,
+ 				return BOX_RESTYLE_REFLOW;
+ 			}
+ 			/* or taken out and built where it was, as one hidden
+-			   and then shown is */
+-			if (restyle_shown_again(c, n, box, fresh)) {
++			   and then shown is, unless that went as far as
++			   letting its boxes go (VitaSurf): bbc.com, whose
++			   sheets come after it is laid out, ended the
++			   browser on the Vita */
++			if (box_for_node(n) == box &&
++					restyle_shown_again(c, n, box,
++						fresh)) {
+ 				css_select_results_destroy(fresh);
+ 				*changed = false;
+ 				return BOX_RESTYLE_REFLOW;

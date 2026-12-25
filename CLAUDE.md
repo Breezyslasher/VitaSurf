@@ -21,17 +21,18 @@ License: NetSurf is GPLv2, so this project is GPLv2. Every added library must be
 | `platform.md` | clocks, the heap and its checks, file buffering, Linux file calls (`vita/vproc`) |
 | `quickjs.md` | the engine: interpreter fast paths, lazy functions, test262, newer features |
 | `compiler.md` | the parser and bytecode passes, regular expressions, strings, shapes |
-| `parser-and-scripts.md` | HTML parsing, `document.write`, script elements, timers, compile threads, the main loop |
-| `navigation.md` | page lifetime, freezing, script realms, link targets, runtimes and their frees |
+| `parser-and-scripts.md` | HTML parsing, `document.write`, script elements, timers, compile threads, the main loop, bodies and messages |
+| `navigation.md` | page lifetime, freezing, script realms, link targets, windows, Content-Security-Policy, runtimes and their frees |
 | `network.md` | curl, HTTP/2 slots, the network thread, DNS, cookies, user agent, request headers, viewport |
 | `storage-and-caches.md` | localStorage, the Cache API, the fetch and content caches |
 | `dom.md` | hidden natives, interface objects, nodes, collections, selectors in C, window objects, URL, geometry |
 | `forms-and-editing.md` | form controls, named access, input types, contenteditable |
 | `shadow-dom.md` | shadow trees and their style sheets |
 | `css.md` | libcss values and gaps, inline styles, computed style, selection |
-| `layout.md` | tables, containment, flex, grid, block margins, baselines, units |
+| `animation.md` | transitions, CSS animations, Web Animations, their frames |
+| `layout.md` | tables, containment, flex, grid, block margins, baselines, units, MathML |
 | `rendering.md` | scrollbars, shadows, borders, redraw areas, building and restyling in place |
-| `images.md` | decoding, SVG's DOM and drawing, canvas, lazy and responsive images |
+| `images.md` | decoding, SVG's DOM and drawing, canvas, blob: addresses, lazy and responsive images |
 | `fonts.md` | web fonts, FreeType, icon ligatures |
 | `media.md` | video, audio, Media Source, Web Audio, Clear Key |
 | `cdm.md` | the content decryption module test and fetcher |
@@ -44,7 +45,7 @@ License: NetSurf is GPLv2, so this project is GPLv2. Every added library must be
 
 - CPU: 32-bit ARMv7 (Cortex-A9, NEON, no divide instruction). Toolchain prefix `arm-vita-eabi-`; the compiler defines `__vita__`.
 - Memory is the main constraint. Treat any unbounded cache or buffer as a bug: everything a page or server can size needs a cap.
-- No JIT: JavaScript gets faster by doing less work.
+- JavaScript is interpreted unless the user turns the experimental JIT on in Settings, so it gets faster by doing less work (`quickjs.md`).
 - Screen: 960x544. Front touch reports 1920x1088, so divide by 2.
 - `app0:` is read-only. All writable data goes under `ux0:data/VitaSurf/`.
 - Open a file of any size with `vita_fopen_buffered`, or give it a buffer with `setvbuf` before the first call: each request to the card costs about a quarter of a millisecond.
@@ -87,6 +88,8 @@ docs/            benchmarks and the notes above
 
 ```
 ./scripts/build-freetype-woff2.sh   # vdpm's FreeType refuses WOFF2
+./scripts/build-harfbuzz.sh         # shapes Hindi, Bengali, Thai
+./scripts/build-av-codecs.sh        # Opus, Vorbis, VP8, VP9, AV1
 ./scripts/build-libjpeg-simd.sh     # vdpm's libjpeg has no NEON
 ./scripts/build-curl-http2.sh       # vdpm's curl has no HTTP/2
 ./scripts/build-quickjs.sh
@@ -131,12 +134,12 @@ cmake --build build
 | Left stick | Scroll (the box around the focused element, else the one under the pointer or the screen's centre, first) |
 | Cross | Activate focused element; in pointer mode press at the pointer, held to drag with the right stick |
 | Circle | Close dialog or menu |
-| L / R | Back / forward |
+| L / R | Back (at its start, out of a window a page opened) / forward |
 | Triangle | Open URL bar (IME) |
 | Square | Reload |
 | Select | Toggle pointer mode (right stick moves a pointer) |
-| Start | Menu: bookmarks, history, settings |
-| Front touch | Tap to click, drag to scroll with a fling, hold for the page's context menu or to save an image, pinch to zoom, or drag a slider the page lets a finger move |
+| Start | Menu: bookmarks, history, windows (a private one too), settings |
+| Front touch | Tap to click, drag to scroll with a fling, hold on text to select and copy it, on a link or an image for what to do with it, or for the page's own context menu, pinch to zoom, or drag a slider the page lets a finger move |
 
 ## Phases
 

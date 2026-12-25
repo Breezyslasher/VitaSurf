@@ -1,0 +1,40 @@
+<!doctype html>
+<!-- A border the colour of the text moves with it and has no transition of its own to tell of. The expected lines are Chrome's. -->
+<script>var out=[];function note(s){if(!/NOTHINGDROPPED/.test(s))out.push(s);}</script>
+<style>a{display:block;transition:all .15s linear;color:rgb(0,0,0);border:1px solid}#b{border-color:red}#c{outline:1px solid blue;text-decoration:underline}.h{color:rgb(200,0,0)}#b.h{border-color:green}</style><a id=a>a</a><a id=b>b</a><a id=c>c</a>
+<script>function L(s){note(''+s);}var g=getComputedStyle,$=function(i){return document.getElementById(i);},n=[];
+['transitionrun','transitionstart','transitionend','transitioncancel'].forEach(function(t){document.addEventListener(t,function(e){n.push(t.slice(10)+' '+e.target.id+' '+e.propertyName);});});
+setTimeout(function(){$('a').className=$('b').className=$('c').className='h';requestAnimationFrame(function(){requestAnimationFrame(function(){L($('a').getAnimations().length+' '+$('b').getAnimations().length+(g($('a')).borderTopColor===g($('a')).color));});});},200);
+setTimeout(function(){n.sort().forEach(L);n=[];L(g($('a')).borderTopColor+g($('b')).borderTopColor);$('a').className='';},700);
+setTimeout(function(){n.sort().forEach(L);},1200);
+</script>
+<script>onload=function(){var tries=0,want=[
+ "1 5true",
+ "end a color",
+ "end b border-bottom-color",
+ "end b border-left-color",
+ "end b border-right-color",
+ "end b border-top-color",
+ "end b color",
+ "end c color",
+ "run a color",
+ "run b border-bottom-color",
+ "run b border-left-color",
+ "run b border-right-color",
+ "run b border-top-color",
+ "run b color",
+ "run c color",
+ "start a color",
+ "start b border-bottom-color",
+ "start b border-left-color",
+ "start b border-right-color",
+ "start b border-top-color",
+ "start b color",
+ "start c color",
+ "rgb(200, 0, 0)rgb(0, 128, 0)",
+ "end a color",
+ "run a color",
+ "start a color"
+ ];
+ (function look(){if(out.length<want.length&&++tries<60){setTimeout(look,100);return;}
+ for(var i=0;i<Math.max(out.length,want.length);i++)console.log((out[i]===want[i]?'PASS ':'FAIL ')+out[i]+(out[i]===want[i]?'':', Chrome: '+want[i]));})();};</script>

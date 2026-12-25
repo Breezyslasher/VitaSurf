@@ -1456,6 +1456,8 @@ int mse_next(struct mse_source *s, enum media_kind kind,
 	pkt->dur_us = f->dur;
 	pkt->size = f->size;
 	pkt->offset = 0;
+	pkt->end_trim = 0;
+	pkt->data = NULL;
 	pkt->key = f->key;
 	cur->last_dts = f->dts;
 	*changed = f->cfg != cur->cfg;

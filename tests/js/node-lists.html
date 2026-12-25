@@ -1,0 +1,102 @@
+<!doctype html>
+<!-- NodeLists: their kind, a live childNodes, and one changed under a loop. The expected lines are Chrome's. --><body><form id=f><input type=radio name=r><input type=radio name=r><label for=q>a</label><input id=q></form><p class=a>x<b>y</b></p><p>z</p><svg><g/></svg>
+<script>var out=[];function note(s){if(!/NOTHINGDROPPED/.test(s))out.push(s);}</script>
+<script>
+function L(s){note(''+s);}
+function D(n,f){var l;try{l=f();L(n+' '+Object.prototype.toString.call(l)+' '+Array.isArray(l)+' '+(l instanceof NodeList)+(l instanceof HTMLCollection)+(l instanceof Array)+' '+l.constructor.name+' '+l.length+' '+typeof l.map+typeof l.push+typeof l.item+typeof l.forEach+typeof l.entries+' '+JSON.stringify(l)+' '+[].concat(l).length+' '+(l[0]&&l[0].nodeName)+' '+String(l)+' '+Object.getPrototypeOf(l).constructor.name);}catch(e){L(n+' '+e);}}
+var d=document,p=d.querySelector('p');
+D('qsa',function(){return d.querySelectorAll('p');});
+D('el.qsa',function(){return d.body.querySelectorAll('b');});
+D('frag.qsa',function(){var f=d.createDocumentFragment();f.append(d.createElement('i'));return f.querySelectorAll('i');});
+D('qsa none',function(){return d.querySelectorAll('zz');});
+D('childNodes',function(){return p.childNodes;});
+D('children',function(){return p.children;});
+D('tags',function(){return d.getElementsByTagName('p');});
+D('class',function(){return d.getElementsByClassName('a');});
+D('byname',function(){return d.getElementsByName('r');});
+D('labels',function(){return d.getElementById('q').labels;});
+D('radios',function(){return d.forms[0].elements.r;});
+D('forms',function(){return d.forms;});
+D('sheets',function(){return d.styleSheets;});
+D('parsedqsa',function(){return new DOMParser().parseFromString('<p>a','text/html').querySelectorAll('p');});
+D('plugins',function(){return navigator.plugins;});
+D('mimes',function(){return navigator.mimeTypes;});
+D('ancestor',function(){return location.ancestorOrigins;});
+var q=d.querySelectorAll('p');q.length=0;L(q.length);q.foo=1;L(q.foo+Object.keys(q)+(0 in q)+('0' in q)+(5 in q)+q.item(0).nodeName+q.item(9));
+var o=[];q.forEach(function(x,i,l){o.push(i,l===q);});L(o);L([...q].length+Array.from(q).length+[].slice.call(q).length+[].map.call(q,function(){return 1;})+Array.prototype.push.apply([],q));
+try{L(q.values().next().value.nodeName+q.entries().next().value+[...q.keys()]);}catch(e){L(e);}
+new MutationObserver(function(l,o){o.disconnect();D('added',function(){return l[0].addedNodes;});D('removed',function(){return l[0].removedNodes;});}).observe(d.body,{childList:true,attributes:true});
+d.body.appendChild(d.createElement('p'));d.body.id='x';
+document.body.insertAdjacentHTML('beforeend','<p id=p>a<b>b</b><i>c</i></p>');
+(function(){
+var p=document.getElementById('p'),c=p.childNodes;
+L('same '+(c===p.childNodes)+' '+(p.children===p.children));
+p.append(document.createElement('u'));L('live '+c.length+' '+c[3]);
+var n=0;while(c.length&&n++<10)p.removeChild(c[0]);L('emptied '+n+' '+p.childNodes.length);
+L(NodeList.prototype.forEach===Array.prototype.forEach);L(NodeList.prototype[Symbol.iterator]===Array.prototype.values);L(NodeList.prototype.keys===Array.prototype.keys);L(NodeList.prototype.entries===Array.prototype.entries);L(HTMLCollection.prototype[Symbol.iterator]===Array.prototype.values);
+L(CSSRuleList.prototype[Symbol.iterator]===Array.prototype.values);
+var q=document.querySelectorAll('p');L((q===document.querySelectorAll('p'))+' '+(document.styleSheets===document.styleSheets));
+var s=document.createElement('style');s.textContent='a{b:c}';document.head.append(s);var r=s.sheet.cssRules;L((r===s.sheet.cssRules)+' '+r.length);s.sheet.insertRule('p{color:red}');L(r.length+' '+r.item(0).cssText+r.item(9));L('sheets '+document.styleSheets.item(0)+document.styleSheets[0].cssRules.length);
+
+/* a list a loop empties, or moves, and one changed ahead of and behind its place */
+var u=document.createElement('ul'),k,f;for(k=0;k<5;k++)u.append(document.createElement('li'),'t'+k);
+c=u.childNodes;L(c.length+c[4].nodeName+c[5].data);u.firstChild.remove();L(c[4].nodeName+c[5].nodeName+c.length+c[9]);
+u.insertBefore(document.createElement('hr'),c[3]);L(c[3].nodeName+c[4].nodeName+c.item(3).nodeName+c.item(10));
+k=0;for(var e of c)if(++k<20&&e.nodeName==='LI')e.remove();L(k+' '+c.length);
+k=[];c.forEach(function(x,j){k.push(j);if(j===1)u.append('more');});L(k);
+f=document.createDocumentFragment();k=0;while(c.length&&k++<50)f.append(c[0]);L(k+' '+c.length+' '+f.childNodes.length+(f.childNodes===f.childNodes));
+u.innerHTML='<li>1<li>2';L(c.length+c[1].textContent);u.textContent='';L(c.length+' '+c[0]);
+L(document.childNodes[document.childNodes.length-1].nodeName+(document.childNodes===document.childNodes));
+L(Object.keys(document.body.childNodes).slice(0,3)+('forEach' in c)+(0 in c)+c.namedItem);
+})();
+</script>
+<script>onload=function(){var want=[
+ "qsa [object NodeList] false truefalsefalse NodeList 2 undefinedundefinedfunctionfunctionfunction {\"0\":{},\"1\":{}} 1 P [object NodeList] NodeList",
+ "el.qsa [object NodeList] false truefalsefalse NodeList 1 undefinedundefinedfunctionfunctionfunction {\"0\":{}} 1 B [object NodeList] NodeList",
+ "frag.qsa [object NodeList] false truefalsefalse NodeList 1 undefinedundefinedfunctionfunctionfunction {\"0\":{}} 1 I [object NodeList] NodeList",
+ "qsa none [object NodeList] false truefalsefalse NodeList 0 undefinedundefinedfunctionfunctionfunction {} 1 undefined [object NodeList] NodeList",
+ "childNodes [object NodeList] false truefalsefalse NodeList 2 undefinedundefinedfunctionfunctionfunction {\"0\":{},\"1\":{}} 1 #text [object NodeList] NodeList",
+ "children [object HTMLCollection] false falsetruefalse HTMLCollection 1 undefinedundefinedfunctionundefinedundefined {\"0\":{}} 1 B [object HTMLCollection] HTMLCollection",
+ "tags [object HTMLCollection] false falsetruefalse HTMLCollection 2 undefinedundefinedfunctionundefinedundefined {\"0\":{},\"1\":{}} 1 P [object HTMLCollection] HTMLCollection",
+ "class [object HTMLCollection] false falsetruefalse HTMLCollection 1 undefinedundefinedfunctionundefinedundefined {\"0\":{}} 1 P [object HTMLCollection] HTMLCollection",
+ "byname [object NodeList] false truefalsefalse NodeList 2 undefinedundefinedfunctionfunctionfunction {\"0\":{},\"1\":{}} 1 INPUT [object NodeList] NodeList",
+ "labels [object NodeList] false truefalsefalse NodeList 1 undefinedundefinedfunctionfunctionfunction {\"0\":{}} 1 LABEL [object NodeList] NodeList",
+ "radios [object RadioNodeList] false truefalsefalse RadioNodeList 2 undefinedundefinedfunctionfunctionfunction {\"0\":{},\"1\":{}} 1 INPUT [object RadioNodeList] RadioNodeList",
+ "forms [object HTMLCollection] false falsetruefalse HTMLCollection 1 undefinedundefinedfunctionundefinedundefined {\"0\":{\"0\":{},\"1\":{},\"2\":{}}} 1 FORM [object HTMLCollection] HTMLCollection",
+ "sheets [object StyleSheetList] false falsefalsefalse StyleSheetList 0 undefinedundefinedfunctionundefinedundefined {} 1 undefined [object StyleSheetList] StyleSheetList",
+ "parsedqsa [object NodeList] false truefalsefalse NodeList 1 undefinedundefinedfunctionfunctionfunction {\"0\":{}} 1 P [object NodeList] NodeList",
+ "plugins [object PluginArray] false falsefalsefalse PluginArray 0 undefinedundefinedfunctionundefinedundefined {} 1 undefined [object PluginArray] PluginArray",
+ "mimes [object MimeTypeArray] false falsefalsefalse MimeTypeArray 0 undefinedundefinedfunctionundefinedundefined {} 1 undefined [object MimeTypeArray] MimeTypeArray",
+ "ancestor [object DOMStringList] false falsefalsefalse DOMStringList 0 undefinedundefinedfunctionundefinedundefined {} 1 undefined [object DOMStringList] DOMStringList",
+ "2",
+ "10,1,footruetruefalsePnull",
+ "0,true,1,true",
+ "61,12",
+ "P0,[object HTMLParagraphElement]0,1",
+ "same true true",
+ "live 4 [object HTMLElement]",
+ "emptied 4 0",
+ "true",
+ "true",
+ "true",
+ "true",
+ "true",
+ "true",
+ "false true",
+ "true 1",
+ "2 p { color: red; }null",
+ "sheets [object CSSStyleSheet]2",
+ "10LIt2",
+ "#textLI9undefined",
+ "HRLIHRnull",
+ "6 6",
+ "0,1,2,3,4,5",
+ "7 0 7true",
+ "22",
+ "0 undefined",
+ "HTMLtrue",
+ "0,1,2truefalseundefined",
+ "added [object NodeList] false truefalsefalse NodeList 1 undefinedundefinedfunctionfunctionfunction {\"0\":{}} 1 P [object NodeList] NodeList",
+ "removed [object NodeList] false truefalsefalse NodeList 0 undefinedundefinedfunctionfunctionfunction {} 1 undefined [object NodeList] NodeList"
+ ];
+ for(var i=0;i<Math.max(out.length,want.length);i++)console.log((out[i]===want[i]?'PASS ':'FAIL ')+out[i]+(out[i]===want[i]?'':', Chrome: '+want[i]));};</script>

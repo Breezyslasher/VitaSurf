@@ -3,7 +3,7 @@
  *
  * WHATWG Streams: ReadableStream and its readers and controllers,
  * WritableStream, TransformStream, the two queuing strategies, and the
- * text encode and decode streams built on them.
+ * text and compression streams built on them (zstream.c has the zlib).
  *
  * These are the real algorithms, not placeholders. A stub here would be
  * worse than nothing: a page that finds ReadableStream on the global
@@ -11,10 +11,6 @@
  * has to deliver. Backpressure, cancellation, locking, tee and pipeTo
  * all behave as specified, because code that uses streams at all tends
  * to use exactly those.
- *
- * CompressionStream and DecompressionStream are deliberately absent:
- * they need zlib, which is C, and an honest missing constructor lets a
- * page choose something else.
  *
  * Style follows the rest of the prelude: functions and var, no classes,
  * so the whole thing parses as one script on a device with no JIT.
@@ -690,8 +686,8 @@ function WritableStream(sink, strategy){
  this._queuedSize = 0;
  var ctrl = new WritableStreamDefaultController();
  ctrl._stream = this;
- ctrl._abortController = typeof AbortController === 'function'
-   ? new AbortController() : null;
+ ctrl._abortController = typeof REAL.AbortController === 'function'
+   ? new REAL.AbortController() : null;
  this._controller = ctrl;
  var self = this;
  var started;
@@ -962,56 +958,119 @@ function streamPipeTo(source, dest, opts){
 
 /* ------------------------------------------------------ TransformStream */
 
+/* A write waits until the readable side wants something, and what goes
+   wrong on one side is told to the other (VitaSurf): a transform that threw
+   had left the readable side open, its reader waiting for good. */
 function TransformStream(transformer, writableStrategy, readableStrategy){
- transformer = transformer === undefined ? {} : transformer;
- var ctrl = new TransformStreamDefaultController();
- var readableController = null;
- var self = this;
+ transformer = transformer === undefined || transformer === null ? {} : transformer;
+ var rs = readableStrategy || {}, ws = writableStrategy || {};
+ if (transformer.readableType !== undefined)
+  throw new RangeError("Invalid readableType");
+ if (transformer.writableType !== undefined)
+  throw new RangeError("Invalid writableType");
+ var ctrl = new TransformStreamDefaultController(), begun = deferred();
+ var readable, writable, wctrl, room = deferred(), full = true, over = null;
  ctrl._transformer = transformer;
 
- this.readable = new ReadableStream({
-  start: function(c){ readableController = c; ctrl._readable = c; },
-  pull: function(){ return undefined; },
-  cancel: function(reason){
-   if (transformer.cancel) return transformer.cancel(reason);
-   return undefined;
-  }
- }, readableStrategy || {});
+ function pressure(on){
+  if (on === full) return;
+  full = on;
+  room.resolve(undefined);
+  room = deferred();
+ }
+ function errorBoth(e){
+  controllerError(ctrl._readable, e);
+  errorWritable(e);
+ }
+ function errorWritable(e){
+  ctrl._transformer = {};
+  writableError(writable, e);
+  if (full) pressure(false);
+ }
+ ctrl._error = errorBoth;
+ ctrl._pressure = function(){ pressure(!controllerShouldPull(ctrl._readable)); };
+ ctrl._errorWritable = errorWritable;
 
- this.writable = new WritableStream({
-  start: function(){
-   return transformer.start ? transformer.start(ctrl) : undefined;
-  },
+ function transform(chunk){
+  var t = ctrl._transformer, p;
+  try {
+   if (t.transform) p = Promise.resolve(t.transform(chunk, ctrl));
+   else { ctrl.enqueue(chunk); return undefined; }	/* the identity */
+  } catch (e) { p = Promise.reject(e); }
+  return p.then(undefined, function(e){ errorBoth(e); throw e; });
+ }
+ /* the transformer's cancel, once, whichever side ends the stream */
+ function cancelled(reason){
+  var t = ctrl._transformer;
+  ctrl._transformer = {};
+  try { return Promise.resolve(t.cancel ? t.cancel(reason) : undefined); }
+  catch (e) { return Promise.reject(e); }
+ }
+
+ writable = new WritableStream({
+  start: function(c){ wctrl = c; return begun.promise; },
   write: function(chunk){
-   if (transformer.transform) return transformer.transform(chunk, ctrl);
-   readableController.enqueue(chunk);	/* the identity transform */
-   return undefined;
-  },
-  close: function(){
-   var p = transformer.flush ? Promise.resolve(transformer.flush(ctrl))
-                             : Promise.resolve(undefined);
-   return p.then(function(){
-    if (!ctrl._terminated) readableController.close();
+   if (!full) return transform(chunk);
+   return room.promise.then(function(){
+    if (writable._state === 'errored') throw writable._storedError;
+    return transform(chunk);
    });
   },
+  close: function(){
+   if (over) return over;
+   var t = ctrl._transformer, p;
+   try { p = Promise.resolve(t.flush ? t.flush(ctrl) : undefined); }
+   catch (e) { p = Promise.reject(e); }
+   ctrl._transformer = {};
+   return over = p.then(function(){
+    if (readable._state === 'errored') throw readable._storedError;
+    if (readable._state === 'readable' && !ctrl._readable._closeRequested)
+     ctrl._readable.close();
+   }, function(e){ controllerError(ctrl._readable, e); throw e; });
+  },
   abort: function(reason){
-   readableController.error(reason);
-   if (transformer.cancel) return transformer.cancel(reason);
-   return undefined;
+   if (over) return over;
+   return over = cancelled(reason).then(function(){
+    controllerError(ctrl._readable, reason);
+   }, function(e){ controllerError(ctrl._readable, e); throw e; });
   }
- }, writableStrategy || {});
- void self;
+ }, ws);
+ void wctrl;
+
+ readable = new ReadableStream({
+  start: function(c){ ctrl._readable = c; return begun.promise; },
+  pull: function(){ pressure(false); return room.promise; },
+  cancel: function(reason){
+   if (over) return over;
+   return over = cancelled(reason).then(function(){
+    errorWritable(reason);
+   }, function(e){ errorWritable(e); throw e; });
+  }
+ }, { highWaterMark: rs.highWaterMark === undefined ? 0 : rs.highWaterMark,
+      size: rs.size });
+ this.readable = readable;
+ this.writable = writable;
+ begun.resolve(transformer.start ? transformer.start(ctrl) : undefined);
+ ignore(begun.promise);
 }
 
-function TransformStreamDefaultController(){ this._terminated = false; }
+function TransformStreamDefaultController(){}
 TransformStreamDefaultController.prototype = {
  constructor: TransformStreamDefaultController,
  get desiredSize(){ return this._readable.desiredSize; },
- enqueue: function(chunk){ this._readable.enqueue(chunk); },
- error: function(e){ this._readable.error(e); },
+ enqueue: function(chunk){
+  var r = this._readable;
+  if (r._closeRequested || r._stream._state !== 'readable')
+   throw typeErr('Readable side is not in a state that permits enqueue');
+  try { controllerEnqueue(r, chunk); }
+  catch (e) { this._errorWritable(e); throw r._stream._storedError; }
+  if (!controllerShouldPull(r)) this._pressure();
+ },
+ error: function(e){ this._error(e); },
  terminate: function(){
-  this._terminated = true;
-  try { this._readable.close(); } catch (e) { /* already closing */ }
+  var r = this._readable;
+  if (!r._closeRequested && r._stream._state === 'readable') r.close();
+  this._errorWritable(typeErr('The transform stream has been terminated'));
  }
 };
 
@@ -1036,7 +1095,7 @@ ByteLengthQueuingStrategy.prototype = {
 /* ------------------------------------------------------- text transforms */
 
 function TextDecoderStream(label, options){
- var dec = new TextDecoder(label, options);
+ var dec = new REAL.TextDecoder(label, options);
  var t = new TransformStream({
   transform: function(chunk, c){
    var s = dec.decode(chunk, { stream: true });
@@ -1055,7 +1114,7 @@ function TextDecoderStream(label, options){
 }
 
 function TextEncoderStream(){
- var enc = new TextEncoder();
+ var enc = new REAL.TextEncoder();
  var t = new TransformStream({
   transform: function(chunk, c){
    var b = enc.encode(String(chunk));
@@ -1065,6 +1124,36 @@ function TextEncoderStream(){
  this.readable = t.readable;
  this.writable = t.writable;
  this.encoding = 'utf-8';
+}
+
+/* ------------------------------------------------- compression streams */
+
+function zlibStream(self, name, compress, args){
+ if (args.length < 1) throw typeErr("Failed to construct '" + name +
+  "': 1 argument required, but only 0 present.");
+ var format = String(args[0]), z = NV.__vitaZNew(compress, format);
+ if (z === null) throw typeErr("Failed to construct '" + name +
+  "': Unsupported compression format: '" + format + "'");
+ function put(c, bytes){
+  var out = NV.__vitaZRun(z, bytes);
+  if (out !== null) c.enqueue(new Uint8Array(out));
+ }
+ var t = new TransformStream({
+  transform: function(chunk, c){
+   if (chunk instanceof DataView)
+    chunk = new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength);
+   put(c, chunk === undefined ? null : chunk);
+  },
+  flush: function(c){ put(c, undefined); z = null; }
+ });
+ self.readable = t.readable;
+ self.writable = t.writable;
+}
+function CompressionStream(format){
+ zlibStream(this, 'CompressionStream', true, arguments);
+}
+function DecompressionStream(format){
+ zlibStream(this, 'DecompressionStream', false, arguments);
 }
 
 /* ------------------------------------------------------------- exposure */
@@ -1084,10 +1173,14 @@ W.CountQueuingStrategy = CountQueuingStrategy;
 W.ByteLengthQueuingStrategy = ByteLengthQueuingStrategy;
 W.TextDecoderStream = TextDecoderStream;
 W.TextEncoderStream = TextEncoderStream;
+W.CompressionStream = CompressionStream;
+W.DecompressionStream = DecompressionStream;
 /* their attributes are their interfaces', on the prototypes (VitaSurf) */
 NV.__vitaHideSlots(TransformStream, ['readable', 'writable'], null);
 NV.__vitaHideSlots(TextDecoderStream, ['encoding', 'fatal', 'ignoreBOM', 'readable', 'writable'], null);
 NV.__vitaHideSlots(TextEncoderStream, ['encoding', 'readable', 'writable'], null);
+NV.__vitaHideSlots(CompressionStream, ['readable', 'writable'], null);
+NV.__vitaHideSlots(DecompressionStream, ['readable', 'writable'], null);
 NV.__vitaHideSlots(CountQueuingStrategy, ['highWaterMark'], null);
 NV.__vitaHideSlots(ByteLengthQueuingStrategy, ['highWaterMark'], null);
 

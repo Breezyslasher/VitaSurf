@@ -1,0 +1,50 @@
+diff --git a/src/parse/language.c b/src/parse/language.c
+index 5a41178..43b3e29 100644
+--- a/src/parse/language.c
++++ b/src/parse/language.c
+@@ -5640,6 +5640,45 @@ static css_error keep_declaration(css_language *c, css_style *style,
+ 		}
+ 		return css__keep_value(c, style, "text-wrap-style", 15, "auto", 4);
+ 	}
++	if (len == 19 && strncmp(name, "-webkit-text-stroke", 19) == 0) {
++		/* a width and a colour, whichever is first */
++		size_t a = 0, al, cs = 0, cl = 0, ws = 0, wl = 0;
++
++		for (; (al = kept_word(text, n, &a)) != 0; a += al) {
++			char c = text[a];
++			bool wide = (c >= '0' && c <= '9') || c == '.' ||
++				c == '+' || (al == 4 && strncmp(text + a,
++					"thin", 4) == 0) || (al == 6 &&
++				strncmp(text + a, "medium", 6) == 0) ||
++				(al == 5 && strncmp(text + a, "thick",
++					5) == 0) || (al > 5 && strncmp(
++					text + a, "calc(", 5) == 0);
++
++			if (wide) {
++				ws = a;
++				wl = al;
++			} else {
++				cs = a;
++				cl = al;
++			}
++		}
++		/* a keyword of every property's is both's */
++		if (wl == 0 && ((cl == 7 && (strncmp(text + cs, "inherit",
++				7) == 0 || strncmp(text + cs, "initial",
++				7) == 0)) || (cl == 5 && strncmp(text + cs,
++				"unset", 5) == 0))) {
++			ws = cs;
++			wl = cl;
++		}
++		error = css__keep_value(c, style, "-webkit-text-stroke-width",
++				25, wl > 0 ? text + ws : "0px",
++				wl > 0 ? wl : 3);
++		if (error != CSS_OK)
++			return error;
++		return css__keep_value(c, style, "-webkit-text-stroke-color",
++				25, cl > 0 ? text + cs : "currentcolor",
++				cl > 0 ? cl : 12);
++	}
+ 	if (len == 22 && strncmp(name, "contain-intrinsic-size", 22) == 0) {
+ 		size_t a = 0, al = kept_word(text, n, &a), b = a + al, bl;
+ 

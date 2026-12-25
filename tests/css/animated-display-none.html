@@ -1,0 +1,13 @@
+<!DOCTYPE html>
+<!-- An element its rules hide is not animated by them, and one an animation hides goes on with it. The values are Chrome's. -->
+<script>var out=[];function note(s){if(!/NOTHINGDROPPED/.test(s))out.push(s);}</script>
+<style>body{margin:0;font:0/0 a}div{width:50px;height:20px}@keyframes k{from{display:block;opacity:0}to{display:block;opacity:1}}@keyframes o{from{display:none}to{display:block}}@keyframes h{to{display:none}}
+#a{display:none;animation:k .4s 1 forwards}#b{display:none;animation:o .4s 1 forwards}#c{animation:h .3s forwards}#d{animation:o 1s infinite}#e i{display:block;height:7px;animation:k .2s}#e{animation:o .3s;height:auto}</style><body><div id=a></div><div id=b></div><div id=c></div><div id=d></div><div id=e><i></i></div><script>
+var $=function(i){return document.getElementById(i)},E=[];document.addEventListener('animationend',function(e){E.push((e.target.id||'i')+e.animationName)});document.addEventListener('animationcancel',function(e){E.push('x'+(e.target.id||'i')+e.animationName)});
+function s(){return 'abcde'.split('').map(function(i){return i+$(i).offsetHeight+getComputedStyle($(i)).display[0]+Math.round(getComputedStyle($(i)).opacity)}).join(' ')}
+setTimeout(function(){note(''+s()+' '+E.sort())},1530);
+</script>
+<script>setTimeout(function(){var want=[
+ "a0n1 b0n1 c0n1 d20b1 e7b1 ch,eo,ik"
+ ];
+ for(var i=0;i<Math.max(out.length,want.length);i++)console.log((out[i]===want[i]?'PASS ':'FAIL ')+out[i]+(out[i]===want[i]?'':', Chrome: '+want[i]));},3300);</script>

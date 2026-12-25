@@ -1,0 +1,117 @@
+<!doctype html>
+<!-- A sheet's rules of every kind: their interfaces, texts and members, and keyframes read and changed. The expected lines are Chrome's. -->
+<script>var out=[];function note(s){if(!/NOTHINGDROPPED/.test(s))out.push(s);}</script>
+<style id=s>
+@charset "utf-8";
+@import url("data:text/css,") screen;
+@namespace svg url(http://www.w3.org/2000/svg);
+@layer a,b;
+@keyframes K{from{top:0}50%,60%{top:1px!important;left:RED}to{top:2px}}
+@layer a{p{color:red}}
+@container box (min-width:10px){p{color:red}q{color:blue}}
+@supports (display:grid) and (not (foo:bar)){p{color:red}}
+@media screen and (min-width:1px){@media print{p{top:0}}p{left:0}}
+@property --x{syntax:"<length>";inherits:false;initial-value:1px}
+@scope (.a) to (.b){p{color:red}}
+@starting-style{p{opacity:0}}
+@font-face{font-family:F;src:url(x)}
+@page :first{margin:1cm}
+@counter-style c{system:cyclic;symbols:"a"}
+.n{color:red;&:hover{color:blue}@media print{top:0}.m &{left:0}}
+@-webkit-keyframes W{0%{top:0}}
+@unknown x{y:z}
+@layer{q{top:0}}
+</style>
+<script>function L(s){note(''+s);}
+var sh=document.getElementById('s').sheet,R=sh.cssRules;
+function D(r,i){var o=[],k;for(k of ['type','name','conditionText','containerName','containerQuery','start','end','syntax','inherits','initialValue','namespaceURI','prefix','href','keyText','selectorText','nameList','layerName','supportsText','media','system','symbols'])
+ {var v;try{v=r[k];}catch(e){v=e.name;}if(v!==undefined)o.push(k+'='+(v&&v.mediaText!==undefined?v.mediaText:v));}
+ L(i+Object.prototype.toString.call(r)+' '+r.constructor.name+' '+o.join(' ')+' len '+(r.cssRules?r.cssRules.length:'-')+' parent '+(r.parentRule&&r.parentRule.constructor.name)+(r.parentStyleSheet===sh)+(r instanceof CSSRule)+(r instanceof CSSGroupingRule)+(r instanceof CSSConditionRule));
+ L(i+JSON.stringify(r.cssText));
+ if(r.cssRules)[].forEach.call(r.cssRules,function(q,j){D(q,i+'.'+j);});}
+[].forEach.call(R,function(r,i){D(r,i);});
+var K=[].filter.call(R,function(r){return r.name==='K';})[0];
+L(K.findRule('from').cssText+K.findRule('60%, 50%')+K.findRule('50%,60%').keyText+K.findRule('100%').cssText+K.length);
+K.appendRule('75%{top:9px}');L(K.cssRules.length+K.cssRules[K.cssRules.length-1].cssText);K.deleteRule('from');L(K.cssRules.length+JSON.stringify(K.cssText));
+K.cssRules[0].style.top='5px';K.cssRules[0].keyText='10%';L(K.cssRules[0].cssText+K.cssRules[0].style.parentRule.keyText);K.name='Z';L(K.cssText.slice(0,14));
+try{K.cssRules[0].keyText='abc';}catch(e){L(e.name);}
+</script>
+<script>onload=function(){var want=[
+ "0[object CSSImportRule] CSSImportRule type=3 href=data:text/css, layerName=null supportsText=null media=screen len - parent nulltruetruefalsefalse",
+ "0\"@import url(\\\"data:text/css,\\\") screen;\"",
+ "1[object CSSNamespaceRule] CSSNamespaceRule type=10 namespaceURI=http://www.w3.org/2000/svg prefix=svg len - parent nulltruetruefalsefalse",
+ "1\"@namespace svg url(\\\"http://www.w3.org/2000/svg\\\");\"",
+ "2[object CSSLayerStatementRule] CSSLayerStatementRule type=0 nameList=a,b len - parent nulltruetruefalsefalse",
+ "2\"@layer a, b;\"",
+ "3[object CSSKeyframesRule] CSSKeyframesRule type=7 name=K len 3 parent nulltruetruefalsefalse",
+ "3\"@keyframes K { \\n  0% { top: 0px; }\\n  50%, 60% { }\\n  100% { top: 2px; }\\n}\"",
+ "3.0[object CSSKeyframeRule] CSSKeyframeRule type=8 keyText=0% len - parent CSSKeyframesRuletruetruefalsefalse",
+ "3.0\"0% { top: 0px; }\"",
+ "3.1[object CSSKeyframeRule] CSSKeyframeRule type=8 keyText=50%, 60% len - parent CSSKeyframesRuletruetruefalsefalse",
+ "3.1\"50%, 60% { }\"",
+ "3.2[object CSSKeyframeRule] CSSKeyframeRule type=8 keyText=100% len - parent CSSKeyframesRuletruetruefalsefalse",
+ "3.2\"100% { top: 2px; }\"",
+ "4[object CSSLayerBlockRule] CSSLayerBlockRule type=0 name=a len 1 parent nulltruetruetruefalse",
+ "4\"@layer a {\\n  p { color: red; }\\n}\"",
+ "4.0[object CSSStyleRule] CSSStyleRule type=1 selectorText=p len 0 parent CSSLayerBlockRuletruetruefalsefalse",
+ "4.0\"p { color: red; }\"",
+ "5[object CSSContainerRule] CSSContainerRule type=0 conditionText=box (min-width: 10px) containerName=box containerQuery=(min-width: 10px) len 2 parent nulltruetruetruetrue",
+ "5\"@container box (min-width: 10px) {\\n  p { color: red; }\\n  q { color: blue; }\\n}\"",
+ "5.0[object CSSStyleRule] CSSStyleRule type=1 selectorText=p len 0 parent CSSContainerRuletruetruefalsefalse",
+ "5.0\"p { color: red; }\"",
+ "5.1[object CSSStyleRule] CSSStyleRule type=1 selectorText=q len 0 parent CSSContainerRuletruetruefalsefalse",
+ "5.1\"q { color: blue; }\"",
+ "6[object CSSSupportsRule] CSSSupportsRule type=12 conditionText=(display:grid) and (not (foo:bar)) len 1 parent nulltruetruetruetrue",
+ "6\"@supports (display:grid) and (not (foo:bar)) {\\n  p { color: red; }\\n}\"",
+ "6.0[object CSSStyleRule] CSSStyleRule type=1 selectorText=p len 0 parent CSSSupportsRuletruetruefalsefalse",
+ "6.0\"p { color: red; }\"",
+ "7[object CSSMediaRule] CSSMediaRule type=4 conditionText=screen and (min-width: 1px) media=screen and (min-width: 1px) len 2 parent nulltruetruetruetrue",
+ "7\"@media screen and (min-width: 1px) {\\n  @media print {\\n  p { top: 0px; }\\n}\\n  p { left: 0px; }\\n}\"",
+ "7.0[object CSSMediaRule] CSSMediaRule type=4 conditionText=print media=print len 1 parent CSSMediaRuletruetruetruetrue",
+ "7.0\"@media print {\\n  p { top: 0px; }\\n}\"",
+ "7.0.0[object CSSStyleRule] CSSStyleRule type=1 selectorText=p len 0 parent CSSMediaRuletruetruefalsefalse",
+ "7.0.0\"p { top: 0px; }\"",
+ "7.1[object CSSStyleRule] CSSStyleRule type=1 selectorText=p len 0 parent CSSMediaRuletruetruefalsefalse",
+ "7.1\"p { left: 0px; }\"",
+ "8[object CSSPropertyRule] CSSPropertyRule type=0 name=--x syntax=<length> inherits=false initialValue=1px len - parent nulltruetruefalsefalse",
+ "8\"@property --x { syntax: \\\"<length>\\\"; inherits: false; initial-value: 1px; }\"",
+ "9[object CSSScopeRule] CSSScopeRule type=0 start=.a end=.b len 1 parent nulltruetruetruefalse",
+ "9\"@scope (.a) to (.b) {\\n  p { color: red; }\\n}\"",
+ "9.0[object CSSStyleRule] CSSStyleRule type=1 selectorText=p len 0 parent CSSScopeRuletruetruefalsefalse",
+ "9.0\"p { color: red; }\"",
+ "10[object CSSStartingStyleRule] CSSStartingStyleRule type=0 len 1 parent nulltruetruetruefalse",
+ "10\"@starting-style {\\n  p { opacity: 0; }\\n}\"",
+ "10.0[object CSSStyleRule] CSSStyleRule type=1 selectorText=p len 0 parent CSSStartingStyleRuletruetruefalsefalse",
+ "10.0\"p { opacity: 0; }\"",
+ "11[object CSSFontFaceRule] CSSFontFaceRule type=5 len - parent nulltruetruefalsefalse",
+ "11\"@font-face { font-family: F; src: url(\\\"x\\\"); }\"",
+ "12[object CSSPageRule] CSSPageRule type=6 selectorText=:first len 0 parent nulltruetruetruefalse",
+ "12\"@page :first { margin: 1cm; }\"",
+ "13[object CSSCounterStyleRule] CSSCounterStyleRule type=11 name=c prefix= system=cyclic symbols=\"a\" len - parent nulltruetruefalsefalse",
+ "13\"@counter-style c { system: cyclic; symbols: \\\"a\\\"; }\"",
+ "14[object CSSStyleRule] CSSStyleRule type=1 selectorText=.n len 3 parent nulltruetruefalsefalse",
+ "14\".n {\\n  color: red;\\n  &:hover { color: blue; }\\n  @media print {\\n  top: 0px;\\n}\\n  .m & { left: 0px; }\\n}\"",
+ "14.0[object CSSStyleRule] CSSStyleRule type=1 selectorText=&:hover len 0 parent CSSStyleRuletruetruefalsefalse",
+ "14.0\"&:hover { color: blue; }\"",
+ "14.1[object CSSMediaRule] CSSMediaRule type=4 conditionText=print media=print len 1 parent CSSStyleRuletruetruetruetrue",
+ "14.1\"@media print {\\n  top: 0px;\\n}\"",
+ "14.1.0[object CSSNestedDeclarations] CSSNestedDeclarations type=0 len - parent CSSMediaRuletruetruefalsefalse",
+ "14.1.0\"top: 0px;\"",
+ "14.2[object CSSStyleRule] CSSStyleRule type=1 selectorText=.m & len 0 parent CSSStyleRuletruetruefalsefalse",
+ "14.2\".m & { left: 0px; }\"",
+ "15[object CSSKeyframesRule] CSSKeyframesRule type=7 name=W len 1 parent nulltruetruefalsefalse",
+ "15\"@-webkit-keyframes W { \\n  0% { top: 0px; }\\n}\"",
+ "15.0[object CSSKeyframeRule] CSSKeyframeRule type=8 keyText=0% len - parent CSSKeyframesRuletruetruefalsefalse",
+ "15.0\"0% { top: 0px; }\"",
+ "16[object CSSLayerBlockRule] CSSLayerBlockRule type=0 name= len 1 parent nulltruetruetruefalse",
+ "16\"@layer {\\n  q { top: 0px; }\\n}\"",
+ "16.0[object CSSStyleRule] CSSStyleRule type=1 selectorText=q len 0 parent CSSLayerBlockRuletruetruefalsefalse",
+ "16.0\"q { top: 0px; }\"",
+ "0% { top: 0px; }null50%, 60%100% { top: 2px; }3",
+ "475% { top: 9px; }",
+ "3\"@keyframes K { \\n  50%, 60% { }\\n  100% { top: 2px; }\\n  75% { top: 9px; }\\n}\"",
+ "10% { top: 5px; }10%",
+ "@keyframes Z {",
+ "SyntaxError"
+ ];
+ for(var i=0;i<Math.max(out.length,want.length);i++)console.log((out[i]===want[i]?'PASS ':'FAIL ')+out[i]+(out[i]===want[i]?'':', Chrome: '+want[i]));};</script>

@@ -82,3 +82,23 @@ It is off by default, as a line per request on the memory card costs time.
 ## FlareSolverr's address
 
 The solver's host is looked up by `vita_resolve` from the main loop's polls before the thread that asks it starts (`address_known` in `vita_flaresolverr.c`), as curl never looks a name up here; `vita_resolve` is the main thread's alone. A clearance cookie's expiry is held to 2038, the end of a 32-bit time_t.
+
+A page's requests carry cookies as the Fetch standard has them: a `fetch()`'s `credentials` or `withCredentials`, and by default to the page's own origin alone (`XHR_CRED_*` in `qjs.c`, `FETCH_META_NO_CREDENTIALS`, patch 0837); every request had carried them, and `omit` was not heard. One made without them takes no Set-Cookie either. An answer to one with them needs `Access-Control-Allow-Credentials: true` and the page's origin by name. A `no-cors` request to another origin resolves with an opaque response where it was rejected. There is no preflight. `tests/navigation/sandbox-test.sh`.
+
+A request of a page's whose TLS handshake fails ends with `FETCH_SSL_ERR`, not `FETCH_ERROR`: `xhr_fetch_callback` (`qjs.c`) and `media_fetch.c` had no case for it, so `fetch()`, XMLHttpRequest and a video never settled, and the page's close ended a fetch curl had freed (valgrind, bbc.com). Every fetch callback must take each of `FETCH_ERROR`, `FETCH_TIMEDOUT`, `FETCH_CERT_ERR` and `FETCH_SSL_ERR` as an end. `tests/navigation/tls-failure-test.sh`.
+
+## Methods, preflights and synchronous requests
+
+Every script's request that was not a GET went out as a POST and a HEAD as a GET, as the fetch layer knew no others: a page that saves with PUT or PATCH, or deletes with DELETE, got its server's answer to a POST. `fetch_start` takes the method now as a pretend header (`FETCH_METHOD_HEADER`, patch 0980) that no page can give, and curl's `CUSTOMREQUEST` and `NOBODY` have it. A redirect keeps the method and body, but for a POST's 301 or 302 and any but a HEAD's 303, which go on as a GET (`xhr_fetch_callback`); all had, a 307 too. `redirect: 'manual'` and `'error'` are heeded, and `redirected` is whether it was.
+
+A request to another site that a form could not make (another method, or a header that is not CORS-safelisted) is asked about first with OPTIONS, as every browser does, and not made if the answer does not allow it (`xhr_must_ask`, `xhr_preflight_ok`); what a site allows is kept for as long as it says, 16 of them, 2 hours at most. A page sees of another site's answer only the headers it exposes, and of none its cookies (`xhr_hide_headers`).
+
+A synchronous XMLHttpRequest (`open` with a third argument of false) had been made as any other, so what the page read right after it was empty. `send` waits in `__vitaFetchWait` for it now: `fetch_wait` lets every transfer run and hands on what comes for that one alone, so nothing else of the page or browser is entered, for 30 s at most, which do not count as the script's time. Inside a fetcher's own callback it cannot, and is a NetworkError. `tests/fetch/methods-test.sh` has Chrome's answers to all of this, in a worker too.
+
+## Fetch and its objects, and answers read as they come
+
+`fetch` was an XMLHttpRequest whose Response came once the whole body had, so a page that shows an answer while it is written, a chat's or a feed's, showed nothing until its end. `fetchRun` in `prelude.js` asks `__vitaFetch` for the pieces, as EventSource does, and hands the Response over with the headers; a `LiveBody` keeps what comes for every body that reads it, a clone's too, and lets go of what the only one has read. An answer that is not a 2xx, and one with an `integrity`, is told of whole. An XMLHttpRequest that reads text and listens for `progress` or `readystatechange` has its pieces the same way (`xhrWatched`), with `responseText` as far as it goes. An answer shorter than its Content-Length is an error to a page (`xhr_cut_short`), as in Chrome.
+
+What is kept of an answer has a limit, a quarter of the free heap between 8 and 32 MB (`xhr_max_body`), where it was 8; what a page reads as it comes has none.
+
+Headers, Request and Response are as the Fetch standard has them, each with its state in a WeakMap's record: headers sorted and checked, a server's not to be changed, a body read once, statuses, modes and the rest refused where they are not valid, and a Request's signal its own, made when first asked for. The body and the stream of it are one record for both (`bodyMake`, `bodyRead`, `bodyStream`). `__vitaResponse` makes one with an address, for the Cache API. `statusText` is the server's, empty over HTTP/2. `tests/fetch/objects-test.sh` and `stream-test.sh` have Chrome's answers. Not done: a request's `cache` mode sends no headers of its own.

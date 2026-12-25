@@ -47,6 +47,27 @@ check('getPropertyType',tt.getPropertyType('div','innerHTML')==='TrustedHTML'&&
  tt.getPropertyType('script','src')==='TrustedScriptURL'&&
  tt.getPropertyType('div','title')===null);
 check('toString needs its own kind',throws(function(){TrustedHTML.prototype.toString.call(u);},TypeError));
+/* eval runs a TrustedScript's text, and gives any other object back */
+var s=tt.createPolicy('code',{createScript:function(t){return t;}});
+var ts=s.createScript('var ttGlobal=40+2;ttGlobal');
+check('indirect eval runs a TrustedScript',(0,eval)(ts)===42&&window.ttGlobal===42);
+(0,eval)(s.createScript('function ttFn(){return "ran";}'));
+check('and defines its functions',typeof window.ttFn==='function'&&ttFn()==='ran');
+check('direct eval runs it in its scope',(function(){var local=7;
+ return eval(s.createScript('local+1'));})()===8);
+check('new Function takes one',new Function(s.createScript('return 5'))()===5);
+check('an empty one is undefined',(0,eval)(tt.emptyScript)===undefined);
+check('its error is thrown',throws(function(){(0,eval)(s.createScript('}'));},SyntaxError));
+check('eval gives other objects back',[h,u,{toString:function(){return '1';}},
+ new String('1+1'),[1]].every(function(o){return (0,eval)(o)===o;}));
+check('one made from its prototype is no TrustedScript',(function(){
+ var o=Object.create(TrustedScript.prototype);return (0,eval)(o)===o;})());
+/* and one made in another frame is one here */
+var other=document.createElement('iframe');document.body.appendChild(other);
+var op=other.contentWindow.trustedTypes.createPolicy('code',{createScript:function(t){return t;}});
+check('one of another frame runs',(0,eval)(op.createScript('6*7'))===42);
+check('and one of ours in its eval',(0,other.contentWindow.eval)(s.createScript('this===self&&this!==parent')));
+other.remove();
 out.push('done');
 document.getElementById('out').textContent=out.join('\n');
 out.forEach(function(l){console.log('trusted-types: '+l);});

@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<!-- A style put in with the elements it is for is in what they measure at once, at every stage of a load. The values are Chrome's. -->
+<script>var out=[];function note(s){if(!/NOTHINGDROPPED/.test(s))out.push(s);}</script>
+<style>body{margin:0;font:0/0 a}</style><body><div id=k style="height:50px"></div><script>
+function run(n){
+ var s=document.createElement('style');s.textContent='.b'+n+'{height:'+(30+n)+'px}.b'+n+' p{width:40px;height:20px;margin:0}';document.head.appendChild(s);
+ var d=document.createElement('div');d.className='b'+n;d.innerHTML='<p>x</p>';document.body.appendChild(d);
+ var o=[d.clientHeight,d.firstChild.offsetWidth,d.firstChild.getBoundingClientRect().height];
+ s.textContent+='.b'+n+'{height:77px}';o.push(d.offsetHeight);
+ s.sheet.insertRule('.b'+n+'{height:88px}',s.sheet.cssRules.length);o.push(d.offsetHeight);
+ s.disabled=true;s.sheet.disabled=true;o.push(d.offsetHeight);
+ s.sheet.disabled=false;s.remove();o.push(d.offsetHeight);
+ 
+ note(''+n+' '+o.join(' '));
+}
+run(1);
+document.addEventListener('DOMContentLoaded',function(){run(2)});
+onload=function(){run(3);setTimeout(function(){run(4)},300);setTimeout(function(){run(5)},900)};
+</script>
+<script>setTimeout(function(){var want=[
+ "1 31 40 20 77 88 0 0",
+ "2 32 40 20 77 88 0 0",
+ "3 33 40 20 77 88 0 0",
+ "4 34 40 20 77 88 0 0",
+ "5 35 40 20 77 88 0 0"
+ ];
+ for(var i=0;i<Math.max(out.length,want.length);i++)console.log((out[i]===want[i]?'PASS ':'FAIL ')+out[i]+(out[i]===want[i]?'':', Chrome: '+want[i]));},1800);</script>

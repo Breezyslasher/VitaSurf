@@ -1,0 +1,182 @@
+diff --git a/src/lex/lex.c b/src/lex/lex.c
+index 565721e..2815926 100644
+--- a/src/lex/lex.c
++++ b/src/lex/lex.c
+@@ -1924,6 +1924,37 @@ css_error consumeEscape(css_lexer *lexer, bool nl)
+ 	return CSS_OK;
+ }
+ 
++/**
++ * Consume the plain ASCII a url() or a string goes on with, in one step
++ * (VitaSurf).
++ *
++ * A data: URL is tens or hundreds of kilobytes of it, and each character was
++ * peeked and appended by itself. What is left goes a character at a time.
++ *
++ * \param lexer   The lexer instance
++ * \param string  Whether it is in a string, where ' ' and ')' may be too
++ */
++static css_error consumePlainChars(css_lexer *lexer, bool string)
++{
++	const parserutils_buffer *utf8 = lexer->input->utf8;
++	size_t from = lexer->input->cursor + lexer->bytesReadForToken;
++	size_t at = from;
++
++	while (at < utf8->length) {
++		uint8_t c = utf8->data[at];
++
++		if (c >= 0x80 || c == '\\' ||
++				!(string ? startStringChar(c) : startURLChar(c)))
++			break;
++		at++;
++	}
++	if (at > from) {
++		APPEND(lexer, utf8->data + from, at - from);
++	}
++
++	return CSS_OK;
++}
++
+ css_error consumeNMChars(css_lexer *lexer)
+ {
+ 	const uint8_t *cptr;
+@@ -2052,6 +2083,10 @@ css_error consumeStringChars(css_lexer *lexer)
+ 	/* stringchar = urlchar | ' ' | ')' | '\' nl */
+ 
+ 	do {
++		error = consumePlainChars(lexer, true);
++		if (error != CSS_OK)
++			return error;
++
+ 		perror = parserutils_inputstream_peek(lexer->input,
+ 				lexer->bytesReadForToken, &cptr, &clen);
+ 		if (perror != PARSERUTILS_OK && perror != PARSERUTILS_EOF)
+@@ -2220,6 +2255,10 @@ css_error consumeURLChars(css_lexer *lexer)
+ 	/* urlchar = [\t!#-&(*-~] | nonascii | escape */
+ 
+ 	do {
++		error = consumePlainChars(lexer, false);
++		if (error != CSS_OK)
++			return error;
++
+ 		perror = parserutils_inputstream_peek(lexer->input,
+ 				lexer->bytesReadForToken, &cptr, &clen);
+ 		if (perror != PARSERUTILS_OK && perror != PARSERUTILS_EOF)
+diff --git a/src/parse/nesting.c b/src/parse/nesting.c
+index 19eccd1..b456cf1 100644
+--- a/src/parse/nesting.c
++++ b/src/parse/nesting.c
+@@ -185,6 +185,32 @@ static void nest_skip_leading(const char **p, size_t *n)
+ 	}
+ }
+ 
++/**
++ * Is what follows \a i inside an unquoted url() begun after \a from
++ * (VitaSurf)? A ';', a brace or a slash there is the address's own: a
++ * data: URL's ";base64," ended the declaration, and what came after was
++ * read as the start of a rule.
++ */
++static bool nest_in_url(const char *s, size_t from, size_t i)
++{
++	size_t k, j;
++
++	if (i <= from || memchr(s + from, '(', i - from) == NULL)
++		return false;
++	for (k = i; k > from; k--) {
++		if (s[k - 1] == ')')
++			return false;
++		if (s[k - 1] == '(')
++			break;
++	}
++	if (k < from + 4 || strncasecmp(s + k - 4, "url", 3) != 0)
++		return false;
++	for (j = k; j < i && (s[j] == ' ' || s[j] == '\t' || s[j] == '\n' ||
++			s[j] == '\r' || s[j] == '\f'); j++)
++		;
++	return j == i || (s[j] != '"' && s[j] != '\'');
++}
++
+ /*
+  * The bytes the scan below has to stop at (VitaSurf). Everything else
+  * is stepped over in a tight loop: calling nest_step() for every byte of
+@@ -266,6 +292,10 @@ bool css__source_has_nesting(const char *s, size_t n)
+ 			break;
+ 		c = s[i];
+ 
++		if (c != '"' && c != '\'' && nest_in_url(s, prelude_at, i)) {
++			i++;
++			continue;
++		}
+ 		if (c == '{') {
+ 			const char *pre = s + prelude_at;
+ 			size_t pren = i - prelude_at;
+@@ -544,6 +574,11 @@ static void flatten_block(nscan *sc, const char *par, size_t parn,
+ 	while (sc->i < sc->n) {
+ 		char c = sc->s[sc->i];
+ 
++		if ((c == ';' || c == '{' || c == '}' || c == '/') &&
++				nest_in_url(sc->s, start, sc->i)) {
++			sc->i++;
++			continue;
++		}
+ 		if (c == '{') {
+ 			const char *pre = sc->s + start;
+ 			size_t pren = sc->i - start;
+@@ -1121,6 +1156,10 @@ css_error css__rewrite_selectors(const char *src, size_t len,
+ 			break;
+ 		c = src[i];
+ 
++		if (c != '"' && c != '\'' && nest_in_url(src, start, i)) {
++			i++;
++			continue;
++		}
+ 		if (c == '/' && i + 1 < len && src[i + 1] == '*') {
+ 			size_t j = i + 2;
+ 
+@@ -1362,6 +1401,11 @@ css_error css__rewrite_scope(const char *src, size_t len,
+ 	while (i < len) {
+ 		char c = src[i];
+ 
++		if ((c == ';' || c == '{' || c == '}' || c == '/') &&
++				nest_in_url(src, pre, i)) {
++			i++;
++			continue;
++		}
+ 		if (c == '"' || c == '\'') {
+ 			char q = c;
+ 
+diff --git a/src/select/arena.c b/src/select/arena.c
+index 6dc6c51..4c6541e 100644
+--- a/src/select/arena.c
++++ b/src/select/arena.c
+@@ -620,6 +620,12 @@ bool css_computed_style_same_boxes(const css_computed_style *a,
+ 
+ 	tmp = *a;
+ 	same_boxes_overlay(&tmp, b);
++	/* in the flow either way, moved from its place in it or not */
++	if ((css_computed_position(a) == CSS_POSITION_STATIC ||
++			css_computed_position(a) == CSS_POSITION_RELATIVE) &&
++			(css_computed_position(b) == CSS_POSITION_STATIC ||
++			css_computed_position(b) == CSS_POSITION_RELATIVE))
++		overlay_position(&tmp, b);
+ 
+ 	return css__arena_style_is_equal(&tmp,
+ 			(struct css_computed_style *) b);
+diff --git a/src/stylesheet.c b/src/stylesheet.c
+index 54861fa..21ef0b4 100644
+--- a/src/stylesheet.c
++++ b/src/stylesheet.c
+@@ -4136,7 +4136,12 @@ static bool rs_subject_under_key(const css_selector *sel,
+ 	const css_selector *c = sel;
+ 	lwc_string *name;
+ 
+-	while (c != at && c->combinator != NULL) {
++	/* the compound with the :has() counts too: what the rule styles is
++	 * under the elements it can match. ".zone__items:has(...) >
++	 * :nth-last-child(n)::after" had found no key, and cnn.com's page
++	 * was built again seven times */
++	for (bool last = false; !last && c->combinator != NULL; ) {
++		last = c == at;
+ 		if (c->data.comb != CSS_COMBINATOR_ANCESTOR &&
+ 				c->data.comb != CSS_COMBINATOR_PARENT)
+ 			return false;

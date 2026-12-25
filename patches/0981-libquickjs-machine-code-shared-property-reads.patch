@@ -1,0 +1,269 @@
+From: VitaSurf
+Subject: [PATCH] Machine code: one piece of code for property reads
+
+Each property read had its look at the shapes in line, some forty words,
+over half of all the code made. They share one piece now, made with the
+heap (jit_make_get), and an exit looks its opcode up by its number. A
+third less code: 519 KB for 776 of acorn's.
+
+diff --git a/quickjs-jit.h b/quickjs-jit.h
+index 64a69d2..590c787 100644
+--- a/quickjs-jit.h
++++ b/quickjs-jit.h
+@@ -74,11 +74,12 @@ typedef struct JitIC {
+     struct JitIC *next;
+ } JitIC;
+ 
+-typedef struct JitSite {
++typedef struct JitSite {     /* pc_off first: machine code reads it */
+     int pc_off, next;        /* next: the native word of the opcode after */
+     uint16_t kind, count;
+     JitIC *ic;
+ } JitSite;
++_Static_assert(!(sizeof(JitSite) & (sizeof(JitSite) - 1)), "it is looked up by a shift");
+ typedef struct JitBlock {
+     uint32_t off, size;
+     bool used, dead;         /* dead: let go of once nothing runs in it */
+@@ -118,6 +119,7 @@ struct JSJitHeap {
+     JSJit *live;             /* the functions with code */
+     uint32_t enter;          /* where the trampoline is */
+     void *call;              /* the code calls go through: jit_make_call */
++    uint32_t gets[3];        /* where jit_make_get's are, of each kind */
+     /* where JSObject keeps is_HTMLDDA */
+     int dda_off, dda_mask;
+     /* what typeof gives by tag, NULL for an object; the last for a double */
+@@ -210,10 +212,12 @@ static void jopi(Jit *j, int op, int s, int rd, int rn, uint32_t v)
+ }
+ static void jmov32(Jit *j, int rd, uint32_t v)
+ {
+-    if (jit_imm(v) >= 0) {
++    uint32_t n = ~v;
++    /* eight bits in one place is what an immediate holds */
++    if (v < 256 || (v > 0xffff && v >> (__builtin_ctz(v) & ~1) < 256)) {
+         jopi(j, A_MOV, 0, rd, 0, v);
+-    } else if (jit_imm(~v) >= 0) {
+-        jopi(j, A_MVN, 0, rd, 0, ~v);
++    } else if (n < 256 || n >> (__builtin_ctz(n) & ~1) < 256) {
++        jopi(j, A_MVN, 0, rd, 0, n);
+     } else {
+         jw(j, 0xE3000000 | (v >> 12 & 15) << 16 | rd << 12 | (v & 0xfff));
+         if (v >> 16)
+@@ -1231,6 +1235,96 @@ static void jpush_from(Jit *j, int r)
+     memset(&j->vs[j->n], 0, sizeof(j->vs[0]));
+     j->vs[j->n++].kind = JE_MEM;
+ }
++/* a call of the heap's own code number k, which is put right once the code
++   has its place (jit_compile) */
++static void jgets(Jit *j, int k)
++{
++    jbranch(j, C_AL, -1 - k);
++    if (!j->err) j->w[j->nw - 1] |= 1 << 24;             /* bl */
++}
++/* what jit_make_get's code has for itself: jit_begin_op sees to it that no
++   value is in them */
++static void jclaim_get(Jit *j)
++{
++    static const uint8_t regs[] = { 7, 8, 10 };
++    int i;
++    for (i = 0; i < 3; i++) {
++        assert(!j->rc[regs[i]]);
++        j->cache[regs[i]] = -1;
++        j->pin[regs[i]] = 1;
++    }
++}
++static bool jit_is_get(int op)
++{
++    return op == OP_get_field || op == OP_get_field2 || op == OP_get_loc_field ||
++        op == OP_get_arg_field || op == OP_get_length;
++}
++enum { JG_KEEP, JG_FREE, JG_STR };
++/*
++ * A property read, by what is remembered of it (JitIC): in, ip the object
++ * and r10 the JitIC; out, EQ with the value in r7 and r8 and a reference of
++ * its own, or NE with nothing done. JG_FREE lets go of the object's, unless
++ * that is the last; JG_STR is of a string, ip not looked at. A property
++ * read was half of all the code there was when each had this in line.
++ */
++static void jit_make_get(Jit *j, int kind)
++{
++    int a, own = -1, got = -1;
++    if (kind == JG_FREE) {
++        jldr(j, 7, R_IP, 0);
++        jopi(j, A_CMP, 1, 0, 7, 2);
++        jw(j, 0xB12FFF1E);                               /* bxlt lr */
++    }
++    if (kind == JG_STR) {
++        jldr(j, 7, 10, offsetof(JitWay, vaddr));
++        jopi(j, A_CMP, 1, 0, 7, 1);
++        jw(j, 0x312FFF1E);                               /* bxlo lr */
++    } else {
++        jldr(j, 8, R_IP, offsetof(JSObject, shape));
++        jldr(j, 7, 10, offsetof(JitWay, s0));
++        jop(j, A_CMP, 1, 0, 8, 7);
++        a = jbf(j, C_EQ);
++        jldr(j, 7, 10, sizeof(JitWay) + offsetof(JitWay, s0));
++        jop(j, A_CMP, 1, 0, 8, 7);
++        jw(j, 0x112FFF1E);                               /* bxne lr */
++        jopi(j, A_ADD, 0, 10, 10, sizeof(JitWay));
++        jhere(j, a);
++        jldr(j, 7, 10, offsetof(JitWay, vaddr));
++        jopi(j, A_CMP, 1, 0, 7, 0);
++        own = jbf(j, C_EQ);
++    }
++    jldr(j, 8, 10, offsetof(JitWay, h1));
++    jldr(j, 7, 10, offsetof(JitWay, s1));
++    jldr(j, 8, 8, 0);
++    jop(j, A_CMP, 1, 0, 8, 7);
++    jw(j, 0x112FFF1E);
++    jldr(j, 8, 10, offsetof(JitWay, h2));
++    jldr(j, 7, 10, offsetof(JitWay, s2));
++    jldr(j, 8, 8, 0);
++    jop(j, A_CMP, 1, 0, 8, 7);
++    jw(j, 0x112FFF1E);
++    jldr(j, 7, 10, offsetof(JitWay, vaddr));
++    if (own >= 0) {
++        got = jbf(j, C_AL);
++        jhere(j, own);
++        jldr(j, 7, R_IP, offsetof(JSObject, prop));
++        jldr(j, 8, 10, offsetof(JitWay, off));
++        jop(j, A_ADD, 0, 7, 7, 8);
++        jhere(j, got);
++    }
++    jw(j, 0xE8970180);                                   /* ldm r7, {r7, r8} */
++    jopi(j, A_CMN, 1, 0, 8, 9);
++    jldr_c(j, C_CS, 10, 7, 0);
++    jopi_c(j, C_CS, A_ADD, 0, 10, 10, 1);
++    jstr_c(j, C_CS, 10, 7, 0);
++    if (kind == JG_FREE) {
++        jldr(j, 10, R_IP, 0);
++        jopi(j, A_SUB, 0, 10, 10, 1);
++        jstr(j, 10, R_IP, 0);
++    }
++    jop(j, A_CMP, 1, 0, R_LR, R_LR);
++    jw(j, 0xE12FFF1E);                                   /* bx lr */
++}
+ static bool jget_prop(Jit *j, const JitEnt *e, int slot, JSAtom atom, bool keep)
+ {
+     int p, t;
+@@ -1239,6 +1333,13 @@ static bool jget_prop(Jit *j, const JitEnt *e, int slot, JSAtom atom, bool keep)
+     if ((e->kind == JE_LOC || e->kind == JE_MEM) && jis_string(j, e)) {
+         if (e->kind == JE_LOC && *jkt(j, e->loc)) return false;
+         ic->str = true;
++        if (e->kind == JE_LOC || keep) {
++            jclaim_get(j);
++            jload2(j, e, slot);
++            jstringy(j);
++            t = JG_STR;
++            goto shared;
++        }
+         if (e->kind == JE_MEM && !keep) jneed(j, R_SP, slot * 8, 1);
+         jload2(j, e, slot);
+         jstringy(j);
+@@ -1249,13 +1350,25 @@ static bool jget_prop(Jit *j, const JitEnt *e, int slot, JSAtom atom, bool keep)
+         if (keep) j->vs[j->n - 1].atom = atom;
+         return true;
+     }
+-    p = jobj(j, e, slot, !keep);
+-    if (p < 0) return false;
+-    t = jic_addr(j, ic, p);
++    if (e->kind != JE_LOC && e->kind != JE_MEM) return false;
++    if (e->kind == JE_LOC && *jkt(j, e->loc)) return false;
++    jclaim_get(j);
++    jload2(j, e, slot);
++    jopi(j, A_CMN, 1, 0, R_LR, 1);
++    jbail(j, C_NE);
++    t = e->kind == JE_MEM && !keep ? JG_FREE : JG_KEEP;
++ shared:
++    jmov32(j, 10, (uint32_t)(uintptr_t)&ic->way[0]);
++    jgets(j, t);
++    jbail(j, C_NE);
+     if (keep) jpush(j, *e);
+-    else jobj_done(j, e, p);
+-    jpush_from(j, t);
+-    if (keep) j->vs[j->n - 1].atom = atom;
++    p = (j->d + j->n) * 8;
++    jstr(j, 7, R_SP, p);
++    jstr(j, 8, R_SP, p + 4);
++    memset(&j->vs[j->n], 0, sizeof(j->vs[0]));
++    j->vs[j->n].kind = JE_MEM;
++    if (keep) j->vs[j->n].atom = atom;
++    j->n++;
+     return true;
+ }
+ /* the class of the object an entry is expected to be */
+@@ -3728,6 +3841,7 @@ static void jit_begin_op(Jit *j)
+     held = 0;
+     for (i = 0; i < 32; i++) held += j->drc[i] != 0;
+     if (held > 8) jflush(j);
++    if (jit_is_get(j->b->byte_code_buf[j->pc_off]) && (j->rc[7] || j->rc[8] || j->rc[10])) jflush(j);
+     for (i = 0; i < 16; i++) j->pin[i] = j->rc[i] != 0;
+     for (i = 0; i < 32; i++) j->dpin[i] = j->drc[i] != 0;
+     memcpy(j->snap, j->vs, j->n * sizeof(j->snap[0]));
+@@ -3932,6 +4046,14 @@ static bool jit_compile(JSContext *ctx, JSFunctionBytecode *b, JSValue *var_buf,
+         jstr(j, R_SP, R_ST, offsetof(JitState, sp));
+         jstr(j, 1, R_ST, offsetof(JitState, site));
+         jw(j, 0xE8BD8FF8);                   /* pop {r3-r11, pc} */
++        /* the opcode looked up, for all but the returns */
++        t = j->nw;
++        jmov32(j, 0, (uint32_t)(uintptr_t)jc->sites);
++        jw(j, 0xE7900001 | __builtin_ctz(sizeof(JitSite)) << 7);     /* ldr r0, [r0, r1, lsl] */
++        jmov32(j, R_IP, (uint32_t)(uintptr_t)code);
++        jop(j, A_ADD, 0, 0, 0, R_IP);
++        k = jbf(j, C_AL);
++        jpatch(j, k, common);
+         for (i = 0; i < j->n_ex; i++) {
+             JitExit *x = &j->ex[i];
+             int at = x->first, to = j->nw, next;
+@@ -3951,10 +4073,10 @@ static bool jit_compile(JSContext *ctx, JSFunctionBytecode *b, JSValue *var_buf,
+             j->n = x->n;
+             j->d = x->d;
+             jsettle(j);
+-            jmov32(j, 0, (uint32_t)(uintptr_t)(code + x->pc_off));
++            if (x->kind == JX_RET) jmov32(j, 0, (uint32_t)(uintptr_t)(code + x->pc_off));
+             jmov32(j, 1, i);
+             k = jbf(j, C_AL);
+-            jpatch(j, k, common);
++            jpatch(j, k, x->kind == JX_RET ? common : t);
+             jc->sites[i].pc_off = x->pc_off;
+             jc->sites[i].kind = x->kind;
+             jc->sites[i].ic = x->ic;
+@@ -3964,6 +4086,7 @@ static bool jit_compile(JSContext *ctx, JSFunctionBytecode *b, JSValue *var_buf,
+     }
+     if (j->err) goto done;
+     for (i = 0; i < j->n_fix; i++) {
++        if (j->fix[i].pc_off < 0) continue;
+         t = j->lab[j->fix[i].pc_off];
+         if (t < 0) goto done;
+         jpatch(j, j->fix[i].at, t);
+@@ -3999,6 +4122,12 @@ static bool jit_compile(JSContext *ctx, JSFunctionBytecode *b, JSValue *var_buf,
+     if (h->live) h->live->prev = jc;
+     h->live = jc;
+     jc->seen = true;
++    for (i = 0; i < j->n_fix; i++) {
++        if (j->fix[i].pc_off >= 0) continue;
++        k = j->fix[i].at;
++        t = (int)(h->gets[-1 - j->fix[i].pc_off] - (jc->blk->off + k * 4 + 8));
++        j->w[k] = 0xEB000000 | ((uint32_t)t >> 2 & 0xffffff);
++    }
+     if (jc->has_start && !b->lazy) {
+         jc->direct = h->mem + jc->blk->off + jc->start;
+         jc->frame = jit_frame_size(b);
+@@ -4323,6 +4452,18 @@ int JS_SetJIT(JSRuntime *rt, void *mem, size_t size, JSJitSync *sync,
+             sync(opaque, h->mem + c->off, js.nw * 4);
+             h->call = h->mem + c->off;
+         }
++        for (k = 0; k < 3 && h->call; k++) {
++            js.nw = 0;
++            jit_make_get(&js, k);
++            c = js.err ? NULL : jit_mem_get(rt, h, js.nw * 4);
++            if (!c) {
++                h->call = NULL;
++                break;
++            }
++            memcpy(h->mem + c->off, js.w, js.nw * 4);
++            sync(opaque, h->mem + c->off, js.nw * 4);
++            h->gets[k] = c->off;
++        }
+         js_free_rt(rt, js.w);
+     }
+     if (!b || !h->call || h->dda_off < 0) {

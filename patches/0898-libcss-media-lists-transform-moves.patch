@@ -1,0 +1,918 @@
+diff --git a/include/libcss/computed.h b/include/libcss/computed.h
+index 2f3e99c..29a070d 100644
+--- a/include/libcss/computed.h
++++ b/include/libcss/computed.h
+@@ -733,6 +733,23 @@ bool css_computed_transform_3d(const css_computed_style *style,
+ 
+ uint8_t css_computed_transform_style(const css_computed_style *style);
+ 
++/**
++ * What a transform moves a box by further than css_computed_transform()
++ * says (VitaSurf), along x and then y: CSS pixels, a percentage of the box's
++ * width and one of its height. rotate(45deg) translate(-50%, -50%) moves it
++ * across by shares of both.
++ *
++ * \return  false, and nothing in out, if there is none
++ */
++bool css_computed_transform_more(const css_computed_style *style,
++		css_fixed out[2][3]);
++
++/** The transform property's own translation, matrix and further translation,
++ * without translate, rotate and scale (VitaSurf), as its computed value is. */
++uint8_t css_computed_transform_alone(const css_computed_style *style,
++		css_fixed t[2], css_unit tu[2], css_fixed m[4],
++		css_fixed more[2][3]);
++
+ uint8_t css_computed_perspective(const css_computed_style *style,
+ 		css_fixed *length, css_unit *unit);
+ 
+diff --git a/src/parse/mq.c b/src/parse/mq.c
+index ed8bbaa..25926b8 100644
+--- a/src/parse/mq.c
++++ b/src/parse/mq.c
+@@ -7,7 +7,9 @@
+ 
+ /* https://drafts.csswg.org/mediaqueries/ */
+ 
++#include <stdio.h>
+ #include <string.h>
++#include <strings.h>
+ 
+ #include <libcss/fpmath.h>
+ 
+@@ -118,6 +120,54 @@ static css_error mq_parse_ratio(
+ 	return CSS_OK;
+ }
+ 
++/**
++ * Give a feature the name of the one it is another name for (VitaSurf): the
++ * device's size is the viewport's, and a prefixed pixel ratio is a
++ * resolution (the Compatibility standard's), as in the sheets written for
++ * WebKit alone by @media (-webkit-min-device-pixel-ratio: 0).
++ */
++static css_error mq_rename_feature(css_mq_feature *f)
++{
++	static const struct {
++		const char *from, *to;
++		bool ratio;
++	} names[] = {
++		{ "device-width", "width", false },
++		{ "min-device-width", "min-width", false },
++		{ "max-device-width", "max-width", false },
++		{ "device-height", "height", false },
++		{ "min-device-height", "min-height", false },
++		{ "max-device-height", "max-height", false },
++		{ "device-aspect-ratio", "aspect-ratio", false },
++		{ "min-device-aspect-ratio", "min-aspect-ratio", false },
++		{ "max-device-aspect-ratio", "max-aspect-ratio", false },
++		/* asked alone, it is true of a screen that draws them, as
++		 * colour is */
++		{ "-webkit-transform-3d", "color", false },
++		{ "-webkit-device-pixel-ratio", "resolution", true },
++		{ "-webkit-min-device-pixel-ratio", "min-resolution", true },
++		{ "-webkit-max-device-pixel-ratio", "max-resolution", true },
++	};
++	const char *is = lwc_string_data(f->name);
++	size_t i, len = lwc_string_length(f->name);
++
++	for (i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
++		lwc_string *to;
++
++		if (strlen(names[i].from) != len ||
++				memcmp(names[i].from, is, len) != 0)
++			continue;
++		if (lwc_intern_string(names[i].to, strlen(names[i].to),
++				&to) != lwc_error_ok)
++			return CSS_NOMEM;
++		lwc_string_unref(f->name);
++		f->name = to;
++		f->ratio = names[i].ratio;
++		break;
++	}
++	return CSS_OK;
++}
++
+ static css_error mq_create_feature(
+ 		lwc_string *name,
+ 		css_mq_feature **feature)
+@@ -135,6 +185,11 @@ static css_error mq_create_feature(
+ 		free(f);
+ 		return CSS_NOMEM;
+ 	}
++	if (mq_rename_feature(f) != CSS_OK) {
++		lwc_string_unref(f->name);
++		free(f);
++		return CSS_NOMEM;
++	}
+ 
+ 	*feature = f;
+ 
+@@ -568,115 +623,53 @@ static css_error mq_parse_media_feature(lwc_string **strings,
+ 	return CSS_OK;
+ }
+ 
+-/*
+- * Consume any value
+- *
+- * CSS Syntax Module Level 3: 8.2
+- */
+-static css_error mq_parse_consume_any_value(lwc_string **strings,
+-		const parserutils_vector *vector, int32_t *ctx,
+-		bool until, const char until_char)
++/** A number of device pixels to one, as the resolution it is. */
++static void mq_value_ratio(css_mq_value *value)
+ {
+-	const css_token *token;
+-	css_error error;
+-
+-	while (true) {
+-		consumeWhitespace(vector, ctx);
+-
+-		token = parserutils_vector_iterate(vector, ctx);
+-		if (token == NULL) {
+-			return CSS_INVALID;
+-		}
+-
+-		switch (token->type) {
+-		case CSS_TOKEN_INVALID_STRING:
+-			return CSS_INVALID;
+-
+-		case CSS_TOKEN_CHAR:
+-			if (until && tokenIsChar(token, until_char)) {
+-				/* Found matching close bracket */
+-				return CSS_OK;
+-
+-			} else if (tokenIsChar(token, ')') ||
+-			           tokenIsChar(token, ']') ||
+-			           tokenIsChar(token, '}')) {
+-				/* Non-matching close bracket */
+-				return CSS_INVALID;
+-			}
+-			if (tokenIsChar(token, '(')) {
+-				/* Need to consume until matching bracket. */
+-				error = mq_parse_consume_any_value(strings,
+-						vector, ctx, true, ')');
+-				if (error != CSS_OK) {
+-					return error;
+-				}
+-			} else if (tokenIsChar(token, '[')) {
+-				/* Need to consume until matching bracket. */
+-				error = mq_parse_consume_any_value(strings,
+-						vector, ctx, true, ']');
+-				if (error != CSS_OK) {
+-					return error;
+-				}
+-			} else if (tokenIsChar(token, '{')) {
+-				/* Need to consume until matching bracket. */
+-				error = mq_parse_consume_any_value(strings,
+-						vector, ctx, true, '}');
+-				if (error != CSS_OK) {
+-					return error;
+-				}
+-			}
+-			break;
++	if (value->type == CSS_MQ_VALUE_TYPE_NUM) {
++		css_fixed n = value->data.num_or_ratio;
+ 
+-		default:
+-			break;
+-		}
++		value->type = CSS_MQ_VALUE_TYPE_DIM;
++		value->data.dim.len = n;
++		value->data.dim.unit = UNIT_DPPX;
+ 	}
+-
+-	return CSS_OK;
+ }
+ 
+-static css_error mq_parse_general_enclosed(lwc_string **strings,
++/**
++ * Pass over what is in brackets that is no feature known, and the bracket
++ * that ends it (VitaSurf).
++ */
++static css_error mq_parse_general_enclosed(
+ 		const parserutils_vector *vector, int32_t *ctx)
+ {
+ 	const css_token *token;
+-	css_error error;
++	int depth = 0;
+ 
+ 	/* <general-enclosed> = [ <function-token> <any-value> ) ]
+ 	 *                    | ( <ident> <any-value> )
+ 	 */
+ 
+-	token = parserutils_vector_iterate(vector, ctx);
+-	if (token == NULL) {
++	token = parserutils_vector_peek(vector, *ctx);
++	if (token == NULL || (token->type != CSS_TOKEN_FUNCTION &&
++			token->type != CSS_TOKEN_IDENT &&
++			!tokenIsChar(token, '(')))
+ 		return CSS_INVALID;
+-	}
+-
+-	switch (token->type) {
+-	case CSS_TOKEN_FUNCTION:
+-		error = mq_parse_consume_any_value(strings, vector, ctx,
+-				true, ')');
+-		if (error != CSS_OK) {
+-			return error;
+-		}
+-
+-		token = parserutils_vector_peek(vector, *ctx);
+-		if (!tokenIsChar(token, ')')) {
++	while ((token = parserutils_vector_iterate(vector, ctx)) != NULL) {
++		if (token->type == CSS_TOKEN_INVALID_STRING)
+ 			return CSS_INVALID;
++		if (token->type == CSS_TOKEN_FUNCTION ||
++				tokenIsChar(token, '(') ||
++				tokenIsChar(token, '[') ||
++				tokenIsChar(token, '{'))
++			depth++;
++		else if (tokenIsChar(token, ')') || tokenIsChar(token, ']') ||
++				tokenIsChar(token, '}')) {
++			if (depth-- == 0)
++				return tokenIsChar(token, ')') ? CSS_OK :
++						CSS_INVALID;
+ 		}
+-		break;
+-
+-	case CSS_TOKEN_IDENT:
+-		error = mq_parse_consume_any_value(strings, vector, ctx,
+-				false, '\0');
+-		if (error != CSS_OK) {
+-			return error;
+-		}
+-		break;
+-
+-	default:
+-		return CSS_INVALID;
+ 	}
+-
+-	return CSS_OK;
++	return CSS_INVALID;
+ }
+ 
+ static css_error mq_parse_media_in_parens(lwc_string **strings,
+@@ -739,6 +732,10 @@ static css_error mq_parse_media_in_parens(lwc_string **strings,
+ 		css_mq_feature *feature;
+ 		error = mq_parse_media_feature(strings, vector, ctx, &feature);
+ 		if (error == CSS_OK) {
++			if (feature->ratio) {
++				mq_value_ratio(&feature->value);
++				mq_value_ratio(&feature->value2);
++			}
+ 			result = malloc(sizeof(*result));
+ 			if (result == NULL) {
+ 				css__mq_feature_destroy(feature);
+@@ -753,11 +750,12 @@ static css_error mq_parse_media_in_parens(lwc_string **strings,
+ 	}
+ 
+ 	*ctx = old_ctx;
+-	error = mq_parse_general_enclosed(strings, vector, ctx);
++	error = mq_parse_general_enclosed(vector, ctx);
+ 	if (error != CSS_OK) {
+ 		return error;
+ 	}
+ 
++	/* one that is not known is in the condition as no part (VitaSurf) */
+ 	*cond_or_feature = NULL;
+ 	return CSS_OK;
+ }
+@@ -987,6 +985,8 @@ static css_error mq_parse_media_query(lwc_string **strings,
+ 	consumeWhitespace(vector, ctx);
+ 
+ 	token = parserutils_vector_peek(vector, *ctx);
++	if (token == NULL)
++		return CSS_INVALID;
+ 	if (tokenIsChar(token, '(')) {
+ 		is_condition = true;
+ 	} else if (token->type == CSS_TOKEN_IDENT &&
+@@ -1055,8 +1055,12 @@ static css_error mq_parse_media_query(lwc_string **strings,
+ 
+ 	consumeWhitespace(vector, ctx);
+ 
+-	token = parserutils_vector_iterate(vector, ctx);
+-	if (token != NULL) {
++	/* the comma after a type alone is the list's (VitaSurf): of
++	 * "print, screen and (min-width: 40em)", as Foundation has round
++	 * all of its desktop layout, neither had been read */
++	token = parserutils_vector_peek(vector, *ctx);
++	if (token != NULL && !tokenIsChar(token, ',')) {
++		parserutils_vector_iterate(vector, ctx);
+ 		if (token->type != CSS_TOKEN_IDENT ||
+ 				lwc_string_caseless_isequal(token->idata,
+ 					strings[AND], &match) != lwc_error_ok ||
+@@ -1108,6 +1112,167 @@ static css_error css__mq_parse__create_not_all(
+ 	return CSS_OK;
+ }
+ 
++/** A length or a number in a calc() of a media query. */
++struct mq_calc {
++	double v;
++	bool len;	/**< a length, in pixels */
++};
++
++static bool mq_calc_sum(const parserutils_vector *vector, int32_t *ctx,
++		int depth, struct mq_calc *out);
++
++static bool mq_calc_value(const parserutils_vector *vector, int32_t *ctx,
++		int depth, struct mq_calc *out)
++{
++	const css_token *token;
++	uint32_t unit = UNIT_PX;
++	size_t used, len;
++	const char *data;
++	bool match;
++
++	consumeWhitespace(vector, ctx);
++	token = parserutils_vector_iterate(vector, ctx);
++	if (token == NULL || depth > 8)
++		return false;
++	if (tokenIsChar(token, '(') || (token->type == CSS_TOKEN_FUNCTION &&
++			token->idata != NULL &&
++			lwc_string_length(token->idata) == 4 &&
++			strncasecmp(lwc_string_data(token->idata), "calc",
++				4) == 0)) {
++		match = mq_calc_sum(vector, ctx, depth + 1, out);
++		consumeWhitespace(vector, ctx);
++		return match && tokenIsChar(parserutils_vector_iterate(vector,
++				ctx), ')');
++	}
++	if (token->type != CSS_TOKEN_NUMBER &&
++			token->type != CSS_TOKEN_DIMENSION)
++		return false;
++	len = lwc_string_length(token->idata);
++	data = lwc_string_data(token->idata);
++	out->v = FIXTOFLT(css__number_from_lwc_string(token->idata, false,
++			&used));
++	out->len = token->type == CSS_TOKEN_DIMENSION;
++	if (!out->len)
++		return true;
++	if (css__parse_unit_keyword(data + used, len - used, &unit) != CSS_OK)
++		return false;
++	switch (unit) {
++	case UNIT_PX: break;
++	/* a query's are of the font size a page begins with */
++	case UNIT_EM: case UNIT_REM: out->v *= 16; break;
++	case UNIT_IN: out->v *= 96; break;
++	case UNIT_CM: out->v *= 96 / 2.54; break;
++	case UNIT_MM: out->v *= 96 / 25.4; break;
++	case UNIT_PT: out->v *= 96 / 72.0; break;
++	case UNIT_PC: out->v *= 16; break;
++	default: return false;
++	}
++	return true;
++}
++
++static bool mq_calc_product(const parserutils_vector *vector, int32_t *ctx,
++		int depth, struct mq_calc *out)
++{
++	const css_token *token;
++	struct mq_calc b;
++
++	if (!mq_calc_value(vector, ctx, depth, out))
++		return false;
++	for (;;) {
++		bool times;
++
++		consumeWhitespace(vector, ctx);
++		token = parserutils_vector_peek(vector, *ctx);
++		times = tokenIsChar(token, '*');
++		if (!times && !tokenIsChar(token, '/'))
++			return true;
++		parserutils_vector_iterate(vector, ctx);
++		if (!mq_calc_value(vector, ctx, depth, &b))
++			return false;
++		if (times) {
++			if (out->len && b.len)
++				return false;
++			out->v *= b.v;
++			out->len = out->len || b.len;
++		} else {
++			if (b.len || b.v == 0)
++				return false;
++			out->v /= b.v;
++		}
++	}
++}
++
++static bool mq_calc_sum(const parserutils_vector *vector, int32_t *ctx,
++		int depth, struct mq_calc *out)
++{
++	const css_token *token;
++	struct mq_calc b;
++
++	if (!mq_calc_product(vector, ctx, depth, out))
++		return false;
++	for (;;) {
++		bool minus;
++
++		consumeWhitespace(vector, ctx);
++		token = parserutils_vector_peek(vector, *ctx);
++		minus = tokenIsChar(token, '-');
++		if (!minus && !tokenIsChar(token, '+'))
++			return true;
++		parserutils_vector_iterate(vector, ctx);
++		if (!mq_calc_product(vector, ctx, depth, &b) ||
++				b.len != out->len)
++			return false;
++		out->v += minus ? -b.v : b.v;
++	}
++}
++
++/**
++ * Put the length or number each calc() of a media query comes to in its
++ * place (VitaSurf), as one token and white space: GitHub's narrow layout is
++ * in (max-width: calc(48rem - 0.02px)), which had matched nothing. One that
++ * does not work out, of viewport units say, is left, and its query with it.
++ */
++static void mq_fold_calc(const parserutils_vector *vector, int32_t ctx)
++{
++	const css_token *token;
++	int32_t at = ctx;
++
++	while ((token = parserutils_vector_peek(vector, at)) != NULL) {
++		struct mq_calc v;
++		int32_t end = at;
++		lwc_string *text;
++		char buf[48];
++
++		if (token->type != CSS_TOKEN_FUNCTION ||
++				token->idata == NULL ||
++				lwc_string_length(token->idata) != 4 ||
++				strncasecmp(lwc_string_data(token->idata),
++					"calc", 4) != 0 ||
++				!mq_calc_value(vector, &end, 0, &v) ||
++				v.v > 1000000 || v.v < -1000000) {
++			at++;
++			continue;
++		}
++		snprintf(buf, sizeof(buf), "%.3f%s", v.v, v.len ? "px" : "");
++		if (lwc_intern_string(buf, strlen(buf), &text) != lwc_error_ok)
++			return;
++		/* the tokens are this statement's alone */
++		lwc_string_unref(token->idata);
++		((css_token *) token)->idata = text;
++		((css_token *) token)->type = v.len ? CSS_TOKEN_DIMENSION :
++				CSS_TOKEN_NUMBER;
++		for (at++; at < end; at++) {
++			css_token *rest = (css_token *)
++					parserutils_vector_peek(vector, at);
++
++			if (rest->idata != NULL)
++				lwc_string_unref(rest->idata);
++			rest->idata = NULL;
++			rest->type = CSS_TOKEN_S;
++		}
++	}
++}
++
+ css_error css__mq_parse_media_list(lwc_string **strings,
+ 		const parserutils_vector *vector, int32_t *ctx,
+ 		css_mq_query **media)
+@@ -1116,6 +1281,8 @@ css_error css__mq_parse_media_list(lwc_string **strings,
+ 	const css_token *token;
+ 	css_error error;
+ 
++	mq_fold_calc(vector, *ctx);
++
+ 	/* <media-query-list> = <media-query> [ COMMA <media-query> ]* */
+ 
+ 	/* if {[(, push }]) to stack
+@@ -1125,12 +1292,50 @@ css_error css__mq_parse_media_list(lwc_string **strings,
+ 	 * if comma, consume, and start again from the next input token
+ 	 */
+ 
++	consumeWhitespace(vector, ctx);
+ 	token = parserutils_vector_peek(vector, *ctx);
++	if (token == NULL) {
++		/* a list of none is of everything (VitaSurf) */
++		result = calloc(1, sizeof(*result));
++		if (result == NULL)
++			return CSS_NOMEM;
++		result->type = CSS_MEDIA_ALL;
++	}
+ 	while (token != NULL) {
+ 		css_mq_query *query = NULL;
++		int32_t start = *ctx;
+ 
+ 		error = mq_parse_media_query(strings, vector, ctx, &query);
++		if (error == CSS_OK) {
++			/* only a comma or the end may follow one */
++			consumeWhitespace(vector, ctx);
++			token = parserutils_vector_peek(vector, *ctx);
++			if (token != NULL && !tokenIsChar(token, ',')) {
++				css__mq_query_destroy(query);
++				query = NULL;
++				error = CSS_INVALID;
++			}
++		}
+ 		if (error == CSS_INVALID) {
++			/* and one that does not parse matches nothing, and
++			 * ends at the next comma that is in no brackets,
++			 * where the ones after it are still read (VitaSurf) */
++			int depth = 0;
++
++			*ctx = start;
++			while ((token = parserutils_vector_peek(vector,
++					*ctx)) != NULL) {
++				if (tokenIsChar(token, ',') && depth <= 0)
++					break;
++				if (token->type == CSS_TOKEN_FUNCTION ||
++						tokenIsChar(token, '(') ||
++						tokenIsChar(token, '['))
++					depth++;
++				else if (tokenIsChar(token, ')') ||
++						tokenIsChar(token, ']'))
++					depth--;
++				parserutils_vector_iterate(vector, ctx);
++			}
+ 			error = css__mq_parse__create_not_all(&query);
+ 		}
+ 
+diff --git a/src/parse/mq.h b/src/parse/mq.h
+index ec19419..d747590 100644
+--- a/src/parse/mq.h
++++ b/src/parse/mq.h
+@@ -52,6 +52,7 @@ typedef struct {
+ 	css_mq_feature_op op2;
+ 	css_mq_value value;
+ 	css_mq_value value2;
++	bool ratio;	/* its numbers are of device pixels to one (VitaSurf) */
+ } css_mq_feature;
+ 
+ typedef struct css_mq_cond_or_feature css_mq_cond_or_feature;
+diff --git a/src/parse/properties/transform.c b/src/parse/properties/transform.c
+index 9b894bc..049f6de 100644
+--- a/src/parse/properties/transform.c
++++ b/src/parse/properties/transform.c
+@@ -66,6 +66,9 @@ struct tf_state {
+ 	css_fixed eye;		/**< perspective(), or 0 */
+ 	uint32_t eyeu;		/**< its unit */
+ 	double turn[2];		/**< the turns about x and y, in degrees */
++	double more[2][3];	/**< moved along x and y further than t says:
++				 * pixels, a percentage of the width and one
++				 * of the height */
+ 	bool any;		/**< whether a function came before */
+ };
+ 
+@@ -81,6 +84,7 @@ static void tf_init(struct tf_state *s)
+ 	s->eye = 0;
+ 	s->eyeu = UNIT_PX;
+ 	s->turn[0] = 0; s->turn[1] = 0;
++	memset(s->more, 0, sizeof(s->more));
+ 	s->any = false;
+ }
+ 
+@@ -110,6 +114,35 @@ static void tf_add_len(css_fixed *v, uint32_t *vu, double factor,
+ 	}
+ }
+ 
++/**
++ * Add to an axis of the translation a scaled length that was along another,
++ * or the same.
++ *
++ * \param axis  the axis it moves the box along
++ * \param from  the one it was said of, whose side a percentage is a share of
++ */
++static void tf_add_move(struct tf_state *s, int axis, int from, double factor,
++		css_fixed len, uint32_t unit)
++{
++	if (factor == 0 || len == 0)
++		return;
++	if (unit == UNIT_PCT && (axis != from || (s->t[axis] != 0 &&
++			s->tu[axis] != UNIT_PCT)))
++		s->more[axis][1 + from] += factor * FIXTOFLT(len);
++	else if (unit == UNIT_PX && s->t[axis] != 0 &&
++			s->tu[axis] != UNIT_PX)
++		s->more[axis][0] += factor * FIXTOFLT(len);
++	else if (s->t[axis] != 0 && s->tu[axis] != unit &&
++			(s->tu[axis] == UNIT_PCT || s->tu[axis] == UNIT_PX)) {
++		/* the pixels or the share there make room for the ems */
++		s->more[axis][s->tu[axis] == UNIT_PX ? 0 : 1 + axis] +=
++				FIXTOFLT(s->t[axis]);
++		s->t[axis] = tf_fix(factor * FIXTOFLT(len));
++		s->tu[axis] = unit;
++	} else
++		tf_add_len(&s->t[axis], &s->tu[axis], factor, len, unit);
++}
++
+ /**
+  * Compose one function onto the running transform: M' = M L, and the
+  * function's translation is first put through M.
+@@ -127,10 +160,10 @@ static void tf_compose(struct tf_state *s, const double l[4],
+ 			tf_add_len(&s->z[2], &s->zu, g, t[0], tu[0]);
+ 		if (tu[1] != UNIT_PCT)
+ 			tf_add_len(&s->z[2], &s->zu, h, t[1], tu[1]);
+-		tf_add_len(&s->t[0], &s->tu[0], a, t[0], tu[0]);
+-		tf_add_len(&s->t[0], &s->tu[0], c, t[1], tu[1]);
+-		tf_add_len(&s->t[1], &s->tu[1], b, t[0], tu[0]);
+-		tf_add_len(&s->t[1], &s->tu[1], d, t[1], tu[1]);
++		tf_add_move(s, 0, 0, a, t[0], tu[0]);
++		tf_add_move(s, 0, 1, c, t[1], tu[1]);
++		tf_add_move(s, 1, 0, b, t[0], tu[0]);
++		tf_add_move(s, 1, 1, d, t[1], tu[1]);
+ 	}
+ 
+ 	s->m[0] = a * l[0] + c * l[1];
+@@ -168,6 +201,11 @@ static void tf_compose3d(struct tf_state *s, const double r[9],
+ /** Whether there is anything out of the page in a transform. */
+ static bool tf_deep(const struct tf_state *s)
+ {
++	int i;
++
++	for (i = 0; i < 3; i++)
++		if (tf_fix(s->more[0][i]) != 0 || tf_fix(s->more[1][i]) != 0)
++			return true;
+ 	return tf_fix(s->x[0]) != 0 || tf_fix(s->x[1]) != 0 ||
+ 			tf_fix(s->x[2]) != 0 || tf_fix(s->x[3]) != 0 ||
+ 			tf_fix(s->x[4]) != tf_fix(1) ||
+@@ -210,8 +248,11 @@ static css_error tf_emit(css_language *c, const struct tf_state *s,
+ 
+ 	for (i = 0; i < 5; i++)
+ 		deep.m[i] = tf_fix(s->x[i]);
+-	for (i = 0; i < 3; i++)
++	for (i = 0; i < 3; i++) {
+ 		deep.t[i] = s->z[i];
++		deep.more[0][i] = tf_fix(s->more[0][i]);
++		deep.more[1][i] = tf_fix(s->more[1][i]);
++	}
+ 	deep.unit = css__to_css_unit(s->zu);
+ 	deep.eye = s->eye;
+ 	deep.eye_unit = css__to_css_unit(s->eyeu);
+diff --git a/src/select/blend.c b/src/select/blend.c
+index 0ae4b56..0da8b9b 100644
+--- a/src/select/blend.c
++++ b/src/select/blend.c
+@@ -585,8 +585,13 @@ static lwc_string *mix_transform_deep(struct blend *c, css_fixed a[5],
+ 	d.turn[0] = FLTTOFIX(fo.a[0]);
+ 	d.turn[1] = FLTTOFIX(fo.a[1]);
+ 	m[4] = FLTTOFIX(fo.a[2]);
+-	for (i = 0; i < 3; i++)
++	for (i = 0; i < 3; i++) {
+ 		d.t[i] = FLTTOFIX(fo.t[i]);
++		d.more[0][i] = FLTTOFIX(FIXTOFLT(da.more[0][i]) * (1 - c->f) +
++				FIXTOFLT(db.more[0][i]) * c->f);
++		d.more[1][i] = FLTTOFIX(FIXTOFLT(da.more[1][i]) * (1 - c->f) +
++				FIXTOFLT(db.more[1][i]) * c->f);
++	}
+ 	if (lwc_intern_string((const char *) &d, sizeof(d), &str) !=
+ 			lwc_error_ok)
+ 		c->error = CSS_NOMEM;
+diff --git a/src/select/computed.c b/src/select/computed.c
+index 084c52d..80f8a19 100644
+--- a/src/select/computed.c
++++ b/src/select/computed.c
+@@ -1272,34 +1272,52 @@ uint8_t css_computed_mask_position(const css_computed_style *style,
+ }
+ 
+ /**
+- * Add a length to one axis of a translation (VitaSurf). Lengths in
+- * different units cannot be added without the box's size, so when both
+- * are non-zero and differ the one already there stands.
++ * Add a length to one axis of a translation (VitaSurf): to the length there
++ * where they are of one unit, else to what css_computed_transform_more()
++ * gives, which holds pixels and percentages.
++ *
++ * \param axis  the axis it moves the box along
++ * \param from  the axis it was said of, whose side a percentage is of
+  */
+-static void tf_add_len(css_fixed *v, css_unit *u, css_fixed add, css_unit au)
++static void tf_add_move(css_fixed t[2], css_unit tu[2], css_fixed more[2][3],
++		int axis, int from, css_fixed add, css_unit au)
+ {
+ 	if (add == 0)
+ 		return;
+-	if (*v == 0) {
+-		*v = add;
+-		*u = au;
+-	} else if (*u == au) {
+-		*v += add;
++	if (au == CSS_UNIT_PCT && from != axis) {
++		more[axis][1 + from] += add;
++	} else if (t[axis] == 0 || tu[axis] == au) {
++		t[axis] += add;
++		tu[axis] = au;
++	} else if (au == CSS_UNIT_PCT) {
++		more[axis][1 + from] += add;
++	} else if (au == CSS_UNIT_PX) {
++		more[axis][0] += add;
++	} else if (tu[axis] == CSS_UNIT_PCT || tu[axis] == CSS_UNIT_PX) {
++		more[axis][tu[axis] == CSS_UNIT_PX ? 0 : 1 + axis] += t[axis];
++		t[axis] = add;
++		tu[axis] = au;
+ 	}
+ }
+ 
+-/* exported interface documented in select/computed.h */
+-uint8_t css__composed_transform(const css_computed_style *style,
+-		css_fixed t[2], css_unit tu[2], css_fixed m[4])
++/** css__composed_transform(), and what the translation has that is not in
++ * its two lengths. */
++static uint8_t composed_transform(const css_computed_style *style,
++		css_fixed t[2], css_unit tu[2], css_fixed m[4],
++		css_fixed more[2][3])
+ {
+ 	css_fixed tx[2] = { 0, 0 };
+ 	css_unit txu[2] = { CSS_UNIT_PX, CSS_UNIT_PX };
+ 	css_fixed r[4] = { INTTOFIX(1), 0, 0, INTTOFIX(1) };
+ 	css_fixed x[4] = { INTTOFIX(1), 0, 0, INTTOFIX(1) };
+ 	css_fixed sx = INTTOFIX(1), sy = INTTOFIX(1);
+-	css_fixed rs[4], mx[2], angle;
+-	lwc_string *deep;
++	css_fixed rs[4], angle;
++	struct css__transform_deep d;
++	lwc_string *deep = NULL;
+ 	bool any = false;
++	int i;
++
++	memset(more, 0, sizeof(css_fixed) * 6);
+ 
+ 	t[0] = t[1] = 0;
+ 	tu[0] = tu[1] = CSS_UNIT_PX;
+@@ -1352,28 +1370,34 @@ uint8_t css__composed_transform(const css_computed_style *style,
+ 	m[2] = FMUL(rs[0], x[2]) + FMUL(rs[2], x[3]);
+ 	m[3] = FMUL(rs[1], x[2]) + FMUL(rs[3], x[3]);
+ 
+-	/*
+-	 * transform's own translation goes through the rotation and
+-	 * scale in front of it, which can only be done here when both of
+-	 * its axes are in one unit; otherwise it is taken as it stands.
+-	 */
+-	if ((tx[0] != 0 || tx[1] != 0) && (rs[0] != INTTOFIX(1) ||
+-			rs[1] != 0 || rs[2] != 0 || rs[3] != INTTOFIX(1)) &&
+-			(txu[0] == txu[1] || tx[0] == 0 || tx[1] == 0)) {
+-		css_unit u = (tx[0] != 0) ? txu[0] : txu[1];
+-
+-		mx[0] = FMUL(rs[0], tx[0]) + FMUL(rs[2], tx[1]);
+-		mx[1] = FMUL(rs[1], tx[0]) + FMUL(rs[3], tx[1]);
+-		txu[0] = txu[1] = u;
+-		tx[0] = mx[0];
+-		tx[1] = mx[1];
++	/* transform's own translation goes through the rotation and scale in
++	 * front of it, a percentage still of the side it was said of */
++	for (i = 0; i < 2; i++) {
++		tf_add_move(t, tu, more, i, 0, FMUL(rs[i], tx[0]), txu[0]);
++		tf_add_move(t, tu, more, i, 1, FMUL(rs[2 + i], tx[1]), txu[1]);
++	}
++	if (deep != NULL) {
++		int k;
++
++		css__transform_deep_get(deep, &d);
++		for (i = 0; i < 2; i++)
++			for (k = 0; k < 3; k++)
++				more[i][k] += FMUL(rs[i], d.more[0][k]) +
++						FMUL(rs[2 + i], d.more[1][k]);
+ 	}
+-	tf_add_len(&t[0], &tu[0], tx[0], txu[0]);
+-	tf_add_len(&t[1], &tu[1], tx[1], txu[1]);
+ 
+ 	return CSS_TRANSFORM_SET;
+ }
+ 
++/* exported interface documented in select/computed.h */
++uint8_t css__composed_transform(const css_computed_style *style,
++		css_fixed t[2], css_unit tu[2], css_fixed m[4])
++{
++	css_fixed more[2][3];
++
++	return composed_transform(style, t, tu, m, more);
++}
++
+ uint8_t css_computed_transform(const css_computed_style *style,
+ 		css_fixed *hlength, css_unit *hunit,
+ 		css_fixed *vlength, css_unit *vunit)
+@@ -1415,6 +1439,38 @@ void css__transform_deep_get(lwc_string *str, struct css__transform_deep *out)
+ 	out->unit = out->eye_unit = CSS_UNIT_PX;
+ }
+ 
++/* exported interface documented in libcss/computed.h */
++bool css_computed_transform_more(const css_computed_style *style,
++		css_fixed out[2][3])
++{
++	css_fixed t[2], m[4];
++	css_unit tu[2];
++	int i;
++
++	if (composed_transform(style, t, tu, m, out) != CSS_TRANSFORM_SET)
++		return false;
++	for (i = 0; i < 3; i++)
++		if (out[0][i] != 0 || out[1][i] != 0)
++			return true;
++	return false;
++}
++
++/* exported interface documented in libcss/computed.h */
++uint8_t css_computed_transform_alone(const css_computed_style *style,
++		css_fixed t[2], css_unit tu[2], css_fixed m[4],
++		css_fixed more[2][3])
++{
++	struct css__transform_deep d;
++	lwc_string *str = NULL;
++	css_fixed angle;
++	uint8_t type = get_transform(style, &t[0], &tu[0], &t[1], &tu[1],
++			&m[0], &m[1], &m[2], &m[3], &angle, &str);
++
++	css__transform_deep_get(type == CSS_TRANSFORM_SET ? str : NULL, &d);
++	memcpy(more, d.more, sizeof(d.more));
++	return type;
++}
++
+ /** What a turn about the x or y axis has out of the page, from the flat
+  * part of its matrix; false if it is a turn of another kind. */
+ static bool rotate_depth(const css_fixed r[4], struct css_transform_3d *out)
+@@ -2124,8 +2180,12 @@ static bool css__length_to_px(
+ 		break;
+ 
+ 	default:
+-		*px_out = FIXTOINT(css_unit_len2device_px(style, unit_ctx,
+-				value.value, unit));
++		/* 1/128 of a pixel over (VitaSurf): 1.21428571em of 14px
++		 * comes to a hair under 17 in fixed point */
++		value.value = css_unit_len2device_px(style, unit_ctx,
++				value.value, unit);
++		*px_out = FIXTOINT(value.value + (1 << (CSS_RADIX_POINT - 7)));
++		css__px_error = value.value - INTTOFIX(*px_out);
+ 		break;
+ 	}
+ 
+@@ -2347,6 +2407,7 @@ uint8_t css_computed_line_height_px(
+ 	uint8_t type = get_line_height(style, &value, &unit);
+ 
+ 	*px_out = 0;
++	css__px_error = 0;
+ 	if (type == CSS_LINE_HEIGHT_DIMENSION && unit == CSS_UNIT_CALC) {
+ 		css_unit u = unit;
+ 		css_fixed v = 0;
+@@ -2368,6 +2429,7 @@ uint8_t css_computed_line_height_px(
+ 		 * (VitaSurf): Tailwind's text-xs, calc(1 / 0.75) at 12px,
+ 		 * came to 15.996 and a line of 15 where it is 16 */
+ 		*px_out = FIXTOINT(v + (1 << (CSS_RADIX_POINT - 7)));
++		css__px_error = v - INTTOFIX(*px_out);
+ 		if (*px_out < 0) {
+ 			*px_out = 0;
+ 		}
+diff --git a/src/select/computed.h b/src/select/computed.h
+index 1b78773..a6faf8c 100644
+--- a/src/select/computed.h
++++ b/src/select/computed.h
+@@ -47,6 +47,7 @@ struct css__transform_deep {
+ 	css_unit eye_unit;	/**< its unit */
+ 	css_fixed turn[2];	/**< turns about x and y in degrees, which an
+ 				 * animation goes between */
++	css_fixed more[2][3];	/**< css_computed_transform_more()'s */
+ };
+ 
+ /** Read that string into \a out; what a flat transform has if \a str is
+diff --git a/src/select/mq.h b/src/select/mq.h
+index 1fc8410..799cb46 100644
+--- a/src/select/mq.h
++++ b/src/select/mq.h
+@@ -21,6 +21,10 @@ static inline bool mq_match_feature_range_length_op1(
+ {
+ 	css_fixed v;
+ 
++	/* (width) alone is whether there is any (VitaSurf) */
++	if (op == CSS_MQ_FEATURE_OP_BOOL)
++		return client_len != 0;
++
+ 	if (value->type == CSS_MQ_VALUE_TYPE_NUM &&
+ 			value->data.num_or_ratio == 0) {
+ 		/* 0 is a length with no unit too (VitaSurf): nothing in
+@@ -384,7 +388,11 @@ static inline bool mq_match_condition(
+ 
+ 	for (uint32_t i = 0; i < cond->nparts; i++) {
+ 		bool part_matched;
+-		if (cond->parts[i]->type == CSS_MQ_FEATURE) {
++		if (cond->parts[i] == NULL) {
++			/* not known, so not matched, nor its opposite, which
++			 * a "not" is read as here (VitaSurf) */
++			part_matched = cond->negate;
++		} else if (cond->parts[i]->type == CSS_MQ_FEATURE) {
+ 			part_matched = mq_match_feature(
+ 					cond->parts[i]->data.feat,
+ 					unit_ctx, media, str);
+@@ -431,14 +439,15 @@ static inline bool mq__list_match(
+ 		const css_select_strings *str)
+ {
+ 	for (; m != NULL; m = m->next) {
+-		/* Check type */
+-		if (!!(m->type & media->type) != m->negate_type) {
+-			if (m->cond == NULL ||
+-					mq_match_condition(m->cond,
+-							unit_ctx, media, str)) {
+-				/* We have a match, no need to look further. */
+-				return true;
+-			}
++		/* a "not" is of the whole query, its condition with its type
++		 * (VitaSurf) */
++		bool match = (m->type & media->type) != 0 &&
++				(m->cond == NULL || mq_match_condition(m->cond,
++						unit_ctx, media, str));
++
++		if (match != m->negate_type) {
++			/* We have a match, no need to look further. */
++			return true;
+ 		}
+ 	}
+ 

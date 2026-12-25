@@ -1,0 +1,76 @@
+<!DOCTYPE html>
+<title>Scrolling an element into view</title>
+<!-- scrollIntoView with its options, scroll-margin and scroll-padding,
+through nested scrolling boxes; focus() bringing its element into view; a
+fragment's target through a scrolling box; and a page moved by its own load
+handler, which finishing the load put back at the top. Chrome's answers. -->
+<style>
+body { margin: 0 }
+html { scroll-padding-top: 20px }
+.g { height: 900px }
+#b { height: 50px; scroll-margin-top: 30px }
+#s { height: 100px; overflow: auto; position: relative }
+#s div { height: 80px }
+#c { scroll-margin: 10px }
+#t { height: 100px; overflow: auto; scroll-padding: 7px }
+#t p { margin: 0; height: 300px }
+#t #d { height: 20px }
+#h { width: 200px; overflow: auto; white-space: nowrap }
+#h i { display: inline-block; width: 150px; height: 20px }
+</style>
+<div class=g></div><div id=b>b</div><div class=g></div>
+<div id=s><div></div><div></div><div id=c>c</div><div></div><div></div></div>
+<div id=t><p></p><p id=d>x</p><p></p></div>
+<div id=h><i></i><i></i><i id=e></i><i></i><i></i></div>
+<div class=g></div>
+<script>
+function is(name, got, want) {
+	got = JSON.stringify(got); want = JSON.stringify(want);
+	console.log((got === want ? 'PASS ' : 'FAIL ') + name +
+		(got === want ? '' : ': ' + got + ', not ' + want));
+}
+function top_(e) { return Math.round(e.getBoundingClientRect().top); }
+var vh = innerHeight;
+onload = function () {
+	b.scrollIntoView();
+	is('start, with a margin and a padding', top_(b), 50);
+	b.scrollIntoView({block: 'end'});
+	is('end', top_(b) + 50 - vh, 0);
+	b.scrollIntoView(false);
+	is('false is end', top_(b) + 50 - vh, 0);
+	b.scrollIntoView({block: 'center'});
+	is('center', Math.abs(top_(b) + 25 - (vh + 20) / 2 - 15) <= 16, true);
+	c.scrollIntoView();
+	is('through a box', [s.scrollTop, top_(c)], [150, 30]);
+	s.scrollTop = 0;
+	c.scrollIntoView({block: 'nearest'});
+	is('nearest', s.scrollTop, 150);
+	s.scrollTop = 160;
+	c.scrollIntoView({block: 'nearest'});
+	is('nearest, in view up to its margin', s.scrollTop, 150);
+	d.scrollIntoView();
+	is('a box with a padding', t.scrollTop, 293);
+	e.scrollIntoView({inline: 'start'});
+	is('inline start', h.scrollLeft > 250, true);
+	h.scrollLeft = 0;
+	e.scrollIntoView({inline: 'end'});
+	is('inline end', h.scrollLeft < 280 && h.scrollLeft > 230, true);
+
+	scrollTo(0, 0);
+	b.tabIndex = 0;
+	b.focus();
+	is('focus brings into view', top_(b) < vh && top_(b) >= 0, true);
+	b.blur();
+	scrollTo(0, 0);
+	b.focus({preventScroll: true});
+	is('unless told not to', pageYOffset, 0);
+
+	s.scrollTop = 0;
+	location.hash = 'c';
+	is('a fragment', [s.scrollTop, top_(c)], [150, 30]);
+	setTimeout(function () {
+		is('stays once the page is done', [s.scrollTop, top_(c)],
+		   [150, 30]);
+	}, 400);
+};
+</script>

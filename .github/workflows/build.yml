@@ -24,7 +24,7 @@ jobs:
           if command -v apk >/dev/null 2>&1; then
             apk update
             apk add bash cmake ninja git make pkgconf perl gperf flex bison \
-                    zlib-dev libpng-dev rsvg-convert
+                    zlib-dev libpng-dev rsvg-convert pngquant
           elif command -v apt-get >/dev/null 2>&1; then
             # A mirror that has rotated a package out from under the index
             # answers 404 and takes the whole job with it. Re-reading the
@@ -37,7 +37,7 @@ jobs:
                  DEBIAN_FRONTEND=noninteractive apt-get install -y \
                       --no-install-recommends \
                       bash cmake ninja-build git make pkg-config perl gperf \
-                      flex bison zlib1g-dev libpng-dev librsvg2-bin; then
+                      flex bison zlib1g-dev libpng-dev librsvg2-bin pngquant; then
                 break
               fi
               [ "$attempt" != 3 ] || { echo "::error::apt install failed"; exit 1; }
@@ -45,12 +45,12 @@ jobs:
               sleep $((attempt * 10))
             done
           elif command -v pacman >/dev/null 2>&1; then
-            pacman -Sy --noconfirm bash cmake ninja git make pkgconf perl gperf flex bison zlib libpng librsvg
+            pacman -Sy --noconfirm bash cmake ninja git make pkgconf perl gperf flex bison zlib libpng librsvg pngquant
           else
             echo "No supported package manager found" >&2
             exit 1
           fi
-          for tool in cmake ninja git make pkg-config perl gperf flex bison rsvg-convert; do
+          for tool in cmake ninja git make pkg-config perl gperf flex bison rsvg-convert pngquant; do
             command -v "$tool" >/dev/null 2>&1 || { echo "::error::$tool missing"; exit 1; }
           done
 
@@ -103,6 +103,12 @@ jobs:
 
       - name: Build FreeType with WOFF2
         run: ./scripts/build-freetype-woff2.sh
+
+      - name: Build HarfBuzz
+        run: ./scripts/build-harfbuzz.sh
+
+      - name: Build the Opus, Vorbis, VP8 and VP9 decoders
+        run: ./scripts/build-av-codecs.sh
 
       - name: Build libjpeg-turbo with NEON
         run: ./scripts/build-libjpeg-simd.sh
@@ -165,25 +171,6 @@ jobs:
           name: VitaSurf-${{ github.run_number }}
           path: build/VitaSurf.vpk
 
-      - name: Build the animation VPK
-        # The same build linked again with CSS animations running, while
-        # what they cost is measured on hardware (the log's "anim:"
-        # lines). The others show where each animation comes to rest.
-        run: |
-          cmake -B build-anim -G Ninja \
-            -DCMAKE_TOOLCHAIN_FILE="$VITASDK/share/vita.toolchain.cmake" \
-            -DCMAKE_BUILD_TYPE=Release \
-            -DVITASURF_ANIMATIONS=ON \
-            -DVITASURF_BUILD_ID="${GITHUB_RUN_NUMBER}" \
-            -DVITASURF_BUILD_SHA="$(echo "$GITHUB_SHA" | cut -c1-7)"
-          cmake --build build-anim
-
-      - name: Upload the animation VPK
-        uses: actions/upload-artifact@v4
-        with:
-          name: VitaSurf-anim-${{ github.run_number }}
-          path: build-anim/VitaSurf.vpk
-
       - name: Upload ELF for debugging
         uses: actions/upload-artifact@v4
         with:
@@ -224,6 +211,8 @@ jobs:
           submodules: recursive
 
       - name: Install build requirements
+        # a runner's package server has hung for an hour
+        timeout-minutes: 10
         run: |
           set -eu
           sudo apt-get update
@@ -232,8 +221,8 @@ jobs:
             build-essential cmake pkg-config perl gperf flex bison python3 \
             libcurl4-openssl-dev libssl-dev libpng-dev libjpeg-dev zlib1g-dev \
             libfreetype-dev libmbedtls-dev libavcodec-dev libavutil-dev \
-            libexpat1-dev valgrind qemu-user gcc-arm-linux-gnueabihf \
-            g++-arm-linux-gnueabihf e2fsprogs
+            libexpat1-dev libwebp-dev valgrind qemu-user gcc-arm-linux-gnueabihf \
+            g++-arm-linux-gnueabihf e2fsprogs ffmpeg
 
       - name: Check the patches make the tree
         run: ./scripts/apply-patches.sh >/dev/null
@@ -246,13 +235,17 @@ jobs:
           path: |
             out/native
             out/host
-          key: native-${{ hashFiles('patches/*', '.gitmodules', 'scripts/build-deps.sh', 'scripts/build-quickjs.sh', 'scripts/build-wamr.sh', 'scripts/vita-env.sh', 'vita/wasm/**') }}
+          key: native-${{ hashFiles('patches/*', '.gitmodules', 'scripts/build-deps.sh', 'scripts/build-quickjs.sh', 'scripts/build-wamr.sh', 'scripts/build-harfbuzz.sh', 'scripts/build-av-codecs.sh', 'scripts/vita-env.sh', 'vita/wasm/**') }}
 
       - name: Build the harness
         run: tests/harness/build.sh
 
       - name: Native tests
         run: tests/run.sh native
+
+      - name: Pages driven by commands
+        if: success() || failure()
+        run: tests/run.sh commands
 
       - name: Pages
         if: success() || failure()

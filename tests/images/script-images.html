@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<title>Images script makes</title>
+<!-- An image made by script is fetched whether or not it is in the page: new
+Image(), createElement, markup set outside the document and an image not
+displayed have their load and error events, their natural size, decode() and a
+picture a canvas can draw; and one the page has already is shown and measured
+at once. Written by comparing with Chrome, whose answers these are. -->
+<body><script>
+var WANT={
+"again 1": "3",
+"again 2": "3",
+"appended load": "[3,2,3,2,true]",
+"at once": "[false,0,false]",
+"bad error": "[0,true]",
+"createElement": "[\"load\",true,false,3]",
+"created load": "\"HTMLImageElement\"",
+"data load": "[3,2,3,2,true]",
+"decode bad": "\"EncodingError\"",
+"decode empty": "\"EncodingError\"",
+"decode": "[true,3]",
+"drawn": "[0,0,0,0]",
+"empty": "[true,0,5,6,\"\"]",
+"hidden": "[3,3]",
+"inner": "3",
+"lazy": "1",
+"missing error": "[0,true]",
+"sized load": "[3,2,30,2,true]",
+"srcset": "[3,\"data:image/png\"]",
+"svg": "[7,8]",
+"twice load": "[3,2,3,2,true]",
+"window load": "[true,3]"
+};
+var heard={};
+function l(name,v){
+	var got=JSON.stringify(v),want=WANT[name];
+	heard[name]=(heard[name]||0)+1;
+	console.log((got===want&&heard[name]===1?'PASS ':'FAIL ')+name+(got===want?heard[name]===1?'':', heard '+heard[name]+' times':': '+got+', not '+want));}
+WANT['kept at once']='[3,true,3]';WANT['kept load']='[3,1]';WANT['swapped']='[3,true]';WANT['clone']='3';WANT['many']='400';
+function preloaded(){
+	var p=new Image(),b=document.createElement('img');
+	document.body.appendChild(b);
+	p.onload=function(){
+		var e=document.createElement('img'),n=0,k=0,i;
+		e.onload=function(){l('kept load',[e.width,++n])};
+		e.src=png;document.body.appendChild(e);
+		l('kept at once',[e.offsetWidth,e.complete,e.naturalWidth]);
+		b.src=png;l('swapped',[b.offsetWidth,b.complete]);
+		var c=e.cloneNode();c.onload=function(){l('clone',c.naturalWidth)};
+		for(i=0;i<400;i++)(function(x){
+			x.onload=function(){if(++k===400)l('many',k)};
+			x.src=png+'#'+i;})(new Image());
+	};
+	p.src=png;}
+function end(){Object.keys(WANT).forEach(function(k){if(!heard[k])console.log('FAIL '+k+': nothing heard')});console.log('PASS the end')}
+var N=0;
+
+var png='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAYAAACddGYaAAAAEUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+function im(name,set,f){var i=new Image();i.onload=function(){l(name+' load',f?f(i):[i.naturalWidth,i.naturalHeight,i.width,i.height,i.complete])};i.onerror=function(){l(name+' error',[i.naturalWidth,i.complete])};set(i);return i}
+var a=im('data',function(i){i.src=png});l('at once',[a.complete,a.naturalWidth,a.isConnected]);
+im('bad',function(i){i.src='data:image/png;base64,AAAA'});
+im('missing',function(i){i.src='/nothing/here.png'});
+im('sized',function(i){i.width=30;i.src=png});
+im('created',function(i){i.src=png},function(i){return i.constructor.name});
+var e=document.createElement('img');e.addEventListener('load',function(x){l('createElement',[x.type,x.target===e,x.bubbles,e.naturalWidth])});e.setAttribute('src',png);
+var h=document.createElement('img');h.style.display='none';h.onload=function(){l('hidden',[h.naturalWidth,h.width])};document.body.appendChild(h);h.src=png;
+var d=document.createElement('div');d.innerHTML='<img onload="l(\'inner\',this.naturalWidth)" src="'+png+'">';
+l('empty',[new Image().complete,new Image().naturalWidth,new Image(5,6).width,new Image(5,6).height,new Image().currentSrc]);
+var q=new Image();q.src=png;q.decode().then(function(){l('decode',[q.complete,q.naturalWidth])},function(x){l('decode no',x.name)});
+var r=new Image();r.src='data:image/png;base64,AAAA';r.decode().then(function(){l('decode bad ok',1)},function(x){l('decode bad',x.name)});
+new Image().decode().then(function(){l('decode empty ok',1)},function(x){l('decode empty',x.name)});
+var c=im('twice',function(i){i.src=png;i.src=png+'#2'});
+var s=new Image();s.onload=function(){l('srcset',[s.naturalWidth,s.currentSrc.slice(0,14)])};s.srcset=png+' 1x';
+var z=new Image();z.onload=function(){var c=document.createElement('canvas');c.width=c.height=4;var x=c.getContext('2d');x.drawImage(z,0,0);l('drawn',[].slice.call(x.getImageData(1,1,1,1).data))};z.src=png;
+var g=new Image();g.onload=function(){l('again '+(++N),g.naturalWidth);if(N<2)g.src=png+'#x'};g.src=png;
+var sv=new Image();sv.onload=function(){l('svg',[sv.naturalWidth,sv.naturalHeight])};sv.src='data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" width="7" height="8"/>';
+var lz=new Image();lz.loading='lazy';lz.onload=function(){l('lazy',1)};lz.src=png;
+var ap=im('appended',function(i){i.src=png});document.body.appendChild(ap);
+onload=function(){l('window load',[a.complete,a.naturalWidth]);setTimeout(preloaded,300);setTimeout(end,2000)};
+</script>

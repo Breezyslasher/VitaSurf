@@ -1,0 +1,20 @@
+<!DOCTYPE html>
+<!-- An analytics script reading each link's text and then marking the link
+     with data-* attributes no sheet reads, as cnn.com's does (13.5 s of 362
+     innerText reads on the Vita): each read selected the link, what is in
+     it and all above it again. Prints the time. -->
+<html><head><meta charset=utf-8><style>
+body{color:#222}.wrap .card .t{font-weight:bold}.card > a span{color:#00f}.card a:hover{color:red}
+.list li:nth-child(2n) a{margin:1px}[data-kind=x] em{font-style:normal}
+</style></head><body><div class=wrap id=w></div><script>
+var h='';for(var i=0;i<600;i++)h+='<section class=list><div><ul><li><div class=card><a href="/p/'+i+'"><span class=t>Title '+i+'</span> <em>by <b>someone</b></em><i hidden>no</i></a></div></li></ul></div></section>';
+for(var k=0;k<60;k++)h+='';
+w.innerHTML=h;
+onload=function(){setTimeout(function(){
+ var css='';for(var i=0;i<2000;i++)css+='.x'+i+' .y'+(i%50)+' a{color:#'+(100+i%800)+'}';var s=document.createElement('style');s.textContent=css;document.head.appendChild(s);
+ setTimeout(function(){document.body.offsetWidth;var a=document.querySelectorAll('a');
+  function run(what){var n=0,t=performance.now();
+   for(var i=0;i<a.length;i++){n+=a[i].innerText.length;a[i].setAttribute('data-zjs-id',what+i);a[i].setAttribute('data-zjs-text',n+what);}
+   console.log('inner-text-tagging: '+what+' '+a.length+' links '+(performance.now()-t).toFixed(1)+' ms, '+n);}
+  run('alone');w.className='wrap changed';run('with a change waiting');},300);},50);};
+</script></body></html>

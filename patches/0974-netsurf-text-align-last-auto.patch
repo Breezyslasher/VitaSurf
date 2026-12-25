@@ -1,0 +1,40 @@
+diff --git a/content/handlers/html/box_inspect.c b/content/handlers/html/box_inspect.c
+index f59d4df..e321e95 100644
+--- a/content/handlers/html/box_inspect.c
++++ b/content/handlers/html/box_inspect.c
+@@ -2213,7 +2213,16 @@ const char *box_kept_inherited(const struct box *box, const char *name)
+ 		if (box->style == NULL || !css_computed_has_kept(box->style))
+ 			continue;
+ 		v = css_computed_kept(box->style, name, len);
+-		if (v != NULL && strcasecmp(lwc_string_data(v), "inherit") != 0)
++		if (v == NULL)
++			continue;
++		if (strcasecmp(lwc_string_data(v), "initial") == 0)
++			return NULL;
++		/* for what is inherited, all of these are */
++		if (strcasecmp(lwc_string_data(v), "inherit") != 0 &&
++				strcasecmp(lwc_string_data(v), "unset") != 0 &&
++				strcasecmp(lwc_string_data(v), "revert") != 0 &&
++				strcasecmp(lwc_string_data(v),
++					"revert-layer") != 0)
+ 			return lwc_string_data(v);
+ 	}
+ 	return NULL;
+diff --git a/content/handlers/html/layout.c b/content/handlers/html/layout.c
+index 95c6526..0962a49 100644
+--- a/content/handlers/html/layout.c
++++ b/content/handlers/html/layout.c
+@@ -6755,7 +6755,12 @@ static enum css_text_align_e layout_align_last(const struct box *block,
+ 			strcasecmp(v, "center") == 0 ? CSS_TEXT_ALIGN_CENTER :
+ 			strcasecmp(v, "justify") == 0 ? CSS_TEXT_ALIGN_JUSTIFY :
+ 			strcasecmp(v, "start") == 0 ? CSS_TEXT_ALIGN_DEFAULT :
+-			strcasecmp(v, "end") == 0 ? CSS_TEXT_ALIGN_END : align;
++			strcasecmp(v, "end") == 0 ? CSS_TEXT_ALIGN_END :
++			/* auto: as the others, but for justified ones, whose
++			 * last starts at the start (VitaSurf): it had been
++			 * stretched, in consent dialogs that say auto */
++			align == CSS_TEXT_ALIGN_JUSTIFY ?
++				CSS_TEXT_ALIGN_DEFAULT : align;
+ }
+ 
+ static bool

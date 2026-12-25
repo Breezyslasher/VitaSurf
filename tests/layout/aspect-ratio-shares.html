@@ -1,0 +1,177 @@
+<!DOCTYPE html>
+<!-- What is a share of the height aspect-ratio gives a box, grid items with a ratio, and flex and grid containers with one. The expected lines are Chrome's. -->
+
+<script>var out=[];function note(s){out.push(s);}</script>
+<style>body{margin:8px;width:600px;font:16px/20px sans-serif}i{display:inline-block;width:10px;height:20px;vertical-align:top}.w{width:200px;margin-bottom:4px}.r{aspect-ratio:2/1}.h{height:100%}.g{display:grid;grid-template-columns:100px 100px}.t{height:150px}</style>
+<div class=w><div class=r id=a><div class=h><div class=h><i></i></div></div></div></div>
+<div class=w style="display:grid"><div class=r><div class=h><div class=h><i></i></div></div></div></div>
+<div class=w style="display:flex"><div class=r style="flex:1"><div class=h><div class=h><i></i></div></div></div></div>
+<div class=w><div class=r><div class=h style="min-height:100%"><div class=h><i></i></div></div></div></div>
+<div class=w><div class=r style="max-height:100px"><div class=h><div class=h><i></i></div></div></div></div>
+<div class=w><div class=r style="min-height:250px"><div class=h><div class=h><i></i></div></div></div></div>
+<div class=w><div class=r style="padding:10px;box-sizing:border-box"><div class=h><div class=h><i></i></div></div></div></div>
+<div class=w style="display:grid"><div class=r><i></i></div></div>
+<div class=w style="display:grid"><div class=r><div class=h><i></i></div></div></div>
+<div class=w style="display:grid;align-items:start"><div class=r><div class=h><i></i></div></div></div>
+<div class=w style="display:grid"><div class=r style="max-height:60px"><div class=h><i></i></div></div></div>
+<div class=w style="display:grid"><div class=r style="overflow:hidden"><div class=h><div style="height:170px"><i></i></div></div></div></div>
+<div class=w style="display:flex;flex-direction:column"><div class=r><div class=h><i></i></div></div></div>
+<div class=w><div class=r style="float:left;width:80px"><div class=h><i></i></div></div><div style="clear:both"></div></div>
+<div class=w style="position:relative;height:120px"><div class=r style="position:absolute;width:80px"><div class=h><i></i></div></div></div>
+<div class=w><div class=r style="display:inline-block;width:80px"><div class=h><i></i></div></div></div>
+<div class=w><div class=r style="width:150px;max-height:50px"><div class=h><i></i></div></div></div>
+<div class=w><div class=r style="max-height:50px;padding:10px;box-sizing:border-box"><div class=h><i></i></div></div></div>
+<div class=w><div class=r style="max-height:50px;padding:10px"><div class=h><i></i></div></div></div>
+<div class=w><div class=r style="min-height:150px;max-width:220px"><div class=h><i></i></div></div></div>
+<div class=w><div class=r style="min-height:150px;max-height:120px"><div class=h><i></i></div></div></div>
+<div class=w><div class=r style="max-height:40px;min-width:150px"><div class=h><i></i></div></div></div>
+<div class=w><div class=r style="max-height:50px;margin:0 auto"><div class=h><i></i></div></div></div>
+<div class=w><div class=r style="display:flex"><div class=h style="flex:1"><i></i></div></div></div>
+<div class=w><div class=r style="display:grid"><div class=h><i></i></div></div></div>
+<div class=w><div class=r style="display:flex;max-height:50px"><div class=h style="flex:1"><i></i></div></div></div>
+<div class=w><div class=r><div style="height:50%"><div style="height:50%"><i></i></div></div></div></div>
+<div class=w><div class=r><div style="max-height:50%;overflow:hidden"><div style="height:90px"><i></i></div></div></div></div>
+<div class=w><div class=r><span style="display:inline-block;height:50%;width:20px"><i></i></span></div></div>
+<div class="w g"><div class=r><i></i></div><div class=t></div></div>
+<div class="w g"><div class=r><i></i></div><div></div><div class=r></div><div class=t></div></div>
+<div class="w g" style="align-items:start"><div class=r><i></i></div><div class=t></div></div>
+<div class="w g" style="align-items:center"><div class=r><i></i></div><div class=t></div></div>
+<div class="w g" style="justify-items:stretch"><div class=r><i></i></div><div class=t></div></div>
+<div class="w g"><div class=r style="width:100%"><i></i></div><div class=t></div></div>
+<div class="w g"><div class=r style="width:80px"><i></i></div><div class=t></div></div>
+<div class="w g"><div class=r style="max-width:120px"><i></i></div><div class=t></div></div>
+<div class="w g"><div class=r style="max-height:120px"><i></i></div><div class=t></div></div>
+<div class="w g"><div class=r style="min-height:70px"><i></i></div><div></div></div>
+<div class="w g"><div class=r style="padding:10px"><i></i></div><div class=t></div></div>
+<div class="w g"><div class=r style="margin:10px"><i></i></div><div class=t></div></div>
+<div class="w g"><div class=r style="overflow:hidden"><div class=h><i></i></div></div><div class=r><div style="height:80px"></div></div></div>
+<div class="w g"><div class=r style="display:flex;align-items:center"><i></i></div><div class=r style="display:grid;place-items:center"><i></i></div></div>
+<div class="w" style="display:grid;grid-template-columns:1fr"><div class=r style="grid-row:1;grid-column:1"></div><div style="grid-row:1;grid-column:1"><i></i></div></div>
+<div class="w" style="display:grid;grid-template-rows:50px 50px"><div class=r></div><div class=r></div></div>
+<div class="w g"><div class=r style="align-self:end"><i></i></div><div class=t></div></div>
+<div class="w g"><div class=r style="justify-self:start"></div><div></div></div>
+<div class=w><div style="display:flex;aspect-ratio:2/1"><div style="flex:1;height:130px"><i></i></div></div></div>
+<div class=w><div style="display:flex;aspect-ratio:2/1;overflow:hidden"><div style="flex:1;height:130px"><i></i></div></div></div>
+<div class=w><div style="display:flex;flex-direction:column;aspect-ratio:2/1"><div style="flex:1"><i></i></div><div><i></i></div></div></div>
+<div class=w><div style="display:flex;flex-direction:column;aspect-ratio:2/1;justify-content:center"><div style="height:80px"><i></i></div><div style="height:80px"><i></i></div></div></div>
+<div class=w><div style="display:flex;flex-direction:column;aspect-ratio:2/1;justify-content:flex-end"><div><i></i></div></div></div>
+<div class=w><div style="display:grid;aspect-ratio:2/1;place-items:center"><div><i></i></div></div></div>
+<div class=w><div style="display:grid;aspect-ratio:2/1;grid-template-rows:1fr 1fr"><div><i></i></div><div><i></i></div></div></div>
+<div class=w><div style="display:grid;aspect-ratio:2/1;grid-template-rows:auto 1fr"><div style="height:80px"><i></i></div><div style="height:80px"><i></i></div></div></div>
+<div class=w><div style="display:grid;aspect-ratio:2/1;overflow:hidden"><div style="height:130px"><i></i></div></div></div>
+<div class=w><div style="display:flex;flex-wrap:wrap;aspect-ratio:2/1"><div style="width:120px"><i></i></div><div style="width:120px"><i></i></div></div></div>
+<div class=w style="display:flex"><div style="display:flex;aspect-ratio:2/1;width:120px;align-items:center"><div><i></i></div></div></div>
+<div class=w style="display:flex;flex-direction:column"><div style="display:flex;aspect-ratio:2/1;align-items:center"><div><i></i></div></div></div>
+<div class=w style="display:flex;align-items:flex-start"><div style="display:grid;aspect-ratio:2/1;flex:1"><div class=h><i></i></div></div><div style="flex:1"><i></i></div></div>
+<div class=w><div style="display:flex;aspect-ratio:1;width:50px;align-items:center;justify-content:center;border-radius:50%;padding:5px"><div><i></i></div></div></div>
+<div class=w><div style="display:inline-flex;aspect-ratio:1;width:50px;align-items:center;justify-content:center"><div><i></i></div></div></div>
+<div class=w style="position:relative;height:60px"><div style="position:absolute;display:flex;aspect-ratio:1;width:50px;align-items:center;justify-content:center"><div><i></i></div></div></div>
+<div class=w><div style="height:100px"><div style="max-height:50%;overflow:hidden"><div style="height:90px"><i></i></div></div></div></div>
+<div class=w><div style="height:100px"><div style="max-height:50%"><div style="height:90px"><i></i></div></div></div></div>
+<div class=w><div style="aspect-ratio:2"><div style="max-height:50%"><div style="height:90px"><i></i></div></div></div></div>
+<div class=w><div style="aspect-ratio:2"><div style="min-height:50%"><i></i></div></div></div>
+<div class=w><div style="height:100px"><table style="height:100%"><tr><td><i></i></table></div></div>
+<div class=w><div style="aspect-ratio:2"><table style="height:100%"><tr><td><i></i></table></div></div>
+<div class=w><div style="aspect-ratio:2"><div style="display:flex;height:100%"><div><i></i></div></div></div></div>
+<div class=w><div style="aspect-ratio:2"><div style="display:grid;height:100%"><div><i></i></div></div></div></div>
+<div class=w><div style="aspect-ratio:2"><div style="float:left;height:100%"><i></i></div></div></div>
+<div class=w><div style="aspect-ratio:2;position:relative"><div style="position:absolute;height:100%"><i></i></div></div></div>
+<div class=w><div style="aspect-ratio:2;position:relative"><div style="position:absolute;inset:0"><div style="height:100%"><i></i></div></div></div></div>
+<div class=w><div style="aspect-ratio:2;height:100%"><div style="height:100%"><i></i></div></div></div>
+<div class=w><div style="aspect-ratio:2;padding:0 0 30px"><div style="height:100%"><i></i></div></div></div>
+<div class=w><div style="float:left;aspect-ratio:2;width:120px"><div style="height:100%"><i></i></div></div><br style="clear:both"></div>
+<div class=w style="position:relative;height:90px"><div style="position:absolute;aspect-ratio:2;left:0;right:0"><div style="height:100%"><i></i></div></div></div>
+<div class=w style="position:relative;height:90px"><div style="position:absolute;aspect-ratio:2;width:100%"><div style="height:100%;display:flex;align-items:center"><div><i></i></div></div></div></div>
+<div class=w style="display:flex;height:80px"><div style="flex:1"><table style="height:100%"><tr><td><i></i></table></div></div>
+<div class=w><div style="aspect-ratio:2"><div style="position:relative;top:50%"><i></i></div></div></div>
+<div class=w><div style="aspect-ratio:2;min-height:120px"><div style="height:100%"><i></i></div></div></div>
+<div class=w><div style="aspect-ratio:2;overflow:auto"><div style="height:100%;overflow:auto"><div style="height:300px"><i></i></div></div></div></div>
+<div class=w><div style="aspect-ratio:2;overflow:hidden"><img style="width:100%;height:100%;object-fit:cover;display:block" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"></div></div>
+<script>onload=function(){[].forEach.call(document.querySelectorAll('.w'),function(w,i){var a=w.getBoundingClientRect();note(''+i+' '+Math.round(a.height)+' '+[].map.call(w.querySelectorAll('div,table,img'),function(e){var r=e.getBoundingClientRect();return Math.round(r.width)+'x'+Math.round(r.height)+'@'+Math.round(r.left-a.left)+','+Math.round(r.top-a.top)}).join(' '))})}</script>
+<script>setTimeout(function(){var want=[
+ "0 100 200x100@0,0 200x100@0,0 200x100@0,0",
+ "1 100 200x100@0,0 200x100@0,0 200x100@0,0",
+ "2 100 200x100@0,0 200x100@0,0 200x100@0,0",
+ "3 100 200x100@0,0 200x100@0,0 200x100@0,0",
+ "4 100 200x100@0,0 200x100@0,0 200x100@0,0",
+ "5 250 500x250@0,0 500x250@0,0 500x250@0,0",
+ "6 100 200x100@0,0 180x80@10,10 180x80@10,10",
+ "7 100 200x100@0,0",
+ "8 100 200x100@0,0 200x100@0,0",
+ "9 100 200x100@0,0 200x100@0,0",
+ "10 60 120x60@0,0 120x60@0,0",
+ "11 100 200x100@0,0 200x100@0,0 200x170@0,0",
+ "12 100 200x100@0,0 200x100@0,0",
+ "13 40 80x40@0,0 80x40@0,0 200x0@0,40",
+ "14 120 80x40@0,0 80x40@0,0",
+ "15 40 80x40@0,0 80x40@0,0",
+ "16 50 150x50@0,0 150x50@0,0",
+ "17 50 100x50@0,0 80x30@10,10",
+ "18 70 120x70@0,0 100x50@10,10",
+ "19 150 220x150@0,0 220x150@0,0",
+ "20 150 300x150@0,0 300x150@0,0",
+ "21 40 150x40@0,0 150x40@0,0",
+ "22 50 100x50@50,0 100x50@50,0",
+ "23 100 200x100@0,0 200x100@0,0",
+ "24 100 200x100@0,0 200x100@0,0",
+ "25 50 100x50@0,0 100x50@0,0",
+ "26 100 200x100@0,0 200x50@0,0 200x25@0,0",
+ "27 100 200x100@0,0 200x50@0,0 200x90@0,0",
+ "28 100 200x100@0,0",
+ "29 150 100x50@0,0 100x150@100,0",
+ "30 200 100x50@0,0 100x50@100,0 100x50@0,50 100x150@100,50",
+ "31 150 100x50@0,0 100x150@100,0",
+ "32 150 100x50@0,50 100x150@100,0",
+ "33 150 100x50@0,0 100x150@100,0",
+ "34 150 100x50@0,0 100x150@100,0",
+ "35 150 80x40@0,0 100x150@100,0",
+ "36 150 100x50@0,0 100x150@100,0",
+ "37 150 100x50@0,0 100x150@100,0",
+ "38 70 140x70@0,0 100x70@100,0",
+ "39 150 100x60@0,0 100x150@100,0",
+ "40 150 80x40@10,10 100x150@100,0",
+ "41 80 100x50@0,0 100x50@0,0 100x80@100,0 100x80@100,0",
+ "42 50 100x50@0,0 100x50@100,0",
+ "43 100 200x100@0,0 200x100@0,0",
+ "44 100 200x100@0,0 200x100@0,50",
+ "45 150 100x50@0,100 100x150@100,0",
+ "46 0 0x0@0,0 100x0@100,0",
+ "47 130 200x130@0,0 200x130@0,0",
+ "48 100 200x100@0,0 200x130@0,0",
+ "49 100 200x100@0,0 200x80@0,0 200x20@0,80",
+ "50 160 200x160@0,0 200x80@0,0 200x80@0,80",
+ "51 100 200x100@0,0 200x20@0,80",
+ "52 100 200x100@0,0 10x20@95,40",
+ "53 100 200x100@0,0 200x50@0,0 200x50@0,50",
+ "54 160 200x160@0,0 200x80@0,0 200x80@0,80",
+ "55 100 200x100@0,0 200x130@0,0",
+ "56 100 200x100@0,0 120x50@0,0 120x50@0,50",
+ "57 60 120x60@0,0 10x20@0,20",
+ "58 100 200x100@0,0 10x20@0,40",
+ "59 50 100x50@0,0 100x50@0,0 100x20@100,0",
+ "60 60 60x60@0,0 10x20@25,20",
+ "61 50 50x50@0,0 10x20@20,15",
+ "62 60 50x50@0,0 10x20@20,15",
+ "63 100 200x100@0,0 200x50@0,0 200x90@0,0",
+ "64 100 200x100@0,0 200x50@0,0 200x90@0,0",
+ "65 100 200x100@0,0 200x50@0,0 200x90@0,0",
+ "66 100 200x100@0,0 200x50@0,0",
+ "67 100 200x100@0,0 16x100@0,0",
+ "68 100 200x100@0,0 16x100@0,0",
+ "69 100 200x100@0,0 200x100@0,0 10x100@0,0",
+ "70 100 200x100@0,0 200x100@0,0 200x100@0,0",
+ "71 100 200x100@0,0 10x100@0,0",
+ "72 100 200x100@0,0 10x100@0,0",
+ "73 100 200x100@0,0 200x100@0,0 200x100@0,0",
+ "74 100 200x100@0,0 200x100@0,0",
+ "75 130 200x130@0,0 200x100@0,0",
+ "76 60 120x60@0,0 120x60@0,0",
+ "77 90 200x100@0,0 200x100@0,0",
+ "78 90 200x100@0,0 200x100@0,0 10x20@0,40",
+ "79 80 200x80@0,0 16x80@0,0",
+ "80 100 200x100@0,0 200x20@0,50",
+ "81 120 240x120@0,0 240x120@0,0",
+ "82 100 200x100@0,0 200x100@0,0 200x300@0,0",
+ "83 100 200x100@0,0 200x100@0,0"
+ ];
+ for(var i=0;i<Math.max(out.length,want.length);i++)console.log((out[i]===want[i]?'PASS ':'FAIL ')+out[i]+(out[i]===want[i]?'':', Chrome: '+want[i]));},900);</script>

@@ -1,0 +1,2214 @@
+diff --git a/content/handlers/html/Makefile b/content/handlers/html/Makefile
+index f0d9ee0..bb4e1ac 100644
+--- a/content/handlers/html/Makefile
++++ b/content/handlers/html/Makefile
+@@ -27,6 +27,7 @@ S_HTML := box_construct.c	\
+ 	layout_math.c		\
+ 	mathml.c		\
+ 	redraw_math.c		\
++	gradient.c		\
+ 	layout_multicol.c	\
+ 	layout_anchor.c		\
+ 	scroll_anchor.c		\
+diff --git a/content/handlers/html/box.h b/content/handlers/html/box.h
+index b400854..54ac649 100644
+--- a/content/handlers/html/box.h
++++ b/content/handlers/html/box.h
+@@ -250,6 +250,9 @@ struct object_params {
+ };
+ 
+ 
++/** The layers a background may have, which is what libcss keeps (VitaSurf). */
++#define BOX_BACKGROUND_LAYERS 8
++
+ /**
+  * Node in box tree. All dimensions are in pixels.
+  */
+@@ -659,6 +662,13 @@ struct box {
+ 	 */
+ 	struct hlcache_handle *background;
+ 
++	/**
++	 * Those of its other layers, the one under the first in [0], NULL
++	 * where a layer has none yet; or NULL when no other layer has a
++	 * picture (VitaSurf).
++	 */
++	struct hlcache_handle **background_more;
++
+ 	/**
+ 	 * CSS mask image for this box, or NULL if none (VitaSurf). A box
+ 	 * with a mask paints only its background colour through the mask.
+diff --git a/content/handlers/html/box_construct.c b/content/handlers/html/box_construct.c
+index d3d315f..dfce666 100644
+--- a/content/handlers/html/box_construct.c
++++ b/content/handlers/html/box_construct.c
+@@ -1796,7 +1796,6 @@ box_construct_element(struct box_construct_ctx *ctx, bool *convert_children)
+ 	enum css_display_e css_display;
+ 	struct box *box = NULL, *old_box;
+ 	css_select_results *styles = NULL;
+-	lwc_string *bgimage_uri;
+ 	lwc_string *maskimage_uri;
+ 	dom_exception err;
+ 	struct box_construct_props props;
+@@ -2276,27 +2275,33 @@ box_construct_element(struct box_construct_ctx *ctx, bool *convert_children)
+ 		box_add_child(props.containing_block, props.inline_container);
+ 	}
+ 
+-	/* Kick off fetch for any background image */
+-	if (css_computed_background_image(box->style, &bgimage_uri) ==
+-			CSS_BACKGROUND_IMAGE_IMAGE && bgimage_uri != NULL &&
+-			nsoption_bool(background_images) == true &&
+-			strncmp(lwc_string_data(bgimage_uri), "gradient:", 9) !=
+-					0 /* painted, not fetched (VitaSurf) */) {
+-		nsurl *url;
+-		nserror error;
++	/* Kick off fetches for the background's images: a gradient is
++	 * painted, not fetched (VitaSurf) */
++	if (nsoption_bool(background_images) == true) {
++		struct css_background_layer layer;
++		unsigned int i;
+ 
+-		/* TODO: we get a url out of libcss as a lwc string, but
+-		 *       earlier we already had it as a nsurl after we
+-		 *       nsurl_joined it.  Can this be improved?
+-		 *       For now, just making another nsurl. */
+-		error = nsurl_create(lwc_string_data(bgimage_uri), &url);
+-		if (error == NSERROR_OK) {
++		for (i = 0; i < BOX_BACKGROUND_LAYERS &&
++				css_computed_background_layer(box->style, i,
++					&layer); i++) {
++			char *address;
++			nsurl *url;
++			nserror error;
++
++			if (layer.image == NULL || (layer.image_length >= 9 &&
++					strncmp(layer.image, "gradient:",
++						9) == 0))
++				continue;
++			address = strndup(layer.image, layer.image_length);
++			if (address == NULL)
++				return false;
++			error = nsurl_create(address, &url);
++			free(address);
++			if (error != NSERROR_OK)
++				continue;
+ 			/* Fetch image if we got a valid URL */
+-			if (html_fetch_object(ctx->content,
+-					      url,
+-					      box,
+-					      image_types,
+-					      true) == false) {
++			if (html_fetch_background(ctx->content, url, box,
++					image_types, i) == false) {
+ 				nsurl_unref(url);
+ 				return false;
+ 			}
+diff --git a/content/handlers/html/box_manipulate.c b/content/handlers/html/box_manipulate.c
+index 8f5191c..627e79a 100644
+--- a/content/handlers/html/box_manipulate.c
++++ b/content/handlers/html/box_manipulate.c
+@@ -207,6 +207,7 @@ box_create(css_select_results *styles,
+ 	box->usemap = NULL;
+ 	box->id = id;
+ 	box->background = NULL;
++	box->background_more = NULL;
+ 	box->mask = NULL;
+ 	box->border_image = NULL;
+ 	box->object = NULL;
+diff --git a/content/handlers/html/gradient.c b/content/handlers/html/gradient.c
+new file mode 100644
+index 0000000..175cec9
+--- /dev/null
++++ b/content/handlers/html/gradient.c
+@@ -0,0 +1,366 @@
++/*
++ * Copyright 2026 VitaSurf contributors
++ *
++ * This file is part of NetSurf, http://www.netsurf-browser.org/
++ *
++ * NetSurf is free software; you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License as published by
++ * the Free Software Foundation; version 2 of the License.
++ *
++ * NetSurf is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program.  If not, see <http://www.gnu.org/licenses/>.
++ */
++
++/**
++ * \file
++ * CSS gradients, worked out a row of pixels at a time (VitaSurf).
++ *
++ * Each pixel has a place along the gradient, taken at its middle, and each
++ * place a colour in a table of a thousand from the first stop to the last. A
++ * linear gradient's places are evenly spaced along a row. A round one's are
++ * not, but between two pixels eight apart and well away from the centre they
++ * nearly are, which saves seven square roots or arc tangents of eight.
++ */
++
++#include <math.h>
++#include <stdlib.h>
++#include <string.h>
++
++#include "html/gradient.h"
++
++#define STOPS_MAX 48
++/* pixels whose places are taken as evenly spaced, this far from the centre */
++#define STEP 8
++#define STEP_FROM 32
++
++struct length {
++	float part;	/* of what it is a percentage of */
++	float px;
++};
++
++/* tenths of a percent, and "+12p" after it where it has CSS px */
++static struct length read_length(const char **p)
++{
++	struct length l = { 0, 0 };
++	char *end;
++
++	l.part = strtol(*p, &end, 10) / 1000.0f;
++	*p = end;
++	if (*end == '+' || *end == '-') {
++		long px = strtol(end, &end, 10);
++
++		if (*end == 'p') {
++			l.px = px;
++			*p = end + 1;
++		}
++	}
++	return l;
++}
++
++static uint32_t swapped(uint32_t argb)
++{
++	return (argb & 0xff00ff00) | ((argb >> 16) & 0xff) |
++			((argb & 0xff) << 16);
++}
++
++/* a colour between two, their alphas multiplied in */
++static uint32_t mixed(uint32_t from, uint32_t to, float t)
++{
++	float a0 = (from >> 24) * (1 - t), a1 = (to >> 24) * t, a = a0 + a1;
++	uint32_t c;
++	int sh;
++
++	if (a < 0.5f)
++		return 0;
++	c = (uint32_t) (a + 0.5f) << 24;
++	for (sh = 0; sh < 24; sh += 8) {
++		float v = (((from >> sh) & 0xff) * a0 +
++				((to >> sh) & 0xff) * a1) / a;
++
++		c |= (uint32_t) (v + 0.5f) << sh;
++	}
++	return c;
++}
++
++/* the radii of a radial gradient whose size is a word */
++static void radii(int size, bool circle, float cx, float cy, float w, float h,
++		float *rx, float *ry)
++{
++	float l = fabsf(cx), r = fabsf(w - cx), t = fabsf(cy), b = fabsf(h - cy);
++	bool closest = size == 1 || size == 2, corner = size == 0 || size == 2;
++	float x = closest ? fminf(l, r) : fmaxf(l, r);
++	float y = closest ? fminf(t, b) : fmaxf(t, b);
++
++	if (circle) {
++		*rx = *ry = corner ? sqrtf(x * x + y * y) :
++				(closest ? fminf(x, y) : fmaxf(x, y));
++	} else {
++		/* an ellipse to a corner has the shape of one to the sides */
++		*rx = corner ? x * (float) M_SQRT2 : x;
++		*ry = corner ? y * (float) M_SQRT2 : y;
++	}
++}
++
++/* exported interface documented in html/gradient.h */
++bool html_gradient_ready(struct html_gradient *g, const char *spec, int width,
++		int height, float scale)
++{
++	const char *p = spec;
++	uint32_t colour[STOPS_MAX];
++	struct length at[STOPS_MAX];
++	float place[STOPS_MAX], line, last;
++	struct length rx = { 0, 0 }, ry = { 0, 0 };
++	struct length cx = { 0.5f, 0 }, cy = { 0.5f, 0 };
++	bool circle = false, sized = false;
++	int angle, corner = -1, size = 0, n = 0, i, k;
++	char *end;
++
++	if (width <= 0 || height <= 0)
++		return false;
++	g->kind = *p++;
++	g->repeating = false;
++	angle = (int) strtol(p, &end, 10);
++	if (end == p)
++		return false;
++	p = end;
++	while (*p != ':') {
++		switch (*p++) {
++		case 'r': g->repeating = true; break;
++		case 'o': circle = true; break;
++		case 't': corner = *p >= '0' && *p < '4' ? *p++ - '0' : -1; break;
++		case 's': size = *p >= '0' && *p < '4' ? *p++ - '0' : 0; break;
++		case 'w': rx = read_length(&p); sized = true; break;
++		case 'h': ry = read_length(&p); break;
++		case 'x': cx = read_length(&p); break;
++		case 'y': cy = read_length(&p); break;
++		default: return false;
++		}
++	}
++	p++;
++	while (n < STOPS_MAX) {
++		colour[n] = (uint32_t) strtoul(p, &end, 16);
++		if (end == p || *end != '@')
++			break;
++		p = end + 1;
++		at[n++] = read_length(&p);
++		if (*p++ != ',')
++			break;
++	}
++	if (n < 2)
++		return false;
++
++	g->rows = false;
++	if (g->kind == 'L') {
++		float dx, dy;
++
++		if (corner >= 0) {
++			/* so that the other two corners are half way */
++			dx = corner == 0 || corner == 3 ? -height : height;
++			dy = corner < 2 ? -width : width;
++			line = sqrtf(dx * dx + dy * dy);
++			dx /= line;
++			dy /= line;
++		} else {
++			dx = sinf(angle * (float) M_PI / 180);
++			dy = -cosf(angle * (float) M_PI / 180);
++			if (angle % 180 == 0)
++				dx = 0;
++			else if (angle % 90 == 0)
++				dy = 0;
++		}
++		line = fabsf(width * dx) + fabsf(height * dy);
++		g->ax = dx / line;
++		g->ay = dy / line;
++		g->a0 = 0.5f - (width * dx + height * dy) / (2 * line);
++		g->rows = dx == 0;
++	} else {
++		g->cx = cx.part * width + cx.px * scale;
++		g->cy = cy.part * height + cy.px * scale;
++		g->from = angle / 360.0f;
++		line = 1;
++		if (g->kind == 'R') {
++			float x = rx.part * width + rx.px * scale;
++			float y = ry.part * height + ry.px * scale;
++
++			if (!sized)
++				radii(size, circle, g->cx, g->cy, width,
++						height, &x, &y);
++			/* one with no size is all its last colour */
++			x = fmaxf(x, 0.001f);
++			y = fmaxf(y, 0.001f);
++			g->sx = 1 / x;
++			g->sy = 1 / y;
++			line = x;
++		}
++	}
++
++	g->opaque = true;
++	for (i = 0; i < n; i++) {
++		place[i] = at[i].part + at[i].px * scale / line;
++		if (i > 0 && place[i] < place[i - 1])
++			place[i] = place[i - 1];
++		colour[i] = swapped(colour[i]);
++		if (colour[i] >> 24 != 0xff)
++			g->opaque = false;
++	}
++	g->first = place[0];
++	last = place[n - 1];
++	g->before = colour[0];
++	g->after = colour[n - 1];
++	g->flat = !(last - g->first > 1e-6f);
++	g->scale = g->flat ? 1e9f : GRADIENT_COLOURS / (last - g->first);
++	if (g->flat && g->repeating)
++		g->before = g->after;
++	for (i = 0, k = 0; i <= GRADIENT_COLOURS; i++) {
++		float t = g->first + (i + 0.5f) / g->scale;
++
++		if (g->flat) {
++			g->colour[i] = g->after;
++			continue;
++		}
++
++		while (k + 2 < n && place[k + 1] <= t)
++			k++;
++		if (t <= place[k])
++			g->colour[i] = colour[k];
++		else if (t >= place[k + 1])
++			g->colour[i] = colour[k + 1];
++		else
++			g->colour[i] = mixed(colour[k], colour[k + 1],
++					(t - place[k]) /
++					(place[k + 1] - place[k]));
++	}
++	return true;
++}
++
++/* the colour at a place along it */
++static inline uint32_t colour_at(const struct html_gradient *g, float t)
++{
++	t = (t - g->first) * g->scale;
++	if (g->repeating) {
++		t *= 1.0f / GRADIENT_COLOURS;
++		t = (t - floorf(t)) * GRADIENT_COLOURS;
++		return g->colour[(int) t & (GRADIENT_COLOURS - 1)];
++	}
++	if (!(t >= 0))
++		return g->before;
++	if (t >= GRADIENT_COLOURS)
++		return g->after;
++	return g->colour[(int) t];
++}
++
++/* n places from one, evenly spaced */
++static void even(const struct html_gradient *g, float t, float step, int n,
++		uint32_t *out)
++{
++	float from = (t - g->first) * g->scale, by = step * g->scale;
++	int32_t at, add;
++	int i;
++
++	if (n > 1 && fabsf(by) * n < 1000000 && fabsf(from) < 1000000) {
++		if (g->repeating) {
++			/* the whole of a number is what repeats */
++			uint32_t f, d;
++			const int sh = 32 - GRADIENT_COLOURS_BITS;
++
++			from = from / GRADIENT_COLOURS;
++			from -= floorf(from);
++			by = by / GRADIENT_COLOURS;
++			by -= floorf(by);
++			f = (uint32_t) (int64_t) (from * 4294967296.0f);
++			d = (uint32_t) (int64_t) (by * 4294967296.0f);
++			for (i = 0; i < n; i++, f += d)
++				out[i] = g->colour[f >> sh];
++			return;
++		}
++		at = (int32_t) floorf(from * 1024);
++		add = (int32_t) floorf(by * 1024 + 0.5f);
++		/* what a whole number of 1024ths is out by, over n of them, is
++		 * less than one colour of the table */
++		if (n <= 1024) {
++			for (i = 0; i < n; i++, at += add) {
++				int32_t k = at >> 10;
++
++				out[i] = k < 0 ? g->before :
++						k >= GRADIENT_COLOURS ?
++						g->after : g->colour[k];
++			}
++			return;
++		}
++	}
++	for (i = 0; i < n; i++)
++		out[i] = colour_at(g, t + step * i);
++}
++
++/* where a pixel is round a conic gradient, from 0 to 1 */
++static float turn_at(const struct html_gradient *g, float dx, float dy)
++{
++	float t = atan2f(dx, -dy) * (float) (0.5 / M_PI) - g->from;
++
++	return t - floorf(t);
++}
++
++/* exported interface documented in html/gradient.h */
++void html_gradient_row(const struct html_gradient *g, int x, int y, int n,
++		uint32_t *out)
++{
++	float px = x + 0.5f, py = y + 0.5f;
++	int i, j;
++
++	if (g->kind == 'L') {
++		float t = g->a0 + g->ax * px + g->ay * py;
++
++		if (g->rows || g->flat) {
++			for (i = 0; i < n; i++, t += g->ax)
++				out[i] = colour_at(g, t);
++			return;
++		}
++		even(g, t, g->ax, n, out);
++		return;
++	}
++
++	px -= g->cx;
++	py -= g->cy;
++	for (i = 0; i < n; i += STEP) {
++		int m = n - i < STEP ? n - i : STEP;
++		float x0 = px + i, x1 = x0 + STEP;
++		bool far = fabsf(py) >= STEP_FROM || x0 >= STEP_FROM ||
++				x1 <= -STEP_FROM;
++
++		if (g->kind == 'R') {
++			float v = py * g->sy, u0 = x0 * g->sx;
++
++			if (far) {
++				float u1 = x1 * g->sx;
++				float t0 = sqrtf(u0 * u0 + v * v);
++				float t1 = sqrtf(u1 * u1 + v * v);
++
++				even(g, t0, (t1 - t0) / STEP, m, out + i);
++				continue;
++			}
++			for (j = 0; j < m; j++, u0 += g->sx)
++				out[i + j] = colour_at(g,
++						sqrtf(u0 * u0 + v * v));
++		} else {
++			if (far) {
++				float t0 = turn_at(g, x0, py);
++				float t1 = turn_at(g, x1, py);
++
++				/* not over where it starts */
++				if (fabsf(t1 - t0) < 0.4f) {
++					even(g, t0, (t1 - t0) / STEP, m,
++							out + i);
++					continue;
++				}
++			}
++			for (j = 0; j < m; j++)
++				out[i + j] = colour_at(g,
++						turn_at(g, x0 + j, py));
++		}
++	}
++}
+diff --git a/content/handlers/html/gradient.h b/content/handlers/html/gradient.h
+new file mode 100644
+index 0000000..e4bd66a
+--- /dev/null
++++ b/content/handlers/html/gradient.h
+@@ -0,0 +1,78 @@
++/*
++ * Copyright 2026 VitaSurf contributors
++ *
++ * This file is part of NetSurf, http://www.netsurf-browser.org/
++ *
++ * NetSurf is free software; you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License as published by
++ * the Free Software Foundation; version 2 of the License.
++ *
++ * NetSurf is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program.  If not, see <http://www.gnu.org/licenses/>.
++ */
++
++/**
++ * \file
++ * CSS gradients, worked out a row of pixels at a time (VitaSurf).
++ *
++ * libcss writes a gradient as a string (its parse/properties/gradient.c says
++ * how); this makes the pixels of a box filled with one.
++ */
++
++#ifndef NETSURF_HTML_GRADIENT_H
++#define NETSURF_HTML_GRADIENT_H
++
++#include <stdbool.h>
++#include <stdint.h>
++
++/** Colours kept along a gradient, from its first stop to its last. */
++#define GRADIENT_COLOURS_BITS 10
++#define GRADIENT_COLOURS (1 << GRADIENT_COLOURS_BITS)
++
++struct html_gradient {
++	char kind;		/**< L, R or C */
++	bool repeating;
++	bool rows;		/**< every pixel of a row is the same */
++	bool opaque;
++	bool flat;		/**< its stops are all in one place */
++	float ax, ay, a0;	/**< a linear one's place at a pixel */
++	float cx, cy, sx, sy;	/**< a round one's centre, and one over its
++				 * radii */
++	float from;		/**< where a conic one starts, in turns */
++	float first, scale;	/**< its place to an index of colours */
++	uint32_t before, after;	/**< the colours outside its stops */
++	uint32_t colour[GRADIENT_COLOURS + 1];
++};
++
++/**
++ * Make a gradient ready for a box.
++ *
++ * \param g       set to it
++ * \param spec    what libcss wrote, after "gradient:"
++ * \param width   the box's size, in device pixels
++ * \param height
++ * \param scale   device pixels to a CSS pixel, for its lengths
++ * \return false if there is nothing to paint
++ */
++bool html_gradient_ready(struct html_gradient *g, const char *spec, int width,
++		int height, float scale);
++
++/**
++ * The colours of part of a row of the box.
++ *
++ * \param g    the gradient
++ * \param x    the first pixel, from the box's left
++ * \param y    the row, from its top
++ * \param n    how many
++ * \param out  their colours, red in the lowest byte and alpha, not
++ *             multiplied in, in the highest
++ */
++void html_gradient_row(const struct html_gradient *g, int x, int y, int n,
++		uint32_t *out);
++
++#endif
+diff --git a/content/handlers/html/html.h b/content/handlers/html/html.h
+index 1bfec96..65f5cd2 100644
+--- a/content/handlers/html/html.h
++++ b/content/handlers/html/html.h
+@@ -138,7 +138,8 @@ struct content_html_object {
+ 	struct box *box;  /**< Node in box tree containing it. */
+ 	/** Bitmap of acceptable content types */
+ 	content_type permitted_types;
+-	bool background;  /**< This object is a background image. */
++	uint8_t background; /**< It is a background's picture: one more than
++				 * its layer (VitaSurf). */
+ 	bool mask;        /**< This object is a CSS mask image (VitaSurf). */
+ 	/** next in the rebuild's table of objects to take back (VitaSurf) */
+ 	struct content_html_object *reuse_next;
+diff --git a/content/handlers/html/object.c b/content/handlers/html/object.c
+index a499087..a07d622 100644
+--- a/content/handlers/html/object.c
++++ b/content/handlers/html/object.c
+@@ -32,6 +32,7 @@
+ #include "utils/corestrings.h"
+ #include "utils/config.h"
+ #include "utils/log.h"
++#include "utils/talloc.h"
+ #include "utils/utils.h"
+ #include "utils/nsoption.h"
+ #include "netsurf/content.h"
+@@ -119,7 +120,7 @@ static bool object_is_poster(const struct box *box)
+ static void
+ html_object_done(struct box *box,
+ 		 hlcache_handle *object,
+-		 bool background,
++		 unsigned int background,
+ 		 bool mask)
+ {
+ 	struct box *b;
+@@ -133,6 +134,13 @@ html_object_done(struct box *box,
+ 		box->mask = object;
+ 		return;
+ 	}
++	if (background > 1) {
++		/* a layer under the first (VitaSurf) */
++		if (box->background_more != NULL &&
++				background <= BOX_BACKGROUND_LAYERS)
++			box->background_more[background - 2] = object;
++		return;
++	}
+ 	if (background) {
+ 		box->background = object;
+ 		return;
+@@ -871,6 +879,14 @@ html_object_callback(hlcache_handle *object,
+ 						box->width + box->padding[RIGHT];
+ 				data.redraw.height = box->padding[TOP] +
+ 						box->height + box->padding[BOTTOM];
++			} else if (o->background > 1) {
++				/* one of its other layers (VitaSurf) */
++				data.redraw.x = x;
++				data.redraw.y = y;
++				data.redraw.width = box->padding[LEFT] +
++						box->width + box->padding[RIGHT];
++				data.redraw.height = box->padding[TOP] +
++						box->height + box->padding[BOTTOM];
+ 			} else if (object == box->background) {
+ 				/* Redraw request is for background */
+ 				css_fixed hpos = 0, vpos = 0;
+@@ -1561,7 +1577,7 @@ struct content_html_object *html_object_reuse_end(html_content *c)
+  */
+ static struct content_html_object *
+ html_object_reuse_take(html_content *c, nsurl *url,
+-		       content_type permitted_types, bool background,
++		       content_type permitted_types, unsigned int background,
+ 		       bool mask)
+ {
+ 	struct content_html_object *o;
+@@ -1742,7 +1758,7 @@ html_fetch_object_role(html_content *c,
+ 		  nsurl *url,
+ 		  struct box *box,
+ 		  content_type permitted_types,
+-		  bool background,
++		  unsigned int background,
+ 		  bool mask,
+ 		  bool lazy)
+ {
+@@ -2059,6 +2075,22 @@ html_fetch_object_lazy(html_content *c,
+ 				      false, false, true);
+ }
+ 
++/* exported interface documented in html/object.h */
++bool
++html_fetch_background(html_content *c, nsurl *url, struct box *box,
++		      content_type permitted_types, unsigned int layer)
++{
++	if (layer > 0 && box->background_more == NULL) {
++		box->background_more = talloc_zero_array(box,
++				struct hlcache_handle *,
++				BOX_BACKGROUND_LAYERS - 1);
++		if (box->background_more == NULL)
++			return false;
++	}
++	return html_fetch_object_role(c, url, box, permitted_types,
++				      layer + 1, false, false);
++}
++
+ /* exported interface documented in html/object.h */
+ bool
+ html_fetch_mask(html_content *c, nsurl *url, struct box *box)
+diff --git a/content/handlers/html/object.h b/content/handlers/html/object.h
+index b14307d..bf6635b 100644
+--- a/content/handlers/html/object.h
++++ b/content/handlers/html/object.h
+@@ -117,6 +117,16 @@ bool html_loose_images_run(struct html_content *c, bool laid_out);
+ /** Whether a picture has been asked for for a box (VitaSurf). */
+ bool html_object_asked(const struct html_content *c, const struct box *box);
+ 
++/**
++ * Start a fetch for the picture of a layer of a box's background (VitaSurf).
++ *
++ * \param layer  0 for the first
++ * \return true on success, false on memory exhaustion
++ */
++bool html_fetch_background(struct html_content *c, struct nsurl *url,
++		struct box *box, content_type permitted_types,
++		unsigned int layer);
++
+ /**
+  * Start a fetch for a CSS mask image of a box (VitaSurf).
+  *
+diff --git a/content/handlers/html/redraw.c b/content/handlers/html/redraw.c
+index cf2dd26..2ae24c6 100644
+--- a/content/handlers/html/redraw.c
++++ b/content/handlers/html/redraw.c
+@@ -74,6 +74,7 @@
+ #include "html/layout_internal.h"
+ #include "html/layout.h"
+ #include "html/layout_math.h"
++#include "html/gradient.h"
+ #include "html/bidi.h"
+ #include "image/image_cache.h"
+ 
+@@ -111,8 +112,11 @@ static bool html_redraw_box_has_background(struct box *box)
+ 		 * (VitaSurf) */
+ 		if (css_computed_background_image(box->style, &uri) ==
+ 				CSS_BACKGROUND_IMAGE_IMAGE && uri != NULL &&
+-				strncmp(lwc_string_data(uri), "gradient:",
+-						9) == 0)
++				(box->background_more != NULL ||
++				 strncmp(lwc_string_data(uri), "gradient:",
++						9) == 0 ||
++				 strstr(lwc_string_data(uri), "\ngradient:") !=
++						NULL))
+ 			return true;
+ 	}
+ 
+@@ -1089,6 +1093,12 @@ static bool html_mask_ring(struct box *box, const struct rect *border_box,
+ 	return true;
+ }
+ 
++/** Room for a gradient as libcss writes it, with all the stops it may. */
++#define HTML_GRADIENT_SPEC 2048
++
++static bool html_plot_made(const struct redraw_context *ctx,
++		struct bitmap *bm, int x, int y);
++
+ /**
+  * Copy a gradient spec with every stop in one colour, keeping each
+  * stop's alpha scaled by the colour's (VitaSurf). A gradient mask is a
+@@ -1316,7 +1326,7 @@ static bool html_redraw_mask(int x, int y, int pw, int ph, struct box *box,
+ 	if (gradient != NULL) {
+ 		/* the colour painted along the gradient, each stop's
+ 		 * alpha letting that much of it through */
+-		char spec[640];
++		char spec[HTML_GRADIENT_SPEC];
+ 		struct rect area = { x, y, x + pw, y + ph };
+ 
+ 		if (html_gradient_recolour(gradient, bgcol, spec,
+@@ -1341,28 +1351,26 @@ static bool html_redraw_mask(int x, int y, int pw, int ph, struct box *box,
+  * cover a header was repeated across it instead.
+  */
+ static void html_background_size(const struct box *box,
++		const struct css_background_layer *layer,
+ 		const css_unit_ctx *unit_len_ctx,
+ 		int box_w, int box_h, int *width, int *height)
+ {
+-	css_fixed hl = 0, vl = 0;
+-	css_unit hu = CSS_UNIT_PX, vu = CSS_UNIT_PX;
++	css_fixed hl = layer->width, vl = layer->height;
++	css_unit hu = layer->width_unit, vu = layer->height_unit;
+ 	int iw = *width, ih = *height;
+-	uint8_t type;
+ 
+ 	if (box->style == NULL || iw <= 0 || ih <= 0 ||
+ 			box_w <= 0 || box_h <= 0) {
+ 		return;
+ 	}
+ 
+-	type = css_computed_background_size(box->style, &hl, &hu, &vl, &vu);
+-
+-	switch (type) {
++	switch (layer->size) {
+ 	case CSS_BACKGROUND_SIZE_COVER:
+ 	case CSS_BACKGROUND_SIZE_CONTAIN:
+ 	{
+ 		float sx = (float) box_w / iw;
+ 		float sy = (float) box_h / ih;
+-		float f = (type == CSS_BACKGROUND_SIZE_COVER) ?
++		float f = (layer->size == CSS_BACKGROUND_SIZE_COVER) ?
+ 				((sx > sy) ? sx : sy) :
+ 				((sx < sy) ? sx : sy);
+ 
+@@ -1414,21 +1422,15 @@ static void html_background_size(const struct box *box,
+  * Whether background-size leaves an axis auto (VitaSurf), as round on
+  * the other axis alone then scales it to keep the picture's shape.
+  */
+-static bool html_background_size_auto(const struct box *box, bool x)
++static bool html_background_size_auto(const struct css_background_layer *layer,
++		bool x)
+ {
+-	css_fixed hl = 0, vl = 0;
+-	css_unit hu = CSS_UNIT_PX, vu = CSS_UNIT_PX;
+-	uint8_t type;
+-
+-	if (box->style == NULL)
+-		return true;
+-	type = css_computed_background_size(box->style, &hl, &hu, &vl, &vu);
+-	if (type == CSS_BACKGROUND_SIZE_COVER ||
+-			type == CSS_BACKGROUND_SIZE_CONTAIN)
++	if (layer->size == CSS_BACKGROUND_SIZE_COVER ||
++			layer->size == CSS_BACKGROUND_SIZE_CONTAIN)
+ 		return false;
+-	if (type != CSS_BACKGROUND_SIZE_SET)
++	if (layer->size != CSS_BACKGROUND_SIZE_SET)
+ 		return true;
+-	return (x ? hl : vl) == 0;
++	return (x ? layer->width : layer->height) == 0;
+ }
+ 
+ /**
+@@ -1448,56 +1450,16 @@ static bool html_pixelated(const css_computed_style *style)
+ }
+ 
+ 
+-/**
+- * Add the lengths in a gradient's stops to their positions, now that the
+- * gradient line's length is known, and keep each stop no earlier than
+- * the one before it (VitaSurf). libcss could do neither, not knowing
+- * the box.
+- *
+- * \param pos    Stop positions in tenths of a percent, updated
+- * \param px     Lengths in CSS pixels to add to them
+- * \param n      Number of stops
+- * \param len    The gradient line's length in device pixels
+- * \param scale  Device pixels to a CSS pixel
+- */
+-static void html_gradient_lengths(int *pos, const int *px, int n, int len,
+-		float scale)
+-{
+-	bool any = false;
+-	int i;
+-
+-	for (i = 0; i < n; i++) {
+-		if (px[i] != 0) {
+-			pos[i] += (int) (px[i] * scale * 1000.0f / len);
+-			any = true;
+-		}
+-	}
+-	if (!any)
+-		return;
+-	for (i = 1; i < n; i++) {
+-		if (pos[i] < pos[i - 1])
+-			pos[i] = pos[i - 1];
+-	}
+-}
+-
+-
+ /**
+  * Paint a CSS gradient background (VitaSurf).
+  *
+  * libcss hands a gradient over as an image whose "URL" spells the
+- * gradient out (see libcss parse/properties/gradient.c). A linear
+- * gradient is painted as a run of strips across the box, each in the
+- * colour the gradient has at its middle, alpha and all, so a
+- * translucent overlay still shows what is under it. The strips run
+- * along whichever axis the gradient's angle is nearer, which is exact
+- * for the four straight directions and a fair likeness of a diagonal.
+- * A radial or conic gradient, which strips cannot draw, is painted as
+- * the average of its stops.
++ * gradient out (see libcss parse/properties/gradient.c). One whose rows
++ * are each of one colour is rectangles; any other is made into a bitmap
++ * the size of what shows of it (html/gradient.c), which is then drawn.
+  *
+  * With radii, the gradient fills the area's rounded shape rather than
+- * all of it, as a background does in a box with rounded corners: a
+- * linear gradient's strips are cut to the curve a row (or column) at a
+- * time where the corners are, and the average is a rounded fill.
++ * all of it, as a background does in a box with rounded corners.
+  * Speedtest's GO button is a dark disc on a gradient disc 2px larger,
+  * and the gradient was a square.
+  *
+@@ -1511,24 +1473,12 @@ static void html_gradient_lengths(int *pos, const int *px, int n, int len,
+  */
+ /** Where a gradient is painted when that is not its whole area. */
+ struct html_paint_shape {
+-	const struct html_corner_radii *radii;	/**< the area's corners */
++	const struct rect *box;			/**< what the corners are of */
++	const struct html_corner_radii *radii;	/**< its corners */
+ 	const struct rect *hole;		/**< left out, or NULL */
+ 	const struct html_corner_radii *hole_radii;
+ };
+ 
+-static bool html_redraw_gradient_shaped(const char *spec,
+-		const struct rect *area, const struct rect *clip, float scale,
+-		const struct html_paint_shape *shape,
+-		const struct redraw_context *ctx);
+-
+-static bool html_redraw_gradient(const char *spec, const struct rect *area,
+-		const struct rect *clip, float scale,
+-		const struct redraw_context *ctx)
+-{
+-	return html_redraw_gradient_shaped(spec, area, clip, scale, NULL,
+-			ctx);
+-}
+-
+ /**
+  * Fill the part of a gradient strip inside a rounded shape (VitaSurf),
+  * a row at a time across a strip that runs along x, a column at a time
+@@ -1614,222 +1564,578 @@ static bool html_gradient_rounded_strip(const struct redraw_context *ctx,
+ 	return true;
+ }
+ 
+-static bool html_redraw_gradient_shaped(const char *spec,
+-		const struct rect *area, const struct rect *clip, float scale,
+-		const struct html_paint_shape *shape,
+-		const struct redraw_context *ctx)
++/**
++ * How much of a pixel is inside a rounded box (VitaSurf).
++ *
++ * \param area   the box
++ * \param radii  its corners
++ * \param x, y   the pixel
++ */
++static float html_rounded_cover(const struct rect *area,
++		const struct html_corner_radii *radii, int x, int y)
+ {
+-	uint32_t colour[16];
+-	int pos[16], px[16];
+-	int n = 0, i, angle, extent, strips;
+-	char kind;
+-	const char *p = spec;
+-	char *end;
+-	bool along_x, reversed;
+-	plot_style_t style = { .fill_type = PLOT_OP_TYPE_SOLID };
++	int l = x - area->x0, r = area->x1 - 1 - x;
++	int t = y - area->y0, b = area->y1 - 1 - y;
++	float u, v, h, k, f, d;
+ 
+-	kind = *p++;
+-	angle = (int) strtol(p, &end, 10);
+-	if (end == p || *end != ':')
+-		return true;
+-	p = end + 1;
+-	while (n < 16) {
+-		colour[n] = (uint32_t) strtoul(p, &end, 16);
+-		if (end == p || *end != '@')
+-			break;
+-		p = end + 1;
+-		pos[n] = (int) strtol(p, &end, 10);
+-		if (end == p)
+-			break;
+-		/* a length along the line too, as "+9p", from calc() or a
+-		 * stop written in px */
+-		px[n] = 0;
+-		if (*end == '+' || *end == '-') {
+-			char *e;
+-			int v = (int) strtol(end, &e, 10);
+-
+-			if (e != end + 1 && *e == 'p') {
+-				px[n] = v;
+-				end = e + 1;
+-			}
+-		}
+-		n++;
+-		p = end;
+-		if (*p != ',')
+-			break;
+-		p++;
++	if (l < 0 || r < 0 || t < 0 || b < 0)
++		return 0;
++	if (l < radii->tl_h && t < radii->tl_v) {
++		h = radii->tl_h; k = radii->tl_v; u = l; v = t;
++	} else if (r < radii->tr_h && t < radii->tr_v) {
++		h = radii->tr_h; k = radii->tr_v; u = r; v = t;
++	} else if (r < radii->br_h && b < radii->br_v) {
++		h = radii->br_h; k = radii->br_v; u = r; v = b;
++	} else if (l < radii->bl_h && b < radii->bl_v) {
++		h = radii->bl_h; k = radii->bl_v; u = l; v = b;
++	} else {
++		return 1;
+ 	}
+-	if (n < 2)
+-		return true;
++	/* from the ellipse's middle, in radii, and how far past its edge in
++	 * pixels, near enough */
++	u = (h - u - 0.5f) / h;
++	v = (k - v - 0.5f) / k;
++	f = u * u + v * v - 1;
++	d = f / (2 * sqrtf(u * u / (h * h) + v * v / (k * k)) + 1e-6f);
++	return d >= 0.5f ? 0 : d <= -0.5f ? 1 : 0.5f - d;
++}
+ 
+-	if (kind == 'R') {
+-		/*
+-		 * A radial gradient as concentric discs (VitaSurf): the
+-		 * largest first, at the colour of its outer edge, each
+-		 * smaller one painted over it, so what shows of a disc
+-		 * is the ring between it and the next. The shape is a
+-		 * circle to the farthest corner; an ellipse is drawn as
+-		 * that circle.
+-		 */
+-		int cx = (area->x0 + area->x1) / 2;
+-		int cy = (area->y0 + area->y1) / 2;
+-		int hw = (area->x1 - area->x0) / 2, hh = (area->y1 - area->y0) / 2;
+-		int radius = (int) (sqrtf((float) hw * hw + (float) hh * hh) +
+-				0.5f);
+-		int discs = radius < 48 ? radius : 48;
+-
+-		if (radius <= 0)
+-			return true;
+-		html_gradient_lengths(pos, px, n, radius, scale);
+-		if (ctx->plot->clip(ctx, clip) != NSERROR_OK)
+-			return false;
++/**
++ * Cut a row of pixels to a shape (VitaSurf).
++ *
++ * \param x, y  the first pixel
++ * \param n     how many
++ */
++static void html_shape_row(const struct html_paint_shape *shape,
++		int x, int y, int n, uint32_t *px)
++{
++	int i;
+ 
+-		for (i = discs - 1; i >= 0; i--) {
+-			int t = ((2 * i + 1) * 500) / discs;
+-			int rad = radius * (i + 1) / discs;
+-			int k;
+-			unsigned a, r, g, b;
+-
+-			for (k = 0; k < n - 1 && pos[k + 1] < t; k++)
+-				;
+-			if (t <= pos[k] || k == n - 1 || pos[k + 1] == pos[k]) {
+-				uint32_t c = t <= pos[k] ? colour[k] :
+-						colour[k + 1 < n ? k + 1 : k];
+-
+-				a = c >> 24;
+-				r = (c >> 16) & 0xff;
+-				g = (c >> 8) & 0xff;
+-				b = c & 0xff;
+-			} else {
+-				int span = pos[k + 1] - pos[k];
+-				int w1 = t - pos[k], w0 = span - w1;
+-				uint32_t c0 = colour[k], c1 = colour[k + 1];
+-
+-				a = ((c0 >> 24) * w0 + (c1 >> 24) * w1) / span;
+-				r = (((c0 >> 16) & 0xff) * w0 +
+-						((c1 >> 16) & 0xff) * w1) / span;
+-				g = (((c0 >> 8) & 0xff) * w0 +
+-						((c1 >> 8) & 0xff) * w1) / span;
+-				b = ((c0 & 0xff) * w0 + (c1 & 0xff) * w1) / span;
+-			}
+-			if (a == 0)
+-				continue;
+-			style.fill_colour = ((0xff - a) << 24) | (b << 16) |
+-					(g << 8) | r;
+-			if (ctx->plot->disc(ctx, &style, cx, cy, rad) !=
+-					NSERROR_OK)
+-				return false;
+-		}
+-		return true;
+-	}
++	for (i = 0; i < n; i++) {
++		float c = 1;
+ 
+-	if (kind != 'L') {
+-		/* the average, with as much alpha as the stops have */
+-		unsigned a = 0, r = 0, g = 0, b = 0;
++		if (shape->radii != NULL)
++			c = html_rounded_cover(shape->box, shape->radii, x + i,
++					y);
++		if (shape->hole != NULL)
++			c *= 1 - html_rounded_cover(shape->hole,
++					shape->hole_radii, x + i, y);
++		if (c < 1)
++			px[i] = (px[i] & 0xffffff) |
++				(uint32_t) ((px[i] >> 24) * c + 0.5f) << 24;
++	}
++}
+ 
+-		for (i = 0; i < n; i++) {
+-			a += colour[i] >> 24;
+-			r += (colour[i] >> 16) & 0xff;
+-			g += (colour[i] >> 8) & 0xff;
+-			b += colour[i] & 0xff;
+-		}
+-		style.fill_colour = ((0xff - a / n) << 24) |
+-				((b / n) << 16) | ((g / n) << 8) | (r / n);
+-		if (shape != NULL) {
+-			struct rect all = *clip;
++/** A picture's tiles, in device pixels (VitaSurf). */
++struct html_tiles {
++	struct rect first;	/**< one of them */
++	int step_x, step_y;	/**< from one to the next, or 0 for just one */
++};
+ 
+-			return html_gradient_rounded_strip(ctx, &style, &all,
+-					area, shape, true);
+-		}
+-		return ctx->plot->rectangle(ctx, &style, clip) == NSERROR_OK;
++/** Where a pixel is along its tile, or -1 between two and past the only. */
++static int html_tile_at(int at, int from, int size, int step)
++{
++	at -= from;
++	if (step > 0) {
++		at %= step;
++		if (at < 0)
++			at += step;
+ 	}
++	return at < size ? at : -1;
++}
+ 
+-	angle = ((angle % 360) + 360) % 360;
+-	along_x = (angle > 45 && angle < 135) || (angle > 225 && angle < 315);
+-	reversed = along_x ? (angle > 180) : (angle < 90 || angle > 270);
+-	extent = along_x ? area->x1 - area->x0 : area->y1 - area->y0;
+-	if (extent <= 0)
+-		return true;
+-	html_gradient_lengths(pos, px, n, extent, scale);
+-	strips = extent < 48 ? extent : 48;
++/** Whether tiles leave none of a run of pixels out. */
++static bool html_tiles_cover(int from, int to, int first, int size, int step)
++{
++	return step == size || (from >= first && to <= first + size);
++}
+ 
+-	for (i = 0; i < strips; i++) {
+-		int s0 = extent * i / strips;
+-		int s1 = extent * (i + 1) / strips;
+-		int t = ((s0 + s1) * 500) / extent; /* tenths of a percent */
+-		int k;
+-		unsigned a, r, g, b;
+-		struct rect strip = *area;
+-
+-		if (reversed)
+-			t = 1000 - t;
+-
+-		/* the colour at t, between the stops around it */
+-		for (k = 0; k < n - 1 && pos[k + 1] < t; k++)
+-			;
+-		if (t <= pos[k] || k == n - 1 || pos[k + 1] == pos[k]) {
+-			uint32_t c = t <= pos[k] ? colour[k] :
+-					colour[k + 1 < n ? k + 1 : k];
+-
+-			a = c >> 24;
+-			r = (c >> 16) & 0xff;
+-			g = (c >> 8) & 0xff;
+-			b = c & 0xff;
+-		} else {
+-			int span = pos[k + 1] - pos[k];
+-			int w1 = t - pos[k], w0 = span - w1;
+-			uint32_t c0 = colour[k], c1 = colour[k + 1];
+-
+-			a = ((c0 >> 24) * w0 + (c1 >> 24) * w1) / span;
+-			r = (((c0 >> 16) & 0xff) * w0 +
+-					((c1 >> 16) & 0xff) * w1) / span;
+-			g = (((c0 >> 8) & 0xff) * w0 +
+-					((c1 >> 8) & 0xff) * w1) / span;
+-			b = ((c0 & 0xff) * w0 + (c1 & 0xff) * w1) / span;
+-		}
+-		if (a == 0)
+-			continue;
++/** The pixels of a gradient's tiles in part of the page, or NULL. */
++static struct bitmap *html_gradient_bitmap(const struct html_gradient *g,
++		const struct html_tiles *tiles, const struct rect *part,
++		const struct html_paint_shape *shape)
++{
++	int w = part->x1 - part->x0, h = part->y1 - part->y0, x, y;
++	int tw = tiles->first.x1 - tiles->first.x0;
++	int th = tiles->first.y1 - tiles->first.y0;
++	bitmap_fmt_t fmt = { .layout = BITMAP_LAYOUT_R8G8B8A8 };
++	bool whole_x = html_tiles_cover(part->x0, part->x1, tiles->first.x0,
++			tw, tiles->step_x);
++	bool opaque = g->opaque && shape == NULL && whole_x &&
++			html_tiles_cover(part->y0, part->y1, tiles->first.y0,
++					th, tiles->step_y);
++	struct bitmap *bm = guit->bitmap->create(w, h,
++			opaque ? BITMAP_OPAQUE : BITMAP_NONE);
++	uint8_t *px;
++	size_t stride;
+ 
+-		if (along_x) {
+-			strip.x0 = area->x0 + s0;
+-			strip.x1 = area->x0 + s1;
+-		} else {
+-			strip.y0 = area->y0 + s0;
+-			strip.y1 = area->y0 + s1;
+-		}
+-		if (strip.x0 < clip->x0) strip.x0 = clip->x0;
+-		if (strip.y0 < clip->y0) strip.y0 = clip->y0;
+-		if (strip.x1 > clip->x1) strip.x1 = clip->x1;
+-		if (strip.y1 > clip->y1) strip.y1 = clip->y1;
+-		if (strip.x0 >= strip.x1 || strip.y0 >= strip.y1)
+-			continue;
++	if (bm == NULL)
++		return NULL;
++	px = guit->bitmap->get_buffer(bm);
++	if (px == NULL) {
++		guit->bitmap->destroy(bm);
++		return NULL;
++	}
++	stride = guit->bitmap->get_rowstride(bm);
++	for (y = 0; y < h; y++) {
++		uint32_t *row = (uint32_t *) (void *) (px + y * stride);
++		int ty = html_tile_at(part->y0 + y, tiles->first.y0, th,
++				tiles->step_y);
+ 
+-		style.fill_colour = ((0xff - a) << 24) | (b << 16) |
+-				(g << 8) | r;
+-		if (shape != NULL) {
+-			/* strips across x are cut a row at a time */
+-			if (!html_gradient_rounded_strip(ctx, &style, &strip,
+-					area, shape, !along_x))
+-				return false;
++		if (ty < 0) {
++			memset(row, 0, w * sizeof(*row));
+ 			continue;
+ 		}
+-		if (ctx->plot->rectangle(ctx, &style, &strip) != NSERROR_OK)
+-			return false;
++		/* a row of tiles is like the one above it: the first shape
++		 * cuts what it copies, so not with one */
++		if (tiles->step_y > 0 && y >= tiles->step_y && shape == NULL) {
++			memcpy(row, px + (y - tiles->step_y) * stride,
++					w * sizeof(*row));
++			continue;
++		}
++		for (x = 0; x < w; ) {
++			int tx = html_tile_at(part->x0 + x, tiles->first.x0,
++					tw, tiles->step_x);
++			int n;
++
++			if (tiles->step_x > 0 && x >= tiles->step_x) {
++				/* and so is a tile like the one before it */
++				n = w - x < tiles->step_x ? w - x :
++						tiles->step_x;
++				memcpy(row + x, row + x - tiles->step_x,
++						n * sizeof(*row));
++			} else if (tx < 0) {
++				n = 1;
++				row[x] = 0;
++			} else {
++				n = tw - tx < w - x ? tw - tx : w - x;
++				html_gradient_row(g, tx, ty, n, row + x);
++			}
++			x += n;
++		}
++		if (shape != NULL)
++			html_shape_row(shape, part->x0, part->y0 + y, w, row);
+ 	}
++	bitmap_format_to_client(bm, &fmt);
++	guit->bitmap->set_opaque(bm, opaque);
++	guit->bitmap->modified(bm);
++	return bm;
++}
+ 
+-	return true;
++/** Paint a gradient's tiles (VitaSurf). */
++static bool html_redraw_gradient_tiles(const char *spec,
++		const struct html_tiles *tiles, const struct rect *clip,
++		float scale, const struct html_paint_shape *shape,
++		const struct redraw_context *ctx)
++{
++	static struct html_gradient g;
++	const struct rect *area = &tiles->first;
++	int tw = area->x1 - area->x0, th = area->y1 - area->y0;
++	struct rect part = *clip;
++	struct bitmap *bm;
++
++	if (tiles->step_x == 0) {
++		if (part.x0 < area->x0) part.x0 = area->x0;
++		if (part.x1 > area->x1) part.x1 = area->x1;
++	}
++	if (tiles->step_y == 0) {
++		if (part.y0 < area->y0) part.y0 = area->y0;
++		if (part.y1 > area->y1) part.y1 = area->y1;
++	}
++	if (part.x0 >= part.x1 || part.y0 >= part.y1 ||
++			!html_gradient_ready(&g, spec, tw, th, scale))
++		return true;
++
++	if (g.rows && shape == NULL && html_tiles_cover(part.x0, part.x1,
++			area->x0, tw, tiles->step_x)) {
++		/* rows of one colour, those alike together */
++		plot_style_t style = { .fill_type = PLOT_OP_TYPE_SOLID };
++		struct rect run = part;
++		uint32_t c = 0, next = 0;
++		int y;
++
++		for (y = part.y0; y <= part.y1; y++) {
++			if (y < part.y1) {
++				int ty = html_tile_at(y, area->y0, th,
++						tiles->step_y);
++
++				next = 0;
++				if (ty >= 0)
++					html_gradient_row(&g, 0, ty, 1, &next);
++			}
++			if (y > part.y0 && (y == part.y1 || next != c)) {
++				run.y1 = y;
++				style.fill_colour = (0xff - (c >> 24)) << 24 |
++						(c & 0xffffff);
++				if (c >> 24 != 0 && ctx->plot->rectangle(ctx,
++						&style, &run) != NSERROR_OK)
++					return false;
++				run.y0 = y;
++			}
++			c = next;
++		}
++		return true;
++	}
++
++	bm = html_gradient_bitmap(&g, tiles, &part, shape);
++	/* no memory: the page is drawn without it */
++	return bm == NULL || html_plot_made(ctx, bm, part.x0, part.y0);
++}
++
++static bool html_redraw_gradient(const char *spec, const struct rect *area,
++		const struct rect *clip, float scale,
++		const struct redraw_context *ctx)
++{
++	struct html_tiles one = { .first = *area };
++
++	return html_redraw_gradient_tiles(spec, &one, clip, scale, NULL, ctx);
+ }
+ 
+ static bool html_redraw_bg_image(struct box *background,
++		struct hlcache_handle *image,
+ 		struct content_redraw_data *data, const struct rect *r,
+ 		const struct redraw_context *ctx);
+ static bool html_redraw_background_spaced(struct box *background,
++		struct hlcache_handle *image,
+ 		const struct rect *r, int x, int y, int ax, int ay, int aw,
+ 		int ah, int iw, int ih, bool sx, bool sy, bool rx, bool ry,
+ 		float scale, colour bg, const struct redraw_context *ctx);
+ 
+ static bool html_filter_blurring(void);
+ 
++/**
++ * Where a layer of a background is placed (VitaSurf): background-origin's
++ * box, in device pixels, and its size in CSS ones.
++ */
++struct html_bg_area {
++	int x, y, width, height;
++};
++
++/**
++ * Paint one layer of a background (VitaSurf).
++ *
++ * \param background  the box whose style it is
++ * \param layer       the layer
++ * \param image       its picture, or NULL for a gradient
++ * \param area        what it is placed in
++ * \param sized       what a size in percentages is of, in CSS pixels
++ * \param r           where painting may go
++ * \param shape       the box's corners, or NULL
++ * \param bg          the colour under it
++ */
++static bool html_redraw_bg_layer(struct box *background,
++		const struct css_background_layer *layer,
++		struct hlcache_handle *image, const struct html_bg_area *area,
++		int sized_w, int sized_h, const struct rect *r, float scale,
++		const struct html_paint_shape *shape, colour bg,
++		const css_unit_ctx *unit_len_ctx,
++		const struct redraw_context *ctx)
++{
++	int width = area->width, height = area->height;
++	int x = area->x, y = area->y, img_w, img_h;
++	uint8_t rep_x = layer->repeat_x, rep_y = layer->repeat_y;
++	bool repeat_x, repeat_y, space_x, space_y;
++	struct rect c = *r;
++
++	if (width <= 0 || height <= 0)
++		return true;
++
++	/* the size it is drawn at, from the box it is placed in; a
++	 * percentage position is a fraction of what that leaves over, where
++	 * the picture's own size had been taken, so a picture set to cover a
++	 * box and centred in it was drawn off to one side (VitaSurf). A
++	 * gradient has no size of its own, and is as large as the box */
++	if (image != NULL) {
++		img_w = content_get_width(image);
++		img_h = content_get_height(image);
++		html_background_size(background, layer, unit_len_ctx, sized_w,
++				sized_h, &img_w, &img_h);
++	} else {
++		struct css_background_layer l = *layer;
++
++		img_w = width;
++		img_h = height;
++		if (l.size == CSS_BACKGROUND_SIZE_SET) {
++			if (l.width == 0) {
++				l.width = INTTOFIX(100);
++				l.width_unit = CSS_UNIT_PCT;
++			}
++			if (l.height == 0) {
++				l.height = INTTOFIX(100);
++				l.height_unit = CSS_UNIT_PCT;
++			}
++			html_background_size(background, &l, unit_len_ctx,
++					width, height, &img_w, &img_h);
++		}
++	}
++
++	/* each axis is repeated its own way (VitaSurf) */
++	if ((rep_x == CSS_BACKGROUND_REPEAT_AXIS_ROUND ||
++			rep_y == CSS_BACKGROUND_REPEAT_AXIS_ROUND) &&
++			img_w > 0 && img_h > 0) {
++		/* scaled so a whole number of tiles fills the box along a
++		 * round axis; the other, if its size is auto, follows to
++		 * keep the picture's shape */
++		int ow = img_w, oh = img_h;
++
++		if (rep_x == CSS_BACKGROUND_REPEAT_AXIS_ROUND) {
++			int nx = (int) floorf((float) width / ow + 0.5f);
++
++			img_w = width / (nx < 1 ? 1 : nx);
++		}
++		if (rep_y == CSS_BACKGROUND_REPEAT_AXIS_ROUND) {
++			int ny = (int) floorf((float) height / oh + 0.5f);
++
++			img_h = height / (ny < 1 ? 1 : ny);
++		} else if (image != NULL &&
++				html_background_size_auto(layer, false)) {
++			img_h = (int) ((float) oh * img_w / ow);
++		}
++		if (rep_x != CSS_BACKGROUND_REPEAT_AXIS_ROUND &&
++				image != NULL &&
++				html_background_size_auto(layer, true))
++			img_w = (int) ((float) ow * img_h / oh);
++	}
++	repeat_x = rep_x == CSS_BACKGROUND_REPEAT_AXIS_REPEAT ||
++			rep_x == CSS_BACKGROUND_REPEAT_AXIS_ROUND;
++	repeat_y = rep_y == CSS_BACKGROUND_REPEAT_AXIS_REPEAT ||
++			rep_y == CSS_BACKGROUND_REPEAT_AXIS_ROUND;
++	/* space: as many whole tiles as fit, the room shared between them;
++	 * one alone is placed as positioned */
++	space_x = rep_x == CSS_BACKGROUND_REPEAT_AXIS_SPACE &&
++			img_w > 0 && width >= 2 * img_w;
++	space_y = rep_y == CSS_BACKGROUND_REPEAT_AXIS_SPACE &&
++			img_h > 0 && height >= 2 * img_h;
++
++	/* handle background-position */
++	if (layer->x_unit == CSS_UNIT_PCT) {
++		x += (width - img_w) * scale * FIXTOFLT(layer->x) / 100.;
++	} else if (layer->x_unit == CSS_UNIT_EXPR) {
++		x += ns_expr_device_px(background->style, unit_len_ctx,
++				layer->x, (int) ((width - img_w) * scale),
++				scale);
++	} else {
++		x += (int) (FIXTOFLT(css_unit_len2device_px(
++				background->style, unit_len_ctx,
++				layer->x, layer->x_unit)) * scale);
++	}
++	if (layer->y_unit == CSS_UNIT_PCT) {
++		y += (height - img_h) * scale * FIXTOFLT(layer->y) / 100.;
++	} else if (layer->y_unit == CSS_UNIT_EXPR) {
++		y += ns_expr_device_px(background->style, unit_len_ctx,
++				layer->y, (int) ((height - img_h) * scale),
++				scale);
++	} else {
++		y += (int) (FIXTOFLT(css_unit_len2device_px(
++				background->style, unit_len_ctx,
++				layer->y, layer->y_unit)) * scale);
++	}
++
++	if (image == NULL) {
++		char spec[HTML_GRADIENT_SPEC];
++		struct html_tiles tiles;
++		size_t n = layer->image_length - 9;	/* "gradient:" */
++
++		if (img_w <= 0 || img_h <= 0 || n >= sizeof(spec))
++			return true;
++		memcpy(spec, layer->image + 9, n);
++		spec[n] = '\0';
++		tiles.first.x0 = space_x ? area->x : x;
++		tiles.first.y0 = space_y ? area->y : y;
++		tiles.first.x1 = tiles.first.x0 + (int) ceilf(img_w * scale);
++		tiles.first.y1 = tiles.first.y0 + (int) ceilf(img_h * scale);
++		tiles.step_x = repeat_x ? tiles.first.x1 - tiles.first.x0 : 0;
++		tiles.step_y = repeat_y ? tiles.first.y1 - tiles.first.y0 : 0;
++		if (space_x)
++			tiles.step_x = (int) ((width - img_w) * scale /
++					(width / img_w - 1));
++		if (space_y)
++			tiles.step_y = (int) ((height - img_h) * scale /
++					(height / img_h - 1));
++		if (ctx->plot->clip(ctx, &c) != NSERROR_OK)
++			return false;
++		return html_redraw_gradient_tiles(spec, &tiles, &c, scale,
++				shape, ctx);
++	}
++
++	if (space_x || space_y)
++		return html_redraw_background_spaced(background, image, &c,
++				x, y, area->x, area->y, width, height,
++				img_w, img_h, space_x, space_y,
++				repeat_x, repeat_y, scale, bg, ctx);
++
++	/* ensure clip area only as large as required */
++	if (!repeat_x) {
++		if (c.x0 < x)
++			c.x0 = x;
++		if (c.x1 > x + img_w * scale)
++			c.x1 = x + img_w * scale;
++	}
++	if (!repeat_y) {
++		if (c.y0 < y)
++			c.y0 = y;
++		if (c.y1 > y + img_h * scale)
++			c.y1 = y + img_h * scale;
++	}
++	/* valid clipping rectangles only */
++	if ((c.x0 < c.x1) && (c.y0 < c.y1)) {
++		struct content_redraw_data bg_data = { 0 };
++
++		if (ctx->plot->clip(ctx, &c) != NSERROR_OK)
++			return false;
++
++		bg_data.x = x;
++		bg_data.y = y;
++		bg_data.width = ceilf(img_w * scale);
++		bg_data.height = ceilf(img_h * scale);
++		bg_data.background_colour = bg;
++		bg_data.scale = scale;
++		bg_data.repeat_x = repeat_x;
++		bg_data.repeat_y = repeat_y;
++		bg_data.pixelated = html_pixelated(background->style);
++		bg_data.mask = false;
++		bg_data.mask_colour = 0;
++
++		return html_redraw_bg_image(background, image, &bg_data, &c,
++				ctx);
++	}
++	return true;
++}
++
++/** Layers of a background that are painted, as libcss keeps them. */
++#define HTML_BG_LAYERS BOX_BACKGROUND_LAYERS
++
++/**
++ * What there is to paint of a box's background but its colour (VitaSurf).
++ *
++ * \param layers  set to its layers, the uppermost first
++ * \param images  and to the picture of each, NULL for a gradient
++ * \return how many, those with nothing to paint yet left out
++ */
++static int html_bg_layers(const struct box *box,
++		struct css_background_layer *layers,
++		struct hlcache_handle **images)
++{
++	unsigned int i;
++	int n = 0;
++
++	if (box->style == NULL)
++		return 0;
++	for (i = 0; i < HTML_BG_LAYERS && css_computed_background_layer(
++			box->style, i, &layers[n]); i++) {
++		if (layers[n].image == NULL)
++			continue;
++		images[n] = NULL;
++		if (layers[n].image_length < 9 || strncmp(layers[n].image,
++				"gradient:", 9) != 0) {
++			images[n] = i == 0 ? box->background :
++					box->background_more != NULL ?
++					box->background_more[i - 1] : NULL;
++			if (images[n] == NULL)
++				continue;
++		}
++		n++;
++	}
++	return n;
++}
++
++/**
++ * What background-origin places a layer in (VitaSurf), for a box whose
++ * padding box is at x, y.
++ */
++static struct html_bg_area html_bg_origin(const struct box *box, uint8_t origin,
++		int x, int y, float scale)
++{
++	struct html_bg_area area = { .x = x, .y = y };
++
++	if (!box->parent) {
++		/* Root element, special case:
++		 * background origin calc. is based on margin box */
++		area.x -= box->margin[LEFT] * scale;
++		area.y -= box->margin[TOP] * scale;
++		area.width = box->margin[LEFT] + box->padding[LEFT] +
++				box->width + box->padding[RIGHT] +
++				box->margin[RIGHT];
++		area.height = box->margin[TOP] + box->padding[TOP] +
++				box->height + box->padding[BOTTOM] +
++				box->margin[BOTTOM];
++		return area;
++	}
++	area.width = box->padding[LEFT] + box->width + box->padding[RIGHT];
++	area.height = box->padding[TOP] + box->height + box->padding[BOTTOM];
++	if (origin == CSS_BACKGROUND_ORIGIN_BORDER_BOX) {
++		area.x -= box->border[LEFT].width * scale;
++		area.y -= box->border[TOP].width * scale;
++		area.width += box->border[LEFT].width +
++				box->border[RIGHT].width;
++		area.height += box->border[TOP].width +
++				box->border[BOTTOM].width;
++	} else if (origin == CSS_BACKGROUND_ORIGIN_CONTENT_BOX) {
++		area.x += box->padding[LEFT] * scale;
++		area.y += box->padding[TOP] * scale;
++		area.width -= box->padding[LEFT] + box->padding[RIGHT];
++		area.height -= box->padding[TOP] + box->padding[BOTTOM];
++	}
++	return area;
++}
++
++/**
++ * Cut a layer, or the colour, to background-clip's box (VitaSurf).
++ *
++ * \param box    the box, whose padding box is at x, y
++ * \param clip   what it is cut to
++ * \param r      where it is painted, made smaller
++ * \param shape  its corners, moved in to those of the padding or content box
++ * \param edge   set to that box, for shape
++ * \param radii  and to its corners
++ * \return false if nothing of it is left
++ */
++static bool html_bg_clip(const struct box *box, uint8_t clip, int x, int y,
++		float scale, struct rect *r, struct html_paint_shape *shape,
++		struct rect *edge, struct html_corner_radii *radii)
++{
++	int in[4], side;
++
++	if (box->parent == NULL || (clip != CSS_BACKGROUND_CLIP_PADDING_BOX &&
++			clip != CSS_BACKGROUND_CLIP_CONTENT_BOX))
++		return true;
++	edge->x0 = x;
++	edge->y0 = y;
++	edge->x1 = x + (box->padding[LEFT] + box->width +
++			box->padding[RIGHT]) * scale;
++	edge->y1 = y + (box->padding[TOP] + box->height +
++			box->padding[BOTTOM]) * scale;
++	for (side = 0; side < 4; side++)
++		in[side] = box->border[side].width * scale;
++	if (clip == CSS_BACKGROUND_CLIP_CONTENT_BOX) {
++		edge->x0 += box->padding[LEFT] * scale;
++		edge->y0 += box->padding[TOP] * scale;
++		edge->x1 -= box->padding[RIGHT] * scale;
++		edge->y1 -= box->padding[BOTTOM] * scale;
++		for (side = 0; side < 4; side++)
++			in[side] += box->padding[side] * scale;
++	}
++	if (r->x0 < edge->x0) r->x0 = edge->x0;
++	if (r->y0 < edge->y0) r->y0 = edge->y0;
++	if (r->x1 > edge->x1) r->x1 = edge->x1;
++	if (r->y1 > edge->y1) r->y1 = edge->y1;
++	if (shape->radii != NULL) {
++		const struct html_corner_radii *o = shape->radii;
++
++		radii->tl_h = max(o->tl_h - in[LEFT], 0);
++		radii->tl_v = max(o->tl_v - in[TOP], 0);
++		radii->tr_h = max(o->tr_h - in[RIGHT], 0);
++		radii->tr_v = max(o->tr_v - in[TOP], 0);
++		radii->br_h = max(o->br_h - in[RIGHT], 0);
++		radii->br_v = max(o->br_v - in[BOTTOM], 0);
++		radii->bl_h = max(o->bl_h - in[LEFT], 0);
++		radii->bl_v = max(o->bl_v - in[BOTTOM], 0);
++		shape->box = edge;
++		shape->radii = radii;
++	}
++	return r->x0 < r->x1 && r->y0 < r->y1;
++}
++
+ static bool html_redraw_background(int x, int y, struct box *box, float scale,
+ 		const struct rect *clip, colour *background_colour,
+ 		struct box *background,
+@@ -1851,27 +2157,18 @@ static bool html_redraw_background(int x, int y, struct box *box, float scale,
+ 	bool ringed = html_mask_ring(box, border_box,
+ 			rounded ? &radii : NULL, scale, &hole, &hole_radii);
+ 	struct html_paint_shape shape = {
++		.box = border_box,
+ 		.radii = rounded ? &radii : NULL,
+ 		.hole = ringed ? &hole : NULL,
+ 		.hole_radii = &hole_radii,
+ 	};
+-	bool repeat_x = false;
+-	bool repeat_y = false;
+ 	bool plot_colour = true;
+-	bool plot_content;
+ 	bool clip_to_children = false;
+ 	struct box *clip_box = box;
+ 	int ox = x, oy = y;
+-	int width, height;
+-	/* the picture's drawn size, and the box it is placed in, and for
+-	 * repeat: space whether each axis is spaced (VitaSurf) */
+-	int img_w = 0, img_h = 0, area_x = x, area_y = y;
+-	int area_w = 0, area_h = 0;
+-	bool space_x = false, space_y = false;
+-	uint8_t rep_x = CSS_BACKGROUND_REPEAT_AXIS_REPEAT;
+-	uint8_t rep_y = CSS_BACKGROUND_REPEAT_AXIS_REPEAT;
+-	css_fixed hpos = 0, vpos = 0;
+-	css_unit hunit = CSS_UNIT_PX, vunit = CSS_UNIT_PX;
++	struct css_background_layer layers[HTML_BG_LAYERS];
++	struct hlcache_handle *images[HTML_BG_LAYERS];
++	int n_layers, i;
+ 	struct box *parent;
+ 	struct rect r = *clip;
+ 	css_color bgcol;
+@@ -1884,182 +2181,18 @@ static bool html_redraw_background(int x, int y, struct box *box, float scale,
+ 	if (ctx->background_images == false)
+ 		return true;
+ 
+-	plot_content = (background->background != NULL);
+-
+-	/* background-clip (VitaSurf): the colour and the image stop at the
+-	 * padding or the content edge when it says so; only text had been
+-	 * read */
+-	if (box->parent != NULL && background->style != NULL) {
+-		uint8_t bclip = css_computed_background_clip(
+-				background->style);
+-
+-		if (bclip == CSS_BACKGROUND_CLIP_PADDING_BOX ||
+-				bclip == CSS_BACKGROUND_CLIP_CONTENT_BOX) {
+-			struct rect edge;
+-
+-			edge.x0 = x;
+-			edge.y0 = y;
+-			edge.x1 = x + (box->padding[LEFT] + box->width +
+-					box->padding[RIGHT]) * scale;
+-			edge.y1 = y + (box->padding[TOP] + box->height +
+-					box->padding[BOTTOM]) * scale;
+-			if (bclip == CSS_BACKGROUND_CLIP_CONTENT_BOX) {
+-				edge.x0 += box->padding[LEFT] * scale;
+-				edge.y0 += box->padding[TOP] * scale;
+-				edge.x1 -= box->padding[RIGHT] * scale;
+-				edge.y1 -= box->padding[BOTTOM] * scale;
+-			}
+-			if (r.x0 < edge.x0) r.x0 = edge.x0;
+-			if (r.y0 < edge.y0) r.y0 = edge.y0;
+-			if (r.x1 > edge.x1) r.x1 = edge.x1;
+-			if (r.y1 > edge.y1) r.y1 = edge.y1;
+-			if (r.x0 >= r.x1 || r.y0 >= r.y1)
+-				return true;
+-			/* the rounded shape is the border box's */
+-			rounded = false;
+-			ringed = false;
+-			shape.radii = NULL;
+-			shape.hole = NULL;
+-		}
+-	}
++	n_layers = html_bg_layers(background, layers, images);
+ 
+-	if (plot_content) {
+-		uint8_t origin = css_computed_background_origin(
+-				background->style);
+-
+-		if (!box->parent) {
+-			/* Root element, special case:
+-			 * background origin calc. is based on margin box */
+-			x -= box->margin[LEFT] * scale;
+-			y -= box->margin[TOP] * scale;
+-			width = box->margin[LEFT] + box->padding[LEFT] +
+-					box->width + box->padding[RIGHT] +
+-					box->margin[RIGHT];
+-			height = box->margin[TOP] + box->padding[TOP] +
+-					box->height + box->padding[BOTTOM] +
+-					box->margin[BOTTOM];
+-		} else {
+-			width = box->padding[LEFT] + box->width +
+-					box->padding[RIGHT];
+-			height = box->padding[TOP] + box->height +
+-					box->padding[BOTTOM];
+-			/* the box it is placed in: background-origin
+-			 * (VitaSurf) */
+-			if (origin == CSS_BACKGROUND_ORIGIN_BORDER_BOX) {
+-				x -= box->border[LEFT].width * scale;
+-				y -= box->border[TOP].width * scale;
+-				width += box->border[LEFT].width +
+-						box->border[RIGHT].width;
+-				height += box->border[TOP].width +
+-						box->border[BOTTOM].width;
+-			} else if (origin ==
+-					CSS_BACKGROUND_ORIGIN_CONTENT_BOX) {
+-				x += box->padding[LEFT] * scale;
+-				y += box->padding[TOP] * scale;
+-				width -= box->padding[LEFT] +
+-						box->padding[RIGHT];
+-				height -= box->padding[TOP] +
+-						box->padding[BOTTOM];
+-			}
+-		}
+-
+-		/* the size it is drawn at, from the box it is placed in;
+-		 * a percentage position is a fraction of what that leaves
+-		 * over, where the picture's own size had been taken, so a
+-		 * picture set to cover a box and centred in it was drawn
+-		 * off to one side (VitaSurf) */
+-		img_w = content_get_width(background->background);
+-		img_h = content_get_height(background->background);
+-		if (box == background && box->parent != NULL)
+-			html_background_size(background, unit_len_ctx,
+-					width, height, &img_w, &img_h);
+-		else
+-			html_background_size(background, unit_len_ctx,
+-				background->padding[LEFT] + background->width +
+-					background->padding[RIGHT],
+-				background->padding[TOP] + background->height +
+-					background->padding[BOTTOM],
+-				&img_w, &img_h);
+-
+-		/* handle background-repeat, each axis its own way
+-		 * (VitaSurf) */
+-		css_computed_background_repeat_axes(background->style,
+-				&rep_x, &rep_y);
+-		if ((rep_x == CSS_BACKGROUND_REPEAT_AXIS_ROUND ||
+-				rep_y == CSS_BACKGROUND_REPEAT_AXIS_ROUND) &&
+-				img_w > 0 && img_h > 0 && width > 0 &&
+-				height > 0) {
+-			/* scaled so a whole number of tiles fills the
+-			 * box along a round axis; the other, if its size
+-			 * is auto, follows to keep the picture's shape */
+-			int ow = img_w, oh = img_h;
+-
+-			if (rep_x == CSS_BACKGROUND_REPEAT_AXIS_ROUND) {
+-				int nx = (int) floorf((float) width / ow +
+-						0.5f);
+-
+-				img_w = width / (nx < 1 ? 1 : nx);
+-			}
+-			if (rep_y == CSS_BACKGROUND_REPEAT_AXIS_ROUND) {
+-				int ny = (int) floorf((float) height / oh +
+-						0.5f);
+-
+-				img_h = height / (ny < 1 ? 1 : ny);
+-			} else if (html_background_size_auto(background,
+-					false)) {
+-				img_h = (int) ((float) oh * img_w / ow);
+-			}
+-			if (rep_x != CSS_BACKGROUND_REPEAT_AXIS_ROUND &&
+-					html_background_size_auto(background,
+-						true))
+-				img_w = (int) ((float) ow * img_h / oh);
+-		}
+-		repeat_x = rep_x == CSS_BACKGROUND_REPEAT_AXIS_REPEAT ||
+-				rep_x == CSS_BACKGROUND_REPEAT_AXIS_ROUND;
+-		repeat_y = rep_y == CSS_BACKGROUND_REPEAT_AXIS_REPEAT ||
+-				rep_y == CSS_BACKGROUND_REPEAT_AXIS_ROUND;
+-		/* space: as many whole tiles as fit, the room shared
+-		 * between them; one alone is placed as positioned */
+-		space_x = rep_x == CSS_BACKGROUND_REPEAT_AXIS_SPACE &&
+-				img_w > 0 && width >= 2 * img_w;
+-		space_y = rep_y == CSS_BACKGROUND_REPEAT_AXIS_SPACE &&
+-				img_h > 0 && height >= 2 * img_h;
+-		/* optimisation: only plot the colour if bitmap is not
+-		 * opaque */
+-		if (repeat_x && repeat_y)
++	if (n_layers > 0) {
++		/* optimisation: only plot the colour if the lowest is not
++		 * opaque all over */
++		if (images[n_layers - 1] != NULL &&
++				layers[n_layers - 1].repeat_x ==
++				CSS_BACKGROUND_REPEAT_AXIS_REPEAT &&
++				layers[n_layers - 1].repeat_y ==
++				CSS_BACKGROUND_REPEAT_AXIS_REPEAT)
+ 			plot_colour = !content_get_opaque(
+-					background->background);
+-		area_x = x;
+-		area_y = y;
+-		area_w = width;
+-		area_h = height;
+-
+-		/* handle background-position */
+-		css_computed_background_position(background->style,
+-				&hpos, &hunit, &vpos, &vunit);
+-		if (hunit == CSS_UNIT_PCT) {
+-			x += (width - img_w) * scale * FIXTOFLT(hpos) / 100.;
+-		} else if (hunit == CSS_UNIT_EXPR) {
+-			x += ns_expr_device_px(background->style,
+-					unit_len_ctx, hpos, (int) ((width -
+-					img_w) * scale), scale);
+-		} else {
+-			x += (int) (FIXTOFLT(css_unit_len2device_px(
+-					background->style, unit_len_ctx,
+-					hpos, hunit)) * scale);
+-		}
+-
+-		if (vunit == CSS_UNIT_PCT) {
+-			y += (height - img_h) * scale * FIXTOFLT(vpos) / 100.;
+-		} else if (vunit == CSS_UNIT_EXPR) {
+-			y += ns_expr_device_px(background->style,
+-					unit_len_ctx, vpos, (int) ((height -
+-					img_h) * scale), scale);
+-		} else {
+-			y += (int) (FIXTOFLT(css_unit_len2device_px(
+-					background->style, unit_len_ctx,
+-					vpos, vunit)) * scale);
+-		}
++					images[n_layers - 1]);
+ 	}
+ 
+ 	/* special case for table rows as their background needs
+@@ -2121,26 +2254,44 @@ static bool html_redraw_background(int x, int y, struct box *box, float scale,
+ 		if (nscss_color_is_transparent(bgcol) == false) {
+ 			*background_colour = nscss_color_to_ns(bgcol);
+ 			pstyle_fill_bg.fill_colour = *background_colour;
++			/* cut to background-clip's box, which is the lowest
++			 * layer's (VitaSurf) */
+ 			if (plot_colour) {
++				struct css_background_layer low;
++				struct html_paint_shape cs = shape;
++				struct html_corner_radii cradii;
++				struct rect cr = r, edge;
++				uint8_t bclip = css_computed_background_clip(
++						background->style);
++
++				for (i = 1; i < HTML_BG_LAYERS &&
++						css_computed_background_layer(
++						background->style, i, &low);
++						i++)
++					bclip = low.clip;
++				if (!html_bg_clip(box, bclip, ox, oy, scale,
++						&cr, &cs, &edge, &cradii))
++					goto layers;
+ 				if (ringed) {
+ 					/* only in the ring (VitaSurf) */
+-					if (ctx->plot->clip(ctx, &r) !=
++					if (ctx->plot->clip(ctx, &cr) !=
+ 							NSERROR_OK)
+ 						return false;
+ 					res = html_gradient_rounded_strip(ctx,
+-							&pstyle_fill_bg, &r,
+-							border_box, &shape,
++							&pstyle_fill_bg, &cr,
++							cs.box, &cs,
+ 							true) ? NSERROR_OK :
+ 							NSERROR_INVALID;
+-				} else if (rounded) {
+-					if (ctx->plot->clip(ctx, &r) !=
++				} else if (cs.radii != NULL) {
++					if (ctx->plot->clip(ctx, &cr) !=
+ 							NSERROR_OK) {
+ 						return false;
+ 					}
+ 					res = html_plot_rounded_fill(ctx,
+ 							&pstyle_fill_bg,
+-							border_box, &radii);
++							cs.box, cs.radii);
+ 				} else if (border_box != NULL &&
++						bclip == CSS_BACKGROUND_CLIP_BORDER_BOX &&
+ 						!clip_to_children &&
+ 						html_filter_blurring()) {
+ 					/* blurred, the whole box is: what is
+@@ -2154,91 +2305,45 @@ static bool html_redraw_background(int x, int y, struct box *box, float scale,
+ 							border_box);
+ 				} else {
+ 					res = ctx->plot->rectangle(ctx,
+-							&pstyle_fill_bg, &r);
++							&pstyle_fill_bg, &cr);
+ 				}
+ 				if (res != NSERROR_OK) {
+ 					return false;
+ 				}
+ 			}
+ 		}
+-		/* a gradient, painted rather than fetched (VitaSurf) */
+-		{
+-			lwc_string *bg_uri = NULL;
+-
+-			if (css_computed_background_image(background->style,
+-					&bg_uri) == CSS_BACKGROUND_IMAGE_IMAGE &&
+-					bg_uri != NULL &&
+-					strncmp(lwc_string_data(bg_uri),
+-						"gradient:", 9) == 0) {
+-				const struct rect *area = clip_to_children ?
+-						&r : (border_box != NULL ?
+-						border_box : &r);
+-
+-				if (ctx->plot->clip(ctx, &r) != NSERROR_OK)
+-					return false;
+-				/* in the rounded box, when it has corners,
+-				 * and only in its ring if it has one */
+-				if (!html_redraw_gradient_shaped(
+-						lwc_string_data(bg_uri) + 9,
+-						area, &r, scale,
+-						((rounded || ringed) &&
+-						 area == border_box) ?
+-						&shape : NULL, ctx))
+-					return false;
++layers:
++		/* and its layers, the last one lowest (VitaSurf) */
++		for (i = n_layers - 1; i >= 0; i--) {
++			struct html_bg_area area = html_bg_origin(box,
++					layers[i].origin, ox, oy, scale);
++			int sized_w = area.width, sized_h = area.height;
++			struct html_paint_shape ls = shape;
++			struct html_corner_radii lradii;
++			struct rect lr = r, edge;
++
++			/* the root has the size of what gives it its own */
++			if (box != background || box->parent == NULL) {
++				sized_w = background->padding[LEFT] +
++						background->width +
++						background->padding[RIGHT];
++				sized_h = background->padding[TOP] +
++						background->height +
++						background->padding[BOTTOM];
+ 			}
+-		}
+-
+-		/* and plot the image */
+-		if (plot_content && (space_x || space_y)) {
+-			if (!html_redraw_background_spaced(background, &r,
+-					x, y, area_x, area_y, area_w, area_h,
+-					img_w, img_h, space_x, space_y,
+-					repeat_x, repeat_y, scale,
+-					*background_colour, ctx))
++			if (!html_bg_clip(box, layers[i].clip, ox, oy, scale,
++					&lr, &ls, &edge, &lradii))
++				continue;
++			/* a gradient in the rounded box, when it has corners,
++			 * and only in its ring if it has one */
++			if (!html_redraw_bg_layer(background, &layers[i],
++					images[i], &area, sized_w, sized_h,
++					&lr, scale, (ls.radii != NULL ||
++					ls.hole != NULL) &&
++					border_box != NULL &&
++					!clip_to_children ? &ls : NULL,
++					*background_colour, unit_len_ctx, ctx))
+ 				return false;
+-		} else if (plot_content) {
+-			width = img_w;
+-			height = img_h;
+-
+-			/* ensure clip area only as large as required */
+-			if (!repeat_x) {
+-				if (r.x0 < x)
+-					r.x0 = x;
+-				if (r.x1 > x + width * scale)
+-					r.x1 = x + width * scale;
+-			}
+-			if (!repeat_y) {
+-				if (r.y0 < y)
+-					r.y0 = y;
+-				if (r.y1 > y + height * scale)
+-					r.y1 = y + height * scale;
+-			}
+-			/* valid clipping rectangles only */
+-			if ((r.x0 < r.x1) && (r.y0 < r.y1)) {
+-				struct content_redraw_data bg_data = { 0 };
+-
+-				res = ctx->plot->clip(ctx, &r);
+-				if (res != NSERROR_OK) {
+-					return false;
+-				}
+-
+-				bg_data.x = x;
+-				bg_data.y = y;
+-				bg_data.width = ceilf(width * scale);
+-				bg_data.height = ceilf(height * scale);
+-				bg_data.background_colour = *background_colour;
+-				bg_data.scale = scale;
+-				bg_data.repeat_x = repeat_x;
+-				bg_data.repeat_y = repeat_y;
+-				bg_data.pixelated = html_pixelated(
+-						background->style);
+-				bg_data.mask = false;
+-				bg_data.mask_colour = 0;
+-
+-				if (!html_redraw_bg_image(background,
+-						&bg_data, &r, ctx))
+-					return false;
+-			}
+ 		}
+ 
+ 		/* only <tr> rows being clipped to child boxes loop */
+@@ -2285,8 +2390,20 @@ static bool html_redraw_inline_background(int x, int y, struct box *box,
+ 		.fill_colour = *background_colour,
+ 	};
+ 	nserror res;
++	struct css_background_layer layers[HTML_BG_LAYERS], *layer = NULL;
++	struct hlcache_handle *images[HTML_BG_LAYERS];
++	struct html_bg_area area;
++	struct html_paint_shape shape = { .box = &b };
++	struct html_corner_radii radii;
++	int i, n_layers = html_bg_layers(box, layers, images);
++
++	/* a picture is the first layer's, or there is none here */
++	for (i = 0; i < n_layers; i++) {
++		if (images[i] != NULL && images[i] == box->background)
++			layer = &layers[i];
++	}
+ 
+-	plot_content = (box->background != NULL);
++	plot_content = (layer != NULL);
+ 
+ 	if (html_redraw_printing && nsoption_bool(remove_backgrounds))
+ 		return true;
+@@ -2368,12 +2485,30 @@ static bool html_redraw_inline_background(int x, int y, struct box *box,
+ 			}
+ 		}
+ 	}
++	/* the layers under it, and those that are no picture, over the whole
++	 * of this piece of the inline (VitaSurf) */
++	area.x = b.x0;
++	area.y = b.y0;
++	area.width = (int) ((b.x1 - b.x0) / scale);
++	area.height = (int) ((b.y1 - b.y0) / scale);
++	if (html_box_corner_radii(box, &b, unit_len_ctx, scale, &radii))
++		shape.radii = &radii;
++	for (i = n_layers - 1; i >= 0; i--) {
++		if (&layers[i] == layer)
++			continue;
++		if (!html_redraw_bg_layer(box, &layers[i], images[i], &area,
++				area.width, area.height, clip, scale,
++				shape.radii != NULL ? &shape : NULL,
++				*background_colour, unit_len_ctx, ctx))
++			return false;
++	}
++
+ 	/* and plot the image */
+ 	if (plot_content) {
+ 		int width = content_get_width(box->background);
+ 		int height = content_get_height(box->background);
+ 
+-		html_background_size(box, unit_len_ctx,
++		html_background_size(box, layer, unit_len_ctx,
+ 				box->padding[LEFT] + box->width +
+ 					box->padding[RIGHT],
+ 				box->padding[TOP] + box->height +
+@@ -7787,6 +7922,7 @@ static bool html_bg_job_draw(const struct redraw_context *ctx, void *pw)
+  * themes write it.
+  */
+ static bool html_redraw_bg_image(struct box *background,
++		struct hlcache_handle *image,
+ 		struct content_redraw_data *data, const struct rect *r,
+ 		const struct redraw_context *ctx)
+ {
+@@ -7803,11 +7939,11 @@ static bool html_redraw_bg_image(struct box *background,
+ 			vitasurf_raster == NULL || vitasurf_backdrop == NULL ||
+ 			w <= 0 || h <= 0 || w * h > HTML_COMPOSITE_MAX) {
+ 		/* We just continue if redraw fails */
+-		content_redraw(background->background, data, r, ctx);
++		content_redraw(image, data, r, ctx);
+ 		return true;
+ 	}
+ 
+-	job.image = background->background;
++	job.image = image;
+ 	job.data = *data;
+ 	job.data.x -= r->x0;
+ 	job.data.y -= r->y0;
+@@ -7817,7 +7953,7 @@ static bool html_redraw_bg_image(struct box *background,
+ 	job.clip.y1 = h;
+ 	if (vitasurf_raster(w, h, html_bg_job_draw, &job, &src) !=
+ 			NSERROR_OK || src == NULL) {
+-		content_redraw(background->background, data, r, ctx);
++		content_redraw(image, data, r, ctx);
+ 		return true;
+ 	}
+ 	if (ctx->plot->flush != NULL)
+@@ -7878,6 +8014,7 @@ static void html_bg_axis(struct html_bg_axis *a, bool spaced, bool repeat,
+  * where background-position put it.
+  */
+ static bool html_redraw_background_spaced(struct box *background,
++		struct hlcache_handle *image,
+ 		const struct rect *r, int x, int y, int ax, int ay, int aw,
+ 		int ah, int iw, int ih, bool sx, bool sy, bool rx, bool ry,
+ 		float scale, colour bg, const struct redraw_context *ctx)
+@@ -7919,8 +8056,8 @@ static bool html_redraw_background_spaced(struct box *background,
+ 			if (tr.x0 >= tr.x1 || tr.y0 >= tr.y1)
+ 				continue;
+ 			if (ctx->plot->clip(ctx, &tr) != NSERROR_OK ||
+-					!html_redraw_bg_image(background, &d,
+-						&tr, ctx))
++					!html_redraw_bg_image(background, image,
++						&d, &tr, ctx))
+ 				return false;
+ 		}
+ 	}
+@@ -7933,7 +8070,7 @@ struct html_mask_job {
+ 	struct content_redraw_data data;
+ 	struct rect clip;
+ 	/* or a gradient, in white, over area (VitaSurf) */
+-	char gradient[640];
++	char gradient[HTML_GRADIENT_SPEC];
+ 	struct rect area;
+ 	float scale;
+ };
+diff --git a/frontends/monkey/plot.c b/frontends/monkey/plot.c
+index 148307e..7bb210c 100644
+--- a/frontends/monkey/plot.c
++++ b/frontends/monkey/plot.c
+@@ -462,22 +462,27 @@ monkey_plot_bitmap(const struct redraw_context *ctx,
+ 	}
+ 	moutf(MOUT_PLOT, "BITMAP X %d Y %d WIDTH %d HEIGHT %d",
+ 	      x, y, width, height);
+-	if (paint_on() && paint_px != NULL && width > 0 && height > 0 &&
+-			(flags & (BITMAPF_REPEAT_X | BITMAPF_REPEAT_Y)) == 0) {
+-		int px, py;
++	if (paint_on() && paint_px != NULL && width > 0 && height > 0) {
++		int px, py, tx, ty;
+ 
+ 		for (py = paint_clip.y0; py < paint_clip.y1; py++) {
+-			if (py < y || py >= y + height)
++			ty = py - y;
++			if (flags & BITMAPF_REPEAT_Y)
++				ty = (ty % height + height) % height;
++			if (ty < 0 || ty >= height)
+ 				continue;
+ 			for (px = paint_clip.x0; px < paint_clip.x1; px++) {
+ 				const unsigned char *q;
+ 
+-				if (px < x || px >= x + width)
++				tx = px - x;
++				if (flags & BITMAPF_REPEAT_X)
++					tx = (tx % width + width) % width;
++				if (tx < 0 || tx >= width)
+ 					continue;
+ 				q = (const unsigned char *) bitmap->ptr +
+-					((size_t) ((py - y) * bitmap->height /
++					((size_t) (ty * bitmap->height /
+ 						height) * bitmap->width +
+-					 (px - x) * bitmap->width / width) * 4;
++					 tx * bitmap->width / width) * 4;
+ 				paint_over(px, py, q[0] | q[1] << 8 |
+ 						q[2] << 16, q[3]);
+ 			}

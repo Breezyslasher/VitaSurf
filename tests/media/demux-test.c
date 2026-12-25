@@ -1,12 +1,13 @@
 /*
- * Native check of the MP4 demuxer: prints each track's packets as
+ * Native check of the demuxers: prints each track's packets as
  * "track pts dts dur size key offset", for comparison with
  *   ffprobe -show_packets.
  * With a second argument N the bytes arrive N at a time, so every
  * MR_WAIT path is taken.
  *
  *   gcc -O1 -g -I vita/media tests/media/demux-test.c vita/media/mp4.c \
- *       vita/media/audio_demux.c vita/media/demux.c
+ *       vita/media/audio_demux.c vita/media/demux.c vita/media/webm.c \
+ *       vita/media/ogg.c
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -77,7 +78,9 @@ int main(int argc, char **argv)
 		for (i = 0; i < demux_track_count(d); i++) {
 			struct media_packet p;
 			int64_t at = demux_seek(d, i, t, &r);
-			ret = demux_next(d, i, &r, &p);
+			while ((ret = demux_next(d, i, &r, &p)) == MR_WAIT) {
+				have += step ? step : 1;
+			}
 			printf("seek %d to %lld: at %lld first pts %lld key %d\n",
 			       i, t, (long long)at, (long long)p.pts_us, p.key);
 		}

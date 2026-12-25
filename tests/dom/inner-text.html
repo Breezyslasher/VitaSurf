@@ -1,0 +1,30 @@
+<!doctype html><meta charset=utf-8><title>innerText</title>
+<style>.u{text-transform:uppercase}.c{text-transform:capitalize}.l{text-transform:lowercase}</style>
+<!-- innerText and a selection's text, as they show: it was textContent, hidden
+     text and scripts and all; and text-transform beyond ASCII. The values are
+     Chrome's; more are in tests/wpt/html/dom/elements/the-innertext... -->
+<div id=t></div><script>
+const WANT={
+ 'white space':'"a b"','blocks':'"a\\nb\\nc"','paragraphs':'"a\\n\\nb"','br':'"a\\nb"','hidden':'"ad"','invisible':'"b"',
+ 'script':'"ab"','table':'"a\\tb\\nc\\td"','pre':'"a  b\\nc"','inline-block':'"a b c"','select':'"x\\ny"','not shown':'" a  b "',
+ 'not in the page':'" a  b "','flex':'"a\\nb"','upper':'"ÉCOLE STRASSE ПРИВЕТ ΆΛΦΑ ŁÓDŹ ẤP"','capitals':'"Élan Vital (Привет) Don\'t Well-Known"',
+ 'lower':'"école привет łódź"','set lines':'"a<br>b<br><br>c"','set none':'""','set markup':'"&lt;b&gt;"',
+ 'selected':'"b c\\n\\nd"','selected end space':'"a "','selection hides':'"ac"'};
+const say=(k,v)=>{v=JSON.stringify(v);console.log((WANT[k]===v?'PASS ':'FAIL ')+k+' '+v)};
+const is=(k,h)=>{t.innerHTML=h;say(k,t.innerText)};
+onload=()=>setTimeout(()=>{
+is('white space','  a \n  b ');is('blocks','a<div>b</div>c');is('paragraphs','<p>a</p> <p>b</p>');is('br','a <br> b');
+is('hidden','a<span style=display:none>b</span><i hidden>c</i>d');is('invisible','<u style=visibility:hidden>a</u>b');
+is('script','a<script>var x<\/script><style>i{}</style>b');is('table','<table><tr><td>a<td>b<tr><td>c<td>d</table>');
+is('pre','<pre>a  b\nc</pre>');is('inline-block','a <span style=display:inline-block> b </span> c');
+is('select','<select><option>x<option>y</select>');
+t.innerHTML='<div style=display:none> a  b </div>';say('not shown',t.firstChild.innerText);
+{const d=document.createElement('div');d.innerHTML=' a <b> b </b>';say('not in the page',d.innerText)}
+is('flex','<div style=display:flex><span>a</span> <span>b</span></div>');
+is('upper','<span class=u>école straße привет άλφα łódź ấp</span>');is('capitals','<span class=c>élan vital (привет) don\'t well-known</span>');
+is('lower','<span class=l>ÉCOLE ПРИВЕТ ŁÓDŹ</span>');
+t.innerText='a\nb\r\n\rc';say('set lines',t.innerHTML);t.innerText='';say('set none',t.innerHTML);t.innerText='<b>';say('set markup',t.innerHTML);
+const s=getSelection(),sel=(a,i,b,j)=>{s.removeAllRanges();const r=document.createRange();r.setStart(a,i);r.setEnd(b,j);s.addRange(r);return s.toString()};
+t.innerHTML='<p>a   b \n <b>c</b></p><p>d e</p>';const q=t.querySelectorAll('p');say('selected',sel(q[0].firstChild,4,q[1].firstChild,1));say('selected end space',sel(q[0].firstChild,0,q[0].firstChild,3));
+t.innerHTML='a<span hidden>b</span>c';say('selection hides',sel(t.firstChild,0,t.lastChild,1));
+console.log('inner-text: done')},50)</script>

@@ -159,6 +159,7 @@ struct vita_surface {
 	bool dialog;              /**< a system dialog is on screen */
 	bool hold_progress;       /**< do not present part way through a redraw */
 	bool resync_buttons;      /**< forget button state after a dialog */
+	bool page_buttons;        /**< the page has all but Start */
 
 	/* event queue, filled by polling and drained by vita_input() */
 	nsfb_event_t queue[EVENT_QUEUE_LEN];
@@ -315,6 +316,7 @@ struct vita_surface {
 	SceUID gpu_lock;
 	SceUID busy_thread;
 	volatile uint32_t beat_ms;    /**< 32 bits: read whole on ARMv7 */
+	volatile uint32_t busy_beat_ms;	/**< the overlay thread's, likewise */
 	volatile bool busy_quit;
 	volatile bool busy_shown;     /**< the overlay is on screen */
 	volatile bool swallow_circle; /**< cancel was the overlay's */
@@ -369,6 +371,7 @@ struct vita_surface {
 	} frees[VS_FREES_MAX];
 	int n_frees;
 	unsigned int video_draws;     /**< pictures drawn by the GPU */
+	nsfb_bbox_t cover;            /**< videos stay off this */
 	unsigned int overlay_writes;  /**< overlay areas written */
 	SceUID vpres_thread;          /**< puts up pictures as they fall due */
 	volatile bool vpres_quit;
@@ -618,11 +621,20 @@ static void poll_buttons(struct vita_surface *vs, SceUInt64 now_us)
 	released = vs->buttons & ~pad.buttons;
 	vs->buttons = pad.buttons;
 
-	/* Select and Start together quit. */
-	if ((pad.buttons & (SCE_CTRL_SELECT | SCE_CTRL_START)) ==
+	/* Select and Start together quit, but not out of a game. */
+	if (!vs->page_buttons && (pad.buttons & (SCE_CTRL_SELECT | SCE_CTRL_START)) ==
 	    (SCE_CTRL_SELECT | SCE_CTRL_START)) {
 		queue_control(vs, NSFB_CONTROL_QUIT);
 		return;
+	}
+
+	if (vs->page_buttons) {
+		/* the page asks for the rest itself, as they are held */
+		pressed &= SCE_CTRL_START;
+		released &= SCE_CTRL_START;
+		pad.buttons = 0;
+		pad.lx = pad.ly = pad.rx = pad.ry = 128;
+		vs->repeat_mask = 0;
 	}
 
 	for (i = 0; i < sizeof(button_map) / sizeof(button_map[0]); i++) {
@@ -774,13 +786,28 @@ static void touch_record(struct vita_surface *vs)
 	vs->touch_head = head + 1;
 }
 
+/* tested from a PC, a freeze ends in a crash dump (busy_thread_main) */
+static volatile bool hang_crash;
+/* how long the overlay thread itself may take over one round */
+#define BUSY_STUCK_MS 15000
+
 static int touch_thread_main(SceSize args, void *argp)
 {
 	struct vita_surface *vs = *(struct vita_surface **)argp;
 
 	(void)args;
 	while (!vs->touch_quit) {
+		uint32_t beat = vs->busy_beat_ms;
+
 		touch_record(vs);
+		/* tested from a PC: the overlay thread, which would end a
+		 * freeze with a crash dump, is itself stuck, on something
+		 * the main thread is too or on the card. The dump has where
+		 * each thread is; no log line, as its lock may be the one */
+		if (hang_crash && beat != 0 &&
+		    (int32_t)(now_ms32() - beat) > BUSY_STUCK_MS) {
+			*(volatile uint32_t *)0xFFFFFFF0 = beat;
+		}
 		sceKernelDelayThread(TOUCH_SAMPLE_US);
 	}
 	return sceKernelExitDeleteThread(0);
@@ -1001,6 +1028,44 @@ static void draw_cursor(const struct vita_surface *vs)
 }
 
 /**
+ * What of a video's rectangle shows around what covers part of the screen,
+ * as up to four rectangles (VitaSurf).
+ *
+ * \return how many
+ */
+static int uncovered(const nsfb_bbox_t *clip, const nsfb_bbox_t *cover,
+		     nsfb_bbox_t out[4])
+{
+	nsfb_bbox_t c = *cover, rest = *clip;
+	int n = 0;
+
+	if (c.x1 <= c.x0 || c.x0 >= rest.x1 || c.x1 <= rest.x0 ||
+	    c.y0 >= rest.y1 || c.y1 <= rest.y0) {
+		out[0] = rest;
+		return 1;
+	}
+	if (c.y0 > rest.y0) {		/* above */
+		out[n] = rest;
+		out[n++].y1 = c.y0;
+		rest.y0 = c.y0;
+	}
+	if (c.y1 < rest.y1) {		/* below */
+		out[n] = rest;
+		out[n++].y0 = c.y1;
+		rest.y1 = c.y1;
+	}
+	if (c.x0 > rest.x0) {		/* to its left */
+		out[n] = rest;
+		out[n++].x1 = c.x0;
+	}
+	if (c.x1 < rest.x1) {		/* to its right */
+		out[n] = rest;
+		out[n++].x0 = c.x1;
+	}
+	return n;
+}
+
+/**
  * Draw each video the page placed, and over it what the page paints on
  * it (VitaSurf): the picture scaled into its rectangle by the GPU, cut
  * to what of it shows. On the CPU each picture had been copied into the
@@ -1015,26 +1080,32 @@ static void draw_videos(struct vita_surface *vs)
 	for (i = 0; i < VS_VIDEO_MAX; i++) {
 		struct vs_video *v = &vs->videos[i];
 		int pw = v->pic.x1 - v->pic.x0, ph = v->pic.y1 - v->pic.y0;
+		nsfb_bbox_t part[4];
+		int parts, k;
 
 		if (v->id == 0 || !v->placed || v->tex == NULL ||
 		    v->tw <= 0 || v->th <= 0 || pw <= 0 || ph <= 0 ||
 		    v->clip.x1 <= v->clip.x0 || v->clip.y1 <= v->clip.y0) {
 			continue;
 		}
-		vita2d_enable_clipping();
-		vita2d_set_clip_rectangle(v->clip.x0, v->clip.y0,
-					  v->clip.x1, v->clip.y1);
-		vita2d_draw_texture_part_scale(v->tex, (float)v->pic.x0,
-				(float)v->pic.y0, 0.0f, 0.0f,
-				(float)v->tw, (float)v->th,
-				(float)pw / (float)v->tw,
-				(float)ph / (float)v->th);
-		if (v->ov != NULL && v->ov_any) {
-			vita2d_draw_texture_part(v->ov, (float)v->pic.x0,
+		parts = uncovered(&v->clip, &vs->cover, part);
+		for (k = 0; k < parts; k++) {
+			vita2d_enable_clipping();
+			vita2d_set_clip_rectangle(part[k].x0, part[k].y0,
+						  part[k].x1, part[k].y1);
+			vita2d_draw_texture_part_scale(v->tex, (float)v->pic.x0,
 					(float)v->pic.y0, 0.0f, 0.0f,
-					(float)v->ow, (float)v->oh);
+					(float)v->tw, (float)v->th,
+					(float)pw / (float)v->tw,
+					(float)ph / (float)v->th);
+			if (v->ov != NULL && v->ov_any) {
+				vita2d_draw_texture_part(v->ov,
+						(float)v->pic.x0,
+						(float)v->pic.y0, 0.0f, 0.0f,
+						(float)v->ow, (float)v->oh);
+			}
+			vita2d_disable_clipping();
 		}
-		vita2d_disable_clipping();
 		vs->video_draws++;
 	}
 }
@@ -1800,7 +1871,6 @@ static void busy_draw(struct vita_surface *vs, uint32_t t_ms)
 
 /* how long the main thread is away before a test run gives it up */
 #define HANG_CRASH_MS 90000
-static volatile bool hang_crash;
 static SceUID hang_main_thread;	/* the thread that runs the input loop */
 
 /* exported interface documented in vita_surface.h */
@@ -1808,6 +1878,20 @@ void vita_surface_crash_on_hang(void)
 {
 	hang_crash = true;
 	hang_main_thread = sceKernelGetThreadId();
+}
+
+static struct vita_surface *hang_surface;
+
+/* exported interface documented in vita_surface.h */
+unsigned int vita_surface_watched_away(void)
+{
+	int32_t away;
+
+	if (!hang_crash || hang_surface == NULL) {
+		return 0;
+	}
+	away = (int32_t)(now_ms32() - hang_surface->beat_ms);
+	return away > 0 ? (unsigned int)away : 0;
 }
 
 /* Log where the wedged main thread is, then fault so the system writes a
@@ -1838,12 +1922,58 @@ static int busy_thread_main(SceSize args, void *argp)
 {
 	struct vita_surface *vs = *(struct vita_surface **)argp;
 	bool circle_was = true;	/* a press must start while we watch */
+	uint32_t flushed = now_ms32(), said = flushed;
 
 	(void)args;
+	hang_surface = vs;
 	while (!vs->busy_quit) {
 		uint32_t now = now_ms32();
 		uint32_t away = now - vs->beat_ms;
 
+		vs->busy_beat_ms = now;
+		/* tested from a PC, the log is on the card at most a tenth of
+		 * a second late: a line waits for the next one otherwise, and
+		 * the last before a crash is the one that says where it was,
+		 * when the system saves no dump (it saves none while the
+		 * error box of an earlier crash is up) */
+		if (hang_crash && now - flushed >= 100) {
+			flushed = now;
+			/* and, while it is away, what it is about and how much
+			 * of the heap is taken: what stops the program without
+			 * a fault it can write down */
+			if ((int32_t)away >= 1000 && now - said >= 1000 &&
+			    hang_main_thread > 0) {
+				const char *w = vita_c_where;
+				SceKernelThreadInfo info;
+
+				said = now;
+				memset(&info, 0, sizeof(info));
+				info.size = sizeof(info);
+				if (sceKernelGetThreadInfo(hang_main_thread,
+							   &info) < 0) {
+					info.status = 0;
+				}
+				if (w == NULL && &vitasurf_phase != NULL) {
+					w = vitasurf_phase;
+				}
+				vita_log("watch: main thread away %u ms, "
+					 "status 0x%x, waitType 0x%x, in %s, "
+					 "heap %u KB",
+					 (unsigned int)away,
+					 (unsigned int)info.status,
+					 (unsigned int)info.waitType,
+					 w != NULL ? w : "NetSurf, unmarked",
+					 vita_heap_taken_kb());
+			}
+			vita_log_flush();
+		}
+
+		/* a beat after the clock was read is no time at all: taken
+		 * as it came, -1 ms, it was 49 days, and ended a browser
+		 * under test from a PC with a crash dump */
+		if ((int32_t)away < 0) {
+			away = 0;
+		}
 		if (away < BUSY_AFTER_US / 1000 || vs->dialog ||
 		    vs->hold_progress || vs->tex == NULL) {
 			circle_was = true;
@@ -1884,6 +2014,7 @@ static int busy_thread_main(SceSize args, void *argp)
 		}
 		sceKernelDelayThread(BUSY_FRAME_US);
 	}
+	vs->busy_beat_ms = 0;
 	return sceKernelExitDeleteThread(0);
 }
 
@@ -2343,6 +2474,47 @@ static int vita_finalise(nsfb_t *nsfb)
 /* ------------------------------------------------------------------------ */
 /* Entry points for the input layer                                         */
 
+/* exported interface documented in vita_surface.h */
+void vita_surface_give_buttons(bool given)
+{
+	struct vita_surface *vs = the_nsfb != NULL ?
+			the_nsfb->surface_priv : NULL;
+
+	if (vs != NULL && vs->page_buttons != given) {
+		vs->page_buttons = given;
+		/* what is held as they change hands is neither's press */
+		vs->resync_buttons = true;
+	}
+}
+
+/* exported interface documented in vita_surface.h */
+void vita_surface_gamepad(unsigned int *buttons, int axes[4])
+{
+	static const unsigned int order[] = {
+		SCE_CTRL_CROSS, SCE_CTRL_CIRCLE, SCE_CTRL_SQUARE,
+		SCE_CTRL_TRIANGLE, SCE_CTRL_LTRIGGER, SCE_CTRL_RTRIGGER,
+		0, 0, SCE_CTRL_SELECT, 0, 0, 0,
+		SCE_CTRL_UP, SCE_CTRL_DOWN, SCE_CTRL_LEFT, SCE_CTRL_RIGHT
+	};
+	SceCtrlData pad;
+	unsigned int i;
+
+	memset(&pad, 0, sizeof(pad));
+	pad.lx = pad.ly = pad.rx = pad.ry = 128;
+	*buttons = 0;
+	if (sceCtrlPeekBufferPositive(0, &pad, 1) >= 0) {
+		for (i = 0; i < sizeof(order) / sizeof(order[0]); i++) {
+			if (order[i] != 0 && (pad.buttons & order[i]) != 0) {
+				*buttons |= 1u << i;
+			}
+		}
+	}
+	axes[0] = stick_axis(pad.lx);
+	axes[1] = stick_axis(pad.ly);
+	axes[2] = stick_axis(pad.rx);
+	axes[3] = stick_axis(pad.ry);
+}
+
 void vita_surface_read_input(struct vita_input_state *out)
 {
 	struct vita_surface *vs;
@@ -2412,6 +2584,22 @@ void vita_surface_set_dialog(bool active)
 	if (vs->dialog != active) {
 		vs->dialog = active;
 		vs->dirty = true;
+	}
+}
+
+/* exported interface documented in vita_surface.h */
+void vita_surface_dialog_frame(void)
+{
+	struct vita_surface *vs;
+
+	if (the_nsfb == NULL || the_nsfb->surface_priv == NULL) {
+		sceKernelDelayThread(16000);
+		return;
+	}
+	vs = the_nsfb->surface_priv;
+	vs->dirty = true;
+	if (!present(vs)) {
+		sceKernelDelayThread(16000);
 	}
 }
 
@@ -2911,6 +3099,24 @@ void vita_surface_video_redraw_end(void)
 }
 
 /* exported interface documented in vita_surface.h */
+void vita_surface_video_cover(const nsfb_bbox_t *area)
+{
+	static const nsfb_bbox_t none;
+	struct vita_surface *vs = video_vs();
+
+	if (vs == NULL) {
+		return;
+	}
+	if (area == NULL) {
+		area = &none;
+	}
+	if (memcmp(&vs->cover, area, sizeof(vs->cover)) != 0) {
+		gpu_lock(vs);
+		vs->cover = *area;
+		gpu_unlock(vs);
+	}
+}
+
 bool vita_surface_video_placed(int id, nsfb_bbox_t *pic, nsfb_bbox_t *clip)
 {
 	struct vita_surface *vs = video_vs();

@@ -1,0 +1,166 @@
+diff --git a/src/select/computed.c b/src/select/computed.c
+index 80f8a19..e0241d8 100644
+--- a/src/select/computed.c
++++ b/src/select/computed.c
+@@ -42,8 +42,8 @@ static css_error compute_absolute_sides(css_computed_style *style,
+ 		const css_hint_length *ex_size);
+ static css_error compute_absolute_clip(css_computed_style *style,
+ 		const css_hint_length *ex_size);
+-static css_error compute_absolute_line_height(css_computed_style *style,
+-		const css_hint_length *ex_size);
++static css_error compute_inherited_lengths(css_computed_style *style,
++		const css_unit_ctx *unit_ctx);
+ static css_error compute_absolute_margins(css_computed_style *style,
+ 		const css_hint_length *ex_size);
+ static css_error compute_absolute_padding(css_computed_style *style,
+@@ -3829,8 +3829,9 @@ css_error css__compute_absolute_values(const css_computed_style *parent,
+ 	if (error != CSS_OK)
+ 		return error;
+ 
+-	/* Fix up line-height (must be before vertical-align) */
+-	error = compute_absolute_line_height(style, &ex_size.data.length);
++	/* Fix up line-height (must be before vertical-align), and the other
++	 * inherited lengths */
++	error = compute_inherited_lengths(style, unit_ctx);
+ 	if (error != CSS_OK)
+ 		return error;
+ 
+@@ -4240,34 +4241,107 @@ css_error compute_absolute_clip(css_computed_style *style,
+ }
+ 
+ /**
+- * Compute absolute line-height
++ * Make a length of the font size one in pixels (VitaSurf).
++ *
++ * \return whether it was one of the font size
++ */
++static bool font_length_to_px(const css_computed_style *style,
++		const css_unit_ctx *unit_ctx, css_fixed *length,
++		css_unit *unit)
++{
++	if (*unit != CSS_UNIT_EM && *unit != CSS_UNIT_EX &&
++			*unit != CSS_UNIT_CH)
++		return false;
++	*length = css_unit_len2css_px(style, unit_ctx, *length, *unit);
++	*unit = CSS_UNIT_PX;
++	return true;
++}
++
++/**
++ * Make the inherited lengths that are of the font size ones in pixels
++ *
++ * That is what they are once computed, and are inherited as (VitaSurf): they
++ * had been left as written, so in a page of line-height: 1.5em every heading
++ * took 1.5 of its own, larger, font size. A line-height that is a number is
++ * the one that is of each element's own.
+  *
+  * \param style      Style to process
+- * \param ex_size    Ex size, in ems
++ * \param unit_ctx   Length unit conversion context
+  * \return CSS_OK on success
+  */
+-css_error compute_absolute_line_height(css_computed_style *style,
+-		const css_hint_length *ex_size)
++static css_error compute_inherited_lengths(css_computed_style *style,
++		const css_unit_ctx *unit_ctx)
+ {
+-	css_fixed_or_calc length = { .value = 0 };
+-	css_unit unit = CSS_UNIT_PX;
++	css_fixed_or_calc len = { .value = 0 };
++	css_unit u = CSS_UNIT_PX, v = CSS_UNIT_PX, w = CSS_UNIT_PX;
++	css_fixed a = 0, b = 0, c = 0;
++	css_color colour;
++	css_error error = CSS_OK;
+ 	uint8_t type;
+-	css_error error;
+-
+-	type = get_line_height(style, &length, &unit);
+ 
++	type = get_line_height(style, &len, &u);
+ 	if (type == CSS_LINE_HEIGHT_DIMENSION) {
+-		if (unit == CSS_UNIT_EX) {
+-			length.value = FMUL(length.value, ex_size->value);
+-			unit = ex_size->unit;
++		if (u == CSS_UNIT_PCT) {
++			len.value = FDIV(len.value, F_100);
++			u = CSS_UNIT_EM;
++		}
++		if (u == CSS_UNIT_CALC) {
++			/* one that comes to a number stays as it is, for each
++			 * element's own size; a percentage is of this one's */
++			css_fixed_or_calc px = { .value = 0 };
++
++			if (css_calculator_calculate(style->calc, unit_ctx,
++					FIXTOINT(css_unit_len2css_px(style,
++						unit_ctx, INTTOFIX(1),
++						CSS_UNIT_EM)),
++					len.calc, style, &u, &px.value) ==
++					CSS_OK && u == CSS_UNIT_PX) {
++				if (px.value < 0)
++					px.value = 0;
++				error = set_line_height(style, type, px, u);
++			}
++		} else if (font_length_to_px(style, unit_ctx, &len.value,
++				&u)) {
++			error = set_line_height(style, type, len, u);
+ 		}
+-
+-		error = set_line_height(style, type, length, unit);
+-		if (error != CSS_OK)
+-			return error;
+ 	}
+-
+-	return CSS_OK;
++	type = get_letter_spacing(style, &len, &u);
++	if (error == CSS_OK && type == CSS_LETTER_SPACING_SET &&
++			font_length_to_px(style, unit_ctx, &len.value, &u))
++		error = set_letter_spacing(style, type, len, u);
++	type = get_word_spacing(style, &len, &u);
++	if (error == CSS_OK && type == CSS_WORD_SPACING_SET &&
++			font_length_to_px(style, unit_ctx, &len.value, &u))
++		error = set_word_spacing(style, type, len, u);
++	type = get_text_indent(style, &len, &u);
++	if (error == CSS_OK && type == CSS_TEXT_INDENT_SET &&
++			font_length_to_px(style, unit_ctx, &len.value, &u))
++		error = set_text_indent(style, type, len, u);
++	type = get_border_spacing(style, &a, &u, &b, &v);
++	if (error == CSS_OK && type == CSS_BORDER_SPACING_SET &&
++			(font_length_to_px(style, unit_ctx, &a, &u) |
++			 font_length_to_px(style, unit_ctx, &b, &v)))
++		error = set_border_spacing(style, type, a, u, b, v);
++	type = get_tab_size(style, &a, &u);
++	if (error == CSS_OK && type == CSS_TAB_SIZE_SET &&
++			font_length_to_px(style, unit_ctx, &a, &u))
++		error = set_tab_size(style, type, a, u);
++	type = get_stroke_width(style, &a, &u);
++	if (error == CSS_OK && type == CSS_STROKE_WIDTH_SET &&
++			font_length_to_px(style, unit_ctx, &a, &u))
++		error = set_stroke_width(style, type, a, u);
++	type = get_text_underline_offset(style, &a, &u);
++	if (error == CSS_OK && type == CSS_TEXT_UNDERLINE_OFFSET_SET &&
++			font_length_to_px(style, unit_ctx, &a, &u))
++		error = set_text_underline_offset(style, type, a, u);
++	type = get_text_shadow(style, &a, &u, &b, &v, &c, &w, &colour);
++	if (error == CSS_OK && type == CSS_TEXT_SHADOW_SET &&
++			(font_length_to_px(style, unit_ctx, &a, &u) |
++			 font_length_to_px(style, unit_ctx, &b, &v) |
++			 font_length_to_px(style, unit_ctx, &c, &w)))
++		error = set_text_shadow(style, type, a, u, b, v, c, w,
++				colour);
++	return error;
+ }
+ 
+ /**
+diff --git a/src/select/dispatch.c b/src/select/dispatch.c
+index 979cbd5..750cc06 100644
+--- a/src/select/dispatch.c
++++ b/src/select/dispatch.c
+@@ -690,7 +690,7 @@ struct prop_table prop_dispatch[CSS_N_PROPERTIES] = {
+ 	},
+ 	{
+ 		PROPERTY_FUNCS(text_underline_offset),
+-		0,
++		1,
+ 	},
+ 	{
+ 		PROPERTY_FUNCS(text_decoration_style),

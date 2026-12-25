@@ -1,0 +1,80 @@
+<!DOCTYPE html><meta charset=utf-8><title>Opacity over whatever is in a box</title>
+<!-- A faded box fades as one: inline elements, controls, floats, positioned
+     boxes, tables, columns, graphics, and with the other effects.
+     The points and colours are Chrome's. -->
+<!-- painted: 70,85=#ecdb13 149,26=#d8d828 104,87=#e3d91c 131,90=#dcd923 26,87=#f8dc07 13,117=#fbdc03
+  130,43=#dcd823 69,34=#eddb13 131,60=#ddd923 48,39=#f2db0d 48,76=#f2db0c 109,104=#e2d91d
+  272,25=#b7d348 180,98=#cfd630 188,45=#cdd632 206,114=#c8d536 278,43=#b5d34a 180,55=#cfd730
+  232,82=#c1d43d 198,86=#cad634 286,95=#b3d34c 168,61=#d2d72d 249,71=#bdd442 263,102=#b9d446
+  417,116=#90cf6f 377,91=#9bd064 338,29=#cae0a5 386,75=#98cf67 349,65=#d0e7ae 315,38=#cde0a2
+  350,81=#a2d15d 442,91=#8acd76 416,17=#90ce6f 439,29=#8acd75 367,101=#9dd062 322,90=#a9d155
+  514,46=#a16443 569,90=#68c998 569,106=#68c998 595,57=#61c89e 488,52=#a4643f 586,22=#63c89b
+  542,113=#6fca90 469,118=#83cd7d 531,51=#72ca8d 498,16=#bde5c1 513,96=#77cb89 547,92=#6eca92
+  706,106=#43c4bb 629,107=#58c7a7 730,18=#3dc3c2 645,105=#53c6ab 672,106=#4cc5b2 714,31=#41c4be
+  717,14=#41c4bf 745,119=#39c3c6 700,95=#45c4ba 703,25=#44c4bb 613,53=#5cc7a3 622,90=#59c7a5
+  879,61=#15beea 863,35=#8cdef2 860,118=#1abee4 898,54=#10bdee 837,14=#90dfef 798,44=#95dfe9
+  822,91=#25c0db 855,64=#1cbfe4 790,15=#96e0e8 807,104=#29c1d7 869,83=#18bee7 829,110=#23c0dd
+  84,171=#e06d1f 54,151=#f16d0f 53,239=#f1db0e 98,164=#e26c1c 33,175=#e46e1b 102,200=#ca6c34
+  17,209=#d06e2e 66,141=#f56d0a 72,227=#ecdb13 122,181=#d46c2b 139,184=#d06c2f 77,196=#d16d2e
+  177,168=#e7eb97 181,145=#e7ea98 279,204=#b5d44b 238,216=#5ead1f 269,238=#b8d448 168,218=#d2d72c
+  291,140=#b2d34e 192,238=#ccd633 223,175=#60ae1d 287,242=#b3d34d 207,144=#e3ea9c 273,219=#b6d349
+  312,158=#bc6829 366,209=#9ed062 351,223=#a1d05d 398,170=#cae7b4 332,228=#a6d158 323,152=#bb682a
+  387,246=#98d067 400,187=#cae7b5 414,186=#c8e6b7 420,152=#c7e6b7 430,226=#8ccd72 369,147=#4d6797
+  567,206=#69c997 549,206=#6dca92 579,141=#65c89a 526,144=#73ca8c 570,169=#b4e4cb 528,248=#72ca8c
+  514,245=#77cb89 558,154=#b5e4c9 474,244=#81cc7e 549,147=#6dc992 462,233=#84cd7b 479,157=#a6653f
+  647,159=#316a5d 689,207=#48c4b7 622,180=#346b5a 610,209=#5dc8a2 744,176=#24686a 619,218=#5bc7a5
+  720,223=#40c4c0 659,220=#50c6b0 738,239=#3bc3c4 660,180=#2f6a5f 711,144=#286966 697,156=#2a6a64
+  852,229=#1dbfe2 804,210=#29c0d5 835,173=#21bfde 870,157=#8cdff3 766,213=#34c2cc 813,204=#27c0d8
+  882,218=#14bdea 773,174=#32c2ce 784,221=#2fc1d0 815,177=#26c0d9 782,184=#2fc1d0 796,231=#2cc1d4
+  91,309=#e7da18 50,315=#f2db0d 23,313=#f9dc06 131,368=#ddd923 47,330=#f3dc0d 36,376=#f5db09
+  70,312=#ecda12 23,370=#f9dd07 149,327=#d7d828 79,378=#eadb15 28,292=#f7dc07 130,282=#dcd822
+  239,354=#c0d540 184,274=#e6ea98 194,293=#e5ea9a 161,362=#d4d82b 221,372=#c4d53b 249,329=#bcd442
+  169,345=#d2d72d 269,271=#dbe9a3 230,344=#c2d53d 248,288=#dee9a1 277,353=#b5d34a 285,307=#d9e9a6
+  423,379=#8ece70 429,315=#8dce72 338,375=#a5d15a 322,313=#000000 319,355=#aad255 446,336=#88cd76
+  434,325=#8cce74 356,297=#000000 355,278=#000000 422,302=#8ece70 406,364=#93ce6c 386,302=#000000
+  472,282=#81cc7d 517,330=#bbe5c5 567,304=#69c997 573,335=#67c998 539,365=#70ca8f 486,297=#bfe6c0
+  591,362=#62c89d 581,277=#64c89a 561,273=#6ac995 505,376=#79cb87 493,364=#7ccc83 499,283=#bde5c2
+  697,281=#97ded8 662,360=#55c7b3 699,373=#45c4ba 678,345=#60ccbd 645,277=#a3e1d2 710,271=#21635f
+  745,279=#39c3c6 649,377=#52c6ac 722,328=#3fc3c0 742,332=#39c2c5 726,293=#3ec3c1 745,354=#39c3c6
+  829,352=#23c0dd 842,307=#1fbfe0 821,339=#25c0da 764,329=#34c2cb 876,296=#000000 823,297=#000000
+  892,341=#12bded 806,347=#29c1d6 776,274=#000000 797,309=#2bc1d4 789,360=#2ec1d2 860,286=#000000
+  116,478=#e0d91f 100,477=#e4d91b 31,501=#f7dc08 122,416=#ded820 24,403=#f9dc07 83,458=#e9da17
+  16,472=#fadc04 67,496=#eedb12 49,441=#f2db0d 142,427=#d5d425 14,434=#fbdc03 82,476=#e9da16
+  253,431=#9aad36 248,505=#bdd442 221,460=#b6c636 179,482=#d0d730 212,430=#c6d538 253,405=#a2b83a
+  288,450=#b2d24c 200,477=#cad635 240,408=#bfd13e 265,428=#b3ce45 164,459=#c7cb29 270,464=#b7d348
+  394,404=#cae7b4 417,426=#c7e7b7 337,438=#52ce2c 444,476=#88cd76 355,405=#4fcd2e 362,431=#4ecd2f
+  436,461=#8bce74 417,506=#90cf6f 362,474=#9ed060 316,485=#abd254 369,449=#9dd062 386,475=#98cf67
+  558,430=#6ac994 501,498=#7acc86 507,459=#78cb87 598,435=#60c89f 533,432=#72ca8e 551,451=#6cc992
+  548,498=#6dc991 599,462=#60c8a0 523,419=#74ca8b 582,456=#64c89a 480,456=#7fcb7f 475,507=#81cc7e
+  612,483=#5cc7a3 662,448=#7cd3c4 699,440=#73d3cb 684,463=#49c5b6 720,446=#70d2cf 645,485=#53c6ab
+  668,495=#4ec5b2 747,437=#6ad2d4 680,490=#4ac5b4 711,464=#42c4bd 706,502=#43c4bb 676,445=#79d3c7
+  847,491=#1ebfe1 882,501=#15beeb 800,420=#955f69 839,426=#20c0df 895,453=#11bdee 863,463=#19bee5
+  862,496=#1abee5 850,436=#1dbfe2 890,488=#12bdec 790,408=#965f68 764,483=#34c2cb 884,420=#14bdea -->
+<style>
+body{margin:0;background:linear-gradient(90deg,#fd0,#0bf);height:530px;font:16px "DejaVu Sans"}
+.g{position:absolute;width:140px;height:110px}
+</style>
+<div class=g style="left:10px;top:10px">aa <span style="opacity:.4">bb <b>bold</b> <i style="background:#fff">cc</i></span> dd</div>
+<div class=g style="left:160px;top:10px"><span style="opacity:.4;background:#fff;border:2px solid #000">inl <b style="background:#f00">bold</b></span></div>
+<div class=g style="left:310px;top:10px"><button style="opacity:.5;width:100px;height:40px">Button</button><br><input style="opacity:.5;width:90px" value=text></div>
+<div class=g style="left:460px;top:10px"><img style="opacity:.5;border:4px solid #000;background:#fff;border-radius:20px" width=60 height=60 src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='60' height='60'%3E%3Ccircle cx='30' cy='30' r='25' fill='%23c00'/%3E%3C/svg%3E"></div>
+<div class=g style="left:610px;top:10px"><table border=1 style="opacity:.6;background:#fff"><tr><td style="opacity:.5;background:#0a0">cell<td>two</table></div>
+<div class=g style="left:760px;top:10px"><ul style="opacity:.5;margin:0;background:#fff"><li>one<li style="opacity:.5">two</ul></div>
+<div class=g style="left:10px;top:140px"><div style="opacity:.5;height:80px;overflow:auto;background:#fff"><div style="height:200px;background:linear-gradient(#f00,#00f)">scroll</div></div></div>
+<div class=g style="left:160px;top:140px"><div style="opacity:.5;width:50px;height:50px;background:#fff"><div style="position:absolute;left:30px;top:30px;width:80px;height:60px;background:#080">abs</div></div></div>
+<div class=g style="left:310px;top:140px"><div style="opacity:.5;display:flex;background:#fff"><div style="width:50px;height:50px;background:#c00;margin-right:-20px"></div><div style="width:50px;height:50px;background:#00c"></div></div></div>
+<div class=g style="left:460px;top:140px"><div style="opacity:.5;margin-top:10px;background:#fff"><div style="float:left;width:50px;height:70px;background:#c00;margin-top:-10px"></div>float text here</div></div>
+<div class=g style="left:610px;top:140px"><div style="filter:opacity(.5) grayscale(1);background:#fff;border:6px solid #c00"><div style="background:#00c;margin:-4px;height:50px;color:#fff">gray</div></div></div>
+<div class=g style="left:760px;top:140px"><div style="filter:grayscale(1)"><div style="opacity:.5;background:#fff;border:6px solid #c00">inner</div></div></div>
+<div class=g style="left:10px;top:270px"><div style="opacity:.5"><u>under</u> <s>strike</s><br><span style="text-shadow:2px 2px 0 #fff">shadow</span></div></div>
+<div class=g style="left:160px;top:270px"><div style="opacity:.5;columns:2;column-gap:4px;background:#fff">one two three four five six seven eight</div></div>
+<div class=g style="left:310px;top:270px"><div style="isolation:isolate;background:#fff;width:100px;height:80px"><div style="mix-blend-mode:difference;background:#fff;width:80px;height:50px">diff</div></div></div>
+<div class=g style="left:460px;top:270px"><div style="opacity:.5;clip-path:circle(35px);width:80px;height:80px;background:#fff;border:4px solid #000;box-sizing:border-box">clip</div></div>
+<div class=g style="left:610px;top:270px"><div style="opacity:.5;-webkit-mask-image:linear-gradient(#000,transparent);width:100px;height:90px;background:#fff;border:4px solid #000">mask</div></div>
+<div class=g style="left:760px;top:270px"><div style="filter:invert(1);background:#fff;padding:8px;">invert <span style="color:#f00">red</span></div></div>
+<div class=g style="left:10px;top:400px"><h1 style="opacity:.5;margin:0;font-size:24px"><a href=#>Link</a></h1></div>
+<div class=g style="left:160px;top:400px"><div style="opacity:.5;width:90px;height:50px;resize:both;overflow:hidden;box-shadow:0 0 20px #000,inset 0 0 9px red">shadow</div></div>
+<div class=g style="left:310px;top:400px"><div style="opacity:.5;background:#fff"><span style="display:inline-block;background:#c00;width:40px;height:40px"></span><span style="display:inline-block;background:#0c0;width:40px;height:40px;margin-left:-15px"></span></div></div>
+<div class=g style="left:460px;top:400px"><label style="opacity:.5"><input type=checkbox checked> check <em>em</em></label></div>
+<div class=g style="left:610px;top:400px"><div style="backdrop-filter:blur(8px);opacity:.5;background:rgba(255,255,255,.5);height:50px">bd</div></div>
+<div class=g style="left:760px;top:400px"><svg width=80 height=80 style="opacity:.5"><rect width=50 height=50 fill=red /><rect x=25 y=25 width=50 height=50 fill=blue /></svg></div>

@@ -1,0 +1,31 @@
+diff --git a/content/llcache.c b/content/llcache.c
+index 5d0d704..c83e27f 100644
+--- a/content/llcache.c
++++ b/content/llcache.c
+@@ -176,6 +176,8 @@ typedef enum {
+ struct llcache_object {
+ 	llcache_object *prev;	     /**< Previous in list */
+ 	llcache_object *next;	     /**< Next in list */
++	bool from_private;	     /**< of a private session, whose
++				      * nothing goes to disc (VitaSurf) */
+ 
+ 	nsurl *url;		     /**< Post-redirect URL for object */
+ 
+@@ -496,6 +498,7 @@ static nserror llcache_object_new(nsurl *url, llcache_object **result)
+ 	NSLOG(llcache, DEBUG, "Created object %p (%s)", obj, nsurl_access(url));
+ 
+ 	obj->url = nsurl_ref(url);
++	obj->from_private = urldb_is_private();
+ 	/* not followed until a fetch actually starts (VitaSurf) */
+ 	obj->fetch.timeline_slot = -1;
+ 
+@@ -3085,7 +3088,8 @@ build_candidate_list(struct llcache_object ***lst_out, int *lst_len_out)
+ 		 * already on disc and with sufficient lifetime to
+ 		 * make disc cache worthwhile
+ 		 */
+-		if ((object->candidate_count == 0) &&
++		if (!object->from_private &&
++		    (object->candidate_count == 0) &&
+ 		    (object->fetch.fetch == NULL) &&
+ 		    (object->store_state == LLCACHE_STATE_RAM) &&
+ 		    (remaining_lifetime > llcache->minimum_lifetime)) {

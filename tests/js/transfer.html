@@ -1,0 +1,56 @@
+<!doctype html>
+<meta charset=utf-8>
+<title>Transferring in messages</title>
+<!-- What a transfer list hands to a worker, a port, a window
+and structuredClone: buffers, ports, canvases and pictures; and what a message
+refuses, which throws where it is sent. The answers are Chrome's. -->
+<script>
+var WANT={
+"wfn":"\"!DataCloneError\"",
+"wnode":"\"!DataCloneError\"",
+"detached":"0",
+"oc":"0",
+"dup":"\"!DataCloneError\"",
+"sc":"[0,4,true]",
+"portclone":"\"!DataCloneError\"",
+"portfn":"\"!DataCloneError\"",
+"win":"[1,true]",
+"winport":"\"yo\"",
+"mut":"[1]",
+"fnerr":"[\"DataCloneError\",\"Failed to execute 'postMessage' on 'DedicatedWorkerGlobalScope': ()=>1 could not be cloned.\",true]",
+"ports":"[1,true]",
+"buf":"[2,2,7,true]",
+"after":"[0]",
+"bitmap":"[8,8,[255,0,0,255]]",
+"bw":"[0]",
+"echo":"\"echo hi\""};
+var LEFT=new Set(Object.keys(WANT));
+setTimeout(()=>LEFT.forEach(n=>console.log("FAIL "+n+": no answer")),4000);
+function say(n,v){v=JSON.stringify(v===undefined?null:v);var ok=v===WANT[n];LEFT.delete(n);console.log((ok?'PASS ':'FAIL ')+n+(ok?'':': '+v+', not '+WANT[n]));}
+function err(e){return e.name+': '+String(e.message).split(':')[0];}
+function L(n,f){
+ var v;
+ if(typeof f!=='function'){say(n,f);return;}
+ try{v=f();}catch(e){v='!'+err(e);}
+ if(v&&v.then)v.then(x=>say(n,x),e=>say(n,'!!'+err(e)));else say(n,v);}
+</script>
+<script>
+function T(f){try{return f();}catch(e){return '!'+e.name;}}
+var w=new Worker(URL.createObjectURL(new Blob([`onmessage=e=>{var d=e.data;
+if(d==='fn'){try{postMessage(()=>1);}catch(x){postMessage(['fnerr',x.name,x.message,x instanceof DOMException]);}return;}
+if(d.port){d.port.onmessage=m=>d.port.postMessage('echo '+m.data);postMessage(['ports',e.ports.length,e.ports[0]===d.port]);return;}
+if(d.buf){var n=d.buf.byteLength;postMessage(['buf',n,d.buf],[d.buf]);postMessage(['after',d.buf.byteLength]);return;}
+if(d.c){var o=d.c,g=o.getContext('2d');g.fillStyle='red';g.fillRect(0,0,4,4);var b=o.transferToImageBitmap();postMessage({b:b,w:o.width},[b]);postMessage(['bw',b.width]);return;}
+postMessage(['mut',d.x]);}`])));
+w.onmessage=e=>{var d=e.data;if(d.b){var y=document.createElement('canvas').getContext('2d');y.drawImage(d.b,0,0);L('bitmap',[d.w,d.b.width,Array.from(y.getImageData(1,1,1,1).data)]);return;}
+ if(d[0]==='buf'){L('buf',[d[1],d[2].byteLength,new Uint8Array(d[2])[0],d[2] instanceof ArrayBuffer]);return;}L(d[0],d.slice(1));};
+var o={x:1};w.postMessage(o);o.x=2;w.postMessage('fn');
+L('wfn',T(()=>w.postMessage(()=>1)));L('wnode',T(()=>w.postMessage(document.createElement('p'))));
+var mc=new MessageChannel();w.postMessage({port:mc.port2},[mc.port2]);mc.port1.onmessage=e=>L('echo',e.data);mc.port1.postMessage('hi');
+var ab=new Uint8Array([7,8]).buffer;w.postMessage({buf:ab},[ab]);L('detached',ab.byteLength);
+var oc=new OffscreenCanvas(8,8);w.postMessage({c:oc},[oc]);L('oc',oc.width);
+var c2=new MessageChannel();window.onmessage=e=>{if(e.data&&e.data.p){L('win',[e.ports.length,e.ports[0]===e.data.p]);e.data.p.postMessage('yo');}};c2.port1.onmessage=e=>L('winport',e.data);window.postMessage({p:c2.port2},'*',[c2.port2]);
+L('dup',T(()=>structuredClone(1,{transfer:[ab,ab]})));var b2=new ArrayBuffer(4);var s=structuredClone({a:b2,v:new Uint8Array(b2)},{transfer:[b2]});L('sc',[b2.byteLength,s.a.byteLength,s.v.buffer===s.a]);
+L('portclone',T(()=>structuredClone(mc.port1)));
+var c3=new MessageChannel();L('portfn',T(()=>c3.port1.postMessage(()=>1)));
+</script>

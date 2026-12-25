@@ -40,13 +40,13 @@ addEventListener('load', function () { setTimeout(function () {
   t('content taller than the ratio makes the box taller', r('e'), '400x300');
   t('not a scroll container', r('f'), '400x100');
   t('nor with a min-height of its own', r('g'), '400x100');
-  t('max-height holds it', r('h'), '400x150');
+  t('max-height holds it, and its width through the ratio', r('h'), '150x150');
   t('an item stretched across a column', r('i'), '400x200');
   t('an item of a width asked for in a row', r('j'), '100x100');
   t('an item grown along a row', r('k'), '400x200');
   t('a float takes its width from its height', r('l'), '100x50');
   t('an inline block of a width asked for', r('m'), '80x40');
   t('a player box and what fills it', r('n') + ' ' + r('n2'), '400x' + nh + ' 400x' + nh);
-  t('a height asked for wins', r('o'), '400x60');
+  t('a height asked for makes the width', r('o'), '120x60');
 }, 0); });
 </script></body></html>

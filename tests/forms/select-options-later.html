@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<!-- A select whose options a script changes after it is drawn (VitaSurf): it
+     is as wide as its widest option, shows the one selected, and has a box
+     when it has none. One taken out had stayed, one put in had the whole
+     page laid out again, and an empty select was nothing.
+     Expected: every line PASS, the values Chrome's; widths are told by what
+     they do, as the fonts are not Chrome's. -->
+<html><head><meta charset="utf-8"><style>
+body { margin: 0; font: 14px/20px "DejaVu Sans" }
+.sized { width: 60px; height: 30px }
+</style></head><body>
+<p><select id="q"><option>a<option>bbbbbbbbb<option>cccccccccccccccccc</select></p>
+<p><select id="e"></select><select id="s" class="sized"></select></p>
+<p><select id="g"><optgroup label="one"><option>a</optgroup></select></p>
+<p><select id="l"><option label="a much longer label" value="v">t</select><select id="l2"><option>t</select></p>
+<script>
+function ok(c, w) { console.log((c ? 'PASS ' : 'FAIL ') + w); }
+function $(i) { return document.getElementById(i); }
+function w(s) { return s.getBoundingClientRect().width; }
+function h(s) { return s.getBoundingClientRect().height; }
+addEventListener('load', function () {
+  var q = $('q'), a = w(q), b, c, d;
+  q.lastElementChild.remove(); b = w(q);
+  ok(b < a - 20, 'the widest taken out: narrower, ' + a + ' to ' + b);
+  q.removeChild(q.lastElementChild); c = w(q);
+  ok(c < b - 20, 'and again, ' + c);
+  q.firstElementChild.remove(); d = w(q);
+  ok(d < c && d > 5, 'the last taken out leaves its arrow, ' + d);
+  ok(q.selectedIndex === -1 && q.value === '', 'with none selected');
+  ok(h(q) > 12, 'and its height, ' + h(q));
+  q.append(new Option('ddddd', 'v')); b = w(q);
+  ok(b > d + 20, 'one put in: wider, ' + b);
+  ok(q.value === 'v' && q.selectedIndex === 0, 'and selected');
+  q.options[0].text = 'ddddddddddddddd'; c = w(q);
+  ok(c > b + 20, 'its text made longer, ' + c);
+  q.options[0].firstChild.data = 'd'; d = w(q);
+  ok(d < c - 20, 'its text node made shorter, ' + d);
+  q.length = 0;
+  ok(w(q) < d, 'length = 0');
+  ok(w($('e')) > 5 && h($('e')) > 12, 'one with no options has a box, ' + w($('e')) + ' by ' + h($('e')));
+  ok(w($('s')) === 60 && h($('s')) === 30, 'and the size it is given');
+  var g = $('g'); a = w(g);
+  g.firstElementChild.append(new Option('in the group'));
+  ok(w(g) > a + 20, 'one put in a group');
+  g.firstElementChild.remove();
+  ok(w(g) < a && g.options.length === 0, 'the group taken out');
+  ok(w($('l')) > w($('l2')) + 40, 'a label shows in place of the text');
+  ok($('l').value === 'v' && $('l').options[0].text === 't', 'and the text and value stay');
+  var f = document.createDocumentFragment();
+  for (var i = 0; i < 300; i++) f.append(new Option('option ' + i, i));
+  q.append(f); q.value = '299';
+  ok(q.value === '299' && q.selectedIndex === 299 && w(q) > 60, 'three hundred at once');
+  q.options[299].remove();
+  ok(q.value === '0', 'the one selected taken out: the first, ' + q.value);
+});
+</script></body></html>

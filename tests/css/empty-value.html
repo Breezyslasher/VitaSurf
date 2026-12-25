@@ -1,0 +1,16 @@
+<!DOCTYPE html>
+<!-- A value of nothing but var()s whose fallbacks are empty, as Tailwind 4
+     writes font-variant-numeric, comes out with no word in it: the declaration
+     is invalid at computed-value time, not the end of the browser. Each answer
+     is Chrome's. -->
+<meta charset=utf-8><style>div{font-variant-numeric:tabular-nums;tab-size:3}
+#a{font-variant-numeric:var(--a,) var(--b,) var(--c,);color:rgb(1,0,0)}#b{tab-size:var(--a,);background-repeat:var(--a,);background-origin:var(--a,);image-rendering:var(--a,);
+font-feature-settings:var(--a,);text-emphasis-style:var(--a,);shape-outside:var(--a,);background-blend-mode:var(--a,);color:rgb(2,0,0)}
+#c{--a:tabular-nums;font-variant-numeric:normal;font-variant-numeric:var(--a,) var(--b,)}#d{tab-size:;font-variant-numeric:;background-repeat:;color:rgb(4,0,0)}
+@supports (tab-size:){#d{color:red}}#e{font-variant-numeric:tabular-nums,;color:rgb(5,0,0)}</style>
+<div id=a>1</div><div id=b>1</div><div id=c>1</div><div id=d>1</div><div id=e>1</div><script>
+function t(n,g,w){console.log('empty-value: '+(g===w?'PASS ':'FAIL ')+n+(g===w?'':': '+g+' want '+w));}
+onload=function(){var G=function(i){return getComputedStyle(document.getElementById(i));};
+t('no words left',G('a').fontVariantNumeric,'normal');t('what follows it',G('a').color,'rgb(1, 0, 0)');t('others so',G('b').backgroundRepeat,'repeat');t('what follows them',G('b').color,'rgb(2, 0, 0)');
+t('one word left',G('c').fontVariantNumeric,'tabular-nums');t('written empty, dropped',G('d').fontVariantNumeric,'tabular-nums');t('what follows, and @supports',G('d').color,'rgb(4, 0, 0)');t('a comma last',G('e').color,'rgb(5, 0, 0)');
+t('CSS.supports',CSS.supports('tab-size',''),false);console.log('empty-value: done');};</script>

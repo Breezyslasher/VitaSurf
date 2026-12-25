@@ -1,0 +1,37 @@
+<!doctype html><meta charset=utf-8><title>The layers of a mask</title>
+<!-- What a mask's properties read back as, a value for each of its images, and
+the shorthand with only the parts that say something: every answer Chrome's. -->
+<div id=a></div>
+<script>
+var CASES = [
+ ["mask:url(data:,x)", ["url(\"data:,x\")", "url(\"data:,x\")", "auto", "0% 0%", "repeat", "border-box", "border-box", "add", "match-source", "auto", "border-box"]],
+ ["mask:url(data:,x) no-repeat", ["url(\"data:,x\") no-repeat", "url(\"data:,x\")", "auto", "0% 0%", "no-repeat", "border-box", "border-box", "add", "match-source", "auto", "border-box"]],
+ ["mask:url(data:,x) right 5px top 10%", ["url(\"data:,x\") calc(100% - 5px) 10%", "url(\"data:,x\")", "auto", "calc(100% - 5px) 10%", "repeat", "border-box", "border-box", "add", "match-source", "auto", "border-box"]],
+ ["mask:url(data:,x) 0 0/contain repeat-x content-box", ["url(\"data:,x\") 0px 0px / contain repeat-x content-box", "url(\"data:,x\")", "contain", "0px 0px", "repeat-x", "content-box", "content-box", "add", "match-source", "contain", "content-box"]],
+ ["mask:linear-gradient(red,blue) content-box exclude,linear-gradient(red,blue)", ["linear-gradient(rgb(255, 0, 0), rgb(0, 0, 255)) content-box exclude, linear-gradient(rgb(255, 0, 0), rgb(0, 0, 255))", "linear-gradient(rgb(255, 0, 0), rgb(0, 0, 255)), linear-gradient(rgb(255, 0, 0), rgb(0, 0, 255))", "auto, auto", "0% 0%, 0% 0%", "repeat, repeat", "content-box, border-box", "content-box, border-box", "exclude, add", "match-source, match-source", "auto, auto", "content-box, border-box"]],
+ ["mask:url(data:,x) 0 0/20px 30px space round padding-box content-box intersect luminance", ["url(\"data:,x\") 0px 0px / 20px 30px space round padding-box content-box intersect luminance", "url(\"data:,x\")", "20px 30px", "0px 0px", "space round", "padding-box", "content-box", "intersect", "luminance", "20px 30px", "content-box"]],
+ ["mask:none", ["none", "none", "auto", "0% 0%", "repeat", "border-box", "border-box", "add", "match-source", "auto", "border-box"]],
+ ["mask:url(data:,x) no-clip", ["url(\"data:,x\") no-clip", "url(\"data:,x\")", "auto", "0% 0%", "repeat", "border-box", "no-clip", "add", "match-source", "auto", "no-clip"]],
+ ["mask:inherit", ["none", "none", "auto", "0% 0%", "repeat", "border-box", "border-box", "add", "match-source", "auto", "border-box"]],
+ ["mask:bogus", ["none", "none", "auto", "0% 0%", "repeat", "border-box", "border-box", "add", "match-source", "auto", "border-box"]],
+ ["mask:url(data:,x) red", ["none", "none", "auto", "0% 0%", "repeat", "border-box", "border-box", "add", "match-source", "auto", "border-box"]],
+ ["mask-size:7px,cover;mask-position:0 0,right bottom;mask-repeat:no-repeat", ["0px 0px / 7px auto no-repeat", "none", "7px auto", "0px 0px", "no-repeat", "border-box", "border-box", "add", "match-source", "7px auto", "border-box"]],
+ ["-webkit-mask-clip:content-box;-webkit-mask-composite:xor;mask-image:url(data:,a),none", ["url(\"data:,a\") border-box content-box xor, border-box content-box xor", "url(\"data:,a\"), none", "auto, auto", "0% 0%, 0% 0%", "repeat, repeat", "border-box, border-box", "content-box, content-box", "xor, xor", "match-source, match-source", "auto, auto", "content-box, content-box"]],
+ ["mask:url(data:,x) no-repeat,url(data:,y);mask-size:cover;mask-repeat:space", ["url(\"data:,x\") 0% 0% / cover space, url(\"data:,y\") 0% 0% / cover space", "url(\"data:,x\"), url(\"data:,y\")", "cover, cover", "0% 0%, 0% 0%", "space, space", "border-box, border-box", "border-box, border-box", "add, add", "match-source, match-source", "cover, cover", "border-box, border-box"]]
+];
+var s = getComputedStyle(document.getElementById('a'));
+var names = 'mask maskImage maskSize maskPosition maskRepeat maskOrigin maskClip maskComposite maskMode webkitMaskSize webkitMaskClip'.split(' ');
+CASES.forEach(function(c) {
+ document.getElementById('a').style.cssText = c[0];
+ names.forEach(function(n, i) {
+  var got = s[n];
+  if (got !== c[1][i]) console.log('FAIL ' + c[0] + ': ' + n + ' ' + got + ' for ' + c[1][i]);
+ });
+ console.log('PASS read ' + c[0]);
+});
+[['mask-clip', 'no-clip', true], ['mask-origin', 'content-box', true], ['mask', 'url(x.png) center / cover no-repeat', true],
+ ['mask', 'foo', false], ['mask-size', 'red', false]].forEach(function(c) {
+ console.log((CSS.supports(c[0], c[1]) === c[2] ? 'PASS' : 'FAIL') + ' supports ' + c[0] + ': ' + c[1]);
+});
+console.log('mask-layers: done');
+</script>

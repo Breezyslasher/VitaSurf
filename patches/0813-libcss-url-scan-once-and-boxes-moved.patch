@@ -1,0 +1,128 @@
+diff --git a/include/libcss/computed.h b/include/libcss/computed.h
+index c458442..7829874 100644
+--- a/include/libcss/computed.h
++++ b/include/libcss/computed.h
+@@ -191,6 +191,11 @@ bool css_computed_style_same_layout(const css_computed_style *a,
+ bool css_computed_style_same_boxes(const css_computed_style *a,
+ 		const css_computed_style *b);
+ 
++/** The same, taking no notice of position: for a block-level element, whose
++ * boxes are the same in the flow and out of it (VitaSurf). */
++bool css_computed_style_same_boxes_moved(const css_computed_style *a,
++		const css_computed_style *b);
++
+ /**
+  * The property two styles differ in that css_computed_style_same_boxes
+  * does not let a restyle take in place, for the log (VitaSurf): its CSS
+diff --git a/src/parse/nesting.c b/src/parse/nesting.c
+index b456cf1..4c215ce 100644
+--- a/src/parse/nesting.c
++++ b/src/parse/nesting.c
+@@ -195,6 +195,11 @@ static bool nest_in_url(const char *s, size_t from, size_t i)
+ {
+ 	size_t k, j;
+ 
++	/* only what would end or begin something is asked about: a slash
++	 * alone, of which a long value may have thousands, does neither */
++	if (s[i] != ';' && s[i] != '{' && s[i] != '}' &&
++			!(s[i] == '/' && s[i + 1] == '*'))
++		return false;
+ 	if (i <= from || memchr(s + from, '(', i - from) == NULL)
+ 		return false;
+ 	for (k = i; k > from; k--) {
+@@ -211,6 +216,19 @@ static bool nest_in_url(const char *s, size_t from, size_t i)
+ 	return j == i || (s[j] != '"' && s[j] != '\'');
+ }
+ 
++/**
++ * The ')' that ends the unquoted url() \a i is in, or the end: the scans go
++ * there at once, or a font of some hundred kilobytes in a sheet, with its
++ * thousands of slashes, was read back to its start from each of them, minutes
++ * on the Vita.
++ */
++static size_t nest_url_end(const char *s, size_t n, size_t i)
++{
++	const char *e = memchr(s + i, ')', n - i);
++
++	return e != NULL ? (size_t) (e - s) : n;
++}
++
+ /*
+  * The bytes the scan below has to stop at (VitaSurf). Everything else
+  * is stepped over in a tight loop: calling nest_step() for every byte of
+@@ -292,8 +310,8 @@ bool css__source_has_nesting(const char *s, size_t n)
+ 			break;
+ 		c = s[i];
+ 
+-		if (c != '"' && c != '\'' && nest_in_url(s, prelude_at, i)) {
+-			i++;
++		if (i + 1 < n && nest_in_url(s, prelude_at, i)) {
++			i = nest_url_end(s, n, i);
+ 			continue;
+ 		}
+ 		if (c == '{') {
+@@ -574,9 +592,9 @@ static void flatten_block(nscan *sc, const char *par, size_t parn,
+ 	while (sc->i < sc->n) {
+ 		char c = sc->s[sc->i];
+ 
+-		if ((c == ';' || c == '{' || c == '}' || c == '/') &&
++		if (sc->i + 1 < sc->n &&
+ 				nest_in_url(sc->s, start, sc->i)) {
+-			sc->i++;
++			sc->i = nest_url_end(sc->s, sc->n, sc->i);
+ 			continue;
+ 		}
+ 		if (c == '{') {
+@@ -1156,8 +1174,8 @@ css_error css__rewrite_selectors(const char *src, size_t len,
+ 			break;
+ 		c = src[i];
+ 
+-		if (c != '"' && c != '\'' && nest_in_url(src, start, i)) {
+-			i++;
++		if (i + 1 < len && nest_in_url(src, start, i)) {
++			i = nest_url_end(src, len, i);
+ 			continue;
+ 		}
+ 		if (c == '/' && i + 1 < len && src[i + 1] == '*') {
+@@ -1401,9 +1419,8 @@ css_error css__rewrite_scope(const char *src, size_t len,
+ 	while (i < len) {
+ 		char c = src[i];
+ 
+-		if ((c == ';' || c == '{' || c == '}' || c == '/') &&
+-				nest_in_url(src, pre, i)) {
+-			i++;
++		if (i + 1 < len && nest_in_url(src, pre, i)) {
++			i = nest_url_end(src, len, i);
+ 			continue;
+ 		}
+ 		if (c == '"' || c == '\'') {
+diff --git a/src/select/arena.c b/src/select/arena.c
+index 4c6541e..eb6056e 100644
+--- a/src/select/arena.c
++++ b/src/select/arena.c
+@@ -631,6 +631,25 @@ bool css_computed_style_same_boxes(const css_computed_style *a,
+ 			(struct css_computed_style *) b);
+ }
+ 
++/* exported function documented in libcss/computed.h */
++bool css_computed_style_same_boxes_moved(const css_computed_style *a,
++		const css_computed_style *b)
++{
++	struct css_computed_style tmp;
++
++	if (a == b)
++		return true;
++	if (a == NULL || b == NULL)
++		return false;
++
++	tmp = *a;
++	same_boxes_overlay(&tmp, b);
++	overlay_position(&tmp, b);
++
++	return css__arena_style_is_equal(&tmp,
++			(struct css_computed_style *) b);
++}
++
+ /* exported function documented in libcss/computed.h */
+ const char *css_computed_style_boxes_diff(const css_computed_style *a,
+ 		const css_computed_style *b)

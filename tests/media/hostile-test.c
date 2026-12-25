@@ -550,6 +550,142 @@ static void output(void)
 	t("eight threads ask for sound at once", n == 8);
 }
 
+/* --- WebM and Ogg with bytes changed ------------------------------------ */
+
+struct clip {
+	uint8_t d[8192];
+	uint32_t n, have;
+	uint32_t reads;
+};
+
+static int clip_read(void *ctx, int64_t off, void *buf, uint32_t len)
+{
+	struct clip *c = ctx;
+
+	c->reads++;
+	if (off < 0 || off + (int64_t)len > (int64_t)c->n) {
+		return MR_END;
+	}
+	if (off + (int64_t)len > (int64_t)c->have) {
+		return MR_WAIT;
+	}
+	memcpy(buf, c->d + off, len);
+	return MR_OK;
+}
+
+/* everything asked of a demuxer, over whatever the bytes are now: how many
+ * packets, or -1 where one of them is not in the file or there is no end */
+static int clip_walk(struct clip *c, int64_t seek, uint32_t step, bool size)
+{
+	struct media_reader r = { clip_read, c, size ? (int64_t)c->n : -1 };
+	struct demux *d = demux_open(demux_sniff(c->d, 512));
+	struct media_packet p;
+	int ret, i, n = 0, turns;
+	uint32_t sum = 0;
+
+	if (d == NULL) {
+		return 0;
+	}
+	c->have = step > 0 ? step : c->n;
+	while ((ret = demux_parse_header(d, &r)) == MR_WAIT && c->have < c->n) {
+		c->have += step;
+	}
+	for (i = 0; ret == MR_OK && i < demux_track_count(d); i++) {
+		(void)demux_track(d, i);
+		for (turns = 0; turns < 100000; turns++) {
+			int k = demux_next(d, i, &r, &p);
+
+			if (k == MR_WAIT && c->have < c->n) {
+				c->have += step;
+				continue;
+			}
+			if (k != MR_OK) {
+				break;
+			}
+			n++;
+			if (p.data != NULL) {
+				sum += p.size > 0 ? p.data[p.size - 1] : 0;
+			}
+			if (n == 50 && seek >= 0) {
+				demux_seek(d, i, seek, &r);
+			}
+		}
+		if (turns == 100000) {
+			n = -1;
+			break;
+		}
+		if (seek >= 0) {
+			demux_seek(d, i, seek, &r);
+			(void)demux_next(d, i, &r, &p);
+		}
+	}
+	demux_close(d);
+	return n + (sum == 0xffffffffu);
+}
+
+static uint32_t rnd(uint32_t *s)
+{
+	*s ^= *s << 13;
+	*s ^= *s >> 17;
+	*s ^= *s << 5;
+	return *s;
+}
+
+static void webm_ogg(void)
+{
+	static const struct {
+		const char *name;
+		int packets;
+	} clips[] = {
+		{ "vp8-vorbis.webm", 0 }, { "vp9-opus.webm", 0 },
+		{ "tone.ogg", 0 }, { "tone.opus", 0 },
+	};
+	static struct clip was, now;
+	uint32_t seed = 1234567, i, k;
+
+	for (i = 0; i < sizeof(clips) / sizeof(clips[0]); i++) {
+		char path[128];
+		FILE *f;
+		int whole, endless = 0;
+
+		snprintf(path, sizeof(path), "tests/media/clips/%s",
+			 clips[i].name);
+		f = fopen(path, "rb");
+		if (f == NULL) {
+			t(path, 0);
+			continue;
+		}
+		was.n = (uint32_t)fread(was.d, 1, sizeof(was.d), f);
+		fclose(f);
+		now = was;
+		whole = clip_walk(&now, -1, 0, true);
+		t(clips[i].name, whole > 20 && whole < 200 &&
+		  clip_walk(&now, -1, 37, true) == whole &&
+		  clip_walk(&now, -1, 37, false) == whole);
+		for (k = 0; k < 3000; k++) {
+			uint32_t n = 1 + rnd(&seed) % 6;
+
+			now = was;
+			while (n-- > 0) {
+				/* the headers more than the rest */
+				uint32_t at = rnd(&seed) % ((n & 1) ? 700 :
+							    was.n);
+
+				at = at < was.n ? at : 0;
+				now.d[at] = (rnd(&seed) & 1) ?
+					(uint8_t)rnd(&seed) :
+					((rnd(&seed) & 1) ? 0xff : 0);
+			}
+			if (rnd(&seed) % 4 == 0) {
+				now.n = 512 + rnd(&seed) % (was.n - 512);
+			}
+			endless += clip_walk(&now, rnd(&seed) % 1200000,
+					     (k & 1) ? 401 : 0, k % 3 != 0) < 0;
+		}
+		t("  3000 broken ones of it, each with an end", endless == 0);
+	}
+}
+
 int main(void)
 {
 	setvbuf(stdout, NULL, _IOLBF, 0);
@@ -558,6 +694,7 @@ int main(void)
 	decode();
 	delay();
 	media_source();
+	webm_ogg();
 	output();
 	printf(bad ? "%d FAILED\n" : "all passed\n", bad);
 	return bad != 0;

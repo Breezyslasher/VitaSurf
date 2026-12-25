@@ -1,0 +1,52 @@
+<!doctype html><meta charset=utf-8><title>Where a range is</title>
+<!-- the rectangles of ranges, of an inline on several lines, and the text at a
+     point, held to Chrome's within three pixels, fonts being measured apart -->
+<style>body{margin:0;font:16px/20px DejaVu Sans,sans-serif}div{position:relative}</style><body>
+<div id=a style="width:200px">The quick brown fox jumps over <b>the lazy</b> dog and   runs</div>
+<div id=b style="width:200px"><a href=#>A link that goes over more than one line of text</a> end</div>
+<pre id=c style="font:16px/20px DejaVu Sans,sans-serif;margin:0">one
+  two
+
+three four</pre>
+<div id=d style="text-transform:uppercase;width:100px">é upper case</div>
+<div id=e>x</div>
+<script>
+const WANT=['a word | 35,0,43,19 = 35,0,43,19',
+ 'first letter | 0,0,10,19 = 0,0,10,19',
+ 'across lines | 83,0,79,19 ; 0,20,95,19 = 0,0,162,39',
+ 'caret | 35,0,0,19 = 35,0,0,19',
+ 'caret at start | 0,0,0,19 = 0,0,0,19',
+ 'caret at end | 106,40,0,19 = 106,40,0,19',
+ 'into the bold | 54,20,41,19 ; 95,20,30,19 = 54,20,71,19',
+ 'all | 0,0,162,19 ; 0,20,95,19 ; 95,20,71,19 ; 95,20,71,19 ; 0,40,106,19 = 0,0,166,59',
+ 'the bold | 95,20,71,19 ; 95,20,71,19 = 95,20,71,19',
+ 'spaces that collapse | 65,40,12,19 = 65,40,12,19',
+ 'link part | 16,60,143,19 = 16,60,143,19',
+ 'link whole | 0,60,166,19 ; 0,80,172,19 ; 0,100,32,19 ; 0,60,166,19 ; 0,80,172,19 ; 0,100,32,19 = 0,60,172,59',
+ 'link rects | 0,60,166,19 ; 0,80,172,19 ; 0,100,32,19',
+ 'pre second line | 0,140,30,19 = 0,140,30,19',
+ 'pre past an empty line | 0,180,42,19 = 0,180,42,19',
+ 'capitals | 15,200,52,19 = 15,200,52,19',
+ 'empty at element | none = 0,0,0,0',
+ 'elements | 0,0,200,60 ; 0,0,162,19 ; 0,20,95,19 ; 95,20,71,19 ; 0,40,106,19 ; 0,60,200,60 ; 0,60,166,19 ; 0,80,172,19 ; 0,100,32,19 ; 32,100,35,19 = 0,0,200,120',
+ 'selection | 35,0,43,19',
+ 'point | #text 0 true | #text 5 true | #text 25 true | #text 19 true | #text 1 true | #text 19 true',
+ 'position | true 5 [object CaretPosition]',
+ 'detached | none 0,0,0,0'];
+/* the same but for numbers a little apart */
+const near=(a,b)=>{const n=/-?\d+/g,x=a.match(n)||[],y=b.match(n)||[];return a.replace(n,'#')===b.replace(n,'#')&&x.every((v,i)=>Math.abs(v-y[i])<=3)};
+const say=(k,v)=>{const g=k+' | '+v,m=WANT.find(e=>e.startsWith(k+' | '));console.log((m&&(k==='point'||k==='position'?m===g:near(m,g))?'PASS ':'FAIL ')+g+(m?'':' (no value)'))};const J=l=>[...l].map(r=>[r.left,r.top,r.width,r.height].map(n=>Math.round(n)).join(',')).join(' ; ')||'none';
+const R=(k,a,i,b,j)=>{const r=document.createRange();r.setStart(a,i);r.setEnd(b,j);say(k,J(r.getClientRects())+' = '+J([r.getBoundingClientRect()]))};
+const t=a.firstChild,u=a.lastChild,bt=a.children[0].firstChild,l=b.firstChild.firstChild;
+R('a word',t,4,t,9);R('first letter',t,0,t,1);R('across lines',t,10,t,31);R('caret',t,4,t,4);R('caret at start',t,0,t,0);R('caret at end',u,u.data.length,u,u.data.length);
+R('into the bold',t,26,bt,3);R('all',a,0,a,a.childNodes.length);R('the bold',a,1,a,2);R('spaces that collapse',u,8,u,12);
+R('link part',l,2,l,20);R('link whole',b,0,b,1);say('link rects',J(b.firstChild.getClientRects()));
+R('pre second line',c.firstChild,4,c.firstChild,8);R('pre past an empty line',c.firstChild,11,c.firstChild,16);
+R('capitals',d.firstChild,2,d.firstChild,7);R('empty at element',a,0,a,0);R('elements',document.body,1,document.body,4);
+const s=getSelection();s.setBaseAndExtent(t,4,t,9);say('selection',J([s.getRangeAt(0).getBoundingClientRect()]));
+const P=(x,y)=>{const r=document.caretRangeFromPoint(x,y);if(!r)return 'null';return r.startContainer.nodeName+' '+r.startOffset+' '+r.collapsed};
+say('point',[P(1,5),P(48,5),P(48,25),P(190,5),P(10,70),P(500,5)].join(' | '));
+{const p=document.caretPositionFromPoint(48,5);say('position',p&&[p.offsetNode===t,p.offset,String(p)].join(' '))}
+{const x=document.createRange();x.selectNodeContents(document.createTextNode('q'));say('detached',J(x.getClientRects())+' '+J([x.getBoundingClientRect()]))}
+console.log('range-rects: done')
+</script>

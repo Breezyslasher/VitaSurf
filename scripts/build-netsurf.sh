@@ -59,6 +59,11 @@ if [ "${1:-}" = "clean" ]; then
     exit 0
 fi
 
+# The bubble icon and LiveArea pictures, from their SVGs: for the VPK only.
+if [ "${VITASURF_NATIVE:-0}" != 1 ]; then
+    "$VITASURF_ROOT/scripts/render-livearea.sh"
+fi
+
 # The toolbar's icons, from their SVGs.
 command -v rsvg-convert >/dev/null || {
     echo "rsvg-convert is missing: install librsvg (rsvg-convert, librsvg2-bin or librsvg2-tools)" >&2

@@ -82,7 +82,7 @@ NV.__vitaIntlCore = (function () {
 		    LOCALE_TAG(locales) : typeof Intl !== 'undefined' &&
 		    Intl.Locale && locales instanceof Intl.Locale)
 			locales = [locales];
-		locales = Object(locales);
+		locales = toObj(locales);
 		for (i = 0; i < (locales.length >>> 0); i++) {
 			if (!(i in locales))
 				continue;

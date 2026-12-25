@@ -1,0 +1,196 @@
+diff --git a/content/handlers/html/box_construct.c b/content/handlers/html/box_construct.c
+index 864b8d3..e50d2af 100644
+--- a/content/handlers/html/box_construct.c
++++ b/content/handlers/html/box_construct.c
+@@ -3774,6 +3774,26 @@ static bool show_place(html_content *c, dom_node *n, struct box *pb,
+ static bool box_show_in_inline(html_content *c, dom_node *n,
+ 		const css_select_results *fresh, struct box *pinl);
+ 
++/**
++ * Let go of boxes built for a place they could not be put in (VitaSurf).
++ *
++ * They stay in the tree's memory until it is built again, and the pictures
++ * asked for with them come to them meanwhile, so their parent is made one
++ * that is there, not the stand-in on the stack of the function giving up:
++ * nytimes.com crashed the Vita as a picture arrived for one.
++ *
++ * \param first   the first of them, with those after it
++ * \param parent  the box they were to be in
++ */
++static void show_let_go(struct box *first, struct box *parent)
++{
++	struct box *b;
++
++	for (b = first; b != NULL; b = b->next)
++		b->parent = parent;
++	html_clear_box_nodes(first);
++}
++
+ /** Build the boxes of an element that has just been shown, in place.
+  * False, with nothing changed, if it cannot be done safely. */
+ static bool box_show_element(html_content *c, dom_node *n,
+@@ -3824,6 +3844,19 @@ static bool box_show_element(html_content *c, dom_node *n,
+ 	 * the body ends with, or a line of its own after its last block,
+ 	 * as building the whole tree would put it; every one had had the
+ 	 * tree built again, the body having no block of its own to build */
++	/* one positioned out of the flow is block-level by its style, but
++	 * box construction puts it in a line, where its static place is, if
++	 * its own display is inline: the probe or the frame most scripts
++	 * add to the body, which had the page built again */
++	if (!flex && (css_computed_position(style) == CSS_POSITION_ABSOLUTE ||
++			css_computed_position(style) == CSS_POSITION_FIXED)) {
++		enum css_display_e own = ns_computed_display_static(style);
++
++		if (own == CSS_DISPLAY_INLINE ||
++				own == CSS_DISPLAY_INLINE_BLOCK ||
++				own == CSS_DISPLAY_INLINE_FLEX)
++			display = own;
++	}
+ 	inline_level = !flex && css_computed_float(style) == CSS_FLOAT_NONE &&
+ 			(display == CSS_DISPLAY_INLINE ||
+ 			 display == CSS_DISPLAY_INLINE_BLOCK ||
+@@ -3832,7 +3865,8 @@ static bool box_show_element(html_content *c, dom_node *n,
+ 	show_why = "it is not block-level";
+ 	if (!flex && !inline_level && ((display != CSS_DISPLAY_BLOCK &&
+ 			display != CSS_DISPLAY_FLEX &&
+-			display != CSS_DISPLAY_GRID) ||
++			display != CSS_DISPLAY_GRID &&
++			display != CSS_DISPLAY_TABLE) ||
+ 			css_computed_float(style) != CSS_FLOAT_NONE))
+ 		return false;
+ 
+@@ -3840,7 +3874,14 @@ static bool box_show_element(html_content *c, dom_node *n,
+ 		return false;
+ 	if (inline_level) {
+ 		show_why = "it is inline-level and blocks follow it";
+-		if (next_box != NULL)
++		/* in a line of its own between two blocks, which box
++		 * construction makes at the end of a block that ends with
++		 * one, and which is moved to its place below (VitaSurf) */
++		if (next_box != NULL && (next_box->type ==
++				BOX_INLINE_CONTAINER ||
++				pb->last->type == BOX_INLINE_CONTAINER ||
++				(next_box->prev != NULL &&
++				 next_box->prev->type == BOX_INLINE_CONTAINER)))
+ 			return false;
+ 		/* the line the block ends with takes it, as box
+ 		 * construction puts an inline into the last box when that
+@@ -3996,7 +4037,7 @@ static bool box_show_element(html_content *c, dom_node *n,
+ 			box_normalise_block(&holder, c->layout, c) == false) {
+ 		/* whatever was made is left out of the tree; the caller
+ 		 * rebuilds it */
+-		html_clear_box_nodes(holder.children);
++		show_let_go(holder.children, pb);
+ 		return false;
+ 	}
+ 
+@@ -4248,8 +4289,8 @@ static bool box_show_in_inline(html_content *c, dom_node *n,
+ 		struct box *extra = holder.next;
+ 
+ 		cb->last = old_last;
+-		html_clear_box_nodes(holder.children);
+-		html_clear_box_nodes(extra);
++		show_let_go(holder.children, cb);
++		show_let_go(extra, cb);
+ 		show_why = "it holds a block";
+ 		return false;
+ 	}
+@@ -4258,12 +4299,12 @@ static bool box_show_in_inline(html_content *c, dom_node *n,
+ 	last = holder.last;
+ 	show_why = "it could not be built";
+ 	if (!built || first == NULL) {
+-		html_clear_box_nodes(first);
++		show_let_go(first, cb);
+ 		return false;
+ 	}
+ 	for (b = first; b != NULL; b = b->next) {
+ 		if (b->type == BOX_FLOAT_LEFT || b->type == BOX_FLOAT_RIGHT) {
+-			html_clear_box_nodes(first);
++			show_let_go(first, cb);
+ 			show_why = "it holds a float";
+ 			return false;
+ 		}
+@@ -4277,14 +4318,14 @@ static bool box_show_in_inline(html_content *c, dom_node *n,
+ 		show_why = "its parent's end could not be made";
+ 		if (anchor != pinl && (anchor->node != NULL ||
+ 				anchor->style == pinl->style)) {
+-			html_clear_box_nodes(first);
++			show_let_go(first, cb);
+ 			return false;
+ 		}
+ 		ie = box_create(NULL, pinl->style, false, pinl->href,
+ 				pinl->target, pinl->title, pinl->id == NULL ?
+ 				NULL : lwc_string_ref(pinl->id), c->bctx);
+ 		if (ie == NULL) {
+-			html_clear_box_nodes(first);
++			show_let_go(first, cb);
+ 			return false;
+ 		}
+ 		ie->type = BOX_INLINE_END;
+@@ -5793,7 +5834,11 @@ static const char *restyle_boxes_detail(const struct box *box,
+ 				ns_computed_display(sb, false))
+ 			what = "display";
+ 		else if (css_computed_position(sa) !=
+-				css_computed_position(sb))
++				css_computed_position(sb) &&
++				!(css_computed_position(sa) <=
++					CSS_POSITION_RELATIVE &&
++				  css_computed_position(sb) <=
++					CSS_POSITION_RELATIVE))
+ 			what = "position";
+ 		else if (css_computed_float(sa) != css_computed_float(sb))
+ 			what = "float";
+@@ -7267,7 +7312,7 @@ static bool box_child_text_at(html_content *c, dom_node *child,
+ 	pb->last = old_last;
+ 	if (!built || box_normalise_block(&holder, c->layout, c) == false ||
+ 			holder.children == NULL) {
+-		html_clear_box_nodes(holder.children);
++		show_let_go(holder.children, pb);
+ 		return false;
+ 	}
+ 	first = holder.children;
+diff --git a/content/handlers/html/html.c b/content/handlers/html/html.c
+index 4aa5ab6..1c5274e 100644
+--- a/content/handlers/html/html.c
++++ b/content/handlers/html/html.c
+@@ -9752,6 +9752,40 @@ content_done:
+ 				(strcasecmp(name, "disabled") == 0 ||
+ 				 strcasecmp(name, "readonly") == 0))
+ 			special = false;
++		/* What a control takes and refuses, which its validity reads
++		 * from the element: pinterest.com's page was built again for a
++		 * max. A slider is drawn between its limits, and only drawn
++		 * again (VitaSurf). */
++		if (tag != NULL && (strcasecmp(dom_string_data(tag), "INPUT") ==
++				0 || strcasecmp(dom_string_data(tag),
++					"TEXTAREA") == 0 ||
++				strcasecmp(dom_string_data(tag), "SELECT") ==
++				0 || strcasecmp(dom_string_data(tag),
++					"BUTTON") == 0) &&
++				(strcasecmp(name, "min") == 0 ||
++				 strcasecmp(name, "max") == 0 ||
++				 strcasecmp(name, "step") == 0 ||
++				 strcasecmp(name, "pattern") == 0 ||
++				 strcasecmp(name, "required") == 0 ||
++				 strcasecmp(name, "minlength") == 0 ||
++				 strcasecmp(name, "accept") == 0 ||
++				 strcasecmp(name, "capture") == 0 ||
++				 strcasecmp(name, "list") == 0 ||
++				 strcasecmp(name, "dirname") == 0 ||
++				 strcasecmp(name, "form") == 0 ||
++				 strcasecmp(name, "formaction") == 0 ||
++				 strcasecmp(name, "formenctype") == 0 ||
++				 strcasecmp(name, "formmethod") == 0 ||
++				 strcasecmp(name, "formnovalidate") == 0 ||
++				 strcasecmp(name, "formtarget") == 0) &&
++				(strcasecmp(name, "form") != 0 || box == NULL ||
++				 box->gadget == NULL)) {
++			if (box != NULL && box->gadget != NULL &&
++					box->gadget->type == GADGET_RANGE &&
++					res < BOX_RESTYLE_REFLOW)
++				res = BOX_RESTYLE_REFLOW;
++			special = false;
++		}
+ 		/* nor does the value of one with no box, a hidden field or
+ 		 * one not displayed, which draws nothing: reddit.com's
+ 		 * pages set such values as they start, and each had the

@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<!-- A move of a percentage and a length together, as a menu waits just off the
+     page by translateX(calc(-100% - 10px)): where the box is, and what an
+     animation between two of them goes through. Each answer is Chrome's. -->
+<html><head><meta charset="utf-8"><title>Moves by calc()</title><style>
+body { margin: 0; width: 800px } #b { position: absolute; top: 0; left: 0; width: 200px; height: 100px }
+</style></head><body><div id="b"></div><script>
+var T = ["transform:translateX(calc(-100% - 10px))",
+ "transform:translateY(calc(50% + 1em))",
+ "transform:translate(calc(-50% - 5px),calc(-50% + 5px))",
+ "translate:calc(-100% - 10px)",
+ "transform:translateX(calc(10px - 100%))",
+ "transform:translate3d(calc(-100% - 10px),0,0)",
+ "transform:translateX(calc(-1 * (100% + 10px)))",
+ "--w:100%;transform:translateX(calc(var(--w) * -1 - 10px))",
+ "transform:translateX(min(-100%, -10px))",
+ "transform:translateX(calc(-100% - 10px)) scale(.5)",
+ "transform:translateX(calc(100vw - 100%))",
+ "transform:translateX(clamp(-50%, -10px, 50%))",
+ "transform:rotate(90deg) translateX(calc(50% + 10px))",
+ "transform:scale(2) translate(calc(-50% + 5px),calc(1em + 10%))",
+ "translate:min(50%,30px) max(10%, 1em)",
+ "translate:calc(-100% - 10px) 5px;transform:translateX(20px)",
+ "scale:.5;transform:translateX(calc(10px - 100%))",
+ "transform:translateX(calc(1em + 1rem + 10% + 2px))",
+ "transform:translate(1cm, 12pt)",
+ "transform:translateX(calc((100% - 20px) / 2))",
+ "transform:translateX(max(-100%, -10px)) translateX(10px)",
+ "transform:translateX(calc(2 * 3))",
+ "transform:translate(-50%,-50%) translate(10px,20px)",
+ "transform:translateX(calc(100% * 2 - 50%))"], A = [["translateX(calc(-100% - 10px))", "translateX(calc(-50% + 10px))"],
+ ["translateX(calc(-100% - 10px))", "none"],
+ ["translateX(calc(-100% - 10px))", "translateX(-40px)"],
+ ["translateX(calc(1em - 100%))", "translateX(calc(3em - 50%))"],
+ ["translate(-50%,calc(-50% - 8px))", "translate(-50%,-50%)"],
+ ["translateX(-50%)", "translateX(20px)"]], W = ["-210 0 200", "0 66 200", "-105 -45 200", "-210 0 200", "-190 0 200", "-210 0 200", "-210 0 200", "-210 0 200", "-200 0 200", "-160 25 100", "vw-200 0 200", "-10 0 200", "50 60 100", "-290 2 400", "30 16 200", "-190 5 200", "-45 25 100", "54 0 200", "38 16 200", "90 0 200", "0 0 200", "0 0 200", "-90 -30 200", "300 0 200", "-210 0 200", "-180 0 200", "-150 0 200", "-120 0 200", "-210 0 200", "-157 0 200", "-105 0 200", "-52 0 200", "-210 0 200", "-167 0 200", "-125 0 200", "-82 0 200", "-184 0 200", "-151 0 200", "-118 0 200", "-85 0 200", "-100 -58 200", "-100 -56 200", "-100 -54 200", "-100 -52 200", "-100 0 200", "-70 0 200", "-40 0 200", "-10 0 200"], got = [];
+function at(b) { var r = b.getBoundingClientRect(); return [r.x, r.y, r.width].map(Math.round).join(' '); }
+onload = function () {
+  var b = document.getElementById('b'), off = innerWidth - 200;
+  T.forEach(function (t) { b.style.cssText = t; var g = at(b); got.push([t, /vw/.test(t) ? g.replace(String(off), 'vw-200') : g]); });
+  b.style.cssText = '';
+  A.forEach(function (p) {
+    var a = b.animate({ transform: p }, 1000);
+    a.pause();
+    [0, 250, 500, 750].forEach(function (t) { a.currentTime = t; got.push([p.join(' to ') + ' at ' + t, at(b)]); });
+    a.cancel();
+  });
+  got.forEach(function (g, i) {
+    if (!W) return console.log(JSON.stringify(g[1]));
+    var x = g[1].split(' '), y = W[i].split(' '), ok = x.every(function (v, k) { return v == y[k] || Math.abs(v - y[k]) <= 1; });
+    console.log('transform-calc-moves: ' + (ok ? 'PASS ' : 'FAIL ') + g[0] + (ok ? '' : ': ' + g[1] + ' want ' + W[i]));
+  });
+  console.log('transform-calc-moves: done');
+};
+</script></body></html>

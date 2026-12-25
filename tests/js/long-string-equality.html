@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<title>Long strings compared, however they were made</title>
+<!-- A long concatenation is kept in pieces until it is read; it equals the
+     same text in one piece by == as by ===. -->
+<div id=e></div>
+<script>
+function t(label, ok) { console.log((ok ? 'PASS ' : 'FAIL ') + label); }
+function I(x) { return x; }
+[10, 511, 513, 3000, 9000, 70000].forEach(function (n) {
+  var u = 'x'.repeat(n);
+  function rope() { return 'a' + u + 'b'; }
+  var flat = JSON.parse(JSON.stringify(rope())), other = 'a' + u + 'c';
+  e.title = flat;
+  t(n + ' ==', rope() == flat && flat == rope() && rope() == rope() && !(rope() == other) && e.title == rope());
+  t(n + ' !=', !(rope() != flat) && !(flat != rope()) && rope() != other && other != flat);
+  t(n + ' ===', rope() === flat && flat === rope() && rope() !== other);
+  t(n + ' objects', new String(flat) == rope() && rope() == new String(flat) && [rope()] == flat);
+  t(n + ' order', !(rope() < flat) && !(rope() > flat) && rope() <= flat && rope() < other && other > flat);
+  t(n + ' lists', [rope()].indexOf(flat) == 0 && [flat].includes(rope()) && new Set([rope()]).has(flat) && ({ [rope()]: 1 })[flat] == 1 && Object.is(rope(), flat));
+  var got = 0;
+  switch (rope()) { case other: got = 1; break; case flat: got = 2; }
+  t(n + ' switch', got == 2);
+});
+t('digits', ('1' + '0'.repeat(600)) == Infinity && ('0'.repeat(5000) + '7') == 7 && 7 == ('0'.repeat(5000) + '7'));
+t('to bigint', ('0'.repeat(5000) + '7') == 7n);
+</script>

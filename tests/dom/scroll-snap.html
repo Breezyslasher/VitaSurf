@@ -1,0 +1,42 @@
+<!doctype html><style>body{margin:0}.c{width:300px;height:100px;overflow:auto;display:flex;position:relative}.c>div{flex:0 0 auto;width:200px;height:80px}.v{width:200px;height:200px;overflow:auto}.v>div{height:150px}</style><title>Scroll snapping</title><body>
+<!-- where boxes come to rest when script scrolls them; the values are Chrome's -->
+<script>
+const WANT=['x mandatory start 0 0 200 200 400 400 800 900 by 200 smooth 200',
+ 'center 0 150 150 350 350 550 750 900 by 150 smooth 350',
+ 'end 0 100 100 300 300 500 700 900 by 100 smooth 300',
+ 'proximity 0 0 200 200 400 400 800 900 by 200 smooth 200',
+ 'proximity wide 10 90 130 260 333 400 777 3900 by 120 smooth 300',
+ 'padding 0 0 180 180 380 380 780 900 by 180 smooth 380',
+ 'margin 0 0 185 185 385 385 785 900 by 185 smooth 385',
+ 'large 10 90 130 200 200 500 700 2700 by 120 smooth 200',
+ 'inline 0 0 200 200 400 400 800 900 by 200 smooth 200',
+ 'both y only 10 90 130 260 333 480 777 900 by 120 smooth 300',
+ 'border 7 7 207 207 407 407 807 900 by 207 smooth 207',
+ 'v 0 150 150 300 300 450 700 700 by 150 smooth 300',
+ 'v block center 0 125 125 275 275 425 700 700 by 125 smooth 275',
+ 'none 10 90 130 260 333 480 777 900 by 120 smooth 300'];
+const say=g=>console.log((WANT.includes(g)?'PASS ':'FAIL ')+g);
+const mk=(k,css,item,n,cls)=>{const c=document.createElement('div');c.className=cls||'c';c.style.cssText=css;for(let i=0;i<(n||6);i++){const d=document.createElement('div');d.style.cssText=item;d.textContent=i;c.append(d)}document.body.append(c);c.k=k;return c};
+const w=ms=>new Promise(r=>setTimeout(r,ms));
+(async()=>{const L=[
+mk('x mandatory start','scroll-snap-type:x mandatory','scroll-snap-align:start'),
+mk('center','scroll-snap-type:x mandatory','scroll-snap-align:center'),
+mk('end','scroll-snap-type:x mandatory','scroll-snap-align:end'),
+mk('proximity','scroll-snap-type:x proximity','scroll-snap-align:start'),
+mk('proximity wide','scroll-snap-type:x','scroll-snap-align:start;width:700px'),
+mk('padding','scroll-snap-type:x mandatory;scroll-padding:0 20px','scroll-snap-align:start'),
+mk('margin','scroll-snap-type:x mandatory','scroll-snap-align:start;scroll-margin-left:15px'),
+mk('large','scroll-snap-type:x mandatory','scroll-snap-align:start;width:500px'),
+mk('inline','scroll-snap-type:inline mandatory','scroll-snap-align:none start'),
+mk('both y only','scroll-snap-type:y mandatory','scroll-snap-align:start'),
+mk('border','scroll-snap-type:x mandatory;border:10px solid;padding:7px','scroll-snap-align:start'),
+mk('v','scroll-snap-type:y mandatory','scroll-snap-align:start',6,'v'),
+mk('v block center','scroll-snap-type:block mandatory','scroll-snap-align:center',6,'v'),
+mk('none','','scroll-snap-align:start')];
+for(const c of L){const o=[];const v=c.className=='v';
+ for(const p of [10,90,130,260,333,480,777,5000]){const q=c.k=='rtl'?-p:p;if(v)c.scrollTop=q;else c.scrollLeft=q;await w(30);o.push(Math.round(v?c.scrollTop:c.scrollLeft))}
+ v?c.scrollTo({top:0}):c.scrollTo({left:0});await w(30);v?c.scrollBy(0,120):c.scrollBy(120,0);await w(30);o.push('by '+Math.round(v?c.scrollTop:c.scrollLeft));
+ v?c.scrollTo({top:300,behavior:'smooth'}):c.scrollTo({left:c.k=='rtl'?-300:300,behavior:'smooth'});await w(900);o.push('smooth '+Math.round(v?c.scrollTop:c.scrollLeft));
+ say(c.k+' '+o.join(' '))}
+console.log('scroll-snap: done')})()
+</script>

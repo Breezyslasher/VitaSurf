@@ -1,0 +1,53 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>What a positioned box is placed against</title>
+<!-- A sticky box, one with a transform, a filter, a perspective or a
+     will-change of one of them holds what is absolutely positioned in it,
+     and all but the sticky what is fixed in it too; an inline positioned
+     relative holds what is in it from its first line's start to its last
+     line's end. Expected values are Chrome's. -->
+<style>
+body{margin:0;font:16px/20px sans-serif}
+.w{width:200px;height:40px;margin:10px 50px;padding:5px}
+.w i{position:absolute;left:0;bottom:0;width:50%;height:4px}
+.f i{position:fixed}
+.l span{position:relative;padding:0 5px}.l i{position:absolute;left:0;right:0;bottom:-2px;height:2px}
+.l b{display:inline-block;width:60px;height:10px}
+.g::before,.k::before{content:"";display:inline-block;width:30px;height:20px}
+.h::before{content:"";float:right;width:40px;height:30px}
+.c{position:relative;width:300px;height:100px}.s::after{content:"";position:absolute;inset:0}
+</style>
+<div class=w style="position:sticky;top:0"><i></i></div><div class=w style="transform:translateX(0)"><i></i></div>
+<div class=w style="transform:translateX(10px)"><i></i></div><div class=w style="transform:rotate(0deg)"><i></i></div>
+<div class=w style="filter:blur(0)"><i></i></div><div class=w style="will-change:transform"><i></i></div>
+<div class=w style="perspective:10px"><i></i></div><div class=w style="backdrop-filter:blur(1px)"><i></i></div>
+<div class=w style="translate:0px 1px"><i></i></div><div class=w style="scale:1.0"><i></i></div>
+<div class=w style="contain:paint"><i></i></div>
+<div class="w f" style="transform:translateX(0)"><i></i></div><div class="w f" style="filter:blur(0)"><i></i></div>
+<div class=l style="width:130px"><b></b><span id=one><b style="width:50px"></b><i></i></span></div>
+<div class=l style="width:130px"><b></b><span id=two><b style="width:40px"></b> <b></b><i></i></span></div>
+<div id=on class=w style="margin-top:20px"><i></i></div>
+<div style="position:absolute;left:0;top:0;z-index:1;background:#fff;width:400px;height:300px" id=hits>
+<div class=c>text <a class=s id=a1>link</a></div>
+<div style="height:40px"><a class=g id=a2>icon</a></div>
+<div style="height:40px"><a class=h id=a3>float</a></div>
+<div style="height:40px"><u id=a4 style="float:right;width:40px;height:30px"></u></div></div>
+<script>
+function T(n,got,want){console.log((got===want?'PASS ':'FAIL ')+n+(got===want?'':': '+got+' not '+want));}
+function at(e){var r=e.getBoundingClientRect(),p=e.parentNode.getBoundingClientRect();return [r.x-p.x,r.y-p.y,r.width].map(Math.round).join();}
+document.querySelectorAll('.w i').forEach(function(e){if(e.parentNode.id!=='on')T(e.parentNode.className+' '+e.parentNode.getAttribute('style'),at(e),'0,46,105');});
+var o=document.querySelector('#one i').getBoundingClientRect();
+T('in an inline',[o.x,o.width].map(Math.round).join(),'60,60');
+o=document.querySelector('#two i').getBoundingClientRect();var p=document.getElementById('two').getBoundingClientRect();
+T('in one over two lines',[o.x,Math.round(p.bottom-o.bottom)].join(),'60,-2');
+/* a transform that comes while the page is shown */
+var on=document.getElementById('on'),i=on.firstChild,was=at(i);
+on.style.transform='rotate(0deg)';T('a transform comes',at(i),'0,46,105');
+on.style.transform='';T('and goes',at(i),was);
+function P(x,y){var e=document.elementFromPoint(x,y);return e&&(e.id||e.tagName);}
+T('what is at a point',[P(200,80),P(5,5),P(10,110),P(380,150),P(380,190),P(200,190)].join(),'a1,a1,a2,a3,a4,DIV');
+/* fixed in a transformed box scrolls with it */
+var f=document.querySelector('.f i'),y=f.getBoundingClientRect().y;
+document.body.style.height='3000px';scrollTo(0,100);
+T('fixed in a transform scrolls',at(f)+','+Math.round(f.getBoundingClientRect().y-y),'0,46,105,-100');
+</script>

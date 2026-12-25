@@ -1,0 +1,1909 @@
+diff --git a/content/handlers/html/box_construct.c b/content/handlers/html/box_construct.c
+index f712d19..ee025cc 100644
+--- a/content/handlers/html/box_construct.c
++++ b/content/handlers/html/box_construct.c
+@@ -5676,6 +5676,7 @@ static bool restyle_same_translation(const css_computed_style *a,
+ 	css_fixed ah = 0, av = 0, bh = 0, bv = 0;
+ 	css_unit ahu = CSS_UNIT_PX, avu = CSS_UNIT_PX;
+ 	css_unit bhu = CSS_UNIT_PX, bvu = CSS_UNIT_PX;
++	struct css_transform_3d ad, bd;
+ 	uint8_t at = css_computed_transform(a, &ah, &ahu, &av, &avu);
+ 	uint8_t bt = css_computed_transform(b, &bh, &bhu, &bv, &bvu);
+ 
+@@ -5683,7 +5684,16 @@ static bool restyle_same_translation(const css_computed_style *a,
+ 		return false;
+ 	if (at != CSS_TRANSFORM_SET)
+ 		return true;
+-	return ah == bh && ahu == bhu && av == bv && avu == bvu;
++	if (ah != bh || ahu != bhu || av != bv || avu != bvu)
++		return false;
++	/* one out of the page, and one whose children are in the same space,
++	 * moves where they are painted, which layout works out */
++	if (css_computed_transform_3d(a, &ad) ||
++			css_computed_transform_3d(b, &bd) ||
++			css_computed_transform_style(b) ==
++				CSS_TRANSFORM_STYLE_PRESERVE_3D)
++		return a == b;
++	return true;
+ }
+ 
+ static bool restyle_same_layout(const css_select_results *a,
+diff --git a/content/handlers/html/box_inspect.c b/content/handlers/html/box_inspect.c
+index 9949be7..9e96cd4 100644
+--- a/content/handlers/html/box_inspect.c
++++ b/content/handlers/html/box_inspect.c
+@@ -22,7 +22,9 @@
+  * implementation of box tree inspection.
+  */
+ 
++#include <math.h>
+ #include <stdio.h>
++#include <string.h>
+ #include <dom/dom.h>
+ 
+ #include "utils/utils.h"
+@@ -38,6 +40,7 @@
+ #include "html/private.h"
+ #include "html/box.h"
+ #include "html/box_inspect.h"
++#include "html/layout.h"
+ 
+ /**
+  * Direction to move in a box-tree walk
+@@ -641,6 +644,65 @@ bool box_clip_path_inside(const struct box *box)
+ }
+ 
+ 
++/** The border box's place. */
++static void box_border_coords(const struct box *box, int *x, int *y)
++{
++	box_coords((struct box *) box, x, y);
++	*x -= box->border[LEFT].width;
++	*y -= box->border[TOP].width;
++}
++
++/** The most boxes painted through a transform, one in the other, that a
++ * point is followed through. */
++#define BOX_TURNED_MAX 16
++
++/**
++ * Where a point is in the coordinates a box was laid out in (VitaSurf),
++ * the way back through the transforms it and the boxes it is in are
++ * painted through, as how far it is from where it was.
++ *
++ * \return false if the point is nowhere in the box, one it is in being
++ *         edge on or scaled to nothing
++ */
++static bool box_point_shift(const css_unit_ctx *unit_len_ctx,
++		const struct box *box, int x, int y, int *sx, int *sy)
++{
++	const struct box *turned[BOX_TURNED_MAX], *b;
++	/* the pixel's middle */
++	float tx = x + 0.5f, ty = y + 0.5f;
++	float m[8], inv[8];
++	int ox, oy, cx, cy, n = 0;
++
++	*sx = *sy = 0;
++	for (b = box; b != NULL; b = b->parent)
++		if (n < BOX_TURNED_MAX && b->style != NULL &&
++				box_transform(unit_len_ctx, b, m, &ox, &oy))
++			turned[n++] = b;
++	if (n == 0)
++		return true;
++
++	while (n-- > 0) {
++		b = turned[n];
++		box_transform(unit_len_ctx, b, m, &ox, &oy);
++		if (!box_transform_invert(m, inv))
++			return false;
++		box_border_coords(b, &cx, &cy);
++		ox += cx;
++		oy += cy;
++		if (inv[6] * (tx - ox) + inv[7] * (ty - oy) + 1 <= 0)
++			return false;
++		box_transform_point(inv, tx - ox, ty - oy, &tx, &ty);
++		tx += ox;
++		ty += oy;
++	}
++	if (fabsf(tx) > 1e7f || fabsf(ty) > 1e7f)
++		return false;
++	*sx = x - (int) floorf(tx);
++	*sy = y - (int) floorf(ty);
++	return true;
++}
++
++
+ struct box *
+ box_at_point(const css_unit_ctx *unit_len_ctx,
+ 	     struct box *box,
+@@ -650,15 +712,53 @@ box_at_point(const css_unit_ctx *unit_len_ctx,
+ 	/* when set, only the boxes the one on top is inside (VitaSurf) */
+ 	struct box *limit = box_at_point_limit;
+ 
+-	bool skip_children;
++	/* the point's shift in the last box's parent, and in the box */
++	const struct box *in;
++	int in_x = 0, in_y = 0, sx = 0, sy = 0;
++	float turn[8];
++	int ox, oy;
++	bool in_ok = true, ok, skip_children;
+ 	bool physically;
+ 
+ 	assert(box);
+ 
++	/* the box's place was given so that the point is where it is in what
++	 * is painted through its transforms: back to the walk's */
++	box_point_shift(unit_len_ctx, box, x, y, &sx, &sy);
++	*box_x -= sx;
++	*box_y -= sy;
++	in = box;
++	in_x = sx;
++	in_y = sy;
+ 	skip_children = false;
+ 	while ((box = box_next_xy(box, box_x, box_y, skip_children))) {
+-		if (box_contains_point(unit_len_ctx, box, x - *box_x, y - *box_y,
+-				       &physically)) {
++		if (box->parent != in) {
++			in = box->parent;
++			in_ok = in == NULL || box_point_shift(unit_len_ctx,
++					in, x, y, &in_x, &in_y);
++		}
++		sx = in_x;
++		sy = in_y;
++		ok = in_ok;
++		if (ok && box->style != NULL && box_transform(unit_len_ctx,
++				box, turn, &ox, &oy))
++			ok = box_point_shift(unit_len_ctx, box, x, y, &sx,
++					&sy);
++		if (!ok) {
++			/* edge on, or scaled to nothing: it paints nothing
++			 * and takes no tap, as scale(0) parks a menu */
++			skip_children = true;
++			continue;
++		}
++		if (box->style != NULL && css_computed_backface_visibility(
++				box->style) == CSS_BACKFACE_VISIBILITY_HIDDEN &&
++				box_faces_away(unit_len_ctx, box)) {
++			skip_children = true;
++			continue;
++		}
++		if (box_contains_point(unit_len_ctx, box,
++				x - sx - *box_x, y - sy - *box_y,
++				&physically)) {
+ 			if (limit != NULL && !box_holds(box, limit)) {
+ 				/* under the box on top */
+ 				skip_children = true;
+@@ -684,28 +784,11 @@ box_at_point(const css_unit_ctx *unit_len_ctx,
+ 				continue;
+ 			}
+ 
+-			/*
+-			 * A box scaled to nothing paints nothing, and takes
+-			 * no tap either (VitaSurf): scale(0) is how sites
+-			 * park a menu that is not open.
+-			 */
+-			if (box->style != NULL) {
+-				float m[4];
+-				int ox, oy;
+-
+-				if (box_transform(unit_len_ctx, box, m,
+-						&ox, &oy)) {
+-					float det = m[0] * m[3] - m[1] * m[2];
+-
+-					if (det > -0.0001f && det < 0.0001f) {
+-						skip_children = true;
+-						continue;
+-					}
+-				}
+-			}
+-
+-			if (physically)
++			if (physically) {
++				*box_x += sx;
++				*box_y += sy;
+ 				return box;
++			}
+ 
+ 			skip_children = false;
+ 		} else if ((box->flags & FIXED_INSIDE) &&
+@@ -735,7 +818,7 @@ box_at_point(const css_unit_ctx *unit_len_ctx,
+ 			 * mis-measures, took no taps at all (VitaSurf).
+ 			 */
+ 			skip_children = !box_descendants_hold_point(box,
+-					x - *box_x, y - *box_y) ||
++					x - sx - *box_x, y - sy - *box_y) ||
+ 					box_clip_path_inside(box);
+ 		}
+ 	}
+@@ -822,18 +905,401 @@ uint8_t box_vertical(const struct box *box)
+ }
+ 
+ 
++/** A length given by a style, in CSS pixels. */
++static float box_len_px(const css_unit_ctx *unit_len_ctx,
++		const struct box *box, css_fixed len, css_unit unit)
++{
++	return FIXTOFLT(css_unit_len2device_px(box->style, unit_len_ctx,
++			len, unit));
++}
++
++/** Where a pair of lengths, a transform-origin or a perspective-origin,
++ * puts a point in a box's border box. */
++static void box_origin_px(const css_unit_ctx *unit_len_ctx,
++		const struct box *box, css_fixed hl, css_unit hu,
++		css_fixed vl, css_unit vu, int *ox, int *oy)
++{
++	/* FPCT_OF_INT_TOINT does not bracket its arguments, so the size
++	 * has to be worked out before it is handed over. */
++	int bw = box->border[LEFT].width + box->padding[LEFT] + box->width +
++			box->padding[RIGHT] + box->border[RIGHT].width;
++	int bh = box->border[TOP].width + box->padding[TOP] + box->height +
++			box->padding[BOTTOM] + box->border[BOTTOM].width;
++
++	if (hu == CSS_UNIT_PCT)
++		*ox = FPCT_OF_INT_TOINT(hl, bw);
++	else if (hu == CSS_UNIT_EXPR)
++		*ox = ns_expr_device_px(box->style, unit_len_ctx, hl, bw, 1.0f);
++	else
++		*ox = FIXTOINT(css_unit_len2device_px(box->style, unit_len_ctx,
++				hl, hu));
++
++	if (vu == CSS_UNIT_PCT)
++		*oy = FPCT_OF_INT_TOINT(vl, bh);
++	else if (vu == CSS_UNIT_EXPR)
++		*oy = ns_expr_device_px(box->style, unit_len_ctx, vl, bh, 1.0f);
++	else
++		*oy = FIXTOINT(css_unit_len2device_px(box->style, unit_len_ctx,
++				vl, vu));
++}
++
++static void box_transform_origin(const css_unit_ctx *unit_len_ctx,
++		const struct box *box, int *ox, int *oy)
++{
++	css_fixed hl = 0, vl = 0;
++	css_unit hu = CSS_UNIT_PCT, vu = CSS_UNIT_PCT;
++
++	if (css_computed_transform_origin(box->style, &hl, &hu, &vl, &vu) !=
++			CSS_TRANSFORM_ORIGIN_SET) {
++		hl = INTTOFIX(50);
++		vl = INTTOFIX(50);
++		hu = vu = CSS_UNIT_PCT;
++	}
++	box_origin_px(unit_len_ctx, box, hl, hu, vl, vu, ox, oy);
++}
++
++/** Whether transforms apply to a box: a text box shares its element's
++ * style, and one does not apply to an inline box; the element's block
++ * handles it. */
++static bool box_transformable(const struct box *box)
++{
++	return box->style != NULL && box->type != BOX_TEXT &&
++			box->type != BOX_INLINE &&
++			box->type != BOX_INLINE_END &&
++			box->type != BOX_INLINE_CONTAINER &&
++			box->type != BOX_BR;
++}
++
++/* Exported function documented in html/box_inspect.h */
++const struct box *box_styled_parent(const struct box *box)
++{
++	const struct box *p;
++
++	for (p = box->parent; p != NULL; p = p->parent)
++		if (p->style != NULL && p->type != BOX_INLINE_CONTAINER)
++			break;
++	return p;
++}
++
++/* Exported function documented in html/box_inspect.h */
++bool box_preserves_3d(const struct box *box)
++{
++	const css_computed_style *style = box->style;
++	css_fixed op = INTTOFIX(1), f[4];
++	css_unit u[4];
++	lwc_string *str = NULL;
++
++	if (style == NULL || !box_transformable(box) ||
++			css_computed_transform_style(style) !=
++				CSS_TRANSFORM_STYLE_PRESERVE_3D)
++		return false;
++	if (css_computed_overflow_x(style) != CSS_OVERFLOW_VISIBLE ||
++			css_computed_overflow_y(style) != CSS_OVERFLOW_VISIBLE)
++		return false;
++	if (css_computed_opacity(style, &op) == CSS_OPACITY_SET &&
++			op < INTTOFIX(1))
++		return false;
++	return box->filter == NULL &&
++			css_computed_clip_path(style, &f[0], &u[0], &f[1],
++				&u[1], &f[2], &u[2], &f[3], &u[3]) ==
++				CSS_CLIP_PATH_NONE &&
++			(css_computed_mask_image(style, &str) ==
++				CSS_MASK_IMAGE_NONE || str == NULL);
++}
++
++/*
++ * Out of the page (VitaSurf).
++ *
++ * A box with depth is put through a 4 by 4 matrix: its own transform, the
++ * perspective its parent looks at its children with, and, while the
++ * parents say transform-style: preserve-3d, theirs around it. What is
++ * painted is a plane seen from in front, so the matrix without its third
++ * row and column, which takes a point of the plane to one of the page, is
++ * all that painting, hit testing and measuring need.
++ *
++ * A box is painted inside its parent's own such mapping, so what it is
++ * given is the way back through that, then its own. A parent seen edge on
++ * has no way back, and a cube's sides have such parents at every quarter
++ * turn: one is opened by a hair, for itself and what is in it alike.
++ */
++
++/** The most boxes in one 3d space, one within the other. */
++#define BOX_DEEP_MAX 16
++
++/** a = a b, matrices by rows. */
++static void deep_times(double a[16], const double b[16])
++{
++	double o[16];
++	int i, j;
++
++	for (i = 0; i < 4; i++)
++		for (j = 0; j < 4; j++)
++			o[i * 4 + j] = a[i * 4] * b[j] +
++					a[i * 4 + 1] * b[4 + j] +
++					a[i * 4 + 2] * b[8 + j] +
++					a[i * 4 + 3] * b[12 + j];
++	memcpy(a, o, sizeof(o));
++}
++
++static void deep_identity(double a[16])
++{
++	int i;
++
++	for (i = 0; i < 16; i++)
++		a[i] = (i % 5) == 0 ? 1 : 0;
++}
++
++static void deep_move(double a[16], double x, double y, double z)
++{
++	double b[16];
++
++	deep_identity(b);
++	b[3] = x;
++	b[7] = y;
++	b[11] = z;
++	deep_times(a, b);
++}
++
++/** An eye \a far pixels off. */
++static void deep_perspective(double a[16], double far)
++{
++	double b[16];
++
++	deep_identity(b);
++	b[14] = -1.0 / (far < 1 ? 1 : far);
++	deep_times(a, b);
++}
++
++/**
++ * Compose a box's own transform, as it is laid out, onto a matrix in
++ * coordinates from the page's own corner.
++ */
++static void box_deep_own(const css_unit_ctx *unit_len_ctx,
++		const struct box *box, double w[16])
++{
++	struct css_transform_3d d;
++	css_fixed a, b, c, e;
++	double m[16];
++	int ox, oy, x, y;
++
++	if (!box_transformable(box) || box_vertical(box) != 0 ||
++			css_computed_transform_matrix(box->style, &a, &b, &c,
++				&e) != CSS_TRANSFORM_SET)
++		return;
++	box_transform_origin(unit_len_ctx, box, &ox, &oy);
++	box_border_coords(box, &x, &y);
++	x += ox;
++	y += oy;
++	deep_identity(m);
++	m[0] = FIXTOFLT(a);
++	m[4] = FIXTOFLT(b);
++	m[1] = FIXTOFLT(c);
++	m[5] = FIXTOFLT(e);
++	if (css_computed_transform_3d(box->style, &d)) {
++		if (d.perspective != 0) {
++			/* the eye is before where layout moved the box
++			 * from: the translation comes after perspective()
++			 * in the list */
++			int tx, ty;
++
++			layout_transform_offset(unit_len_ctx, box, &tx, &ty);
++			deep_move(w, x - tx, y - ty, 0);
++			deep_perspective(w, box_len_px(unit_len_ctx, box,
++					d.perspective, d.perspective_unit));
++			deep_move(w, tx - x, ty - y, 0);
++		}
++		m[2] = FIXTOFLT(d.e);
++		m[6] = FIXTOFLT(d.f);
++		m[8] = FIXTOFLT(d.g);
++		m[9] = FIXTOFLT(d.h);
++		m[10] = FIXTOFLT(d.i);
++		m[3] = box_len_px(unit_len_ctx, box, d.x, d.unit);
++		m[7] = box_len_px(unit_len_ctx, box, d.y, d.unit);
++		m[11] = box_len_px(unit_len_ctx, box, d.z, d.unit);
++	}
++	deep_move(w, x, y, 0);
++	deep_times(w, m);
++	deep_move(w, -x, -y, 0);
++}
++
++/** Compose the perspective a box's parent looks at it with. */
++static void box_deep_parent(const css_unit_ctx *unit_len_ctx,
++		const struct box *parent, double w[16])
++{
++	css_fixed len = 0, hl = 0, vl = 0;
++	css_unit unit = CSS_UNIT_PX, hu = CSS_UNIT_PX, vu = CSS_UNIT_PX;
++	int ox, oy, x, y;
++
++	if (parent == NULL || !box_transformable(parent) ||
++			css_computed_perspective(parent->style, &len,
++				&unit) != CSS_PERSPECTIVE_SET)
++		return;
++	css_computed_perspective_origin(parent->style, &hl, &hu, &vl, &vu);
++	box_origin_px(unit_len_ctx, parent, hl, hu, vl, vu, &ox, &oy);
++	box_border_coords(parent, &x, &y);
++	x += ox;
++	y += oy;
++	deep_move(w, x, y, 0);
++	deep_perspective(w, box_len_px(unit_len_ctx, parent, len, unit));
++	deep_move(w, -x, -y, 0);
++}
++
++/**
++ * The matrix of a box in the 3d space it is in, page coordinates to page
++ * coordinates.
++ *
++ * \param outer  updated to the parent's, if it shares the space
++ * \return whether it does
++ */
++static bool box_deep(const css_unit_ctx *unit_len_ctx, const struct box *box,
++		double w[16], double outer[16])
++{
++	const struct box *chain[BOX_DEEP_MAX];
++	const struct box *b = box, *p;
++	int n = 0;
++
++	chain[n++] = b;
++	for (p = box_styled_parent(b); p != NULL && n < BOX_DEEP_MAX &&
++			box_preserves_3d(p); p = box_styled_parent(p))
++		chain[n++] = p;
++	deep_identity(w);
++	while (n-- > 0) {
++		if (n == 0)
++			memcpy(outer, w, 16 * sizeof(double));
++		box_deep_parent(unit_len_ctx, box_styled_parent(chain[n]), w);
++		box_deep_own(unit_len_ctx, chain[n], w);
++	}
++	p = box_styled_parent(box);
++	return p != NULL && box_preserves_3d(p);
++}
++
++static double plane_det(const double p[9])
++{
++	return p[0] * (p[4] * p[8] - p[5] * p[7]) -
++			p[1] * (p[3] * p[8] - p[5] * p[6]) +
++			p[2] * (p[3] * p[7] - p[4] * p[6]);
++}
++
++/** What a matrix makes of the page's plane, from a point (x, y) on it,
++ * and to there. */
++static void plane_of(const double w[16], double x, double y, double p[9])
++{
++	double t[16];
++
++	deep_identity(t);
++	deep_move(t, -x, -y, 0);
++	deep_times(t, w);
++	deep_move(t, x, y, 0);
++	p[0] = t[0]; p[1] = t[1]; p[2] = t[3];
++	p[3] = t[4]; p[4] = t[5]; p[5] = t[7];
++	p[6] = t[12]; p[7] = t[13]; p[8] = t[15];
++}
++
++/** Open a plane seen edge on by a hair. */
++static void plane_open(double p[9])
++{
++	double d = p[8] < 0 ? -0.002 : 0.002, a[9], b[9];
++
++	if (fabs(p[8]) < 1e-9 || fabs(plane_det(p) / (p[8] * p[8] * p[8])) >
++			0.001)
++		return;
++	d *= fabs(p[8]);
++	memcpy(a, p, sizeof(a));
++	memcpy(b, p, sizeof(b));
++	a[0] += d;
++	a[4] += d;
++	b[1] -= d;
++	b[3] += d;
++	memcpy(p, fabs(plane_det(a)) >= fabs(plane_det(b)) ? a : b,
++			sizeof(a));
++}
++
++static bool plane_invert(const double p[9], double o[9])
++{
++	double det = plane_det(p);
++	int i;
++
++	if (det == 0 || det != det)
++		return false;
++	o[0] = p[4] * p[8] - p[5] * p[7];
++	o[1] = p[2] * p[7] - p[1] * p[8];
++	o[2] = p[1] * p[5] - p[2] * p[4];
++	o[3] = p[5] * p[6] - p[3] * p[8];
++	o[4] = p[0] * p[8] - p[2] * p[6];
++	o[5] = p[2] * p[3] - p[0] * p[5];
++	o[6] = p[3] * p[7] - p[4] * p[6];
++	o[7] = p[1] * p[6] - p[0] * p[7];
++	o[8] = p[0] * p[4] - p[1] * p[3];
++	for (i = 0; i < 9; i++)
++		o[i] /= det;
++	return true;
++}
++
++/** Whether a box's transform is not flat, which only its own says: a flat
++ * one stays in its parent's plane, however that is turned. */
++static bool box_is_deep(const struct box *box)
++{
++	struct css_transform_3d d;
++
++	return css_computed_transform_3d(box->style, &d);
++}
++
++/** A box's mapping with depth, from its transform-origin. */
++static bool box_transform_deep(const css_unit_ctx *unit_len_ctx,
++		const struct box *box, float m[8], int ox, int oy)
++{
++	double w[16], outer[16], p[9], q[9], back[9], o[9];
++	bool shared = box_deep(unit_len_ctx, box, w, outer);
++	int x, y, i, j;
++
++	box_border_coords(box, &x, &y);
++	x += ox;
++	y += oy;
++	plane_of(w, x, y, p);
++	if (box_preserves_3d(box))
++		plane_open(p);
++	if (shared) {
++		plane_of(outer, x, y, q);
++		plane_open(q);
++		if (!plane_invert(q, back))
++			return true;
++		for (i = 0; i < 3; i++)
++			for (j = 0; j < 3; j++)
++				o[i * 3 + j] = back[i * 3] * p[j] +
++						back[i * 3 + 1] * p[3 + j] +
++						back[i * 3 + 2] * p[6 + j];
++		memcpy(p, o, sizeof(p));
++	}
++	/* its middle behind the eye: it is not seen */
++	if (p[8] < 1e-6) {
++		memset(m, 0, 8 * sizeof(float));
++		return true;
++	}
++	m[0] = p[0] / p[8];
++	m[2] = p[1] / p[8];
++	m[4] = p[2] / p[8];
++	m[1] = p[3] / p[8];
++	m[3] = p[4] / p[8];
++	m[5] = p[5] / p[8];
++	m[6] = p[6] / p[8];
++	m[7] = p[7] / p[8];
++	for (i = 0; i < 8; i++)
++		if (fabsf(m[i] - (i == 0 || i == 3 ? 1.0f : 0.0f)) >
++				(i < 4 ? 0.0005f : i < 6 ? 0.01f : 0.000001f))
++			return true;
++	return false;
++}
++
+ /* Exported function documented in html/box_inspect.h */
+ bool box_transform(const css_unit_ctx *unit_len_ctx, const struct box *box,
+-		float m[4], int *ox, int *oy)
++		float m[8], int *ox, int *oy)
+ {
+ 	css_fixed a, b, c, d;
+-	css_fixed hl = 0, vl = 0;
+-	css_unit hu = CSS_UNIT_PCT, vu = CSS_UNIT_PCT;
+-	int bw, bh;
+ 	uint8_t vertical;
+ 
+ 	if (box->style == NULL)
+ 		return false;
++	m[4] = m[5] = m[6] = m[7] = 0;
+ 
+ 	/*
+ 	 * A vertical writing mode (VitaSurf): the box's content is laid
+@@ -861,17 +1327,15 @@ bool box_transform(const css_unit_ctx *unit_len_ctx, const struct box *box,
+ 		return true;
+ 	}
+ 
+-	/* a text box shares its element's style, and a transform does not
+-	 * apply to an inline box; the element's block handles it */
+-	if (box->type == BOX_TEXT || box->type == BOX_INLINE ||
+-			box->type == BOX_INLINE_END ||
+-			box->type == BOX_INLINE_CONTAINER ||
+-			box->type == BOX_BR)
++	if (!box_transformable(box) ||
++			css_computed_transform_matrix(box->style, &a, &b, &c,
++				&d) != CSS_TRANSFORM_SET)
+ 		return false;
+ 
+-	if (css_computed_transform_matrix(box->style, &a, &b, &c, &d) !=
+-			CSS_TRANSFORM_SET)
+-		return false;
++	if (box_is_deep(box)) {
++		box_transform_origin(unit_len_ctx, box, ox, oy);
++		return box_transform_deep(unit_len_ctx, box, m, *ox, *oy);
++	}
+ 
+ 	if (a == INTTOFIX(1) && b == 0 && c == 0 && d == INTTOFIX(1))
+ 		return false;
+@@ -880,37 +1344,161 @@ bool box_transform(const css_unit_ctx *unit_len_ctx, const struct box *box,
+ 	m[1] = FIXTOFLT(b);
+ 	m[2] = FIXTOFLT(c);
+ 	m[3] = FIXTOFLT(d);
++	box_transform_origin(unit_len_ctx, box, ox, oy);
+ 
+-	/* FPCT_OF_INT_TOINT does not bracket its arguments, so the size
+-	 * has to be worked out before it is handed over. */
+-	bw = box->border[LEFT].width + box->padding[LEFT] + box->width +
+-			box->padding[RIGHT] + box->border[RIGHT].width;
+-	bh = box->border[TOP].width + box->padding[TOP] + box->height +
+-			box->padding[BOTTOM] + box->border[BOTTOM].width;
++	return true;
++}
+ 
+-	if (css_computed_transform_origin(box->style, &hl, &hu, &vl, &vu) !=
+-			CSS_TRANSFORM_ORIGIN_SET) {
+-		hl = INTTOFIX(50);
+-		vl = INTTOFIX(50);
+-		hu = vu = CSS_UNIT_PCT;
++
++/* Exported function documented in html/box_inspect.h */
++void box_transform_point(const float m[8], float x, float y,
++		float *rx, float *ry)
++{
++	float w = m[6] * x + m[7] * y + 1;
++	float tx = m[0] * x + m[2] * y + m[4];
++	float ty = m[1] * x + m[3] * y + m[5];
++
++	if (w != 1) {
++		if (w < 0.01f)
++			w = 0.01f;
++		tx /= w;
++		ty /= w;
+ 	}
++	*rx = tx;
++	*ry = ty;
++}
+ 
+-	if (hu == CSS_UNIT_PCT)
+-		*ox = FPCT_OF_INT_TOINT(hl, bw);
+-	else if (hu == CSS_UNIT_EXPR)
+-		*ox = ns_expr_device_px(box->style, unit_len_ctx, hl, bw, 1.0f);
+-	else
+-		*ox = FIXTOINT(css_unit_len2device_px(box->style, unit_len_ctx,
+-				hl, hu));
++/* Exported function documented in html/box_inspect.h */
++bool box_transform_invert(const float m[8], float inv[8])
++{
++	const double p[9] = { m[0], m[2], m[4], m[1], m[3], m[5],
++			m[6], m[7], 1 };
++	double o[9];
+ 
+-	if (vu == CSS_UNIT_PCT)
+-		*oy = FPCT_OF_INT_TOINT(vl, bh);
+-	else if (vu == CSS_UNIT_EXPR)
+-		*oy = ns_expr_device_px(box->style, unit_len_ctx, vl, bh, 1.0f);
+-	else
+-		*oy = FIXTOINT(css_unit_len2device_px(box->style, unit_len_ctx,
+-				vl, vu));
++	if (fabs(plane_det(p)) < 0.0001 || !plane_invert(p, o) ||
++			fabs(o[8]) < 1e-9)
++		return false;
++	inv[0] = o[0] / o[8];
++	inv[2] = o[1] / o[8];
++	inv[4] = o[2] / o[8];
++	inv[1] = o[3] / o[8];
++	inv[3] = o[4] / o[8];
++	inv[5] = o[5] / o[8];
++	inv[6] = o[6] / o[8];
++	inv[7] = o[7] / o[8];
++	return true;
++}
++
++
++/* Exported function documented in html/box_inspect.h */
++bool box_faces_away(const css_unit_ctx *unit_len_ctx, const struct box *box)
++{
++	double w[16], outer[16], p[9], lu[16], det = 1;
++	const struct box *b;
++	int x, y, i, j, k, n = 0;
++
++	/* nothing turned: the usual hidden backface */
++	for (b = box; b != NULL && n < BOX_DEEP_MAX; n++) {
++		if (box_transformable(b) && box_is_deep(b))
++			break;
++		b = box_styled_parent(b);
++		if (b != NULL && !box_preserves_3d(b))
++			b = NULL;
++	}
++	if (b == NULL || n == BOX_DEEP_MAX)
++		return false;
++
++	box_deep(unit_len_ctx, box, w, outer);
++	box_border_coords(box, &x, &y);
++	plane_of(w, x + box->width / 2, y + box->height / 2, p);
++	/* the way the plane's normal comes out: its cofactor's sign, which a
++	 * mirroring turns round as it does the whole's */
++	memcpy(lu, w, sizeof(lu));
++	for (i = 0; i < 4; i++) {
++		for (k = i, j = i + 1; j < 4; j++)
++			if (fabs(lu[j * 4 + i]) > fabs(lu[k * 4 + i]))
++				k = j;
++		if (fabs(lu[k * 4 + i]) < 1e-9)
++			return false;
++		if (k != i) {
++			for (j = 0; j < 4; j++) {
++				double t = lu[i * 4 + j];
++
++				lu[i * 4 + j] = lu[k * 4 + j];
++				lu[k * 4 + j] = t;
++			}
++			det = -det;
++		}
++		det *= lu[i * 4 + i];
++		for (j = i + 1; j < 4; j++) {
++			double f = lu[j * 4 + i] / lu[i * 4 + i];
++
++			for (k = i; k < 4; k++)
++				lu[j * 4 + k] -= f * lu[i * 4 + k];
++		}
++	}
++	return plane_det(p) * det < 0;
++}
++
++
++/* Exported function documented in html/box_inspect.h */
++float box_depth(const css_unit_ctx *unit_len_ctx, const struct box *box)
++{
++	double w[16], outer[16], x, y;
++	int bx, by;
++
++	box_deep(unit_len_ctx, box, w, outer);
++	box_border_coords(box, &bx, &by);
++	x = bx + box->border[LEFT].width + box->padding[LEFT] +
++			box->width / 2.0;
++	y = by + box->border[TOP].width + box->padding[TOP] +
++			box->height / 2.0;
++	return w[8] * x + w[9] * y + w[11];
++}
++
++
++/* Exported function documented in html/box_inspect.h */
++bool box_painted_rect(const css_unit_ctx *unit_len_ctx, const struct box *box,
++		float r[4])
++{
++	const struct box *b;
++	/* its corners, as a turned rectangle's own box turned again is wider
++	 * than it */
++	float p[8] = { r[0], r[1], r[2], r[1], r[2], r[3], r[0], r[3] };
++	bool any = false;
++	int i;
+ 
++	for (b = box; b != NULL; b = b->parent) {
++		float m[8];
++		int ox, oy, x, y;
++
++		if (b->style == NULL || !box_transform(unit_len_ctx, b, m,
++				&ox, &oy))
++			continue;
++		/* the layout has a vertical box as it is seen */
++		if (box_vertical(b) != 0)
++			continue;
++		box_border_coords(b, &x, &y);
++		x += ox;
++		y += oy;
++		for (i = 0; i < 8; i += 2) {
++			box_transform_point(m, p[i] - x, p[i + 1] - y,
++					&p[i], &p[i + 1]);
++			p[i] += x;
++			p[i + 1] += y;
++		}
++		any = true;
++	}
++	if (!any)
++		return false;
++	r[0] = r[2] = p[0];
++	r[1] = r[3] = p[1];
++	for (i = 2; i < 8; i += 2) {
++		if (p[i] < r[0]) r[0] = p[i];
++		if (p[i] > r[2]) r[2] = p[i];
++		if (p[i + 1] < r[1]) r[1] = p[i + 1];
++		if (p[i + 1] > r[3]) r[3] = p[i + 1];
++	}
+ 	return true;
+ }
+ 
+diff --git a/content/handlers/html/box_inspect.h b/content/handlers/html/box_inspect.h
+index 5a9d125..1cd1bb1 100644
+--- a/content/handlers/html/box_inspect.h
++++ b/content/handlers/html/box_inspect.h
+@@ -241,19 +241,67 @@ bool box_visible(struct box *box);
+  * (VitaSurf).
+  *
+  * The translation part of a transform is applied at layout, so what is
+- * left is the rotation, scale and skew: x' = m[0] x + m[2] y, y' =
+- * m[1] x + m[3] y, taken about the transform-origin, which is given in
+- * CSS pixels from the top left of the border box.
++ * left is the rotation, scale and skew, and what a turn out of the page
++ * and a perspective make of the box: with x and y from the
++ * transform-origin, which is given in CSS pixels from the top left of the
++ * border box,
++ *
++ *	x' = (m[0] x + m[2] y + m[4]) / w
++ *	y' = (m[1] x + m[3] y + m[5]) / w,  w = m[6] x + m[7] y + 1
++ *
++ * from the same origin, in the coordinates its parent is painted in. All
++ * but the first four are 0 for a flat transform.
+  *
+  * \param unit_len_ctx  Length conversion context
+  * \param box  box to inspect
+- * \param m    updated to the matrix, a b c d as matrix() writes them
++ * \param m    updated to the matrix, a b c d as matrix() writes them first
+  * \param ox   updated to the origin's x, from the border edge
+  * \param oy   updated to the origin's y, from the border edge
+  * \return true if the box has a transform beyond a translation
+  */
+ bool box_transform(const css_unit_ctx *unit_len_ctx, const struct box *box,
+-		float m[4], int *ox, int *oy);
++		float m[8], int *ox, int *oy);
++
++/** Put a point, from the origin, through what box_transform() gives. One
++ * behind the eye is taken as just in front of it. */
++void box_transform_point(const float m[8], float x, float y,
++		float *rx, float *ry);
++
++/** The way back through what box_transform() gives; false if there is
++ * none, the box being edge on or scaled to nothing. */
++bool box_transform_invert(const float m[8], float inv[8]);
++
++/**
++ * Whether a box is turned to face away from the reader (VitaSurf), as
++ * rotateY(180deg) has it, by its own transform and those of the boxes
++ * around it that share its 3d space. A mirrored one does not.
++ */
++bool box_faces_away(const css_unit_ctx *unit_len_ctx, const struct box *box);
++
++/**
++ * Whether a box's children are in a 3d space with it (VitaSurf):
++ * transform-style: preserve-3d, which clipping, opacity, a filter and the
++ * like make flat.
++ */
++bool box_preserves_3d(const struct box *box);
++
++/** The box's nearest ancestor that has a style of its own, not one of the
++ * boxes layout makes. */
++const struct box *box_styled_parent(const struct box *box);
++
++/** How far out of the page, towards the reader, a box's middle is in the
++ * 3d space it is in (VitaSurf). */
++float box_depth(const css_unit_ctx *unit_len_ctx, const struct box *box);
++
++/**
++ * Where a rectangle in a box's own page coordinates, as box_coords() has
++ * them, is painted, through its transform and those of the boxes it is in
++ * (VitaSurf): the box around it.
++ *
++ * \return false if nothing there is transformed, and it is where it was
++ */
++bool box_painted_rect(const css_unit_ctx *unit_len_ctx, const struct box *box,
++		float r[4]);
+ 
+ /**
+  * Whether a box starts a vertical writing mode (VitaSurf).
+diff --git a/content/handlers/html/html.c b/content/handlers/html/html.c
+index e709755..8095d90 100644
+--- a/content/handlers/html/html.c
++++ b/content/handlers/html/html.c
+@@ -4678,7 +4678,7 @@ static bool html_held_plain(html_content *c, const struct box *b)
+ 	lwc_string *str = NULL;
+ 	css_fixed f[4];
+ 	css_unit u[4];
+-	float m[4];
++	float m[8];
+ 	int ox, oy;
+ 
+ 	if (css_computed_opacity(style, &op) == CSS_OPACITY_SET &&
+@@ -5388,6 +5388,7 @@ static struct rect *html_restyle_area;
+  * it out its old area with the rebuilt ones (restyle_element).
+  */
+ struct partial_shot {
++	bool turned;	/**< painted through a transform of its own */
+ 	const struct box *box;
+ 	const char *text;
+ 	size_t length;
+@@ -5407,10 +5408,15 @@ struct partial_snap {
+ 
+ #define PARTIAL_SNAP_MAX 8192
+ 
+-static void partial_shot_of(const struct box *b, struct partial_shot *s)
++static void partial_shot_of(html_content *c, const struct box *b,
++		struct partial_shot *s)
+ {
++	float m[8];
+ 	int x, y;
+ 
++	s->turned = b->style != NULL && box_transform(&c->unit_len_ctx, b, m,
++			&x, &y);
++
+ 	box_coords((struct box *) b, &x, &y);
+ 	s->box = b;
+ 	s->text = b->text;
+@@ -5432,9 +5438,6 @@ static void partial_shot_of(const struct box *b, struct partial_shot *s)
+ static void partial_take(html_content *c, struct partial_snap *sn,
+ 		const struct box *b, int turn, bool siblings)
+ {
+-	float m[4];
+-	int ox, oy;
+-
+ 	for (; b != NULL && !sn->failed; b = siblings ? b->next : NULL) {
+ 		int me;
+ 
+@@ -5459,16 +5462,15 @@ static void partial_take(html_content *c, struct partial_snap *sn,
+ 		if (b->width == UNKNOWN_WIDTH) {
+ 			sn->e[me].box = NULL;
+ 		} else {
+-			partial_shot_of(b, &sn->e[me]);
++			partial_shot_of(c, b, &sn->e[me]);
+ 		}
+ 		sn->e[me].turn = turn;
+ 		sn->e[me].seen = false;
+ 		if (b->children != NULL) {
+ 			int t = turn;
+ 
+-			if (t < 0 && b->style != NULL &&
+-					box_transform(&c->unit_len_ctx,
+-						(struct box *) b, m, &ox, &oy))
++			if (t < 0 && sn->e[me].box != NULL &&
++					sn->e[me].turned)
+ 				t = me;
+ 			partial_take(c, sn, b->children, t, true);
+ 		}
+@@ -5525,15 +5527,12 @@ static void partial_compare(html_content *c, struct partial_snap *sn,
+ 		const struct box *b, const struct box *turn,
+ 		struct rect *area, bool siblings)
+ {
+-	float m[4];
+-	int ox, oy;
+-
+ 	for (; b != NULL; b = siblings ? b->next : NULL) {
+ 		struct partial_shot now;
+ 		int i = partial_find(sn, b);
+ 		bool changed;
+ 
+-		partial_shot_of(b, &now);
++		partial_shot_of(c, b, &now);
+ 		if (i >= 0) {
+ 			struct partial_shot *was = &sn->e[i];
+ 
+@@ -5543,6 +5542,11 @@ static void partial_compare(html_content *c, struct partial_snap *sn,
+ 				was->pad != now.pad ||
+ 				was->text != now.text ||
+ 				was->length != now.length;
++			/* its transform alone, or that of a box sharing its
++			 * space, put it elsewhere */
++			changed |= (was->turned || now.turned) &&
++				memcmp(&was->paint, &now.paint,
++					sizeof(now.paint)) != 0;
+ 			if (changed) {
+ 				if (was->turn >= 0)
+ 					partial_area_add(area,
+@@ -5557,7 +5561,7 @@ static void partial_compare(html_content *c, struct partial_snap *sn,
+ 			if (turn != NULL) {
+ 				struct partial_shot t;
+ 
+-				partial_shot_of(turn, &t);
++				partial_shot_of(c, turn, &t);
+ 				partial_area_add(area, &t.paint);
+ 			} else {
+ 				partial_area_add(area, &now.paint);
+@@ -5568,9 +5572,7 @@ static void partial_compare(html_content *c, struct partial_snap *sn,
+ 		if (b->children != NULL) {
+ 			const struct box *t = turn;
+ 
+-			if (t == NULL && b->style != NULL &&
+-					box_transform(&c->unit_len_ctx,
+-						(struct box *) b, m, &ox, &oy))
++			if (t == NULL && now.turned)
+ 				t = b;
+ 			partial_compare(c, sn, b->children, t, area, true);
+ 		}
+@@ -6252,7 +6254,7 @@ static void html_area_add(struct rect *area, int x0, int y0, int x1,
+ static struct box *html_turned_above(html_content *c, struct box *b)
+ {
+ 	struct box *t = NULL, *a;
+-	float m[4];
++	float m[8];
+ 	int ox, oy;
+ 
+ 	for (a = b->parent; a != NULL; a = a->parent)
+@@ -6357,37 +6359,37 @@ struct rect *html_restyle_area_begin(struct rect *area)
+  * through the box's matrix about its transform-origin, or back through
+  * it, into the rectangle around them (VitaSurf).
+  */
+-static bool html_turn_rect(const float m[4], int ox, int oy,
++static bool html_turn_rect(const float m[8], int ox, int oy,
+ 		const struct box *box, bool back, struct rect *r)
+ {
+-	float a = m[0], b = m[1], cc = m[2], d = m[3];
++	float inv[8];
+ 	float cx = ox - box->border[LEFT].width;
+ 	float cy = oy - box->border[TOP].width;
+ 	float minx = 1e9f, miny = 1e9f, maxx = -1e9f, maxy = -1e9f;
+ 	int i;
+ 
+ 	if (back) {
+-		float det = a * d - b * cc;
+-
+-		if (det > -1e-4f && det < 1e-4f)
++		if (!box_transform_invert(m, inv))
+ 			return false;
+-		a = m[3] / det;
+-		b = -m[1] / det;
+-		cc = -m[2] / det;
+-		d = m[0] / det;
++		m = inv;
+ 	}
+ 	for (i = 0; i < 4; i++) {
+ 		float px = (i & 1) ? r->x1 : r->x0;
+ 		float py = (i & 2) ? r->y1 : r->y0;
+-		float dx = px - cx, dy = py - cy;
+-		float tx = cx + a * dx + cc * dy;
+-		float ty = cy + b * dx + d * dy;
++		float tx, ty;
+ 
++		box_transform_point(m, px - cx, py - cy, &tx, &ty);
++		tx += cx;
++		ty += cy;
+ 		if (tx < minx) minx = tx;
+ 		if (tx > maxx) maxx = tx;
+ 		if (ty < miny) miny = ty;
+ 		if (ty > maxy) maxy = ty;
+ 	}
++	if (minx < -1000000) minx = -1000000;
++	if (miny < -1000000) miny = -1000000;
++	if (maxx > 1000000) maxx = 1000000;
++	if (maxy > 1000000) maxy = 1000000;
+ 	r->x0 = (int) floorf(minx) - 1;
+ 	r->y0 = (int) floorf(miny) - 1;
+ 	r->x1 = (int) ceilf(maxx) + 1;
+@@ -6398,7 +6400,7 @@ static bool html_turn_rect(const float m[4], int ox, int oy,
+ /* exported interface documented in html/private.h */
+ void html_restyle_area_before(html_content *c, struct box *box)
+ {
+-	float m[4];
++	float m[8];
+ 	int ox, oy;
+ 	struct rect r;
+ 
+@@ -6427,7 +6429,7 @@ void html_restyle_area_note(html_content *c, struct box *box)
+ {
+ 	struct rect *area = html_restyle_area;
+ 	struct rect r;
+-	float m[4];
++	float m[8];
+ 	int ox, oy, x, y;
+ 	bool was_turned = (html_restyle_turned == box);
+ 
+diff --git a/content/handlers/html/layout.c b/content/handlers/html/layout.c
+index fc303a4..aed746e 100644
+--- a/content/handlers/html/layout.c
++++ b/content/handlers/html/layout.c
+@@ -8627,21 +8627,10 @@ static void layout_compute_relative_offset(
+ }
+ 
+ 
+-/**
+- * Find how far a transform moves a box (VitaSurf).
+- *
+- * Only the translation is honoured; see enum css_transform_e. A
+- * percentage is a fraction of the box's own border box, which is why
+- * this waits until layout has settled the box's size.
+- *
+- * \param  unit_len_ctx  Length conversion context
+- * \param  box  box to inspect
+- * \param  x    updated to the horizontal offset
+- * \param  y    updated to the vertical offset
+- */
+-static void layout_compute_transform_offset(
++/* exported interface documented in html/layout.h */
++void layout_transform_offset(
+ 		const css_unit_ctx *unit_len_ctx,
+-		struct box *box,
++		const struct box *box,
+ 		int *x,
+ 		int *y)
+ {
+@@ -8829,7 +8818,7 @@ layout_position_relative(
+ 		if (box->style != NULL) {
+ 			int tx, ty;
+ 
+-			layout_compute_transform_offset(unit_len_ctx, box,
++			layout_transform_offset(unit_len_ctx, box,
+ 					&tx, &ty);
+ 			x += tx;
+ 			y += ty;
+@@ -9117,7 +9106,7 @@ layout_transform_bbox(
+ 		struct box *box,
+ 		int *x0, int *y0, int *x1, int *y1)
+ {
+-	float m[4];
++	float m[8];
+ 	int ox, oy;
+ 	float cx, cy, minx, miny, maxx, maxy;
+ 	int i;
+@@ -9137,15 +9126,22 @@ layout_transform_bbox(
+ 		float px = (i & 1) ? *x1 : *x0;
+ 		float py = (i & 2) ? *y1 : *y0;
+ 		float dx = px - cx, dy = py - cy;
+-		float tx = cx + m[0] * dx + m[2] * dy;
+-		float ty = cy + m[1] * dx + m[3] * dy;
++		float tx, ty;
+ 
++		box_transform_point(m, dx, dy, &tx, &ty);
++		tx += cx;
++		ty += cy;
+ 		if (tx < minx) minx = tx;
+ 		if (tx > maxx) maxx = tx;
+ 		if (ty < miny) miny = ty;
+ 		if (ty > maxy) maxy = ty;
+ 	}
+ 
++	/* a box coming up to the eye reaches as far as one likes */
++	if (minx < -1000000) minx = -1000000;
++	if (miny < -1000000) miny = -1000000;
++	if (maxx > 1000000) maxx = 1000000;
++	if (maxy > 1000000) maxy = 1000000;
+ 	*x0 = (int) floorf(minx);
+ 	*y0 = (int) floorf(miny);
+ 	*x1 = (int) ceilf(maxx);
+@@ -9738,7 +9734,7 @@ static struct box *layout_absolute_cb(html_content *content,
+ 					css_computed_float(b->style) ==
+ 						CSS_FLOAT_RIGHT)
+ 				return NULL;
+-			layout_compute_transform_offset(unit_len_ctx, b,
++			layout_transform_offset(unit_len_ctx, b,
+ 					&tx, &ty);
+ 			if (tx != 0 || ty != 0)
+ 				return NULL;
+@@ -9779,7 +9775,7 @@ static bool layout_in_moved_inline(const css_unit_ctx *unit_len_ctx,
+ 			continue;
+ 		if (css_computed_position(b->style) == CSS_POSITION_RELATIVE)
+ 			return true;
+-		layout_compute_transform_offset(unit_len_ctx,
++		layout_transform_offset(unit_len_ctx,
+ 				(struct box *) b, &x, &y);
+ 		if (x != 0 || y != 0)
+ 			return true;
+@@ -9920,7 +9916,7 @@ static bool layout_absolute_again_run(html_content *content,
+ 	layout_lists(content, box);
+ 	/* its own translation, as layout_position_relative() gives it in
+ 	 * the walk from the root, then what is inside it */
+-	layout_compute_transform_offset(&content->unit_len_ctx, box, &tx, &ty);
++	layout_transform_offset(&content->unit_len_ctx, box, &tx, &ty);
+ 	box->x += tx;
+ 	box->y += ty;
+ 	layout_position_relative(&content->unit_len_ctx, box, box, 0, 0);
+diff --git a/content/handlers/html/layout.h b/content/handlers/html/layout.h
+index 6969c25..10846ef 100644
+--- a/content/handlers/html/layout.h
++++ b/content/handlers/html/layout.h
+@@ -103,4 +103,19 @@ void layout_scroll_extent(const css_unit_ctx *unit_len_ctx, struct box *box,
+ void layout_element_scroll_extent(const css_unit_ctx *unit_len_ctx,
+ 		struct box *box, int *x1, int *y1);
+ 
++/**
++ * Find how far a transform moves a box (VitaSurf).
++ *
++ * Only the translation: the rest is box_transform()'s. A percentage is a
++ * fraction of the box's own border box, which is why this waits until
++ * layout has settled the box's size.
++ *
++ * \param  unit_len_ctx  Length conversion context
++ * \param  box  box to inspect
++ * \param  x    updated to the horizontal offset
++ * \param  y    updated to the vertical offset
++ */
++void layout_transform_offset(const css_unit_ctx *unit_len_ctx,
++		const struct box *box, int *x, int *y);
++
+ #endif
+diff --git a/content/handlers/html/private.h b/content/handlers/html/private.h
+index 9a84c65..3803e02 100644
+--- a/content/handlers/html/private.h
++++ b/content/handlers/html/private.h
+@@ -754,6 +754,12 @@ nserror html_plot_rounded_fill(const struct redraw_context *ctx,
+ 		const plot_style_t *pstyle, const struct rect *border_box,
+ 		const struct html_corner_radii *radii);
+ 
++/**
++ * Whether what is plotted now goes through a transform that turns it
++ * (VitaSurf), and a rectangle comes out as something else.
++ */
++bool html_plot_turned(const struct redraw_context *ctx);
++
+ /**
+  * Paint a ring of one width and colour inside a rounded rectangle
+  * (VitaSurf): r is its outer edge, radii its outer corners.
+diff --git a/content/handlers/html/redraw.c b/content/handlers/html/redraw.c
+index 1ba5338..b721444 100644
+--- a/content/handlers/html/redraw.c
++++ b/content/handlers/html/redraw.c
+@@ -5493,9 +5493,10 @@ static const struct plotter_table html_filter_plotters = {
+ 
+ struct html_transform_level {
+ 	const struct plotter_table *real;
+-	float m[4];		/**< a b c d */
+-	float inv[4];		/**< the inverse, for bitmaps and the clip */
++	float m[8];		/**< as box_transform() gives it */
++	float inv[8];		/**< the inverse, for bitmaps and the clip */
+ 	float ox, oy;		/**< the origin, in device coordinates */
++	int span;		/**< how many levels this one stands for */
+ 	struct rect outer;	/**< the clip in force outside the level */
+ 	bool axis;		/**< true when rectangles stay rectangles */
+ 	float sy;		/**< what a text size is multiplied by */
+@@ -5519,20 +5520,42 @@ static inline void html_transform_point(
+ 		const struct html_transform_level *lv,
+ 		float x, float y, float *rx, float *ry)
+ {
+-	float dx = x - lv->ox, dy = y - lv->oy;
+-
+-	*rx = lv->ox + lv->m[0] * dx + lv->m[2] * dy;
+-	*ry = lv->oy + lv->m[1] * dx + lv->m[3] * dy;
++	box_transform_point(lv->m, x - lv->ox, y - lv->oy, rx, ry);
++	*rx += lv->ox;
++	*ry += lv->oy;
+ }
+ 
+ static inline void html_transform_unpoint(
+ 		const struct html_transform_level *lv,
+ 		float x, float y, float *rx, float *ry)
++{
++	box_transform_point(lv->inv, x - lv->ox, y - lv->oy, rx, ry);
++	*rx += lv->ox;
++	*ry += lv->oy;
++}
++
++/**
++ * What a level does to what is close around a point, flat: the matrix as
++ * matrix() writes it, so that for d near 0 the point (x, y) + d goes to t
++ * + M d. All of a level that has no perspective.
++ */
++static void html_transform_near(const struct html_transform_level *lv,
++		float x, float y, float a[4], float *tx, float *ty)
+ {
+ 	float dx = x - lv->ox, dy = y - lv->oy;
++	const float *m = lv->m;
++	float w = m[6] * dx + m[7] * dy + 1, u, v;
+ 
+-	*rx = lv->ox + lv->inv[0] * dx + lv->inv[2] * dy;
+-	*ry = lv->oy + lv->inv[1] * dx + lv->inv[3] * dy;
++	if (w < 0.01f)
++		w = 0.01f;
++	u = (m[0] * dx + m[2] * dy + m[4]) / w;
++	v = (m[1] * dx + m[3] * dy + m[5]) / w;
++	a[0] = (m[0] - u * m[6]) / w;
++	a[1] = (m[1] - v * m[6]) / w;
++	a[2] = (m[2] - u * m[7]) / w;
++	a[3] = (m[3] - v * m[7]) / w;
++	*tx = u + lv->ox;
++	*ty = v + lv->oy;
+ }
+ 
+ /** The box around where a rectangle lands. */
+@@ -5557,6 +5580,11 @@ static void html_transform_rect(const struct html_transform_level *lv,
+ 		if (ty > maxy) maxy = ty;
+ 	}
+ 
++	/* a plane coming up to the eye reaches as far as one likes */
++	if (minx < -1000000) minx = -1000000;
++	if (miny < -1000000) miny = -1000000;
++	if (maxx > 1000000) maxx = 1000000;
++	if (maxy > 1000000) maxy = 1000000;
+ 	out->x0 = (int) floorf(minx);
+ 	out->y0 = (int) floorf(miny);
+ 	out->x1 = (int) ceilf(maxx);
+@@ -5566,12 +5594,21 @@ static void html_transform_rect(const struct html_transform_level *lv,
+ #define HTML_TRANSFORM_FORWARD(lvvar, ctxvar, call)			\
+ 	do {								\
+ 		struct redraw_context rctx_ = *(ctxvar);		\
+-		html_transform_depth--;					\
++		html_transform_depth -= (lvvar)->span;			\
+ 		rctx_.plot = (lvvar)->real;				\
+ 		res = (call);						\
+-		html_transform_depth++;					\
++		html_transform_depth += (lvvar)->span;			\
+ 	} while (0)
+ 
++/** Whether a clip has a side no nearer than all of a plane, which one seen
++ * in perspective ends at on the page (VitaSurf): it cuts nothing, and
++ * where it would land says nothing. */
++static inline bool html_transform_unclipped(const struct rect *clip)
++{
++	return clip->x0 <= -1000000 || clip->y0 <= -1000000 ||
++			clip->x1 >= 1000000 || clip->y1 >= 1000000;
++}
++
+ static nserror html_transform_clip(const struct redraw_context *ctx,
+ 		const struct rect *clip)
+ {
+@@ -5580,7 +5617,10 @@ static nserror html_transform_clip(const struct redraw_context *ctx,
+ 	struct rect r;
+ 	nserror res;
+ 
+-	html_transform_rect(lv, clip, &r, false);
++	if (html_transform_unclipped(clip))
++		r = lv->outer;
++	else
++		html_transform_rect(lv, clip, &r, false);
+ 	if (r.x0 < lv->outer.x0) r.x0 = lv->outer.x0;
+ 	if (r.y0 < lv->outer.y0) r.y0 = lv->outer.y0;
+ 	if (r.x1 > lv->outer.x1) r.x1 = lv->outer.x1;
+@@ -5592,9 +5632,12 @@ static nserror html_transform_clip(const struct redraw_context *ctx,
+ }
+ 
+ static int html_transform_radius(const struct html_transform_level *lv,
+-		int radius)
++		int x, int y, int radius)
+ {
+-	float det = lv->m[0] * lv->m[3] - lv->m[1] * lv->m[2];
++	float a[4], tx, ty, det;
++
++	html_transform_near(lv, x, y, a, &tx, &ty);
++	det = a[0] * a[3] - a[1] * a[2];
+ 
+ 	if (det < 0)
+ 		det = -det;
+@@ -5613,7 +5656,7 @@ static nserror html_transform_arc(const struct redraw_context *ctx,
+ 	html_transform_point(lv, x, y, &tx, &ty);
+ 	HTML_TRANSFORM_FORWARD(lv, ctx, rctx_.plot->arc(&rctx_, pstyle,
+ 			(int) (tx + 0.5f), (int) (ty + 0.5f),
+-			html_transform_radius(lv, radius), angle1, angle2));
++			html_transform_radius(lv, x, y, radius), angle1, angle2));
+ 	return res;
+ }
+ 
+@@ -5628,7 +5671,7 @@ static nserror html_transform_disc(const struct redraw_context *ctx,
+ 	html_transform_point(lv, x, y, &tx, &ty);
+ 	HTML_TRANSFORM_FORWARD(lv, ctx, rctx_.plot->disc(&rctx_, pstyle,
+ 			(int) (tx + 0.5f), (int) (ty + 0.5f),
+-			html_transform_radius(lv, radius)));
++			html_transform_radius(lv, x, y, radius)));
+ 	return res;
+ }
+ 
+@@ -5745,26 +5788,74 @@ static nserror html_transform_polygon(const struct redraw_context *ctx,
+ 	return res;
+ }
+ 
++/** A path's points through a level, each by itself; the caller frees it. */
++static float *html_transform_path_points(
++		const struct html_transform_level *lv,
++		const float *p, unsigned int n, const float t[6])
++{
++	float *q = malloc(sizeof(float) * (n == 0 ? 1 : n));
++	unsigned int i = 0, j, k;
++
++	if (q == NULL)
++		return NULL;
++	while (i < n) {
++		int op = (int) p[i];
++
++		k = op == PLOTTER_PATH_BEZIER ? 3 :
++				op == PLOTTER_PATH_CLOSE ? 0 : 1;
++		q[i] = p[i];
++		i++;
++		for (j = 0; j < k && i + 1 < n; j++, i += 2) {
++			float x = t[0] * p[i] + t[2] * p[i + 1] + t[4];
++			float y = t[1] * p[i] + t[3] * p[i + 1] + t[5];
++
++			html_transform_point(lv, x, y, &q[i], &q[i + 1]);
++		}
++		if (j < k) {
++			/* cut short: nothing more is read from it */
++			for (; i < n; i++)
++				q[i] = p[i];
++		}
++	}
++	return q;
++}
++
+ static nserror html_transform_path(const struct redraw_context *ctx,
+ 		const plot_style_t *pstyle, const float *p, unsigned int n,
+ 		const float transform[6])
+ {
+ 	struct html_transform_level *lv =
+ 			&html_transform_stack[html_transform_depth - 1];
+-	float t[6];
+-	const float *m = lv->m;
++	float t[6], m[4], fx = transform[4], fy = transform[5], tx, ty;
+ 	plot_style_t scaled;
++	float *q = NULL;
+ 	nserror res;
+ 
+-	/* ours after theirs: M T p + (O - M O) */
+-	t[0] = m[0] * transform[0] + m[2] * transform[1];
+-	t[1] = m[1] * transform[0] + m[3] * transform[1];
+-	t[2] = m[0] * transform[2] + m[2] * transform[3];
+-	t[3] = m[1] * transform[2] + m[3] * transform[3];
+-	t[4] = m[0] * transform[4] + m[2] * transform[5] +
+-			lv->ox - (m[0] * lv->ox + m[2] * lv->oy);
+-	t[5] = m[1] * transform[4] + m[3] * transform[5] +
+-			lv->oy - (m[1] * lv->ox + m[3] * lv->oy);
++	/* ours after theirs, M (T p - f) + t */
++	if (n > 2) {
++		fx += transform[0] * p[1] + transform[2] * p[2];
++		fy += transform[1] * p[1] + transform[3] * p[2];
++	}
++	html_transform_near(lv, fx, fy, m, &tx, &ty);
++	if (lv->m[6] != 0 || lv->m[7] != 0) {
++		/* with perspective no matrix does it: point by point */
++		static const float same[6] = { 1, 0, 0, 1, 0, 0 };
++
++		q = html_transform_path_points(lv, p, n, transform);
++		if (q == NULL)
++			return NSERROR_NOMEM;
++		p = q;
++		memcpy(t, same, sizeof(t));
++	} else {
++		t[0] = m[0] * transform[0] + m[2] * transform[1];
++		t[1] = m[1] * transform[0] + m[3] * transform[1];
++		t[2] = m[0] * transform[2] + m[2] * transform[3];
++		t[3] = m[1] * transform[2] + m[3] * transform[3];
++		t[4] = m[0] * (transform[4] - fx) +
++				m[2] * (transform[5] - fy) + tx;
++		t[5] = m[1] * (transform[4] - fx) +
++				m[3] * (transform[5] - fy) + ty;
++	}
+ 
+ 	/* a stroke is as much wider as what it goes round is larger */
+ 	scaled = *pstyle;
+@@ -5772,6 +5863,7 @@ static nserror html_transform_path(const struct redraw_context *ctx,
+ 			sqrtf(fabsf(m[0] * m[3] - m[1] * m[2])) + 0.5f);
+ 	HTML_TRANSFORM_FORWARD(lv, ctx, rctx_.plot->path(&rctx_, &scaled, p, n,
+ 			t));
++	free(q);
+ 	return res;
+ }
+ 
+@@ -6034,6 +6126,14 @@ static const struct plotter_table html_transform_plotters = {
+ 	.option_knockout = false,
+ };
+ 
++/* exported interface documented in html/private.h */
++bool html_plot_turned(const struct redraw_context *ctx)
++{
++	return ctx->plot == &html_transform_plotters &&
++			html_transform_depth > 0 &&
++			!html_transform_stack[html_transform_depth - 1].axis;
++}
++
+ /* exported, documented in content/handlers/html/font.h */
+ nserror html_redraw_turned_text(const struct redraw_context *ctx,
+ 		const plot_font_style_t *fstyle, float x, float y,
+@@ -6049,6 +6149,9 @@ nserror html_redraw_turned_text(const struct redraw_context *ctx,
+ 
+ 	lv = &html_transform_stack[html_transform_depth++];
+ 	lv->real = ctx->plot;
++	lv->span = 1;
++	memset(lv->m, 0, sizeof(lv->m));
++	memset(lv->inv, 0, sizeof(lv->inv));
+ 	lv->m[0] = c;
+ 	lv->m[1] = s;
+ 	lv->m[2] = -s;
+@@ -6070,6 +6173,75 @@ nserror html_redraw_turned_text(const struct redraw_context *ctx,
+ 	return res;
+ }
+ 
++/** The clip a level paints within, in its own coordinates, a pixel more
++ * each way for rounding. */
++static void html_transform_clip_back(const struct html_transform_level *lv,
++		const struct rect *clip, struct rect *out)
++{
++	int i;
++
++	/* part of it beyond where the plane goes off to: all of the plane */
++	for (i = 0; i < 4; i++) {
++		float x = ((i & 1) ? clip->x1 : clip->x0) - lv->ox;
++		float y = ((i & 2) ? clip->y1 : clip->y0) - lv->oy;
++
++		if (lv->inv[6] * x + lv->inv[7] * y + 1 < 0.01f) {
++			out->x0 = out->y0 = -1000000;
++			out->x1 = out->y1 = 1000000;
++			return;
++		}
++	}
++	html_transform_rect(lv, clip, out, true);
++	out->x0--;
++	out->y0--;
++	out->x1++;
++	out->y1++;
++}
++
++/** Make a level \a lv, inside \a up, take what it paints through both;
++ * false, and as it was, if they cannot be one. */
++static bool html_transform_join(const struct html_transform_level *up,
++		struct html_transform_level *lv)
++{
++	double a[9], b[9], o[9];
++	float m[8], inv[8];
++	double dx = lv->ox - up->ox, dy = lv->oy - up->oy;
++	int i, j;
++
++	/* up's, from lv's origin: T(-d) U T(d) */
++	a[0] = up->m[0]; a[1] = up->m[2]; a[2] = up->m[4];
++	a[3] = up->m[1]; a[4] = up->m[3]; a[5] = up->m[5];
++	a[6] = up->m[6]; a[7] = up->m[7]; a[8] = 1;
++	for (i = 0; i < 3; i++)
++		a[i * 3 + 2] += a[i * 3] * dx + a[i * 3 + 1] * dy;
++	for (j = 0; j < 3; j++) {
++		a[j] -= dx * a[6 + j];
++		a[3 + j] -= dy * a[6 + j];
++	}
++	b[0] = lv->m[0]; b[1] = lv->m[2]; b[2] = lv->m[4];
++	b[3] = lv->m[1]; b[4] = lv->m[3]; b[5] = lv->m[5];
++	b[6] = lv->m[6]; b[7] = lv->m[7]; b[8] = 1;
++	for (i = 0; i < 3; i++)
++		for (j = 0; j < 3; j++)
++			o[i * 3 + j] = a[i * 3] * b[j] +
++					a[i * 3 + 1] * b[3 + j] +
++					a[i * 3 + 2] * b[6 + j];
++	if (o[8] < 0.000001)
++		return false;
++	m[0] = o[0] / o[8]; m[2] = o[1] / o[8]; m[4] = o[2] / o[8];
++	m[1] = o[3] / o[8]; m[3] = o[4] / o[8]; m[5] = o[5] / o[8];
++	m[6] = o[6] / o[8]; m[7] = o[7] / o[8];
++	/* so nearly upright that it is */
++	for (i = 0; i < 8; i++)
++		if (fabsf(m[i]) < (i < 6 ? 0.00001f : 0.0000001f))
++			m[i] = 0;
++	if (!box_transform_invert(m, inv))
++		return false;
++	memcpy(lv->m, m, sizeof(m));
++	memcpy(lv->inv, inv, sizeof(inv));
++	return true;
++}
++
+ /**
+  * Put a box's transform in front of the plotters (VitaSurf).
+  *
+@@ -6090,8 +6262,8 @@ static int html_transform_push(const html_content *html, struct box *box,
+ 		const struct rect *clip, const struct redraw_context **ctx,
+ 		struct redraw_context *fctx, struct rect *bclip)
+ {
+-	struct html_transform_level *lv;
+-	float m[4], det;
++	struct html_transform_level *lv, *up = NULL;
++	float m[8];
+ 	int ox, oy;
+ 
+ 	if (box->style == NULL ||
+@@ -6099,34 +6271,61 @@ static int html_transform_push(const html_content *html, struct box *box,
+ 					false)
+ 		return 0;
+ 
+-	det = m[0] * m[3] - m[1] * m[2];
+-	if (det > -0.0001f && det < 0.0001f)
+-		return -1;
++	if (html_transform_depth >= HTML_TRANSFORM_DEPTH) {
++		float inv[8];
+ 
+-	if (html_transform_depth >= HTML_TRANSFORM_DEPTH)
+-		return 0;
++		return box_transform_invert(m, inv) ? 0 : -1;
++	}
+ 
+-	lv = &html_transform_stack[html_transform_depth++];
+-	lv->real = (*ctx)->plot;
++	lv = &html_transform_stack[html_transform_depth];
++	if (scale > 0) {
++		m[4] *= scale;
++		m[5] *= scale;
++		m[6] /= scale;
++		m[7] /= scale;
++	}
++	if (!box_transform_invert(m, lv->inv))
++		return -1;
+ 	memcpy(lv->m, m, sizeof(m));
+-	lv->inv[0] = m[3] / det;
+-	lv->inv[1] = -m[1] / det;
+-	lv->inv[2] = -m[2] / det;
+-	lv->inv[3] = m[0] / det;
+ 	lv->ox = (x_parent + box->x - box->border[LEFT].width + ox) * scale;
+ 	lv->oy = (y_parent + box->y - box->border[TOP].width + oy) * scale;
+-	lv->outer = *clip;
+-	lv->axis = (m[1] > -0.0001f && m[1] < 0.0001f &&
+-			m[2] > -0.0001f && m[2] < 0.0001f);
+-	lv->sy = sqrtf(m[2] * m[2] + m[3] * m[3]);
+ 
+ 	/* the clip the box should test itself and its children against,
+ 	 * in the coordinates it paints in; a pixel each way for rounding */
+-	html_transform_rect(lv, clip, bclip, true);
+-	bclip->x0--;
+-	bclip->y0--;
+-	bclip->x1++;
+-	bclip->y1++;
++	html_transform_clip_back(lv, clip, bclip);
++
++	/*
++	 * Right in front of another level, with nothing between, the two are
++	 * one (VitaSurf): what is painted through both is rounded to pixels
++	 * once, and a side of a cube whose parent is seen edge on, stretched
++	 * by its own way back through that, is drawn as it is seen.
++	 */
++	if ((*ctx)->plot == &html_transform_plotters &&
++			html_transform_depth > 0)
++		up = &html_transform_stack[html_transform_depth - 1];
++	if (up != NULL && html_transform_join(up, lv)) {
++		struct rect r;
++
++		lv->real = up->real;
++		lv->span = up->span + 1;
++		if (html_transform_unclipped(clip))
++			r = up->outer;
++		else
++			html_transform_rect(up, clip, &r, false);
++		lv->outer.x0 = r.x0 > up->outer.x0 ? r.x0 : up->outer.x0;
++		lv->outer.y0 = r.y0 > up->outer.y0 ? r.y0 : up->outer.y0;
++		lv->outer.x1 = r.x1 < up->outer.x1 ? r.x1 : up->outer.x1;
++		lv->outer.y1 = r.y1 < up->outer.y1 ? r.y1 : up->outer.y1;
++	} else {
++		lv->real = (*ctx)->plot;
++		lv->span = 1;
++		lv->outer = *clip;
++	}
++	html_transform_depth++;
++	lv->axis = (lv->m[1] > -0.0001f && lv->m[1] < 0.0001f &&
++			lv->m[2] > -0.0001f && lv->m[2] < 0.0001f &&
++			lv->m[6] == 0 && lv->m[7] == 0);
++	lv->sy = sqrtf(lv->m[2] * lv->m[2] + lv->m[3] * lv->m[3]);
+ 
+ 	*fctx = **ctx;
+ 	fctx->plot = &html_transform_plotters;
+@@ -6227,6 +6426,9 @@ struct html_z_entry {
+ 	colour bg;
+ 	struct redraw_context ctx;
+ 	int32_t z;
++	/** how far towards the reader it is, before that, in pixels, for a
++	 * box in its context's 3d space (VitaSurf) */
++	int32_t depth;
+ 	uint32_t seq;
+ 	/** where it stands in tree order among the boxes its stacking
+ 	 * context set aside (VitaSurf): the places, from the context down,
+@@ -6245,6 +6447,9 @@ struct html_z_entry {
+ 
+ struct html_z_list {
+ 	struct box *root;
++	/** whether the root's children are in a 3d space with it, painted
++	 * from the furthest (VitaSurf) */
++	bool deep;
+ 	struct html_z_entry *e;
+ 	unsigned n, alloc;
+ 	uint32_t seq;
+@@ -6981,6 +7186,7 @@ static bool html_composite_boxes_draw(const struct redraw_context *ctx,
+ 	if (html_z_depth < HTML_Z_DEPTH) {
+ 		zl = &html_z_stack[html_z_depth++];
+ 		zl->root = NULL;
++		zl->deep = false;
+ 		zl->n = 0;
+ 		zl->seq = 0;
+ 		zl->n_neg = 0;
+@@ -8152,19 +8358,62 @@ static bool html_z_deferrable(const struct box *box)
+ 	return html_z_index(box) >= 0;
+ }
+ 
+-static bool html_z_defer(struct box *box, int x_parent, int y_parent,
++/**
++ * Whether a box is in the 3d space of the stacking context's root, which
++ * is its parent, and has a place of its own in it (VitaSurf): a card's
++ * faces, a cube's sides, a carousel's panels. \a depth is updated to how
++ * far towards the reader its middle is, in whole pixels, those within one
++ * being painted in tree order.
++ */
++static bool html_z_in_space(const html_content *html, const struct box *box,
++		const struct box *root, int32_t *depth)
++{
++	css_fixed len;
++	css_unit unit;
++	float d;
++
++	switch (box->type) {
++	case BOX_BLOCK:
++	case BOX_INLINE_BLOCK:
++	case BOX_FLEX:
++	case BOX_INLINE_FLEX:
++	case BOX_TABLE:
++		break;
++	default:
++		return false;
++	}
++	if (box->style == NULL || box_styled_parent(box) != root ||
++			(css_computed_transform(box->style, &len, &unit, &len,
++				&unit) != CSS_TRANSFORM_SET &&
++			 !html_z_deferrable(box)))
++		return false;
++	d = box_depth(&html->unit_len_ctx, box);
++	if (!(d > -1000000))
++		d = -1000000;
++	if (d > 1000000)
++		d = 1000000;
++	*depth = (int32_t) floorf(d + 0.5f);
++	return true;
++}
++
++static bool html_z_defer(const html_content *html, struct box *box,
++		int x_parent, int y_parent,
+ 		const struct rect *clip, colour bg,
+ 		const struct redraw_context *ctx)
+ {
+ 	struct html_z_list *l = html_z_top;
+ 	struct html_z_entry *e;
++	int32_t depth = 0;
++	bool deep;
+ 
+ 	/* found ahead and painted under the in-flow content */
+ 	if ((box->flags & Z_NEG_ASIDE) && box != html_z_painting)
+ 		return true;
+ 	if (l == NULL || box == l->root || box == html_z_painting ||
+-			box == html_composite_active ||
+-			!html_z_deferrable(box))
++			box == html_composite_active)
++		return false;
++	deep = l->deep && html_z_in_space(html, box, l->root, &depth);
++	if (!deep && !html_z_deferrable(box))
+ 		return false;
+ 	if (l->n == l->alloc) {
+ 		unsigned grown = l->alloc > 0 ? l->alloc * 2 : 16;
+@@ -8183,6 +8432,7 @@ static bool html_z_defer(struct box *box, int x_parent, int y_parent,
+ 	e->bg = bg;
+ 	e->ctx = *ctx;
+ 	e->z = html_z_index(box);
++	e->depth = depth;
+ 	e->seq = l->seq++;
+ 	/* its place in tree order: under the set-aside box being
+ 	 * painted, after what that one set aside before it, or among the
+@@ -8215,6 +8465,8 @@ static int html_z_cmp(const void *a, const void *b)
+ 
+ 	unsigned i, n;
+ 
++	if (x->depth != y->depth)
++		return x->depth < y->depth ? -1 : 1;
+ 	if (x->z != y->z)
+ 		return x->z < y->z ? -1 : 1;
+ 	/* in tree order (VitaSurf): z-index auto and 0 are painted
+@@ -8306,7 +8558,7 @@ static bool html_z_own_context(const html_content *html,
+ 		const struct box *box)
+ {
+ 	css_fixed op = INTTOFIX(1);
+-	float m[4];
++	float m[8];
+ 	int ox, oy;
+ 
+ 	if (css_computed_position(box->style) != CSS_POSITION_STATIC &&
+@@ -8538,34 +8790,6 @@ static bool html_in_fixed(const struct box *box)
+  * opacity at all paints nothing. The drawing itself is
+  * html_redraw_box_inner().
+  */
+-/**
+- * Whether a box is turned to face away from the reader (VitaSurf): the
+- * transforms of it and its ancestors, projected onto the page, mirror
+- * it an odd number of times, as rotateY(180deg) does. One turned edge
+- * on is not seen either.
+- */
+-static bool html_faces_away(const html_content *html, const struct box *box)
+-{
+-	const struct box *b;
+-	bool away = false;
+-
+-	for (b = box; b != NULL; b = b->parent) {
+-		float m[4];
+-		int ox, oy;
+-		float d;
+-
+-		if (b->style == NULL || !box_transform(&html->unit_len_ctx,
+-				b, m, &ox, &oy))
+-			continue;
+-		d = m[0] * m[3] - m[1] * m[2];
+-		if (d > -0.0001f && d < 0.0001f)
+-			return true;
+-		if (d < 0)
+-			away = !away;
+-	}
+-	return away;
+-}
+-
+ /*
+  * Whether a box and everything in it lies outside what is being drawn
+  * (VitaSurf). Its descendant bbox covers its shadows, outline, blur and
+@@ -8786,7 +9010,7 @@ static bool html_redraw_box_work(const html_content *html, struct box *box,
+ 	int transformed;
+ 	bool vertical;
+ 	bool ok;
+-	bool context;
++	bool context, deep = false;
+ 	struct html_z_list *z_outer = html_z_top, *zl = NULL;
+ 
+ 	if (html_box_culled(html, box, x_parent, y_parent, clip, scale)) {
+@@ -8796,14 +9020,14 @@ static bool html_redraw_box_work(const html_content *html, struct box *box,
+ 	vitasurf_redraw_boxes++;
+ 
+ 	/* a positioned box waits for its stacking context (VitaSurf) */
+-	if (html_z_defer(box, x_parent, y_parent, clip,
++	if (html_z_defer(html, box, x_parent, y_parent, clip,
+ 			current_background_color, ctx))
+ 		return true;
+ 
+ 	/* backface-visibility: hidden on a box turned away (VitaSurf) */
+ 	if (box->style != NULL && css_computed_backface_visibility(
+ 			box->style) == CSS_BACKFACE_VISIBILITY_HIDDEN &&
+-			html_faces_away(html, box))
++			box_faces_away(&html->unit_len_ctx, box))
+ 		return true;
+ 
+ 	/* a box cut to a clip-path circle or ellipse (VitaSurf) */
+@@ -8896,10 +9120,12 @@ static bool html_redraw_box_work(const html_content *html, struct box *box,
+ 			 css_computed_position(box->style) !=
+ 					CSS_POSITION_STATIC &&
+ 			 css_computed_z_index(box->style, &(int32_t){0}) ==
+-					CSS_Z_INDEX_SET);
++					CSS_Z_INDEX_SET) ||
++			(deep = box_preserves_3d(box));
+ 	if (context && html_z_depth < HTML_Z_DEPTH) {
+ 		zl = &html_z_stack[html_z_depth++];
+ 		zl->root = box;
++		zl->deep = deep || box_preserves_3d(box);
+ 		zl->n = 0;
+ 		zl->seq = 0;
+ 		zl->n_neg = 0;
+diff --git a/content/handlers/html/redraw_border.c b/content/handlers/html/redraw_border.c
+index 1057404..8440e0a 100644
+--- a/content/handlers/html/redraw_border.c
++++ b/content/handlers/html/redraw_border.c
+@@ -1935,7 +1935,8 @@ html_plot_rounded_ring(const struct redraw_context *ctx, colour c,
+ 
+ 	if (bw <= 0)
+ 		return NSERROR_OK;
+-	if (rounded_ring_smooth(ctx, c, r, radii, bw, &res))
++	if (!html_plot_turned(ctx) &&
++			rounded_ring_smooth(ctx, c, r, radii, bw, &res))
+ 		return res;
+ 
+ 	/* a stroke along the middle of the ring */
+@@ -1971,13 +1972,17 @@ html_plot_rounded_fill(const struct redraw_context *ctx,
+ 	    border_box->y1 > border_box->y0) {
+ 		nserror res = NSERROR_OK;
+ 
++		/* turned, each piece would be a shape of its own, with
++		 * seams where they meet */
++		if (html_plot_turned(ctx))
++			goto path;
+ 		if (rounded_fill_smooth(ctx, pstyle, border_box, radii,
+ 					&res)) {
+ 			return res;
+ 		}
+ 		return rounded_fill_spans(ctx, pstyle, border_box, radii);
+ 	}
+-
++path:
+ 	n = rounded_rect_path(path, sizeof(path) / sizeof(path[0]),
+ 			      border_box, radii);
+ 	if (n == 0) {

@@ -1,0 +1,41 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Outlines, shadows and rounded corners of inlines, and borders of no colour</title>
+<!-- painted: 351,8=#9a9a9a 429,7=#9a9a9a 469,37=#cc0000 509,48=#cc0000 551,7=#545454 558,7=#545454
+  353,46=#eeeeee 449,16=#eeeeee 581,34=#a8a8a8 71,37=#0066cc 85,44=#0066cc 206,35=#0066cc
+  241,13=#0066cc 538,49=#a8a8a8 68,64=#0066cc 205,53=#0066cc 323,79=#9a9a9a 377,76=#eeeeee
+  448,76=#eeeeee 472,50=#cc0000 500,54=#cc0000 531,50=#545454 535,52=#a8a8a8 588,51=#a8a8a8
+  145,64=#0066cc 416,65=#9a9a9a 469,93=#ff0000 502,73=#ff0000 531,70=#9b9b9b 569,65=#9b9b9b
+  518,85=#780000 573,74=#efefef 536,72=#efefef 472,79=#780000 127,82=#ff0000 197,83=#ff0000
+  268,81=#ff0000 36,82=#aaaaaa 53,104=#aaaaaa 99,115=#ff0000 321,102=#9a9a9a 355,113=#eeeeee
+  395,104=#9a9a9a 437,114=#eeeeee 460,104=#ff0000 472,109=#780000 500,102=#ff0000 514,101=#780000
+  540,109=#9b9b9b 549,113=#efefef 578,105=#9b9b9b 566,112=#efefef 210,104=#ff0000 243,107=#ff0000
+  46,108=#333333 59,113=#ff0000 16,177=#ff0000 150,178=#ff0000 215,152=#ff0000 243,178=#ff0000
+  78,161=#ffdd88 152,161=#ffdd88 161,161=#ffdd88 261,166=#ffdd88 62,200=#ffdd88 60,223=#ff0000
+  9,220=#000000 83,219=#000000 163,219=#000000 290,244=#000000 79,224=#ff0000 62,250=#000000
+  81,250=#000000 187,250=#000000 285,250=#000000 341,43=#ffffff 438,25=#ffffff 519,4=#ffffff
+  567,3=#ffffff 63,9=#ffffff 101,35=#ffffff 180,42=#ffffff 267,20=#ffffff 26,63=#ffffff
+  203,52=#ffffff 367,76=#ffffff 403,56=#ffffff 489,55=#ffffff 572,55=#ffffff 99,87=#ffffff
+  252,80=#ffffff 43,138=#ffffff 90,139=#ffffff 381,113=#ffffff 449,115=#ffffff 543,116=#ffffff
+  578,116=#ffffff 187,148=#ffffff 269,109=#ffffff 68,179=#ffffff 241,180=#ffffff 103,179=#ffffff
+  221,179=#ffffff 7,226=#ffffff 82,247=#ffffff 225,248=#ffffff 240,221=#ffffff 31,252=#ffffff
+  239,252=#ffffff 89,252=#ffffff 194,252=#ffffff -->
+<style>
+body { margin: 0; background: #fff; font: 16px/30px "DejaVu Sans"; width: 300px }
+p { margin: 10px }
+b { font-weight: normal; color: transparent }
+div, hr, table, iframe, fieldset { position: absolute; width: 60px; height: 50px; margin: 0; padding: 0; box-sizing: border-box }
+</style>
+<body>
+<p><b>Some <a style="outline:2px solid #06c;outline-offset:2px">focused link</a> and <a style="outline:2px solid #06c">one that breaks over the line end</a> here.</b>
+<p><b>A <kbd style="border:3px solid #aaa;border-radius:6px;box-shadow:0 4px 0 #333;padding:0 4px;font-family:inherit">Ctrl</kbd> + <span style="border:4px solid red;border-radius:10px;padding:0 6px">solid that also breaks over a line</span> end</b>
+<p><b><span style="background:#fd8;border-radius:10px;padding:2px 6px;box-shadow:0 0 0 3px red">pill that is broken across two lines of text</span></b>
+<p style="outline:1px solid"><b>edge <a style="outline:3px solid red">last</a></b></p>
+<div style="left:320px;top:5px;border:10px inset"></div>
+<div style="left:390px;top:5px;border:10px groove;color:#c00"></div>
+<div style="left:460px;top:5px;border:10px solid;color:#c00"></div>
+<div style="left:530px;top:5px;border:10px inset #000"></div>
+<hr style="left:320px;top:65px;border-width:10px">
+<iframe style="left:390px;top:65px;border-width:10px"></iframe>
+<table border=10 style="left:460px;top:65px;color:#c00"><td></table>
+<fieldset style="left:530px;top:65px;border-width:10px"></fieldset>

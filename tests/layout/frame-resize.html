@@ -1,0 +1,29 @@
+<!DOCTYPE html><meta charset=utf-8><title>A frame that changes size</title>
+<!-- A frame's page is laid out again when its frame changes size, and built
+     again when a media query of its style sheets answers otherwise; its script
+     hears of both (VitaSurf). The Guardian's consent dialog opens in a frame
+     that begins with no size. A frame's scrollbars lie over its page and take
+     no room, as a scroll box's do. The answers are Chrome's. -->
+<style>body{margin:0}#f{border:0;width:300px;height:150px}#f.on{width:900px;height:300px;display:block}</style>
+<iframe id=f srcdoc="<!DOCTYPE html><style>body{margin:0}p{margin:0;height:10px;width:100px}b{display:none}@media(min-width:600px){p{width:500px}b{display:block;height:7px}}#v{width:50vw;height:5px}</style><p id=p>x</p><b id=b></b><div id=v></div><script>
+function s(w){var n=function(i){var r=document.getElementById(i).getBoundingClientRect();return r.width+'x'+r.height;};
+parent.postMessage([w,'inner '+innerWidth+'x'+innerHeight,'p '+n('p'),'b '+n('b'),'v '+n('v'),'mq '+matchMedia('(min-width:600px)').matches].join(', '),'*')}
+s('start');addEventListener('resize',function(){s('resize')});matchMedia('(min-width:600px)').addEventListener('change',function(e){s('change '+e.matches)});</script>"></iframe>
+<iframe id=g style="border:0;width:300px;height:150px" srcdoc="<!DOCTYPE html><style>body{margin:0}#t{height:400px}#v{width:50vw;height:5px}#u{height:10vh}</style><div id=t></div><div id=v></div><div id=u></div>"></iframe>
+<script>
+function size(w,want){var D=document.getElementById('g').contentWindow.document,r=function(i){return D.getElementById(i).getBoundingClientRect();},
+ g=w+' '+[D.documentElement.clientWidth,r('t').width,r('v').width,r('u').height].join();console.log(g===want?'PASS '+g:'FAIL '+g+', want '+want);}
+addEventListener('load',function(){var g=document.getElementById('g');size('tall','tall 300,300,150,15');g.style.width='500px';
+ setTimeout(function(){size('wide','wide 500,500,250,15');g.style.height='420px';setTimeout(function(){size('whole','whole 500,500,250,42');g.style.width=g.style.height='200px';
+ setTimeout(function(){size('back','back 200,200,100,20');},200);},200);},200);});
+var f=document.getElementById('f'),got=[],want=[
+'start, inner 300x150, p 100x10, b 0x0, v 150x5, mq false',
+'resize, inner 900x300, p 500x10, b 900x7, v 450x5, mq true',
+'change true, inner 900x300, p 500x10, b 900x7, v 450x5, mq true',
+'resize, inner 300x150, p 100x10, b 0x0, v 150x5, mq false',
+'change false, inner 300x150, p 100x10, b 0x0, v 150x5, mq false'],over=0;
+function end(){if(over++)return;want.forEach(function(w,i){console.log(got[i]===w?'PASS '+w:'FAIL '+got[i]+', want '+w);});}
+onmessage=function(e){got.push(e.data);
+ if(got.length===1)f.className='on';else if(got.length===3)f.className='';else if(got.length===5)end();};
+setTimeout(end,4000);
+</script>

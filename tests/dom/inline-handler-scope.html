@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<!-- An inline handler looks a name up in its element, the form and the document
+     before the window. Every element had a location, undefined, over the
+     window's: bild.de's page was emptied by the script that reads it so.
+     Expected as in Chrome. -->
+<body><script>
+var alpha = 'mine', profile = 'mine', valign = 'mine', left = 6, got = {};
+function is(n, a, b) {
+  console.log((a === b ? 'PASS ' : 'FAIL ') + n + (a === b ? '' : ': ' + a + ', not ' + b)); }
+function put(k, v) { got[k] = v; }
+</script>
+<form id=f><b id=b onclick="put('b', [typeof location, location === window.location, alpha, profile, valign, id].join())"></b>
+<input id=i type=button onclick="(async () => put('async', location.protocol + typeof action))()"></form>
+<a id=a onclick="put('var', [typeof location].join()); location.hash = 'here'; return false"></a>
+<script src="data:text/javascript,1" onload="put('script', typeof location)"></script>
+<script>
+onload = function () {
+  b.click(); i.click(); a.click();
+  is('names', got.b, 'object,true,mine,mine,mine,b');
+  is('in an async function, in a form', got.async, location.protocol + 'string');
+  is('a script that loads', got.script, 'object');
+  is('a link', got.var, 'object');
+  is('location is set', location.hash, '#here');
+  is('no element has it', 'location' in b || 'location' in document.createElement('script'), false);
+  is('the document does', document.location, location);
+  is('another document has none', document.implementation.createHTMLDocument('').location, null);
+  is('nor one from text', new DOMParser().parseFromString('<p>', 'text/html').location, null); };
+</script>

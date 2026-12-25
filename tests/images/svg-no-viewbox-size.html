@@ -1,0 +1,19 @@
+<!DOCTYPE html>
+<!-- An svg element with no viewBox has no ratio of its own; the answers are Chrome's. -->
+<body><svg id=a width=50></svg><svg id=b height=40></svg><svg id=c width=50><rect width=10 height=10 /></svg><svg id=d height=40><rect width=10 height=10 /></svg><svg id=e style="width:50px"><rect width=10 height=10 /></svg><svg id=f style="height:40px"><rect width=10 height=10 /></svg><svg id=g><rect width=10 height=10 /></svg><svg id=h width=50 viewBox="0 0 10 20"><rect width=10 height=10 /></svg><svg id=i style="max-width:100px"><rect width=10 height=10 /></svg><svg id=j style="max-height:100px" ><rect width=10 height=10 /></svg><svg id=k width=100 height=40 style="width:50px"><rect width=10 height=10 /></svg><svg id=l width=100 height=40 style="width:50px;height:auto"><rect width=10 height=10 /></svg><script>var out=[];function note(s){if(!/NOTHINGDROPPED/.test(s))out.push(s);}</script>
+<script>onload=function(){setTimeout(function(){[].forEach.call(document.querySelectorAll('svg'),function(s){var r=s.getBoundingClientRect();note(''+s.id+' '+r.width+'x'+r.height)})},300)}</script>
+<script>setTimeout(function(){var want=[
+ "a 50x150",
+ "b 300x40",
+ "c 50x150",
+ "d 300x40",
+ "e 50x150",
+ "f 300x40",
+ "g 300x150",
+ "h 50x100",
+ "i 100x150",
+ "j 300x100",
+ "k 50x40",
+ "l 50x20"
+ ];
+ for(var i=0;i<Math.max(out.length,want.length);i++)console.log((out[i]===want[i]?'PASS ':'FAIL ')+out[i]+(out[i]===want[i]?'':', Chrome: '+want[i]));},2500);</script>

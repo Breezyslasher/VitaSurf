@@ -1,0 +1,82 @@
+<!DOCTYPE html><meta charset=utf-8><title>Which boxes are painted over the content after them</title>
+<!-- An opacity, a transform, a filter, a blend mode, a clip-path, a mask, a
+     perspective, containment, isolation or will-change puts a box in the layer
+     of the positioned ones, and z-index works on flex and grid items.
+     The points and colours are Chrome's. -->
+<!-- painted: 70,85=#2222cc 104,87=#2222cc 69,34=#cd2525 48,39=#cd2525 48,76=#2222cc 26,30=#cd2525
+  20,48=#cd2525 76,96=#2222cc 87,63=#2222cc 69,53=#ca2225 93,79=#2222cc 78,46=#ca2225
+  188,45=#cc2222 180,55=#cc2222 232,82=#2222cc 179,22=#cc2222 198,86=#2222cc 168,61=#cc2222
+  249,71=#2222cc 191,77=#2222cc 216,33=#cc2222 170,32=#cc2222 209,98=#2222cc 241,49=#2222cc
+  377,91=#2222cc 338,29=#cc2222 386,75=#2222cc 349,65=#cc2222 350,81=#2222cc 377,63=#cc2222
+  363,23=#cc2222 397,64=#2222cc 343,92=#2222cc 337,56=#cc2222 400,50=#2222cc 350,19=#cc2222
+  514,46=#cc2222 488,52=#cc2222 531,51=#2222cc 498,16=#cc2222 513,96=#2222cc 547,92=#2222cc
+  493,40=#cc2222 544,48=#2222cc 519,67=#cc2222 517,80=#2222cc 499,64=#cc2222 532,77=#2222cc
+  700,95=#2222cc 613,53=#cc2222 643,21=#cc2222 662,21=#cc2222 615,19=#cc2222 702,63=#2222cc
+  619,31=#cc2222 666,46=#cc2222 667,75=#2222cc 693,47=#2222cc 656,31=#cc2222 649,67=#cc2222
+  798,44=#cc2222 822,91=#2222cc 855,64=#2222cc 790,15=#cc2222 817,36=#cc2222 802,57=#cc2222
+  802,12=#cc2222 811,77=#2222cc 761,11=#cc2222 841,80=#2222cc 815,62=#cc2222 794,28=#cc2222
+  84,171=#2222cc 54,151=#cc2222 33,175=#cc2222 102,200=#2222cc 66,141=#cc2222 72,227=#2222cc
+  77,196=#cc2222 25,149=#cc2222 43,156=#cc2222 33,141=#cc2222 23,181=#cc2222 43,228=#2222cc
+  177,168=#cc2222 181,145=#cc2222 238,216=#2222cc 223,175=#1c051c 203,172=#1c051c 207,144=#cc2222
+  236,195=#2222cc 216,151=#cc2222 169,150=#cc2222 222,213=#2222cc 232,206=#2222cc 245,227=#2222cc
+  312,158=#cc2222 366,209=#2222cc 351,223=#2222cc 323,152=#cc2222 400,187=#2222cc 369,147=#cc2222
+  362,170=#cc2222 336,161=#cc2222 387,202=#2222cc 377,213=#2222cc 365,186=#cc2222 401,173=#2222cc
+  549,206=#2222cc 526,144=#cc2222 479,157=#cc2222 493,160=#cc2222 536,202=#2222cc 490,185=#cc2222
+  542,225=#2222cc 523,197=#cc2222 506,198=#cc2222 469,195=#cc2222 534,178=#2222cc 520,162=#cc2222
+  647,159=#cc2222 689,207=#2222cc 622,180=#cc2222 659,220=#2222cc 660,180=#cc2222 613,164=#cc2222
+  641,204=#2222cc 665,190=#cc2222 633,143=#cc2222 621,147=#cc2222 656,202=#2222cc 626,160=#cc2222
+  804,210=#2222cc 835,173=#2222cc 813,204=#2222cc 773,174=#cc2222 815,177=#cc2222 782,184=#cc2222
+  851,185=#2222cc 826,224=#2222cc 766,154=#cc2222 823,197=#cc2222 854,202=#2222cc 789,158=#cc2222
+  91,309=#2222cc 50,315=#cc2222 23,313=#cc2222 70,312=#cc2222 43,277=#cc2222 28,292=#cc2222
+  89,333=#2222cc 58,339=#2222cc 76,291=#cc2222 43,323=#cc2222 112,316=#2222cc 93,347=#2222cc
+  184,274=#cc2222 244,345=#2222cc 194,293=#cc2222 217,315=#cc2222 207,326=#cc2222 168,326=#cc2222
+  230,344=#2222cc 178,317=#cc2222 201,315=#cc2222 223,326=#cc2222 228,287=#cc2222 204,299=#cc2222
+  322,313=#cc2222 402,348=#2222cc 356,297=#cc2222 355,278=#cc2222 386,302=#2222cc 394,323=#2222cc
+  346,313=#cc2222 344,274=#cc2222 412,294=#2222cc 318,275=#cc2222 370,277=#cc2222 387,333=#2222cc
+  472,282=#cd2525 517,330=#2222cc 486,297=#cd2525 499,283=#cd2525 509,312=#2222cc 542,337=#2222cc
+  515,284=#cd2525 525,295=#cd2525 498,343=#2222cc 532,331=#2222cc 516,301=#2222cc 530,314=#2222cc
+  678,345=#2525cd 645,277=#cc2222 695,351=#2525cd 700,314=#2525cd 680,316=#2525cd 625,296=#cc2222
+  653,355=#2525cd 641,296=#cc2222 649,329=#2522ca 670,309=#2522ca 706,346=#2525cd 638,313=#cc2222
+  829,352=#2222cc 842,307=#2222cc 821,339=#2222cc 823,297=#02aa02 806,347=#2222cc 776,274=#02aa02
+  797,309=#2222cc 815,280=#02aa02 802,276=#02aa02 777,307=#02aa02 765,303=#02aa02 797,289=#02aa02
+  100,477=#2222cc 24,403=#cc2222 83,458=#2222cc 49,441=#cc2222 46,424=#cc2222 14,434=#cc2222
+  62,412=#cc2222 82,476=#2222cc 34,438=#cc2222 93,449=#2222cc 87,438=#2222cc 51,467=#2222cc
+  253,431=#2222cc 221,460=#cc2222 212,430=#cc2222 185,413=#cc2222 265,428=#2222cc 224,412=#cc2222
+  251,466=#2222cc 170,446=#cc2222 212,449=#cc2222 163,424=#cc2222 248,452=#2222cc 167,403=#cc2222
+  337,438=#02aa02 355,405=#cc2424 362,431=#02aa02 369,449=#02aa02 322,434=#cc2424 346,411=#02aa02
+  356,421=#02aa02 394,421=#02aa02 378,437=#02aa02 317,408=#cc2424 350,457=#02aa02 405,449=#02aa02
+  533,432=#2222cc 551,451=#2222cc 496,461=#2222cc 523,419=#cc2222 480,456=#cc2222 467,411=#cc2222
+  498,478=#2222cc 494,440=#cc2222 520,486=#2222cc 528,454=#cc2222 499,412=#cc2222 478,439=#cc2222
+  662,448=#2222cc 699,440=#2222cc 684,463=#2222cc 645,485=#2222cc 676,445=#2222cc 617,406=#cc2222
+  624,419=#cc2222 645,434=#2222cc 613,431=#cc2222 703,465=#2222cc 700,486=#2222cc 622,444=#cc2222
+  800,420=#cc2222 850,436=#2222cc 790,408=#cc2222 855,472=#2222cc 769,425=#cc2222 828,416=#cc2222
+  783,448=#cc2222 768,456=#cc2222 826,457=#cc2222 767,439=#cc2222 810,453=#cc2222 800,445=#cc2222 -->
+<style>
+body{margin:0;background:#fff}.g{position:absolute;width:140px;height:110px}
+.a{width:70px;height:60px;background:#c22}.b{width:70px;height:60px;background:#22c;margin:-30px 0 0 30px}
+.f{display:flex}.f .b{margin:20px 0 0 -30px}
+</style>
+<div class=g style="left:10px;top:10px"><div class=a style="opacity:.99"></div><div class=b></div></div>
+<div class=g style="left:160px;top:10px"><div class=a style="transform:scale(1.1)"></div><div class=b></div></div>
+<div class=g style="left:310px;top:10px"><div class=a style="transform:translateX(5px)"></div><div class=b></div></div>
+<div class=g style="left:460px;top:10px"><div class=a style="filter:brightness(1)"></div><div class=b></div></div>
+<div class=g style="left:610px;top:10px"><div class=a style="isolation:isolate"></div><div class=b></div></div>
+<div class=g style="left:760px;top:10px"><div class=a style="will-change:transform"></div><div class=b></div></div>
+<div class=g style="left:10px;top:140px"><div class=a style="clip-path:inset(0)"></div><div class=b></div></div>
+<div class=g style="left:160px;top:140px"><div class=a style="mix-blend-mode:multiply"></div><div class=b></div></div>
+<div class=g style="left:310px;top:140px"><div class=a style="perspective:100px"></div><div class=b></div></div>
+<div class=g style="left:460px;top:140px"><div class=a style="contain:paint"></div><div class=b></div></div>
+<div class=g style="left:610px;top:140px"><div class=a style="-webkit-mask-image:linear-gradient(#000,#000)"></div><div class=b></div></div>
+<div class=g style="left:760px;top:140px"><div class=a style="contain:layout"></div><div class=b></div></div>
+<div class="g f" style="left:10px;top:270px"><div class=a style="z-index:1"></div><div class=b></div></div>
+<div class="g f" style="left:160px;top:270px;display:grid"><div class=a style="z-index:1;grid-area:1/1"></div><div class=b style="grid-area:1/1;margin:20px 0 0 20px"></div></div>
+<div class="g f" style="left:310px;top:270px"><div class=a></div><div class=b style="z-index:-1"></div></div>
+<div class=g style="left:460px;top:270px"><div class=a style="opacity:.99"></div><div class=b style="position:relative"></div></div>
+<div class=g style="left:610px;top:270px"><div class=a style="position:relative"></div><div class=b style="opacity:.99"></div></div>
+<div class=g style="left:760px;top:270px"><div class=a style="opacity:.99"><div style="position:relative;z-index:5;width:80px;height:50px;background:#0a0"></div></div><div class=b style="position:relative;z-index:1"></div></div>
+<div class=g style="left:10px;top:400px"><div class=a style="float:left;transform:rotate(10deg)"></div><div style="width:60px;height:60px;float:left;margin:20px 0 0 -30px;background:#22c"></div></div>
+<div class=g style="left:160px;top:400px"><span class=a style="display:inline-block;transform:rotate(10deg)"></span><span class=b style="display:inline-block;margin:0 0 -20px -30px"></span></div>
+<div class=g style="left:310px;top:400px"><div class=a style="opacity:.99"><div style="position:relative;z-index:-1;left:20px;top:10px;width:80px;height:50px;background:#0a0"></div></div></div>
+<div class=g style="left:460px;top:400px"><div class=a style="backdrop-filter:blur(2px)"></div><div class=b></div></div>
+<div class=g style="left:610px;top:400px"><div class=a style="container-type:inline-size"></div><div class=b></div></div>
+<div class=g style="left:760px;top:400px"><div class=a style="translate:4px"></div><div class=b></div></div>

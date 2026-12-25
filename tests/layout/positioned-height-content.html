@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<!-- height: fit-content and its like where a top and a bottom would make the height. The expected lines are Chrome's. -->
+<script>var out=[];function note(s){if(!/^15 /.test(s))out.push(s);}</script>
+<style>body{margin:8px;font:0/0 a}.o{position:relative;width:200px;height:120px;background:#eee;margin-bottom:8px}.f{display:flex;height:120px;width:300px;background:#eee;margin-bottom:8px}u{display:block;width:30px;height:20px;background:#33c}.x{background:#c33;padding:2px}</style>
+<div class=o><div class=x style="position:absolute;inset:0;margin:auto;width:fit-content;height:fit-content"><u></u></div></div>
+<div class=o><div class=x style="position:absolute;inset:0;margin:auto;width:50px;height:max-content"><u></u></div></div>
+<div class=o><div class=x style="position:absolute;inset:0;height:min-content"><u></u></div></div>
+<div class=o><div class=x style="position:absolute;inset:0;margin-block:auto;height:fit-content;display:flex;flex-direction:column"><u></u><u></u></div></div>
+<div class=f><div class=x style="height:fit-content"><u></u></div><div class=x style="height:max-content;margin-top:auto"><u></u></div><div class=x><u></u></div><div class=x style="height:100%"><u></u></div></div>
+<div class=f style="display:grid;grid-template-columns:50px 50px 50px"><div class=x style="height:fit-content"><u></u></div><div class=x style="height:min-content;align-self:end"><u></u></div><div class=x><u></u></div></div>
+<div class=x style="height:fit-content;width:80px"><u></u><u></u></div>
+<div class=f style="flex-direction:column"><div class=x style="height:fit-content;flex:1"><u></u></div><div class=x style="flex:1 1 0"><u></u></div></div>
+<div class=o><div class=x style="position:absolute;inset:0;margin:auto;width:60px;min-height:fit-content"><u></u></div></div>
+<div class=o><div class=x style="position:absolute;inset:0;margin:auto;width:60px;max-height:fit-content"><u></u></div></div>
+<script>onload=function(){setTimeout(function(){[].forEach.call(document.querySelectorAll('.x'),function(s,i){var r=s.getBoundingClientRect();note(''+i+' '+[r.x,r.y,r.width,r.height].map(Math.round)+' '+getComputedStyle(s).height)})},100)}</script>
+<script>setTimeout(function(){var want=[
+ "0 91,56,34,24 20px",
+ "1 81,184,54,24 20px",
+ "2 8,264,200,24 20px",
+ "3 8,430,200,44 40px",
+ "4 8,520,34,24 20px",
+ "5 42,616,34,24 20px",
+ "6 76,520,34,120 116px",
+ "7 110,520,34,124 120px",
+ "8 8,648,50,24 20px",
+ "9 58,744,50,24 20px",
+ "10 108,648,50,120 116px",
+ "11 8,776,84,44 40px",
+ "12 8,820,300,60 56px",
+ "13 8,880,300,60 56px",
+ "14 76,948,64,120 116px"
+ ];
+ for(var i=0;i<Math.max(out.length,want.length);i++)console.log((out[i]===want[i]?'PASS ':'FAIL ')+out[i]+(out[i]===want[i]?'':', Chrome: '+want[i]));},900);</script>

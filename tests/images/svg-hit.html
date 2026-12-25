@@ -1,0 +1,51 @@
+<!DOCTYPE html><meta charset=utf-8><title>What a point of an svg is on</title>
+<!-- The shape under a point of an inline svg (VitaSurf): by its fill and its
+     stroke, pointer-events, clip-path, use, transforms, and an svg that takes
+     no hits itself. Every point was the whole svg. The answers are Chrome's,
+     every 22 pixels from 5, 5; a ? is left out, where the font decides. -->
+<style>body{margin:0}svg{position:absolute;width:200px;height:200px}.none{pointer-events:none}.auto{pointer-events:auto}.r{transform:rotate(90deg);transform-origin:100px 100px}</style>
+<svg id=A style="left:0;top:0"><g id=g><rect id=r1 x=10 y=10 width=80 height=80 fill="red"/><circle id=c1 cx=90 cy=90 r=40 fill="blue"/></g>
+<path id=p1 d="M110 10h80v80h-80zM130 30h40v40h-40z" fill-rule="evenodd"/><path id=s1 d="M10 180h180" fill=none stroke="green" stroke-width=10 />
+<text id=t1 x=20 y=160 font-size=20>Hello <tspan id=ts1>there</tspan></text></svg>
+<svg id=B style="left:200px;top:0" viewBox="0 0 100 100"><rect id=r2 width=50 height=50 fill="transparent"/><rect id=r3 x=50 width=50 height=50 fill="none" stroke="red"/><rect id=r4 y=50 width=50 height=50 fill=none pointer-events="all"/><rect id=r5 x=50 y=50 width=50 height=50 opacity=0 /></svg>
+<svg id=C style="left:400px;top:0" class=none><rect id=r6 width=100 height=100 class=auto /><rect id=r7 x=100 y=0 width=100 height=100 /></svg>
+<svg id=D style="left:600px;top:0"><defs><clipPath id=cp><rect width=50 height=200 /></clipPath><g id=dg><rect id=dr width=60 height=60 /></g></defs><rect id=r8 width=100 height=100 clip-path="url(#cp)"/><use id=u1 href="#dg" x=110 y=10 /><rect id=r9 class=r x=20 y=120 width=60 height=30 /></svg>
+<svg id=E style="left:0;top:200px;transform:rotate(90deg)" viewBox="0 0 200 200"><rect id=r10 width=100 height=50 /></svg>
+<svg id=F style="left:200px;top:200px"><a href="#x"><rect id=r11 width=100 height=100 /></a><rect id=r12 x=100 width=100 height=100 visibility="hidden"/><rect id=r13 y=100 width=100 height=100 visibility="hidden" pointer-events="painted"/><rect id=r14 x=100 y=100 width=100 height=100 class=none /></svg>
+<div style="position:absolute;left:400px;top:200px;width:200px;height:200px;background:#eee;z-index:-1" id=under></div>
+<svg id=G style="left:400px;top:200px;padding:20px;border:5px solid;box-sizing:border-box" viewBox="0 0 15 15"><rect id=r15 width=15 height=5 /></svg>
+<script type="text/plain" id=want>
+A A A A A A A A A r2 r2 r2 r2 r2 B B B B r6 r6 r6 r6 r6 html html html html html r8 r8 D D D D D D D
+A r1 r1 r1 A p1 p1 p1 p1 r2 r2 r2 r2 r2 B B B B r6 r6 r6 r6 r6 html html html html html r8 r8 r9 D D u1 u1 D D
+A r1 r1 r1 A p1 A A p1 r2 r2 r2 r2 r2 B B B B r6 r6 r6 r6 r6 html html html html html r8 r8 r9 D D u1 u1 D D
+A r1 r1 c1 c1 p1 p1 p1 p1 r2 r2 r2 r2 r2 B B B B r6 r6 r6 r6 r6 html html html html html r8 r8 r9 D D D D D D
+A A A c1 c1 c1 A A A r2 r2 r2 r2 r2 B B B B r6 r6 r6 r6 r6 html html html html html r8 r8 D D D D D D D
+A A A c1 c1 c1 A A A r4 r4 r4 r4 r4 r5 r5 r5 r5 html html html html html html html html html html D D D D D D D D D
+A A A A A A A A A r4 r4 r4 r4 r4 r5 r5 r5 r5 html html html html html html html html html html D D D D D D D D D
+A t1 t1 ? ? ? ? ? ? r4 r4 r4 r4 r4 r5 r5 r5 r5 html html html html html html html html html html D D D D D D D D D
+A s1 s1 s1 s1 s1 s1 s1 s1 r4 r4 r4 r4 r4 r5 r5 r5 r5 html html html html html html html html html html D D D D D D D D D
+E E E E E E E r10 r10 r11 r11 r11 r11 r11 F F F F G G G G G G G G G G html html html html html html html html html
+E E E E E E E r10 r10 r11 r11 r11 r11 r11 F F F F G G r15 r15 r15 r15 r15 r15 G G html html html html html html html html html
+E E E E E E E r10 r10 r11 r11 r11 r11 r11 F F F F G G r15 r15 r15 r15 r15 r15 G G html html html html html html html html html
+E E E E E E E r10 r10 r11 r11 r11 r11 r11 F F F F G G r15 r15 r15 r15 r15 r15 G G html html html html html html html html html
+E E E E E E E r10 r10 r11 r11 r11 r11 r11 F F F F G G G G G G G G G G html html html html html html html html html
+E E E E E E E E E r13 r13 r13 r13 r13 F F F F G G G G G G G G G G html html html html html html html html html
+E E E E E E E E E r13 r13 r13 r13 r13 F F F F G G G G G G G G G G html html html html html html html html html
+E E E E E E E E E r13 r13 r13 r13 r13 F F F F G G G G G G G G G G html html html html html html html html html
+E E E E E E E E E r13 r13 r13 r13 r13 F F F F G G G G G G G G G G html html html html html html html html html
+</script>
+<script>
+onload=function(){
+ var fails=0,n=0;
+ document.getElementById('want').textContent.trim().split('\n').forEach(function(l,i){
+  l.split(' ').forEach(function(w,j){
+   if(w==='?')return;
+   var x=5+22*j,y=5+22*i,e=document.elementFromPoint(x,y),g=e?(e.id||e.localName):'-';
+   n++;
+   if(g!==w){fails++;console.log('FAIL at '+x+','+y+': '+g+', want '+w);}});});
+ console.log((fails?'FAIL ':'PASS ')+(n-fails)+' of '+n+' points');
+ var cs=function(id,p){return getComputedStyle(document.getElementById(id))[p];};
+ [['r4','pointerEvents','all'],['r6','pointerEvents','auto'],['r7','pointerEvents','none'],['r13','pointerEvents','painted'],['r9','transformOrigin','100px 100px']].forEach(function(t){
+  var g=cs(t[0],t[1]);console.log((g===t[2]?'PASS ':'FAIL ')+t[0]+' '+t[1]+' '+g);});
+};
+</script>

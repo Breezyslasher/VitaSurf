@@ -61,7 +61,8 @@ UNITS.streams={lazy:true,props:function(){
   'ReadableStreamBYOBRequest','WritableStream','WritableStreamDefaultWriter',
   'WritableStreamDefaultController','TransformStream',
   'TransformStreamDefaultController','CountQueuingStrategy',
-  'ByteLengthQueuingStrategy','TextDecoderStream','TextEncoderStream'],CW)
+  'ByteLengthQueuingStrategy','TextDecoderStream','TextEncoderStream',
+  'CompressionStream','DecompressionStream'],CW)
   .concat(onWindow(['ReadableByteStreamController'],CWE));}};
 UNITS.idb={lazy:!!NV.__vitaIdbNeeds,props:function(){
  return onWindow(['IDBFactory','IDBRequest','IDBOpenDBRequest','IDBDatabase',
@@ -87,6 +88,30 @@ UNITS.webaudio={lazy:!!NV.__vitaWaNew,props:function(){
 UNITS.eme={lazy:!!NV.__vitaMseKey&&!!NV.__vitaEmeEl,props:function(){
  return onWindow(['MediaKeySystemAccess','MediaKeys','MediaKeySession',
   'MediaKeyStatusMap','MediaKeyMessageEvent','MediaEncryptedEvent'],CW);}};
+UNITS.canvas={lazy:!!NV.__vitaCanvasPath,props:function(){
+ return onWindow(['CanvasRenderingContext2D','OffscreenCanvasRenderingContext2D',
+  'CanvasGradient','CanvasPattern','Path2D','TextMetrics','ImageData',
+  'ImageBitmap','ImageBitmapRenderingContext','OffscreenCanvas'],CW)
+  .concat(onWindow(['createImageBitmap'],CWE));}};
+UNITS.animation={lazy:!!NV.__vitaMotionEffect,props:function(){
+ return onWindow(['Animation','CSSAnimation','CSSTransition','AnimationEffect',
+  'KeyframeEffect','AnimationTimeline','DocumentTimeline'],CW);}};
+UNITS.captions={lazy:!!NV.__vitaMediaCaption,props:function(){
+ return onWindow(['TextTrack','TextTrackCue','VTTCue','TextTrackList',
+  'TextTrackCueList'],CW);}};
+UNITS.locks={lazy:!!W.isSecureContext&&!!NV.__vitaPeers,props:function(){
+ return onWindow(['LockManager','Lock'],CW);}};
+UNITS.devices={lazy:!!W.document&&!!W.navigator,props:function(){
+ return onWindow(['Geolocation','GeolocationPosition','GeolocationCoordinates',
+  'GeolocationPositionError','SpeechSynthesis','SpeechSynthesisUtterance',
+  'SpeechSynthesisVoice','SpeechSynthesisEvent','SpeechSynthesisErrorEvent',
+  'NetworkInformation'].concat(
+  W.isSecureContext?['CredentialsContainer','Credential','MediaDevices',
+   'MediaDeviceInfo','InputDeviceInfo','WakeLock','WakeLockSentinel',
+   'CookieStore','CookieChangeEvent']:[]),CW);}};
+UNITS.mathml={lazy:true,props:function(){return onWindow(['MathMLElement'],CW);}};
+/* nothing of it shows: document.evaluate and its like run it by name */
+UNITS.xpath={lazy:true,props:function(){return [];}};
 
 var LAZY=[];
 Object.keys(UNITS).forEach(function(name){
@@ -107,11 +132,34 @@ function run(name,reason){
  var u=UNITS[name];
  if(!u||u.state!==0)return;
  u.state=1;
- try{load(name,reason);}
+ try{load(name,reason,NV);}
  finally{
   u.state=2;
-  if(typeof NV.__vitaShapeLater==='function')NV.__vitaShapeLater();}}
+  if(typeof NV.__vitaShapeLater==='function')NV.__vitaShapeLater();
+  if(typeof NV.__vitaKeepReal==='function')
+   NV.__vitaKeepReal(u.props().filter(function(p){return p[0]===W;})
+    .map(function(p){return p[1];}));}}
 Object.defineProperty(NV,'__vitaRunUnit',{value:run});
+/* navigator's member is an accessor on its prototype (singletons.js) */
+/* what of a device a page may ask for, its unit run as one is read */
+function device(o,k){
+ var g={};
+ g['get '+k]=function(){
+  if(!NV.__vitaDevices)run('devices',k);
+  return NV.__vitaDevices[k];};
+ Object.defineProperty(o,k,{configurable:true,enumerable:true,get:g['get '+k]});}
+if(UNITS.devices.lazy){
+ device(W.navigator,'geolocation');device(W.navigator,'connection');
+ device(W,'speechSynthesis');
+ if(W.isSecureContext)['mediaDevices','credentials','wakeLock'].forEach(function(k){
+  device(W.navigator,k);});
+ if(W.isSecureContext)device(W,'cookieStore');}
+if(UNITS.locks.lazy&&W.navigator)
+ Object.defineProperty(W.navigator,'locks',{configurable:true,enumerable:true,
+  get:{'get locks':function(){
+   if(this!==W.navigator)throw new TypeError('Illegal invocation');
+   if(!NV.__vitaLocks)run('locks','navigator.locks');
+   return NV.__vitaLocks;}}['get locks']});
 
 /* the bindings call this with a lazy property's number; what it returns
    is the property's value, unless it has already been given another */

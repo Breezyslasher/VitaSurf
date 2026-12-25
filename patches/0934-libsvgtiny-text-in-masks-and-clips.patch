@@ -1,0 +1,60 @@
+diff --git a/include/svgtiny.h b/include/svgtiny.h
+index f3e63ee..9a559c3 100644
+--- a/include/svgtiny.h
++++ b/include/svgtiny.h
+@@ -65,6 +65,9 @@ struct svgtiny_clip {
+ 		bool even_odd;
+ 		float value;	/**< what this part of a mask lets through */
+ 		float weight;	/**< how opaque it is over the parts below */
++		/** a run of text in place of a path, of which a chunk's
++		 * others follow, for the caller to find the outline of */
++		struct svgtiny_shape *text;
+ 	} part[];
+ };
+ 
+diff --git a/src/svgtiny.c b/src/svgtiny.c
+index 43f3095..e61d083 100644
+--- a/src/svgtiny.c
++++ b/src/svgtiny.c
+@@ -3128,8 +3128,12 @@ void svgtiny_free(struct svgtiny_diagram *svg)
+ 	while (svg->clips != NULL) {
+ 		struct svgtiny_clip *next = svg->clips->link;
+ 
+-		for (i = 0; i < svg->clips->n; i++)
++		for (i = 0; i < svg->clips->n; i++) {
+ 			free(svg->clips->part[i].path);
++			if (svg->clips->part[i].text != NULL)
++				free(svg->clips->part[i].text->text);
++			free(svg->clips->part[i].text);
++		}
+ 		free(svg->clips);
+ 		svg->clips = next;
+ 	}
+diff --git a/src/svgtiny_gradient.c b/src/svgtiny_gradient.c
+index e70b64a..8c746b0 100644
+--- a/src/svgtiny_gradient.c
++++ b/src/svgtiny_gradient.c
+@@ -468,9 +468,21 @@ static svgtiny_code clip_take(struct svgtiny_diagram *from, bool mask,
+ 		struct svgtiny_shape *s = &from->shape[i];
+ 		struct svgtiny_clip_part *part = &clip->part[clip->n];
+ 
+-		if (s->path == NULL || s->fill == svgtiny_TRANSPARENT ||
+-				!(s->fill_opacity > 0))
++		if (s->text != NULL && s->text_track == NULL) {
++			/* every run, as the next begins where it ends */
++			part->text = malloc(sizeof(*s));
++			if (part->text == NULL)
++				continue;
++			*part->text = *s;
++			s->text = NULL;
++			if (!mask)
++				s->fill_opacity = 1;
++			else if (s->fill == svgtiny_TRANSPARENT)
++				s->fill_opacity = 0;
++		} else if (s->path == NULL || s->fill == svgtiny_TRANSPARENT ||
++				!(s->fill_opacity > 0)) {
+ 			continue;
++		}
+ 		part->path = s->path;
+ 		part->path_length = s->path_length;
+ 		part->even_odd = s->fill_even_odd;

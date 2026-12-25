@@ -20,6 +20,7 @@
 #include <ctype.h>
 
 #include "codec.h"
+#include "codec_soft.h"
 #include "media_sys.h"
 
 void vita_log(const char *fmt, ...);
@@ -39,6 +40,7 @@ void vita_log(const char *fmt, ...);
 
 struct vdec {
 	struct backend_vdec *b;
+	struct soft_vdec *soft;		/* or decoded by the processor */
 	int64_t pend[VDEC_PENDING];
 	int n_pend;
 	unsigned fed, given, own_time, lost;
@@ -107,6 +109,7 @@ static void vdec_give(void *ctx, const struct media_frame *f)
 
 struct adec {
 	struct backend_adec *b;
+	struct soft_adec *soft;
 	enum media_codec codec;
 	int rate, channels, bits;
 	int16_t *tmp;		/* the backend's output, before stereo */
@@ -121,10 +124,14 @@ bool codec_supported(enum media_codec c, int profile, int level,
 	case MC_PCM_S24LE:
 	case MC_PCM_F32LE:
 		return true;
-	case MC_H264:
-	case MC_HEVC:
 	case MC_VP8:
 	case MC_VP9:
+		return soft_video_supported(c, width, height);
+	case MC_OPUS:
+	case MC_VORBIS:
+		return soft_audio_supported(c);
+	case MC_H264:
+	case MC_HEVC:
 	case MC_AV1:
 		return backend_video_supported(c, profile, level, width, height);
 	default:
@@ -147,8 +154,12 @@ struct vdec *vdec_open(const struct media_track_info *info, char *why,
 		snprintf(why, why_len, "out of memory");
 		return NULL;
 	}
-	v->b = backend_vdec_open(info, why, why_len);
-	if (v->b == NULL) {
+	if (info->codec == MC_VP8 || info->codec == MC_VP9) {
+		v->soft = soft_vdec_open(info, why, why_len);
+	} else {
+		v->b = backend_vdec_open(info, why, why_len);
+	}
+	if (v->b == NULL && v->soft == NULL) {
 		free(v);
 		return NULL;
 	}
@@ -173,8 +184,11 @@ int vdec_decode(struct vdec *v, const uint8_t *data, uint32_t len,
 	{
 		int64_t t0 = media_now_us();
 
-		ret = backend_vdec_decode(v->b, data, len, pts_us, key,
-					  vdec_give, v);
+		ret = v->soft != NULL ?
+			soft_vdec_decode(v->soft, data, len, pts_us,
+					 vdec_give, v) :
+			backend_vdec_decode(v->b, data, len, pts_us, key,
+					    vdec_give, v);
 		t0 = media_now_us() - t0;
 		v->dec_us += t0;
 		if (t0 > v->dec_max_us) {
@@ -199,13 +213,19 @@ void vdec_drain(struct vdec *v, vdec_out_fn out, void *ctx)
 {
 	v->out = out;
 	v->out_ctx = ctx;
-	backend_vdec_drain(v->b, vdec_give, v);
+	if (v->b != NULL) {
+		backend_vdec_drain(v->b, vdec_give, v);
+	}
 	v->n_pend = 0;
 }
 
 void vdec_flush(struct vdec *v)
 {
-	backend_vdec_flush(v->b);
+	if (v->soft != NULL) {
+		soft_vdec_flush(v->soft);
+	} else {
+		backend_vdec_flush(v->b);
+	}
 	v->n_pend = 0;
 }
 
@@ -220,7 +240,10 @@ void vdec_close(struct vdec *v)
 			 v->lost, (unsigned int)(v->fed > 0 ?
 				v->dec_us / v->fed : 0),
 			 (unsigned int)v->dec_max_us);
-		backend_vdec_close(v->b);
+		if (v->b != NULL) {
+			backend_vdec_close(v->b);
+		}
+		soft_vdec_close(v->soft);
 		free(v);
 	}
 }
@@ -256,8 +279,12 @@ struct adec *adec_open(const struct media_track_info *info, bool adts,
 		return NULL;
 	}
 	if (!is_pcm(info->codec)) {
-		a->b = backend_adec_open(info, adts, why, why_len);
-		if (a->b == NULL) {
+		if (soft_audio_supported(info->codec)) {
+			a->soft = soft_adec_open(info, why, why_len);
+		} else {
+			a->b = backend_adec_open(info, adts, why, why_len);
+		}
+		if (a->b == NULL && a->soft == NULL) {
 			free(a->tmp);
 			free(a);
 			return NULL;
@@ -349,7 +376,10 @@ int adec_decode(struct adec *a, const uint8_t *data, uint32_t len,
 {
 	int n, ch = a->channels;
 
-	if (a->b == NULL) {
+	if (a->soft != NULL) {
+		n = soft_adec_decode(a->soft, data, len, a->tmp,
+				     ADEC_MAX_FRAMES, rate, &ch);
+	} else if (a->b == NULL) {
 		n = pcm_decode(a, data, len, a->tmp);
 		if (ch > 8) {
 			ch = 8;
@@ -371,6 +401,9 @@ void adec_flush(struct adec *a)
 	if (a->b != NULL) {
 		backend_adec_flush(a->b);
 	}
+	if (a->soft != NULL) {
+		soft_adec_flush(a->soft);
+	}
 }
 
 void adec_close(struct adec *a)
@@ -381,6 +414,7 @@ void adec_close(struct adec *a)
 	if (a->b != NULL) {
 		backend_adec_close(a->b);
 	}
+	soft_adec_close(a->soft);
 	free(a->tmp);
 	free(a);
 }
@@ -423,8 +457,9 @@ enum media_codec media_codec_from_rfc6381(const char *s, size_t len)
 	if (strcmp(c, "vorbis") == 0) return MC_VORBIS;
 	if (strcmp(c, "flac") == 0 || strcmp(c, "flac.") == 0) return MC_FLAC;
 	if (strncmp(c, "hev1", 4) == 0 || strncmp(c, "hvc1", 4) == 0) return MC_HEVC;
-	if (strcmp(c, "vp8") == 0 || strncmp(c, "vp8.", 4) == 0) return MC_VP8;
-	if (strcmp(c, "vp9") == 0 || strncmp(c, "vp09", 4) == 0) return MC_VP9;
+	if (strcmp(c, "vp8") == 0 || strcmp(c, "vp8.0") == 0) return MC_VP8;
+	if (strcmp(c, "vp9") == 0 || strcmp(c, "vp9.0") == 0 ||
+	    strncmp(c, "vp09.", 5) == 0) return MC_VP9;
 	if (strncmp(c, "av01", 4) == 0) return MC_AV1;
 	if (strcmp(c, "1") == 0) return MC_PCM_S16LE;
 	return MC_OTHER;
@@ -453,13 +488,23 @@ static bool avc_profile_ok(const char *s, size_t len)
 	return ll <= 51;
 }
 
+/* a vp09.PP.LL.DD string: profile 0, 4:2:0 at 8 bits, is what is drawn */
+static bool vp9_profile_ok(const char *s, size_t len)
+{
+	if (strncasecmp(s, "vp09.", 5) != 0) {
+		return true;
+	}
+	return len >= 13 && strncmp(s + 5, "00", 2) == 0 && s[7] == '.' &&
+		s[10] == '.' && strncmp(s + 11, "08", 2) == 0;
+}
+
 int codec_can_play(const char *type, bool mse)
 {
 	const char *semi = strchr(type, ';');
 	size_t tl = semi ? (size_t)(semi - type) : strlen(type);
 	const char *codecs = NULL;
 	bool mp4 = false, mpeg = false, aac = false, wav = false;
-	bool audio_only = false;
+	bool audio_only = false, webm = false, ogg = false, soft = false;
 	int any = 0;
 
 	while (tl > 0 && type[tl - 1] == ' ') {
@@ -478,6 +523,15 @@ int codec_can_play(const char *type, bool mse)
 	} else if (IS("audio/wav") || IS("audio/x-wav") || IS("audio/wave") ||
 		   IS("audio/vnd.wave")) {
 		wav = true;
+	} else if (IS("video/webm") || IS("audio/webm") ||
+		   IS("video/x-matroska") || IS("audio/x-matroska") ||
+		   IS("video/matroska") || IS("audio/matroska")) {
+		webm = true;
+		audio_only = strncasecmp(type, "audio", 5) == 0;
+	} else if (IS("audio/ogg") || IS("video/ogg") ||
+		   IS("application/ogg")) {
+		ogg = true;
+		audio_only = true;
 	} else {
 		return 0;
 	}
@@ -570,7 +624,8 @@ int codec_can_play(const char *type, bool mse)
 			any++;
 			switch (c) {
 			case MC_H264:
-				if (!mp4 || audio_only ||
+				if (!(mp4 || webm) || audio_only ||
+				    strncasecmp(type, "video/webm", 10) == 0 ||
 				    !avc_profile_ok(item, il) ||
 				    !codec_supported(MC_H264, 0, 0, 0, 0))
 					return 0;
@@ -589,10 +644,32 @@ int codec_can_play(const char *type, bool mse)
 				if (!wav)
 					return 0;
 				break;
+			case MC_OPUS:
+			case MC_VORBIS:
+				/* Media Source has the hardware's codecs
+				 * alone, as the player asking has them */
+				if (!(webm || ogg || (mp4 && c == MC_OPUS)) ||
+				    mse || !codec_supported(c, 0, 0, 0, 0))
+					return 0;
+				break;
+			case MC_VP8:
+			case MC_VP9:
+				/* these names' case counts, and in MP4 VP9's
+				 * is the long one */
+				if (!(webm || (mp4 && strncmp(item, "vp09.",
+							      5) == 0)) ||
+				    strncmp(item, "vp", 2) != 0 || mse ||
+				    audio_only || !vp9_profile_ok(item, il) ||
+				    !codec_supported(c, 0, 0, 0, 0))
+					return 0;
+				soft = true;
+				break;
 			default:
 				return 0;
 			}
 		}
 	}
-	return any > 0 ? 2 : (mse ? 0 : 1);
+	/* pictures the processor decodes may come too slowly: the hardware's
+	 * are the better choice of a player that compares the answers */
+	return any > 0 && !soft ? 2 : (mse ? 0 : 1);
 }

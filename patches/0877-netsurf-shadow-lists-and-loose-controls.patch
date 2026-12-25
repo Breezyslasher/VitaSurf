@@ -1,0 +1,481 @@
+diff --git a/content/handlers/html/box_special.c b/content/handlers/html/box_special.c
+index 4da7b36..81830ca 100644
+--- a/content/handlers/html/box_special.c
++++ b/content/handlers/html/box_special.c
+@@ -821,7 +821,7 @@ box_button(dom_node *n,
+ {
+ 	struct form_control *gadget;
+ 
+-	gadget = html_forms_get_control_for_node(content->forms, n);
++	gadget = html_forms_get_control_for_node(content, n);
+ 	if (!gadget)
+ 		return false;
+ 
+@@ -1455,7 +1455,7 @@ box_input(dom_node *n,
+ 	nsurl *url;
+ 	nserror error;
+ 
+-	gadget = html_forms_get_control_for_node(content->forms, n);
++	gadget = html_forms_get_control_for_node(content, n);
+ 	if (gadget == NULL) {
+ 		return false;
+ 	}
+@@ -1898,7 +1898,7 @@ box_select(dom_node *n,
+ 	dom_node *next, *next2;
+ 	dom_exception err;
+ 
+-	gadget = html_forms_get_control_for_node(content->forms, n);
++	gadget = html_forms_get_control_for_node(content, n);
+ 	if (gadget == NULL)
+ 		return false;
+ 
+@@ -2050,7 +2050,7 @@ static bool box_textarea(dom_node *n,
+ 			bool *convert_children)
+ {
+ 	/* Get the form_control for the DOM node */
+-	box->gadget = html_forms_get_control_for_node(content->forms, n);
++	box->gadget = html_forms_get_control_for_node(content, n);
+ 	if (box->gadget == NULL)
+ 		return false;
+ 
+diff --git a/content/handlers/html/form.c b/content/handlers/html/form.c
+index 71e1628..dbe817d 100644
+--- a/content/handlers/html/form.c
++++ b/content/handlers/html/form.c
+@@ -1578,6 +1578,19 @@ void form_free_control(struct form_control *control)
+ 		}
+ 	}
+ 
++	/* one in no form is on its document's list (VitaSurf) */
++	if (control->form == NULL && control->html != NULL) {
++		struct form_control **at;
++
++		for (at = &control->html->loose_controls; *at != NULL;
++				at = &(*at)->next) {
++			if (*at == control) {
++				*at = control->next;
++				break;
++			}
++		}
++	}
++
+ 	/* unlink the control from the form */
+ 	if (control->form != NULL) {
+ 		for (c = control->form->controls; c != NULL; c = c->next) {
+diff --git a/content/handlers/html/forms.c b/content/handlers/html/forms.c
+index 7e7b95a..2f4c1bd 100644
+--- a/content/handlers/html/forms.c
++++ b/content/handlers/html/forms.c
+@@ -548,8 +548,9 @@ invent_fake_gadget(dom_node *node)
+ 
+ /* documented in html_internal.h */
+ struct form_control *
+-html_forms_get_control_for_node(struct form *forms, dom_node *node)
++html_forms_get_control_for_node(html_content *c, dom_node *node)
+ {
++	struct form *forms = c->forms;
+ 	struct form *f;
+ 	struct form_control *ctl = NULL;
+ 	dom_exception err;
+@@ -595,5 +596,32 @@ html_forms_get_control_for_node(struct form *forms, dom_node *node)
+ 	if (ctl == NULL)
+ 		ctl = invent_fake_gadget(node);
+ 
++	/* one in no form is no form's to free (VitaSurf): each rebuild of a
++	 * page's boxes made another for every such button and field, and the
++	 * last were never let go */
++	if (ctl != NULL && ctl->form == NULL) {
++		ctl->html = c;
++		ctl->next = c->loose_controls;
++		c->loose_controls = ctl;
++	}
++
+ 	return ctl;
+ }
++
++/* documented in html_internal.h */
++void html_forms_free(html_content *c)
++{
++	struct form *f, *g;
++	struct form_control *ctl, *next;
++
++	for (f = c->forms; f != NULL; f = g) {
++		g = f->prev;
++		form_free(f);
++	}
++	c->forms = NULL;
++	for (ctl = c->loose_controls; ctl != NULL; ctl = next) {
++		next = ctl->next;
++		form_free_control(ctl);
++	}
++	c->loose_controls = NULL;
++}
+diff --git a/content/handlers/html/html.c b/content/handlers/html/html.c
+index f433139..877bcf8 100644
+--- a/content/handlers/html/html.c
++++ b/content/handlers/html/html.c
+@@ -1209,6 +1209,7 @@ html_create_html_data(html_content *c, const http_parameter *params)
+ 	c->num_objects = 0;
+ 	c->object_list = NULL;
+ 	c->forms = NULL;
++	c->loose_controls = NULL;
+ 	c->imagemaps = NULL;
+ 	c->bw = NULL;
+ 	c->frameset = NULL;
+@@ -1971,7 +1972,6 @@ void html_svg_note(html_content *c, dom_node *n)
+ static void html_provisional_drop(html_content *htmlc)
+ {
+ 	struct content_html_object *old_objects;
+-	struct form *f, *g;
+ 	dom_node *html = NULL;
+ 
+ 	if (!htmlc->layout_provisional)
+@@ -1987,11 +1987,7 @@ static void html_provisional_drop(html_content *htmlc)
+ 	}
+ 	html_object_reuse_begin(htmlc, old_objects);
+ 
+-	for (f = htmlc->forms; f != NULL; f = g) {
+-		g = f->prev;
+-		form_free(f);
+-	}
+-	htmlc->forms = NULL;
++	html_forms_free(htmlc);
+ 	htmlc->conversion_prepared = false;
+ 
+ 	imagemap_destroy(htmlc);
+@@ -3283,7 +3279,6 @@ nserror html_relayout(html_content *htmlc)
+ {
+ 	dom_node *html = NULL;
+ 	dom_exception exc;
+-	struct form *f, *g;
+ 	struct content_html_object *old_objects;
+ 	nserror err;
+ 
+@@ -3350,11 +3345,7 @@ nserror html_relayout(html_content *htmlc)
+ 	htmlc->object_list = NULL;
+ 	htmlc->num_objects = 0;
+ 
+-	for (f = htmlc->forms; f != NULL; f = g) {
+-		g = f->prev;
+-		form_free(f);
+-	}
+-	htmlc->forms = NULL;
++	html_forms_free(htmlc);
+ 
+ 	imagemap_destroy(htmlc);
+ 	htmlc->imagemaps = NULL;
+@@ -3538,7 +3529,6 @@ static void html_free_layout(html_content *htmlc)
+ static void html_destroy(struct content *c)
+ {
+ 	html_content *html = (html_content *) c;
+-	struct form *f, *g;
+ 
+ 	guit->misc->schedule(-1, html_svg_refresh, html);
+ 	if (html->n_states > 0) {
+@@ -3629,12 +3619,7 @@ static void html_destroy(struct content *c)
+ 	selection_destroy(html->sel);
+ 
+ 	/* Destroy forms */
+-	for (f = html->forms; f != NULL; f = g) {
+-		g = f->prev;
+-
+-		form_free(f);
+-	}
+-	html->forms = NULL;
++	html_forms_free(html);
+ 
+ 	imagemap_destroy(html);
+ 
+diff --git a/content/handlers/html/interaction.c b/content/handlers/html/interaction.c
+index d078954..beb97f2 100644
+--- a/content/handlers/html/interaction.c
++++ b/content/handlers/html/interaction.c
+@@ -1199,12 +1199,12 @@ gadget_mouse_action(html_content *html,
+ /* exported interface documented in html/private.h (VitaSurf) */
+ bool html_focus_control(struct html_content *html, struct dom_node *node)
+ {
+-	struct form_control *ctl;
++	struct box *box = html != NULL && node != NULL ? box_for_node(node) :
++			NULL;
++	/* the box's: one in no form is not found by the forms, and a field
++	 * outside any had never been given the caret */
++	struct form_control *ctl = box != NULL ? box->gadget : NULL;
+ 
+-	if (html == NULL || node == NULL || html->forms == NULL) {
+-		return false;
+-	}
+-	ctl = html_forms_get_control_for_node(html->forms, node);
+ 	if (ctl == NULL || ctl->box == NULL) {
+ 		return false;
+ 	}
+diff --git a/content/handlers/html/layout.c b/content/handlers/html/layout.c
+index 6d8fa84..7a19bf0 100644
+--- a/content/handlers/html/layout.c
++++ b/content/handlers/html/layout.c
+@@ -10075,29 +10075,18 @@ layout_get_box_bbox(
+ 	 * a box covers has to include it or a scroll leaves it behind
+ 	 * (VitaSurf). */
+ 	if (box->style != NULL) {
+-		css_fixed len[4] = { 0, 0, 0, 0 };
+-		css_unit unit[4] = { CSS_UNIT_PX, CSS_UNIT_PX, CSS_UNIT_PX,
+-				CSS_UNIT_PX };
+-		css_color colour = 0;
++		css_shadow list[CSS_SHADOWS_MAX];
+ 		int bx1 = *desc_x1, by1 = *desc_y1;
+ 		int which;
+ 
+-		/* both shadows of a list reach outside (VitaSurf) */
+-		for (which = 0; which < 2; which++) {
+-			uint8_t type;
++		/* every shadow of a list reaches outside (VitaSurf) */
++		for (which = css_computed_box_shadows(box->style, list) - 1;
++				which >= 0; which--) {
++			const css_fixed *len = list[which].length;
++			const css_unit *unit = list[which].unit;
+ 			int ox, oy, reach;
+ 
+-			if (which == 0)
+-				type = css_computed_box_shadow(box->style,
+-					&len[0], &unit[0], &len[1], &unit[1],
+-					&len[2], &unit[2], &len[3], &unit[3],
+-					&colour);
+-			else
+-				type = css_computed_box_shadow_2(box->style,
+-					&len[0], &unit[0], &len[1], &unit[1],
+-					&len[2], &unit[2], &len[3], &unit[3],
+-					&colour);
+-			if (type != CSS_BOX_SHADOW_SET)
++			if (list[which].inset)
+ 				continue;
+ 
+ 			ox = FIXTOINT(css_unit_len2device_px(box->style,
+diff --git a/content/handlers/html/private.h b/content/handlers/html/private.h
+index f6d6ff4..17632c6 100644
+--- a/content/handlers/html/private.h
++++ b/content/handlers/html/private.h
+@@ -425,6 +425,8 @@ typedef struct html_content {
+ 	unsigned int loose_held;
+ 	/** Forms, in reverse order to document. */
+ 	struct form *forms;
++	/** Controls in no form, for them to go when the forms do (VitaSurf). */
++	struct form_control *loose_controls;
+ 	/** Hash table of imagemaps. */
+ 	struct imagemap **imagemaps;
+ 
+@@ -1139,9 +1141,12 @@ void html_animation_drop(struct html_content *c);
+ bool html_animation_hold(struct html_content *c,
+ 		struct css_select_results *old);
+ 
+-struct form_control *html_forms_get_control_for_node(struct form *forms,
++struct form_control *html_forms_get_control_for_node(html_content *c,
+ 		dom_node *node);
+ 
++/** Free a document's forms and all controls, in a form or not. */
++void html_forms_free(html_content *c);
++
+ 
+ /* in html/css_fetcher.c */
+ /**
+diff --git a/content/handlers/html/redraw.c b/content/handlers/html/redraw.c
+index 4f801d3..33dc4d7 100644
+--- a/content/handlers/html/redraw.c
++++ b/content/handlers/html/redraw.c
+@@ -4066,30 +4066,14 @@ static bool html_redraw_inset_soft(int x0, int y0, int x1, int y1,
+  */
+ static bool html_redraw_inset_shadow_one(const html_content *html,
+ 		struct box *box, int px0, int py0, int px1, int py1,
+-		float scale, const struct rect *clip, bool second,
++		float scale, const struct rect *clip, const css_shadow *shadow,
+ 		const struct redraw_context *ctx)
+ {
+-	css_fixed len[4] = { 0, 0, 0, 0 };
+-	css_unit unit[4] = { CSS_UNIT_PX, CSS_UNIT_PX, CSS_UNIT_PX,
+-			CSS_UNIT_PX };
+-	css_color colour = 0;
++	css_color colour = shadow->colour;
+ 	int px[4], i, ox, oy, blur, spread, alpha;
+ 	struct rect hole, c;
+ 	plot_style_t pstyle = { .fill_type = PLOT_OP_TYPE_SOLID,
+ 			.stroke_type = PLOT_OP_TYPE_NONE };
+-	uint8_t type;
+-
+-	if (second) {
+-		type = css_computed_box_shadow_2(box->style, &len[0], &unit[0],
+-				&len[1], &unit[1], &len[2], &unit[2],
+-				&len[3], &unit[3], &colour);
+-	} else {
+-		type = css_computed_box_shadow(box->style, &len[0], &unit[0],
+-				&len[1], &unit[1], &len[2], &unit[2],
+-				&len[3], &unit[3], &colour);
+-	}
+-	if (type != CSS_BOX_SHADOW_INSET)
+-		return true;
+ 
+ 	if (colour == 0x00000001) {
+ 		css_computed_color(box->style, &colour);
+@@ -4105,7 +4089,8 @@ static bool html_redraw_inset_shadow_one(const html_content *html,
+ 
+ 	for (i = 0; i < 4; i++) {
+ 		px[i] = FIXTOINT(css_unit_len2device_px(box->style,
+-				&html->unit_len_ctx, len[i], unit[i]));
++				&html->unit_len_ctx, shadow->length[i],
++				shadow->unit[i]));
+ 		if (scale != 1.0)
+ 			px[i] = px[i] * scale;
+ 	}
+@@ -4190,44 +4175,40 @@ static bool html_redraw_inset_shadow_one(const html_content *html,
+ 	return true;
+ }
+ 
++/** Whether a style has a shadow of a kind (VitaSurf). */
++static bool html_style_has_shadow(const css_computed_style *style, bool inset)
++{
++	css_shadow list[CSS_SHADOWS_MAX];
++	int i;
++
++	if (style == NULL)
++		return false;
++	for (i = css_computed_box_shadows(style, list) - 1; i >= 0; i--) {
++		if (list[i].inset == inset)
++			return true;
++	}
++	return false;
++}
++
+ /** Whether a box can cast a shadow and has one (VitaSurf). */
+ static bool html_box_casts_shadow(const struct box *box)
+ {
+-	css_fixed l[4];
+-	css_unit u[4];
+-	css_color c;
+-
+-	return box->style != NULL && box->type != BOX_TEXT &&
+-			box->type != BOX_INLINE &&
++	return box->type != BOX_TEXT && box->type != BOX_INLINE &&
+ 			box->type != BOX_INLINE_END &&
+ 			box->type != BOX_INLINE_CONTAINER &&
+ 			box->type != BOX_BR &&
+-			(css_computed_box_shadow(box->style, &l[0], &u[0],
+-				&l[1], &u[1], &l[2], &u[2], &l[3], &u[3],
+-				&c) == CSS_BOX_SHADOW_SET ||
+-			 css_computed_box_shadow_2(box->style, &l[0], &u[0],
+-				&l[1], &u[1], &l[2], &u[2], &l[3], &u[3],
+-				&c) == CSS_BOX_SHADOW_SET);
++			html_style_has_shadow(box->style, false);
+ }
+ 
+ /** Whether a box has an inset shadow to draw (VitaSurf). */
+ static bool html_box_has_inset(const struct box *box)
+ {
+-	css_fixed l[4];
+-	css_unit u[4];
+-	css_color c;
+-
+-	return box->style != NULL && box->type != BOX_TEXT &&
+-			box->type != BOX_BR && box->type != BOX_INLINE_END &&
++	return box->type != BOX_TEXT && box->type != BOX_BR &&
++			box->type != BOX_INLINE_END &&
+ 			box->type != BOX_INLINE_CONTAINER &&
+ 			(box->type != BOX_INLINE || box->object != NULL ||
+ 			 box->gadget != NULL) &&
+-			(css_computed_box_shadow(box->style, &l[0], &u[0],
+-				&l[1], &u[1], &l[2], &u[2], &l[3], &u[3],
+-				&c) == CSS_BOX_SHADOW_INSET ||
+-			 css_computed_box_shadow_2(box->style, &l[0], &u[0],
+-				&l[1], &u[1], &l[2], &u[2], &l[3], &u[3],
+-				&c) == CSS_BOX_SHADOW_INSET);
++			html_style_has_shadow(box->style, true);
+ }
+ 
+ static bool html_redraw_inset_shadow(const html_content *html,
+@@ -4235,10 +4216,16 @@ static bool html_redraw_inset_shadow(const html_content *html,
+ 		float scale, const struct rect *clip,
+ 		const struct redraw_context *ctx)
+ {
+-	return html_redraw_inset_shadow_one(html, box, px0, py0, px1, py1,
+-				scale, clip, true, ctx) &&
+-		html_redraw_inset_shadow_one(html, box, px0, py0, px1, py1,
+-				scale, clip, false, ctx);
++	css_shadow list[CSS_SHADOWS_MAX];
++	int i;
++
++	/* the first of a list lies on top */
++	for (i = css_computed_box_shadows(box->style, list) - 1; i >= 0; i--) {
++		if (list[i].inset && !html_redraw_inset_shadow_one(html, box,
++				px0, py0, px1, py1, scale, clip, &list[i], ctx))
++			return false;
++	}
++	return true;
+ }
+ 
+ /*
+@@ -4749,27 +4736,11 @@ static bool html_redraw_inset_soft(int x0, int y0, int x1, int y1,
+ 
+ static bool html_redraw_box_shadow_one(const html_content *html,
+ 		struct box *box, int bx0, int by0, int bx1, int by1,
+-		float scale, bool second, const struct redraw_context *ctx)
++		float scale, const css_shadow *shadow,
++		const struct redraw_context *ctx)
+ {
+-	css_fixed len[4] = { 0, 0, 0, 0 };
+-	css_unit unit[4] = { CSS_UNIT_PX, CSS_UNIT_PX, CSS_UNIT_PX,
+-			CSS_UNIT_PX };
+-	css_color colour = 0;
++	css_color colour = shadow->colour;
+ 	int px[4], i, ox, oy, blur, spread, alpha;
+-	uint8_t type;
+-
+-	if (second) {
+-		type = css_computed_box_shadow_2(box->style, &len[0], &unit[0],
+-				&len[1], &unit[1], &len[2], &unit[2],
+-				&len[3], &unit[3], &colour);
+-	} else {
+-		type = css_computed_box_shadow(box->style, &len[0], &unit[0],
+-				&len[1], &unit[1], &len[2], &unit[2],
+-				&len[3], &unit[3], &colour);
+-	}
+-	if (type != CSS_BOX_SHADOW_SET) {
+-		return true;
+-	}
+ 
+ 	if (colour == 0x00000001) {
+ 		/* no colour written: the element's own */
+@@ -4787,7 +4758,8 @@ static bool html_redraw_box_shadow_one(const html_content *html,
+ 
+ 	for (i = 0; i < 4; i++) {
+ 		px[i] = FIXTOINT(css_unit_len2device_px(box->style,
+-				&html->unit_len_ctx, len[i], unit[i]));
++				&html->unit_len_ctx, shadow->length[i],
++				shadow->unit[i]));
+ 		if (scale != 1.0) {
+ 			px[i] = px[i] * scale;
+ 		}
+@@ -4859,17 +4831,22 @@ static bool html_redraw_box_shadow_one(const html_content *html,
+ }
+ 
+ /**
+- * Draw a box's outer shadows: the second of a list first, so the first
+- * lies on top of it, as the specification orders them (VitaSurf).
++ * Draw a box's outer shadows: the last of a list first, so the first lies on
++ * top, as the specification orders them (VitaSurf).
+  */
+ static bool html_redraw_box_shadow(const html_content *html,
+ 		struct box *box, int bx0, int by0, int bx1, int by1,
+ 		float scale, const struct redraw_context *ctx)
+ {
+-	return html_redraw_box_shadow_one(html, box, bx0, by0, bx1, by1,
+-				scale, true, ctx) &&
+-		html_redraw_box_shadow_one(html, box, bx0, by0, bx1, by1,
+-				scale, false, ctx);
++	css_shadow list[CSS_SHADOWS_MAX];
++	int i;
++
++	for (i = css_computed_box_shadows(box->style, list) - 1; i >= 0; i--) {
++		if (!list[i].inset && !html_redraw_box_shadow_one(html, box,
++				bx0, by0, bx1, by1, scale, &list[i], ctx))
++			return false;
++	}
++	return true;
+ }
+ 
+ /**

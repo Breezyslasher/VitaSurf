@@ -1,0 +1,18 @@
+<!DOCTYPE html><meta charset=utf-8><title>Faded flex containers, and round progress bars</title>
+<!-- The text of a flex container with an opacity is faded once, and a progress bar that clips cuts its parts to its rounded corners (VitaSurf)
+     The points and colours are Chrome's. -->
+<!-- painted: 613,13=#ffffff 613,67=#ffffff 747,13=#ffffff 747,67=#ffffff 763,13=#ffffff 897,67=#ffffff
+  70,85=#7e7e7e 131,90=#7e7e7e 26,87=#7e7e7e 130,43=#7e7e7e 69,34=#7e7e7e 131,60=#7e7e7e
+  48,39=#7e7e7e 48,76=#7e7e7e 26,30=#7e7e7e 20,48=#7e7e7e 78,70=#7e7e7e 108,83=#7e7e7e
+  188,45=#7e7e7e 278,43=#7e7e7e 180,55=#7e7e7e 232,82=#7e7e7e 198,86=#7e7e7e 286,95=#7e7e7e
+  191,77=#7e7e7e 296,78=#7e7e7e 216,33=#7e7e7e 170,32=#7e7e7e 289,39=#7e7e7e 173,89=#7e7e7e
+  377,91=#7e7e7e 349,65=#7e7e7e 350,81=#7e7e7e 442,91=#7e7e7e 322,90=#7e7e7e 377,63=#7e7e7e
+  335,87=#7e7e7e 409,39=#7e7e7e 419,55=#7e7e7e 434,41=#7e7e7e 340,74=#7e7e7e 361,34=#7e7e7e
+  514,46=#7e7e7e 569,90=#7e7e7e 595,57=#7e7e7e 488,52=#7e7e7e 531,51=#7e7e7e 493,40=#7e7e7e
+  581,59=#7e7e7e 519,67=#7e7e7e 533,92=#7e7e7e 517,80=#7e7e7e 499,64=#7e7e7e 593,74=#7e7e7e
+  730,18=#dddddd 714,31=#dddddd 717,14=#dddddd 703,25=#dddddd 643,21=#cc0000 662,21=#cc0000
+  738,35=#dddddd 702,63=#dddddd 619,31=#cc0000 713,58=#dddddd 693,47=#dddddd 656,31=#cc0000
+  879,61=#cc0000 863,35=#cc0000 837,14=#cc0000 798,44=#cc0000 855,64=#cc0000 790,15=#cc0000
+  817,36=#cc0000 802,57=#cc0000 802,12=#cc0000 886,52=#cc0000 815,62=#cc0000 794,28=#cc0000 -->
+<style>body{margin:10px;font:bold 90px/90px "DejaVu Sans"}.c{float:left;width:140px;height:110px;margin:0 10px 20px 0;overflow:hidden}.o{opacity:.5;color:#000;border:0;margin:0;padding:0;font:inherit;background:#fff}progress{border:0;appearance:none;display:block;width:140px;height:60px;border-radius:30px;overflow:hidden}progress::-webkit-progress-bar{background:#dddddd}progress::-webkit-progress-value{background:#cc0000}.s{border-radius:0;height:30px}</style>
+<div class=c><button class=o style="display:inline-flex">&#9632;&#9632;</button></div><div class=c><div class=o style="display:flex">&#9632;&#9632;</div></div><div class=c><div class=o style="display:inline-flex">&#9632;&#9632;</div></div><div class=c><div class=o style="display:grid">&#9632;&#9632;</div></div><div class=c><progress value=40 max=100></progress></div><div class=c><progress value=100 max=100></progress></div>

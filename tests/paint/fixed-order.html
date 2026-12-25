@@ -1,0 +1,55 @@
+<!DOCTYPE html><meta charset=utf-8><title>Fixed boxes among the page's layers</title>
+<!-- Fixed boxes with their z-index among absolute and relative ones, inside
+     stacking contexts and a see-through box. The points and colours are Chrome's.
+     The points and colours are Chrome's. -->
+<!-- painted: 70,85=#3333dd 149,26=#dd3333 104,87=#3333dd 131,90=#3333dd 130,43=#3333dd 69,34=#dd3333
+  131,60=#3333dd 48,39=#dd3333 48,76=#dd3333 26,30=#dd3333 78,70=#3333dd 123,27=#dd3333
+  180,98=#3333dd 188,45=#3333dd 180,55=#3333dd 232,82=#3333dd 179,22=#dd3333 198,86=#3333dd
+  168,61=#3333dd 249,71=#3333dd 191,77=#3333dd 216,33=#dd3333 170,32=#dd3333 209,98=#3333dd
+  377,91=#3333dd 338,29=#dd3333 386,75=#dd3333 349,65=#dd3333 442,91=#3333dd 439,29=#dd3333
+  377,63=#dd3333 363,23=#dd3333 409,39=#dd3333 419,55=#dd3333 434,41=#dd3333 397,64=#dd3333
+  514,46=#dd3333 488,52=#dd3333 531,51=#3333dd 513,96=#3333dd 547,92=#3333dd 493,40=#dd3333
+  480,96=#3333dd 544,48=#3333dd 499,64=#dd3333 473,73=#dd3333 532,77=#3333dd 550,73=#3333dd
+  714,31=#dd3333 700,95=#33aa33 703,25=#dd3333 643,21=#dd3333 662,21=#dd3333 738,35=#dd3333
+  713,74=#33aa33 702,63=#33aa33 738,90=#33aa33 666,46=#33aa33 667,75=#33aa33 713,58=#33aa33
+  798,44=#33aa33 822,91=#33aa33 855,64=#33aa33 796,21=#dd3333 817,36=#dd3333 802,57=#33aa33
+  773,74=#33aa33 790,80=#33aa33 811,77=#33aa33 841,80=#33aa33 815,62=#33aa33 804,90=#33aa33
+  84,171=#dddd33 54,151=#dd3333 98,164=#dddd33 33,175=#dd3333 102,200=#dddd33 66,141=#dd3333
+  122,181=#dddd33 139,184=#dddd33 77,196=#dddd33 25,149=#dd3333 129,199=#dddd33 43,156=#dd3333
+  177,168=#dddd33 181,145=#dd3333 238,216=#dddd33 168,218=#dddd33 223,175=#dddd33 203,172=#dddd33
+  207,144=#dd3333 236,195=#dddd33 216,151=#dd3333 169,150=#dd3333 222,213=#dddd33 258,163=#dddd33
+  366,209=#3333dd 398,170=#3333dd 323,152=#eb8585 400,187=#3333dd 414,186=#3333dd 420,152=#eb8585
+  369,147=#eb8585 362,170=#3333dd 336,161=#eb8585 449,150=#eb8585 387,202=#3333dd 377,213=#3333dd
+  549,206=#3333dd 479,157=#eb8585 536,202=#3333dd 490,185=#3333dd 523,197=#3333dd 506,198=#3333dd
+  469,195=#3333dd 494,170=#3333dd 534,178=#3333dd 520,162=#3333dd 481,207=#3333dd 465,208=#3333dd
+  647,159=#dd3333 689,207=#3333dd 622,180=#dd3333 744,176=#3333dd 711,144=#dd3333 697,156=#dd3333
+  706,169=#3333dd 679,181=#3333dd 665,190=#3333dd 717,178=#3333dd 633,143=#dd3333 621,147=#dd3333
+  804,210=#3333dd 835,173=#3333dd 766,213=#3333dd 813,204=#3333dd 773,174=#3333dd 815,177=#3333dd
+  782,184=#3333dd 851,185=#3333dd 760,144=#dd3333 766,154=#dd3333 823,197=#3333dd 854,202=#3333dd
+  91,309=#3333dd 50,315=#dd3333 23,313=#dd3333 91,273=#eeeeee 47,330=#dd3333 70,312=#3333dd
+  43,277=#eeeeee 149,327=#3333dd 28,292=#dd3333 130,282=#dd3333 83,289=#dd3333 89,333=#3333dd
+  239,354=#3333dd 194,293=#dd3333 249,329=#3333dd 217,315=#3333dd 207,326=#3333dd 169,345=#3333dd
+  168,326=#3333dd 230,344=#3333dd 178,317=#3333dd 201,315=#3333dd 223,326=#3333dd 217,348=#3333dd
+  337,337=#dd3333 429,315=#dd3333 322,313=#dd3333 446,336=#dd3333 402,348=#3333dd 405,282=#dd3333
+  434,325=#dd3333 356,297=#dd3333 422,302=#dd3333 386,302=#dd3333 432,291=#dd3333 378,357=#3333dd
+  472,282=#dd3333 517,330=#dd3333 486,297=#dd3333 499,283=#dd3333 509,312=#dd3333 542,337=#3333dd
+  515,284=#dd3333 526,308=#3333dd 460,313=#dd3333 498,343=#3333dd 532,331=#3333dd 468,344=#3333dd
+  697,281=#dd3333 699,373=#3333dd 678,345=#33aa33 722,328=#3333dd 742,332=#3333dd 726,293=#dd3333
+  745,354=#3333dd 695,351=#3333dd 722,348=#3333dd 700,314=#33aa33 680,316=#33aa33 625,296=#dd3333
+  829,352=#3333dd 821,339=#3333dd 764,329=#3333dd 806,347=#3333dd 797,309=#33aa33 789,360=#3333dd
+  760,303=#33aa33 838,303=#33aa33 864,365=#3333dd 876,351=#3333dd 853,377=#3333dd 771,281=#dd3333 -->
+<style>
+body{margin:0;height:1400px;font:0/0 a}
+.f{position:fixed;height:60px;width:200px}
+.a{position:absolute;height:60px;width:200px}
+.r{position:relative;height:60px;width:200px}
+</style>
+<div class=f style="left:20px;top:20px;background:#d33;z-index:5"></div><div class=a style="left:60px;top:40px;background:#33d;z-index:10"></div>
+<div class=f style="left:320px;top:20px;background:#d33;z-index:10"></div><div class=a style="left:360px;top:40px;background:#33d;z-index:5"></div>
+<div class=f style="left:620px;top:20px;background:#d33"></div><div class=r style="left:660px;top:40px;background:#3a3"></div>
+<div style="position:relative;z-index:1"><div class=f style="left:20px;top:140px;background:#d33;z-index:20"></div></div><div class=f style="left:60px;top:160px;background:#dd3;z-index:5"></div>
+<div style="opacity:.6"><div class=f style="left:320px;top:140px;background:#d33;z-index:20"></div></div><div class=a style="left:360px;top:160px;background:#33d;z-index:1"></div>
+<div style="position:relative;z-index:30"><div class=a style="left:660px;top:100px;background:#33d;z-index:5"></div><div class=f style="left:620px;top:140px;background:#d33;z-index:3"></div></div>
+<div style="overflow:hidden;position:absolute;left:0;top:260px;width:100px;height:100px;background:#eee;z-index:3"><div class=f style="left:20px;top:280px;background:#d33;z-index:3"></div></div><div class=a style="left:60px;top:300px;background:#33d;z-index:4"></div>
+<div style="transform:translate(10px,10px);position:absolute;left:300px;top:250px;z-index:6"><div class=f style="left:10px;top:20px;background:#d33;z-index:9"></div><div class=a style="left:50px;top:40px;background:#33d;z-index:2"></div></div>
+<div class=f style="left:620px;top:280px;background:#d33"><div class=a style="left:20px;top:20px;background:#3a3;z-index:50"></div></div><div class=a style="left:680px;top:320px;background:#33d;z-index:4"></div>

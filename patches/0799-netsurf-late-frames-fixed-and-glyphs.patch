@@ -1,0 +1,451 @@
+diff --git a/content/handlers/html/box_construct.c b/content/handlers/html/box_construct.c
+index b1607eb..4c1b0f0 100644
+--- a/content/handlers/html/box_construct.c
++++ b/content/handlers/html/box_construct.c
+@@ -1921,6 +1921,18 @@ box_construct_element(struct box_construct_ctx *ctx, bool *convert_children)
+ 				 */
+ 				box->type = BOX_BLOCK;
+ 				break;
++			case BOX_TABLE_ROW_GROUP:
++			case BOX_TABLE_ROW:
++			case BOX_TABLE_CELL:
++				/*
++				 * A part of a table is blockified too, where
++				 * it had been wrapped in a table as wide as
++				 * its text: a consent dialog's buttons are
++				 * each a table-row in a flex column
++				 * (VitaSurf).
++				 */
++				box->type = BOX_BLOCK;
++				break;
+ 			default:
+ 				break;
+ 			}
+diff --git a/content/handlers/html/redraw.c b/content/handlers/html/redraw.c
+index bf8ac26..87cd763 100644
+--- a/content/handlers/html/redraw.c
++++ b/content/handlers/html/redraw.c
+@@ -7988,6 +7988,7 @@ static bool html_z_own_context(const html_content *html,
+ static void html_z_scan_one(const html_content *html, struct html_z_list *l,
+ 		struct box *c, int bx, int by, int depth,
+ 		const struct rect *clip);
++static bool html_in_fixed(const struct box *box);
+ 
+ static void html_z_scan(const html_content *html, struct html_z_list *l,
+ 		struct box *b, int bx, int by, int depth,
+@@ -8018,9 +8019,10 @@ static void html_z_scan_one(const html_content *html, struct html_z_list *l,
+ 	if (c->style != NULL) {
+ 		enum css_overflow_e ox, oy;
+ 
++		/* a fixed one too: a page's background made of one, and a
++		 * dialog's backdrop behind it, had been painted with the
++		 * other fixed boxes, over everything */
+ 		if (css_computed_position(c->style) != CSS_POSITION_STATIC &&
+-				css_computed_position(c->style) !=
+-				CSS_POSITION_FIXED &&
+ 				css_computed_z_index(c->style, &z) ==
+ 				CSS_Z_INDEX_SET && z < 0 &&
+ 				c->type != BOX_INLINE &&
+@@ -8045,8 +8047,12 @@ static void html_z_scan_one(const html_content *html, struct html_z_list *l,
+ 			e->z = z;
+ 			e->seq = l->n_neg++;
+ 			e->plen = 0;	/* in the order found */
+-			e->clipped = clip != NULL;
+-			if (clip != NULL)
++			/* what scrolls and clips on the way down does not
++			 * hold a box pinned to the viewport */
++			e->clipped = clip != NULL &&
++					(css_computed_position(c->style) !=
++					CSS_POSITION_FIXED || html_in_fixed(c));
++			if (e->clipped)
+ 				e->clip = *clip;
+ 			c->flags |= Z_NEG_ASIDE;
+ 			return;
+@@ -8809,6 +8815,8 @@ static bool html_redraw_box_inner(const html_content *html, struct box *box,
+ 			 * nothing laid out later paints over it; the
+ 			 * list is per-redraw state of the content */
+ 			if (!mh->drawing_fixed &&
++					!(box == html_z_painting &&
++					  (box->flags & Z_NEG_ASIDE)) &&
+ 					mh->n_fixed < HTML_FIXED_DEFER_MAX) {
+ 				mh->fixed_box[mh->n_fixed] = box;
+ 				mh->fixed_x[mh->n_fixed] = x_parent;
+@@ -10504,7 +10512,13 @@ static bool html_redraw_content(struct content *c,
+ 		if (html->background_colour != NS_TRANSPARENT)
+ 			pstyle_fill_bg.fill_colour = html->background_colour;
+ 
+-		result &= (ctx->plot->rectangle(ctx, &pstyle_fill_bg, clip) == NSERROR_OK);
++		/* a frame with no background of its own shows the page behind
++		 * it (VitaSurf); what is drawn over it takes it for white */
++		if (pstyle_fill_bg.fill_colour != NS_TRANSPARENT)
++			result &= (ctx->plot->rectangle(ctx, &pstyle_fill_bg,
++					clip) == NSERROR_OK);
++		else
++			pstyle_fill_bg.fill_colour = 0xFFFFFF;
+ 
+ 		html->n_fixed = 0;
+ 		html->drawing_fixed = false;
+diff --git a/content/handlers/html/webfont.c b/content/handlers/html/webfont.c
+index 8457a52..951d039 100644
+--- a/content/handlers/html/webfont.c
++++ b/content/handlers/html/webfont.c
+@@ -451,6 +451,7 @@ static nserror webfont_callback(llcache_handle *handle,
+ 		const llcache_event *event, void *pw)
+ {
+ 	struct webfont *wf = pw;
++	bool offered;
+ 
+ 	switch (event->type) {
+ 	case LLCACHE_EVENT_HAD_DATA:
+@@ -505,15 +506,18 @@ static nserror webfont_callback(llcache_handle *handle,
+ 	case LLCACHE_EVENT_DONE:
+ 		llcache_handle_release(handle);
+ 		wf->fetch = NULL;
+-		if (wf->len == 0 || guit->layout->add_face == NULL ||
+-				guit->layout->add_face(wf->family, wf->weight,
+-					wf->italic, wf->data, wf->len) !=
+-					NSERROR_OK) {
++		offered = wf->len > 0 && guit->layout->add_face != NULL;
++		if (!offered || guit->layout->add_face(wf->family, wf->weight,
++				wf->italic, wf->data, wf->len) != NSERROR_OK) {
+ 			NSLOG(netsurf, INFO, "web font %s %d%s rejected",
+ 					wf->family, wf->weight,
+ 					wf->italic ? " italic" : "");
+ 			wf->state = WEBFONT_FAILED;
+-			free(wf->data);
++			/* the frontend frees a face it is offered and does
++			 * not take: freed again here, a font FreeType could
++			 * not read took the browser down */
++			if (!offered)
++				free(wf->data);
+ 			wf->data = NULL;
+ 			webfont_bytes -= wf->len;
+ 			wf->len = wf->cap = 0;
+diff --git a/desktop/browser_private.h b/desktop/browser_private.h
+index 532ee3b..c6c0fa6 100644
+--- a/desktop/browser_private.h
++++ b/desktop/browser_private.h
+@@ -327,6 +327,22 @@ nserror browser_window_initialise_common(enum browser_window_create_flags flags,
+ 		const struct browser_window *existing);
+ 
+ 
++/**
++ * Whether a browser window or any frame in it is loading.
++ *
++ * \param bw browser window to start checking from.
++ */
++bool browser_window_check_throbber(struct browser_window *bw);
++
++/**
++ * Stop the busy indicator if nothing in the window is loading (VitaSurf):
++ * for when what was loading has gone with no event of its own, as a frame
++ * taken out of its page has.
++ *
++ * \param bw any browser window of the tree
++ */
++void browser_window_settle_throbber(struct browser_window *bw);
++
+ /**
+  * Release all memory associated with a browser window.
+  *
+diff --git a/desktop/browser_window.c b/desktop/browser_window.c
+index 0c5a263..9187ed7 100644
+--- a/desktop/browser_window.c
++++ b/desktop/browser_window.c
+@@ -461,12 +461,8 @@ browser_window_download(struct browser_window *bw,
+ }
+ 
+ 
+-/**
+- * recursively check browser windows for activity
+- *
+- * \param bw browser window to start checking from.
+- */
+-static bool browser_window_check_throbber(struct browser_window *bw)
++/* exported function documented in desktop/browser_private.h */
++bool browser_window_check_throbber(struct browser_window *bw)
+ {
+ 	int children, index;
+ 
+@@ -561,6 +557,19 @@ static nserror browser_window_stop_throbber(struct browser_window *bw)
+ }
+ 
+ 
++/* exported function documented in desktop/browser_private.h */
++void browser_window_settle_throbber(struct browser_window *bw)
++{
++	while (bw->parent) {
++		bw = bw->parent;
++	}
++
++	if (!browser_window_check_throbber(bw)) {
++		guit->window->event(bw->window, GW_EVENT_STOP_THROBBER);
++	}
++}
++
++
+ /**
+  * Callback for fetchcache() for browser window favicon fetches.
+  *
+@@ -3037,7 +3046,11 @@ browser_window_redraw(struct browser_window *bw,
+ 	data.width = width;
+ 	data.height = height;
+ 
+-	data.background_colour = 0xFFFFFF;
++	/* a frame shows what is behind it where its page has no background
++	 * of its own, as in other browsers (VitaSurf) */
++	data.background_colour = bw->parent != NULL &&
++			content_type == CONTENT_HTML ?
++			NS_TRANSPARENT : 0xFFFFFF;
+ 	data.scale = bw->scale;
+ 	data.repeat_x = false;
+ 	data.repeat_y = false;
+diff --git a/desktop/frames.c b/desktop/frames.c
+index 91e639d..98eb500 100644
+--- a/desktop/frames.c
++++ b/desktop/frames.c
+@@ -412,6 +412,7 @@ nserror browser_window_rebuild_iframes(struct browser_window *bw)
+ 	struct content_html_iframe *cur, *iframe = NULL;
+ 	bool *navigate = NULL;
+ 	int iframes = 0, n = 0, i, j;
++	bool gone_loading = false;
+ 
+ 	bw->iframes = NULL;
+ 	bw->iframe_count = 0;
+@@ -493,6 +494,7 @@ nserror browser_window_rebuild_iframes(struct browser_window *bw)
+ 			}
+ 			fresh[n++] = old[j];
+ 		} else {
++			gone_loading |= browser_window_check_throbber(old[j]);
+ 			iframe_window_free(old[j]);
+ 		}
+ 	}
+@@ -520,6 +522,11 @@ nserror browser_window_rebuild_iframes(struct browser_window *bw)
+ 
+ 	start_hidden_iframes(bw);
+ 
++	/* a frame removed while loading ends no load of its own (VitaSurf) */
++	if (gone_loading) {
++		browser_window_settle_throbber(bw);
++	}
++
+ 	return ret;
+ }
+ 
+diff --git a/frontends/framebuffer/font_freetype.c b/frontends/framebuffer/font_freetype.c
+index 01c21f3..9e466ad 100644
+--- a/frontends/framebuffer/font_freetype.c
++++ b/frontends/framebuffer/font_freetype.c
+@@ -491,8 +491,11 @@ static fb_faceid_t *fb_web_face_weighted(struct fb_webface *wf, int weight)
+  * The web face a style's family list names, if any (VitaSurf): the
+  * first family with a face, and of its faces the one closest in weight
+  * and slant.
++ *
++ * \param fstyle  the style
++ * \param from    the family to start at; moved past the one found
+  */
+-static fb_faceid_t *fb_web_face_for(const plot_font_style_t *fstyle)
++static fb_faceid_t *fb_web_face_from(const plot_font_style_t *fstyle, int *from)
+ {
+ 	bool want_bold = fstyle->weight >= BOLD_WEIGHT;
+ 	bool want_italic = (fstyle->flags & (FONTF_ITALIC | FONTF_OBLIQUE)) != 0;
+@@ -501,7 +504,7 @@ static fb_faceid_t *fb_web_face_for(const plot_font_style_t *fstyle)
+ 	if (fb_webfaces == NULL || fstyle->families == NULL)
+ 		return NULL;
+ 
+-	for (i = 0; fstyle->families[i] != NULL && i < 8; i++) {
++	for (i = *from; i < 8 && fstyle->families[i] != NULL; i++) {
+ 		const char *name = lwc_string_data(fstyle->families[i]);
+ 		struct fb_webface *wf, *best = NULL;
+ 		int best_score = -1;
+@@ -518,13 +521,23 @@ static fb_faceid_t *fb_web_face_for(const plot_font_style_t *fstyle)
+ 				best = wf;
+ 			}
+ 		}
+-		if (best != NULL)
++		if (best != NULL) {
++			*from = i + 1;
+ 			return fb_web_face_weighted(best, fstyle->weight);
++		}
+ 	}
+ 
+ 	return NULL;
+ }
+ 
++/** The first web face a style names, if any (VitaSurf). */
++static fb_faceid_t *fb_web_face_for(const plot_font_style_t *fstyle)
++{
++	int from = 0;
++
++	return fb_web_face_from(fstyle, &from);
++}
++
+ /**
+  * Load a face the first time it is wanted (VitaSurf), and say whether
+  * it can be used. A face that FreeType will not parse says so once, and
+@@ -1636,6 +1649,82 @@ static FT_UInt fb_next_glyph(fb_faceid_t *fb_face, FTC_FaceID face_id,
+ 	return g;
+ }
+ 
++/** Whether a face has a glyph for a character, and which. */
++static bool fb_face_has(fb_faceid_t *face, uint32_t ucs4, FTC_ScalerRec *alt,
++			FT_UInt *glyph)
++{
++	if (!fb_face_ready(face)) {
++		return false;
++	}
++	*glyph = fb_glyph_for(face, (FTC_FaceID) face, ucs4);
++	if (*glyph == 0) {
++		return false;
++	}
++	alt->face_id = (FTC_FaceID) face;
++	return true;
++}
++
++/**
++ * Where a character its style's face lacks comes from (VitaSurf), as a
++ * browser falls back: the next web faces the family list names, then the
++ * bundled face the style would have without them, then the bundled sans.
++ * A page's subset of a font has no arrows, and drew boxes for them.
++ *
++ * \param fstyle  the style
++ * \param srec    its face and size
++ * \param glyph   the glyph found in that face, 0 for none
++ * \param ucs4    the character
++ * \param alt     set to the face and size to use instead
++ * \param other   set to the glyph there
++ * \return true to use glyph *other of *alt
++ */
++static bool fb_fallback(const plot_font_style_t *fstyle,
++			const FTC_ScalerRec *srec, FT_UInt glyph,
++			uint32_t ucs4, FTC_ScalerRec *alt, FT_UInt *other)
++{
++	plot_font_style_t plain;
++	fb_faceid_t *web;
++	int from = 0;
++
++	if (glyph != 0 || ucs4 == FB_LIGA_NO_CHAR || ucs4 < 0x20) {
++		return false;
++	}
++	*alt = *srec;
++	while ((web = fb_web_face_from(fstyle, &from)) != NULL) {
++		if ((FTC_FaceID) web != srec->face_id &&
++				fb_face_has(web, ucs4, alt, other)) {
++			return true;
++		}
++	}
++	plain = *fstyle;
++	plain.families = NULL;
++	fb_fill_scalar(&plain, alt);
++	if (alt->face_id != srec->face_id &&
++			fb_face_has((fb_faceid_t *) alt->face_id, ucs4, alt,
++					other)) {
++		return true;
++	}
++	return (FTC_FaceID) fb_faces[FB_FACE_SANS_SERIF] != srec->face_id &&
++			fb_face_has(fb_faces[FB_FACE_SANS_SERIF], ucs4, alt,
++					other);
++}
++
++/** The advance of the next character of a run, fallen back if need be. */
++static int fb_run_advance(const plot_font_style_t *fstyle,
++			  struct adv_style *slot, FTC_ScalerRec *srec,
++			  FT_UInt glyph, uint32_t ucs4)
++{
++	FTC_ScalerRec alt;
++	FT_UInt other;
++
++	if (fb_fallback(fstyle, srec, glyph, ucs4, &alt, &other)) {
++		/* a row of its own; the one in hand was used last, so it is
++		 * not the one thrown out for it */
++		return fb_advance(fb_adv_slot(&alt), &alt, other, ucs4);
++	}
++	return fb_advance(slot, srec, glyph, ucs4);
++}
++
+ /* exported interface documented in framebuffer/freetype_font.h */
+ FT_Glyph fb_getglyph(const plot_font_style_t *fstyle, uint32_t ucs4)
+ {
+@@ -1651,6 +1740,16 @@ FT_Glyph fb_getglyph(const plot_font_style_t *fstyle, uint32_t ucs4)
+ 
+         glyph_index = FTC_CMapCache_Lookup(ft_cmap_cache, srec.face_id,
+ 			fb_face->cidx, ucs4);
++	{
++		FTC_ScalerRec alt;
++		FT_UInt other;
++
++		if (fb_fallback(fstyle, &srec, glyph_index, ucs4, &alt,
++				&other)) {
++			srec = alt;
++			glyph_index = other;
++		}
++	}
+ 
+         error = FTC_ImageCache_LookupScaler(ft_image_cache, 
+                                             &srec, 
+@@ -1682,6 +1781,16 @@ FT_Glyph fb_getglyph_run(const plot_font_style_t *fstyle, const char *text,
+ 
+ 	glyph_index = fb_next_glyph(fb_face, srec.face_id, text, len, off,
+ 				    &ucs4);
++	{
++		FTC_ScalerRec alt;
++		FT_UInt other;
++
++		if (fb_fallback(fstyle, &srec, glyph_index, ucs4, &alt,
++				&other)) {
++			srec = alt;
++			glyph_index = other;
++		}
++	}
+ 
+ 	if (FTC_ImageCache_LookupScaler(ft_image_cache, &srec,
+ 					FT_LOAD_RENDER |
+@@ -1882,7 +1991,8 @@ fb_font_width(const plot_font_style_t *fstyle,
+                 glyph = fb_next_glyph(fb_face, srec.face_id, string,
+                                       length, &nxtchr, &ucs4);
+ 
+-                advance = fb_advance(slot, &srec, glyph, ucs4);
++                advance = fb_run_advance(fstyle, slot, &srec,
++                                                 glyph, ucs4);
+                 if (advance < 0)
+                         continue;
+ 
+@@ -1939,7 +2049,8 @@ fb_font_position(const plot_font_style_t *fstyle,
+                 } else {
+                         glyph = fb_next_glyph(fb_face, srec.face_id, string,
+                                               length, &after, &ucs4);
+-                        advance = fb_advance(slot, &srec, glyph, ucs4);
++                        advance = fb_run_advance(fstyle, slot, &srec,
++                                                 glyph, ucs4);
+                 }
+ 
+                 /*
+@@ -2041,7 +2152,8 @@ fb_font_split(const plot_font_style_t *fstyle,
+                                               length, &after, &ucs4);
+                         /* as in fb_font_position: never leave nxtchr
+                          * standing */
+-                        advance = fb_advance(slot, &srec, glyph, ucs4);
++                        advance = fb_run_advance(fstyle, slot, &srec,
++                                                 glyph, ucs4);
+                 }
+                 if (advance < 0) {
+                         nxtchr = after;
+diff --git a/frontends/monkey/layout.c b/frontends/monkey/layout.c
+index 5eb2f70..5a7cd06 100644
+--- a/frontends/monkey/layout.c
++++ b/frontends/monkey/layout.c
+@@ -375,8 +375,14 @@ static nserror nsfont_add_face(const char *family, int weight, bool italic,
+ 			       uint8_t *data, size_t len)
+ {
+ 	int i;
++	bool refuse = len >= 4 && memcmp(data, "BAD!", 4) == 0;
+ 
++	/* as the framebuffer's: the data is the frontend's now, taken or not */
+ 	free(data);
++	if (refuse) {
++		fprintf(stdout, "FONT REFUSE %s\n", family);
++		return NSERROR_INVALID;
++	}
+ 	for (i = 0; i < MONKEY_FACES; i++) {
+ 		if (monkey_faces[i] != NULL &&
+ 				strcasecmp(monkey_faces[i], family) == 0)

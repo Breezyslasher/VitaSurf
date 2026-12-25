@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<title>Positioned boxes</title>
+<style>
+body{margin:0;font-size:0;line-height:0}
+#w{width:200px}
+.c{position:relative}
+.a{position:absolute;width:40px;height:5px}
+i{display:inline-block;width:50px;height:10px;vertical-align:top}
+u{text-decoration:none}
+p{margin:0;height:4px}
+</style>
+<div id=w></div>
+<script>
+/* Boxes positioned out of the flow or off their place in it: the left, top,
+ * width and height of the ones lettered, and the height of it all. The
+ * numbers are Chrome's. */
+var CASES = [
+ ['a menu in the middle of a line', '<div class=c><i></i><div id=a class=a></div><i id=b></i></div>', '0,10,40,5 50,0,50,10 10', 1],
+ ['two of them', '<div class=c><i></i><div id=a class=a></div><div class=a></div><i></i><i id=b></i></div>', '0,10,40,5 100,0,50,10 10', 1],
+ ['with spaces about it', '<div class=c><i></i> <div id=a class=a></div> <i id=b></i></div>', '0,10,40,5 50,0,50,10 10', 1],
+ ['at an inline\'s end', '<div class=c><u><i></i><div id=a class=a></div></u><i id=b></i></div>', '0,10,40,5 50,0,50,10 10', 1],
+ ['a flex one', '<div class=c><i></i><div id=a class=a style="display:flex"><i></i></div><i id=b></i></div>', '0,10,40,5 50,0,50,10 10', 1],
+ ['a grid one', '<div class=c><i></i><div id=a class=a style="display:grid"><i></i><i></i></div><i id=b></i></div>', '0,10,40,5 50,0,50,10 10', 1],
+ ['a fixed one', '<div class=c><i></i><div id=a class=a style="position:fixed"></div><i id=b></i></div>', '0,10,40,5 50,0,50,10 10', 1],
+ ['before the line', '<div class=c><div id=a class=a></div><i id=b></i></div>', '0,0,40,5 0,0,50,10 10', 1],
+ ['after the line', '<div class=c><i id=b></i><div id=a class=a></div></div>', '0,10,40,5 0,0,50,10 10', 1],
+ ['in a centred line', '<div class=c style="text-align:center"><i></i><div id=a class=a></div><i id=b></i></div>', '0,10,40,5 100,0,50,10 10', 1],
+ ['past a wrap', '<div class=c><i></i><i></i><i></i><i></i><div id=a class=a></div><i id=b></i></div>', '0,10,40,5 0,10,50,10 20', 1],
+ ['past a br', '<div class=c><i></i><br><div id=a class=a></div><i id=b></i></div>', '0,10,40,5 0,10,50,10 20', 1],
+ ['a block after it', '<div class=c><i></i><div id=a class=a></div><p></p><i id=b></i></div>', '0,10,40,5 0,14,50,10 24', 1],
+ ['with blocks in it', '<div class=c><i></i><div id=a class=a style="width:auto;height:auto;padding:3px"><p style="width:20px"></p><i></i></div><i id=b></i></div>', '0,10,56,20 50,0,50,10 10', 1],
+ ['a badge of display: inline-flex', '<div class=c><i></i><span id=a class=a style="display:inline-flex;align-items:center;justify-content:center;width:80px;height:40px;top:-5px;right:0"><i id=b></i></span></div>', '120,-5,80,40 135,10,50,10 10'],
+ ['its items\' gap', '<div class=c><span id=a style="position:absolute;display:inline-flex;gap:5px"><i></i><i id=b></i></span><i></i></div>', '0,0,105,10 55,0,50,10 10'],
+ ['its column', '<div class=c><span id=a style="position:absolute;inset:0;display:inline-flex;flex-direction:column"><i></i><i id=b></i></span><i></i></div>', '0,0,200,10 0,5,50,5 10'],
+ ['top: 10% in a block of its content\'s height', '<div class=c><i></i><div id=a style="position:relative;top:10%;left:10%;height:20px"></div></div>', '20,10,200,20 30'],
+ ['top: 10% in a height', '<div class=c style="height:100px"><div id=a style="position:relative;top:10%;height:20px"></div></div>', '0,10,200,20 100'],
+ ['top: 10% in a share of no height', '<div class=c><div style="height:50%"><div id=a style="position:relative;top:10%;height:20px"></div></div></div>', '0,0,200,20 20'],
+ ['top: 10% in a share of a height', '<div class=c style="height:100px"><div style="height:50%"><div id=a style="position:relative;top:20%;height:20px"></div></div></div>', '0,10,200,20 100'],
+ ['bottom: 10%, no height', '<div class=c><div id=a style="position:relative;bottom:10%;height:20px"></div></div>', '0,0,200,20 20'],
+ ['a float\'s left: 10%', '<div class=c><div style="width:100px;height:50px"><div id=a style="float:left;position:relative;left:10%;top:10%;width:20px;height:20px"></div></div></div>', '10,5,20,20 50'],
+ ['an inline-block\'s top: 10%', '<div class=c style="height:100px"><i id=a style="position:relative;top:10%"></i></div>', '0,10,50,10 100'],
+ ['max-height from the bottom', '<div class=c style="height:100px"><div id=a style="position:absolute;bottom:5px;height:80px;max-height:30px;width:10px"></div></div>', '0,65,10,30 100'],
+ ['max-height on its content, from the bottom', '<div class=c style="height:100px"><div id=a style="position:absolute;bottom:5px;max-height:30px"><p style="height:70px;margin:0;width:10px"></p></div></div>', '0,65,10,30 100'],
+ ['max-height: 20% from the bottom', '<div class=c style="height:100px;padding:10px 0"><div id=a style="position:absolute;bottom:0;max-height:20%"><p style="height:70px;margin:0;width:10px"></p></div></div>', '0,96,10,24 120'],
+ ['min-height from the bottom', '<div class=c style="height:100px"><div id=a style="position:absolute;bottom:5px;height:10px;min-height:30px;width:10px"></div></div>', '0,65,10,30 100'],
+ ['max-height centred by its margins', '<div class=c style="height:100px"><div id=a style="position:absolute;top:0;bottom:0;margin:auto;max-height:30px;width:10px"></div></div>', '0,35,10,30 100'],
+ ['max-height between top and bottom', '<div class=c style="height:100px"><div id=a style="position:absolute;top:10px;bottom:10px;max-height:30px;width:10px"></div></div>', '0,10,10,30 100'],
+ ['insets past each other', '<div class=c style="height:20px"><div id=a style="position:absolute;top:15px;bottom:15px;width:10px"></div></div>', '0,15,10,0 20'],
+ ['a share of padding in a float', '<div class=c><div id=a style="float:left;padding:5%"><i id=b></i></div></div>', '0,0,70,30 10,10,50,10 0'],
+ ['in an inline-block', '<div class=c><div id=a style="display:inline-block;padding:0 5%"><i id=b></i></div></div>', '0,0,70,10 10,0,50,10 10'],
+ ['in fit-content', '<div class=c><div id=a style="width:fit-content;padding:0 5%"><i id=b></i></div></div>', '0,0,70,10 10,0,50,10 10'],
+ ['in max-content', '<div class=c><div id=a style="width:max-content;padding:0 5%"><i id=b></i></div></div>', '0,0,70,10 10,0,50,10 10'],
+ ['in a positioned box', '<div class=c><div id=a style="position:absolute;padding:0 5%;margin:0 5%"><i id=b></i></div></div>', '10,0,70,10 20,0,50,10 0'],
+ ['in a positioned box, from the right', '<div class=c><div id=a style="position:absolute;right:0;padding:0 5%"><i id=b></i></div></div>', '130,0,70,10 140,0,50,10 0'],
+ ['fit-content beside the edge', '<div class=c><div id=a style="position:absolute;left:120px;width:fit-content"><i id=b></i><i></i></div></div>', '120,0,80,20 120,0,50,10 0'],
+ ['fit-content between two insets', '<div class=c><div id=a style="position:absolute;left:10px;right:110px;width:fit-content"><i></i><i id=b></i></div></div>', '10,0,80,20 10,10,50,10 0'],
+ ['fit-content centred', '<div class=c><div id=a style="position:absolute;left:0;right:0;margin:0 auto;width:fit-content"><i id=b></i></div></div>', '75,0,50,10 75,0,50,10 0'],
+];
+function where() {
+ return ['a', 'b'].map(function(k) {
+  var e = document.getElementById(k), r = e && e.getBoundingClientRect();
+  return e ? [r.left, r.top, r.width, r.height].join() + ' ' : '';
+ }).join('') + document.getElementById('w').offsetHeight;
+}
+function ok(name, got, want) {
+ console.log(got === want ? 'PASS ' + name : 'FAIL ' + name + ': ' + got + ' for ' + want);
+}
+window.onload = function() {
+ CASES.forEach(function(c) {
+  document.getElementById('w').innerHTML = c[1];
+  ok(c[0], where(), c[2]);
+  if (c[3]) {
+   /* hidden and shown again, and put in the flow and out of it */
+   var a = document.getElementById('a').style, d = a.display;
+   a.display = 'none';
+   where();
+   a.display = d;
+   ok(c[0] + ', hidden and shown', where(), c[2]);
+   a.position = 'static';
+   where();
+   a.position = '';
+   ok(c[0] + ', put in the flow and out', where(), c[2]);
+  }
+ });
+ console.log('done');
+};
+</script>

@@ -1,0 +1,169 @@
+diff --git a/content/handlers/html/css.c b/content/handlers/html/css.c
+index ea7a78f..2724481 100644
+--- a/content/handlers/html/css.c
++++ b/content/handlers/html/css.c
+@@ -696,6 +696,17 @@ unsigned int html_css_unused_in_flight(html_content *c)
+ 	return n;
+ }
+ 
++/* exported function documented in html/private.h */
++nsurl *html_css_first_in_flight(html_content *c)
++{
++	unsigned int i;
++
++	for (i = STYLESHEET_START; i < c->stylesheet_count; i++)
++		if (html_css_in_flight(&c->stylesheets[i]))
++			return hlcache_handle_get_url(c->stylesheets[i].sheet);
++	return NULL;
++}
++
+ /* exported function documented in html/css.h */
+ bool html_css_blocks_scripts(html_content *c)
+ {
+diff --git a/content/handlers/html/html.c b/content/handlers/html/html.c
+index fe0d682..9265031 100644
+--- a/content/handlers/html/html.c
++++ b/content/handlers/html/html.c
+@@ -423,6 +423,43 @@ static void html_load_task(void *p)
+ 	html_proceed_to_done(c);
+ }
+ 
++/* how often the log says what a page's load waits for */
++#define LOAD_WATCH_MS 4000
++
++/** Say in the log what a page's load still waits for (VitaSurf). */
++static void html_load_watch(void *p)
++{
++	html_content *c = p;
++	nsurl *url[4];
++	static const char *const what[4] = { "script", "sheet", "image",
++			"image of a script" };
++	char said[400] = "";
++	uint64_t now = 0;
++	unsigned i;
++
++	if (c->aborted || !c->load_waiting)
++		return;
++	url[0] = html_script_first_in_flight(c);
++	url[1] = html_css_first_in_flight(c);
++	url[2] = html_object_first_in_flight(c, false);
++	url[3] = html_object_first_in_flight(c, true);
++	for (i = 0; i < 4; i++) {
++		size_t used = strlen(said);
++
++		if (url[i] != NULL)
++			snprintf(said + used, sizeof(said) - used,
++					"; %s %.80s", what[i],
++					nsurl_access(url[i]));
++	}
++	nsu_getmonotonic_ms(&now);
++	vita_log("load: %.80s waits %u s after its boxes for %u fetches, "
++			"%u of them images%s",
++			nsurl_access(content_get_url(&c->base)),
++			(unsigned) ((now - c->load_waits_since) / 1000),
++			c->base.active, html_object_in_flight(c), said);
++	guit->misc->schedule(LOAD_WATCH_MS, html_load_watch, c);
++}
++
+ /* exported internal interface documented in html/private.h */
+ bool html_load_waits(html_content *c)
+ {
+@@ -459,6 +496,8 @@ static void html_load_or_wait(html_content *c)
+ 	 * tree. YouTube's watch page crashed there in build 985.
+ 	 */
+ 	c->load_waiting = true;
++	nsu_getmonotonic_ms(&c->load_waits_since);
++	guit->misc->schedule(LOAD_WATCH_MS, html_load_watch, c);
+ }
+ 
+ /**
+@@ -3443,6 +3482,7 @@ static void html_destroy(struct content *c)
+ 	/* made ready from the scheduler, after a geometry read (VitaSurf) */
+ 	guit->misc->schedule(-1, html_ready_deferred, html);
+ 	guit->misc->schedule(-1, html_load_task, html);
++	guit->misc->schedule(-1, html_load_watch, html);
+ 	guit->misc->schedule(-1, html_begin_conversion_soon, html);
+ 
+ 	/* fetches started ahead of its parser (VitaSurf) */
+diff --git a/content/handlers/html/object.c b/content/handlers/html/object.c
+index 314bb26..cae7dc6 100644
+--- a/content/handlers/html/object.c
++++ b/content/handlers/html/object.c
+@@ -1853,6 +1853,21 @@ unsigned int html_object_in_flight(html_content *c)
+ 	return n;
+ }
+ 
++/* exported interface documented in html/private.h */
++nsurl *html_object_first_in_flight(html_content *c, bool loose)
++{
++	const struct content_html_object *o;
++	const struct html_loose_image *l;
++
++	for (o = c->object_list; !loose && o != NULL; o = o->next)
++		if (object_in_flight(o))
++			return hlcache_handle_get_url(o->content);
++	for (l = c->loose_images; loose && l != NULL; l = l->next)
++		if (l->state == LOOSE_LOADING && l->handle != NULL)
++			return hlcache_handle_get_url(l->handle);
++	return NULL;
++}
++
+ /* exported interface documented in html/object.h */
+ bool html_object_asked(const html_content *c, const struct box *box)
+ {
+diff --git a/content/handlers/html/private.h b/content/handlers/html/private.h
+index 10f1c2f..7b27428 100644
+--- a/content/handlers/html/private.h
++++ b/content/handlers/html/private.h
+@@ -301,6 +301,8 @@ typedef struct html_content {
+ 	 * (VitaSurf, html_load_task). */
+ 	bool load_waiting;
+ 	bool load_task_pending;
++	/** when the boxes were built, of a page whose load waits */
++	uint64_t load_waits_since;
+ 	/** objects with img_pending set (VitaSurf) */
+ 	unsigned int img_pending;
+ 
+@@ -628,6 +630,12 @@ bool html_script_defer_compiling(html_content *c);
+  */
+ unsigned int html_script_async_in_flight(html_content *c);
+ 
++/* The address of the first script, sheet, or image a page's load waits for,
++ * for the log, or NULL (VitaSurf); loose is an image with no box. */
++struct nsurl *html_script_first_in_flight(html_content *c);
++struct nsurl *html_css_first_in_flight(html_content *c);
++struct nsurl *html_object_first_in_flight(html_content *c, bool loose);
++
+ 
+ /**
+  * Free all script resources and references for a html content.
+diff --git a/content/handlers/html/script.c b/content/handlers/html/script.c
+index 3b044f3..f314bf5 100644
+--- a/content/handlers/html/script.c
++++ b/content/handlers/html/script.c
+@@ -355,6 +355,25 @@ unsigned int html_script_async_in_flight(html_content *c)
+ 	return n;
+ }
+ 
++/* exported internal interface documented in html/private.h */
++nsurl *html_script_first_in_flight(html_content *c)
++{
++	unsigned int i;
++
++	for (i = 0; i != c->scripts_count; i++) {
++		const struct html_script *s = &c->scripts[i];
++
++		if ((s->type == HTML_SCRIPT_ASYNC ||
++				s->type == HTML_SCRIPT_DEFER ||
++				s->type == HTML_SCRIPT_SYNC) &&
++				!s->already_started && s->data.handle != NULL &&
++				content_get_status(s->data.handle) !=
++				CONTENT_STATUS_DONE)
++			return hlcache_handle_get_url(s->data.handle);
++	}
++	return NULL;
++}
++
+ /* exported internal interface documented in html/private.h */
+ bool html_script_defer_compiling(html_content *c)
+ {

@@ -1,0 +1,44 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>What clip-path's shapes leave of a box and what is in it</title>
+<!-- painted: 412,5=#0066cc 528,23=#0066cc 606,5=#0066cc 677,15=#0066cc 795,28=#0066cc 876,27=#0066cc
+  735,45=#0066cc 27,48=#0066cc 207,23=#0066cc 277,45=#0066cc 146,24=#0066cc 338,43=#0066cc
+  43,42=#ff0000 105,30=#ff0000 201,29=#ff0000 288,38=#ff0000 364,35=#ff0000 428,26=#ff0000
+  524,33=#ff0000 610,34=#ff0000 688,29=#ff0000 737,25=#ff0000 832,42=#ff0000 908,35=#ff0000
+  954,25=#ff0000 35,51=#0066cc 121,76=#0066cc 193,53=#0066cc 289,92=#0066cc 327,98=#0066cc
+  425,87=#0066cc 493,83=#0066cc 593,51=#0066cc 775,93=#0066cc 845,53=#0066cc 896,52=#0066cc
+  680,87=#0066cc 46,97=#ff0000 123,95=#ff0000 166,96=#ff0000 300,96=#ff0000 373,95=#ff0000
+  435,96=#ff0000 502,97=#ff0000 603,95=#ff0000 670,98=#ff0000 755,99=#ff0000 835,99=#ff0000
+  22,105=#0066cc 52,102=#ff0000 144,102=#ff0000 99,120=#0066cc 162,102=#ff0000 259,106=#0066cc
+  294,111=#ff0000 376,123=#0066cc 344,101=#ff0000 423,128=#0066cc 459,102=#ff0000 503,115=#0066cc
+  500,106=#ff0000 577,108=#0066cc 585,109=#ff0000 649,134=#0066cc 710,111=#ff0000 753,101=#ff0000
+  739,134=#0066cc 839,106=#ff0000 61,38=#ffffff 450,4=#ffffff 525,4=#ffffff 579,3=#ffffff
+  646,35=#ffffff 742,7=#ffffff 866,33=#ffffff 943,4=#ffffff 248,47=#ffffff 187,11=#ffffff
+  122,14=#ffffff 319,38=#ffffff 948,45=#ffffff 49,73=#ffffff 129,74=#ffffff 188,59=#ffffff
+  258,78=#ffffff 360,73=#ffffff 424,75=#ffffff 491,66=#ffffff 606,65=#ffffff 715,94=#ffffff
+  866,62=#ffffff 937,66=#ffffff 685,74=#ffffff 3,114=#ffffff 172,101=#ffffff 282,120=#ffffff
+  392,109=#ffffff 460,124=#ffffff 512,127=#ffffff 571,109=#ffffff 708,128=#ffffff 761,136=#ffffff
+  829,115=#ffffff 82,119=#ffffff -->
+<style>
+body { margin: 0; background: #fff }
+div { position: absolute; width: 70px; height: 60px; background: #06c }
+i { position: absolute; left: 20px; top: 20px; width: 80px; height: 20px; background: red }
+</style>
+<body>
+<script>
+['polygon(50% 0,100% 100%,0 100%)', 'inset(10px 5px round 8px)',
+'inset(10% round 50% 0 / 20px 10px)', 'circle(25px at 30px 30px)',
+'ellipse(50% 30%)', "path('M0 0L60 0L30 50Z')",
+"path(evenodd,'M0 0h60v60h-60zM10 10h30v30h-30z')",
+'polygon(evenodd,0 0,100% 0,100% 100%,0 100%,0 0,20px 20px,50px 20px,50px 40px,20px 40px,20px 20px)',
+'polygon(0 0,100% 0,100% 50%,0 50%)', 'polygon(calc(100% - 20px) 0,100% 50%,20px 100%,0 10px)',
+'inset(0)', 'none', 'polygon(0 0,130% 0,130% 50%,0 100%)', 'circle(80%)',
+'polygon(0 0,0 0,0 0)', 'inset(5px 10px 15px)', 'inset(0 round 30px)', 'circle()',
+'ellipse(closest-side farthest-side at 20px 20px)',
+"path('M10,30 a20,20 0,0,1 40,0 A20,20 0,0,1 50,30 Q 50,60 10,30z')",
+'inset(-10px)', 'polygon(25% 0%, 75% 0%, 100% 50%, 75% 100%, 25% 100%, 0% 50%)',
+'inset(20px 20px 20px 20px round 5px 10px 15px 20px)'].forEach(function (c, n) {
+	document.write('<div style="left:' + (5 + n % 12 * 79) + 'px;top:' +
+		(5 + (n / 12 | 0) * 70) + 'px;clip-path:' + c + '"><i></i></div>');
+});
+</script>

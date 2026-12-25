@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<!-- An :is() or :where() does without an argument that is no selector, where the whole rule was lost; and @supports selector() says whether one is. The expected lines are Chrome's. -->
+
+<script>var out=[];function note(s){if(!/#1a/.test(s))out.push(s);}</script>
+<style>
+i{width:1px;display:block}
+.a:is(.a,::nonsense){width:2px}
+.b:is(:nonsense,.b){width:3px}
+.c:where(.c,!x){width:4px}
+.d :is(:bad(x),.k .e){width:5px}
+.f:is(::before,.f)::before{content:"x";color:rgb(1,2,3)}
+.g:not(:is(.x,:nope)){width:6px}
+.h:is(#q,:nope,.h){width:7px}
+.i:is(){width:8px}.i:not(:is()){width:9px}
+.j:is(.x,:nope),.j{width:10px}
+.l:has(:is(b,:nope)){width:11px}
+.m:has(:nope){width:12px}
+.n:is(.k .n,.n > :bad) {width:13px}
+</style>
+<div class="d k"><i class=e></i><i class=n></i></div><i class=a></i><i class=b></i><i class=c></i><i class=f></i><i class=g></i><i class=h></i><i class=i></i><i class=j></i><i class=l><b></b></i><i class=m><b></b></i>
+<script>for(const d of document.querySelectorAll('i'))note(''+d.className+' '+getComputedStyle(d).width+' '+getComputedStyle(d,'::before').color+' '+getComputedStyle(d,'::before').width);
+for(const s of [':has(a)',':focus-visible','::-webkit-scrollbar',':nth-child(1 of x)','::-moz-range-thumb','a > b','a b','> a','a,b','a[b="c d"]',':is(a,b)',':is(a,::x)',':modal',':popover-open','::view-transition',':-moz-ui-invalid','::file-selector-button',':host','::slotted(a)','::part(a)',':dir(rtl)',':lang(en)','a{','','&',':state(x)','::marker',':-webkit-autofill',':user-invalid','::backdrop','.a:not(.b,.c)',':not(:has(a))'])note(''+'sup '+s+' '+CSS.supports('selector('+s+')'));
+</script>
+<script>onload=function(){var want=[
+ "e 5px rgb(0, 0, 0) auto",
+ "n 13px rgb(0, 0, 0) auto",
+ "a 2px rgb(0, 0, 0) auto",
+ "b 3px rgb(0, 0, 0) auto",
+ "c 4px rgb(0, 0, 0) auto",
+ "f 1px rgb(1, 2, 3) auto",
+ "g 6px rgb(0, 0, 0) auto",
+ "h 7px rgb(0, 0, 0) auto",
+ "i 9px rgb(0, 0, 0) auto",
+ "j 10px rgb(0, 0, 0) auto",
+ "l 11px rgb(0, 0, 0) auto",
+ "m 1px rgb(0, 0, 0) auto",
+ "sup :has(a) true",
+ "sup :focus-visible true",
+ "sup ::-webkit-scrollbar true",
+ "sup :nth-child(1 of x) true",
+ "sup ::-moz-range-thumb false",
+ "sup a > b true",
+ "sup a b true",
+ "sup > a false",
+ "sup a,b false",
+ "sup a[b=\"c d\"] true",
+ "sup :is(a,b) true",
+ "sup :is(a,::x) false",
+ "sup :modal true",
+ "sup :popover-open true",
+ "sup ::view-transition true",
+ "sup :-moz-ui-invalid false",
+ "sup ::file-selector-button true",
+ "sup :host true",
+ "sup ::slotted(a) true",
+ "sup ::part(a) true",
+ "sup :dir(rtl) true",
+ "sup :lang(en) true",
+ "sup a{ false",
+ "sup  false",
+ "sup & true",
+ "sup :state(x) true",
+ "sup ::marker true",
+ "sup :-webkit-autofill true",
+ "sup :user-invalid true",
+ "sup ::backdrop true",
+ "sup .a:not(.b,.c) true",
+ "sup :not(:has(a)) true"
+ ];
+ for(var i=0;i<Math.max(out.length,want.length);i++)console.log((out[i]===want[i]?'PASS ':'FAIL ')+out[i]+(out[i]===want[i]?'':', Chrome: '+want[i]));};</script>
