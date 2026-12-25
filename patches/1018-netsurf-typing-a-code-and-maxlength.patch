@@ -1,0 +1,583 @@
+diff --git a/content/handlers/html/box_textarea.c b/content/handlers/html/box_textarea.c
+index dd5bf57..9640533 100644
+--- a/content/handlers/html/box_textarea.c
++++ b/content/handlers/html/box_textarea.c
+@@ -27,6 +27,8 @@
+ #include "utils/config.h"
+ #include "utils/log.h"
+ #include "utils/messages.h"
++#include "utils/corestrings.h"
++#include "utils/utf8.h"
+ #include "netsurf/keypress.h"
+ #include "netsurf/misc.h"
+ #include "desktop/textarea.h"
+@@ -36,6 +38,7 @@
+ #include "html/box.h"
+ #include "html/box_inspect.h"
+ #include "html/box_textarea.h"
++#include "html/box_construct.h"
+ #include "html/font.h"
+ #include "html/form_internal.h"
+ #include "javascript/js.h"
+@@ -46,7 +49,56 @@
+ static bool box_textarea_filling = false;
+ 
+ 
+-nserror box_textarea_keypress(html_content *html, struct box *box, uint32_t key)
++/* the field a key is being given to, and whether it has changed its text
++ * (VitaSurf) */
++static struct form_control *box_textarea_keying = NULL;
++static bool box_textarea_typed = false;
++
++
++/** The most characters the user may type in a field, or -1 (VitaSurf). */
++static int box_textarea_max_length(struct form_control *gadget)
++{
++	/* the kinds of field maxlength is not for, whose text is a number's
++	 * or a date's */
++	static const char *const without[] = {
++		"number", "date", "time", "month", "week", "datetime-local"
++	};
++	dom_string *value = NULL;
++	long max = -1;
++	char *end;
++	size_t i;
++
++	if (gadget->node == NULL)
++		return -1;
++	if (gadget->type != GADGET_TEXTAREA &&
++			dom_element_get_attribute((dom_element *) gadget->node,
++				corestring_dom_type, &value) == DOM_NO_ERR &&
++			value != NULL) {
++		for (i = 0; i < sizeof(without) / sizeof(without[0]); i++) {
++			if (strcasecmp(dom_string_data(value),
++					without[i]) == 0)
++				break;
++		}
++		dom_string_unref(value);
++		if (i < sizeof(without) / sizeof(without[0]))
++			return -1;
++		value = NULL;
++	}
++	if (dom_element_get_attribute((dom_element *) gadget->node,
++			corestring_dom_maxlength, &value) != DOM_NO_ERR ||
++			value == NULL)
++		return -1;
++	max = strtol(dom_string_data(value), &end, 10);
++	if (end == dom_string_data(value) || max < 0 || max > INT_MAX)
++		max = -1;
++	dom_string_unref(value);
++	return (int) max;
++}
++
++
++/** A key for a field, as the widget takes it. */
++static nserror box_textarea_key(html_content *html, struct box *box,
++		uint32_t key)
+ {
+ 	struct form_control *gadget = box->gadget;
+ 	struct textarea *ta = gadget->data.text.ta;
+@@ -143,6 +195,107 @@ nserror box_textarea_keypress(html_content *html, struct box *box, uint32_t key)
+ }
+ 
+ 
++/**
++ * What a key does to a field's text, as Input Events names it (VitaSurf), or
++ * NULL where it does nothing to it.
++ *
++ * \param data  has the text it puts in, or ""
++ */
++static const char *box_textarea_change(const struct form_control *gadget,
++		uint32_t key, char data[8])
++{
++	data[0] = '\0';
++	if (!(key <= 0x001F || (0x007F <= key && key <= 0x009F))) {
++		data[utf8_from_ucs4(key, data)] = '\0';
++		return "insertText";
++	}
++	switch (key) {
++	case NS_KEY_CR:
++	case NS_KEY_NL:
++		return gadget->type == GADGET_TEXTAREA ?
++				"insertLineBreak" : NULL;
++	case NS_KEY_DELETE_LEFT:
++		return "deleteContentBackward";
++	case NS_KEY_DELETE_RIGHT:
++		return "deleteContentForward";
++	case NS_KEY_DELETE_WORD_LEFT:
++		return "deleteWordBackward";
++	case NS_KEY_DELETE_WORD_RIGHT:
++		return "deleteWordForward";
++	case NS_KEY_DELETE_LINE:
++	case NS_KEY_DELETE_LINE_START:
++		return "deleteSoftLineBackward";
++	case NS_KEY_DELETE_LINE_END:
++		return "deleteSoftLineForward";
++	case NS_KEY_PASTE:
++		return "insertFromPaste";
++	case NS_KEY_CUT_SELECTION:
++		return "deleteByCut";
++	case NS_KEY_UNDO:
++		return "historyUndo";
++	case NS_KEY_REDO:
++		return "historyRedo";
++	default:
++		return NULL;
++	}
++}
++
++
++/* Exported interface, documented in box_textarea.h */
++nserror box_textarea_keypress(html_content *html, struct box *box, uint32_t key)
++{
++	struct form_control *gadget = box->gadget;
++	struct dom_node *node = gadget->node;
++	struct form_control *was = box_textarea_keying;
++	bool typed_was = box_textarea_typed, typed;
++	const char *change;
++	char data[8];
++	nserror res;
++
++	if (node != NULL)
++		dom_node_ref(node);
++	change = box_textarea_change(gadget, key, data);
++	if (change != NULL && node != NULL && html->jsthread != NULL &&
++			!textarea_is_read_only(gadget->data.text.ta)) {
++		bool go = js_field_input(html->jsthread, node, change,
++				data[0] != '\0' ? data : NULL, true);
++
++		/* the page may have built the field again, or taken it out */
++		box = go ? box_for_node(node) : NULL;
++		gadget = box != NULL ? box->gadget : NULL;
++		if (gadget == NULL || (gadget->type != GADGET_TEXTAREA &&
++				gadget->type != GADGET_TEXTBOX &&
++				gadget->type != GADGET_PASSWORD) ||
++				gadget->data.text.ta == NULL) {
++			dom_node_unref(node);
++			return NSERROR_OK;
++		}
++	}
++	textarea_set_max_units(gadget->data.text.ta,
++			box_textarea_max_length(gadget));
++	box_textarea_keying = gadget;
++	box_textarea_typed = false;
++	res = box_textarea_key(html, box, key);
++	typed = box_textarea_typed;
++	box_textarea_keying = was;
++	box_textarea_typed = typed_was;
++
++	/*
++	 * The page hears of it once the widget is done with the key
++	 * (VitaSurf): it was told in the middle, and a page that then gave
++	 * the focus to the next box, as those for a code of one digit a box
++	 * do, had it taken back as the widget placed its caret, so that the
++	 * whole of a code went in the first.
++	 */
++	if (typed && node != NULL && html->jsthread != NULL)
++		js_field_input(html->jsthread, node, change,
++				data[0] != '\0' ? data : NULL, false);
++	if (node != NULL)
++		dom_node_unref(node);
++	return res;
++}
++
++
+ /**
+  * Callback for html form textareas.
+  */
+@@ -282,7 +435,9 @@ static void box_textarea_callback(void *data, struct textarea_msg *msg)
+ 		 * given the field's own text, which is not the user
+ 		 * typing and must stay quiet.
+ 		 */
+-		if (box_textarea_filling == false &&
++		if (gadget == box_textarea_keying) {
++			box_textarea_typed = true;
++		} else if (box_textarea_filling == false &&
+ 		    html->jsthread != NULL && gadget->node != NULL) {
+ 			js_fire_event(html->jsthread, "input",
+ 				      html->document,
+diff --git a/content/handlers/javascript/js.h b/content/handlers/javascript/js.h
+index 466c0f7..77a6031 100644
+--- a/content/handlers/javascript/js.h
++++ b/content/handlers/javascript/js.h
+@@ -175,6 +175,20 @@ bool js_events_from_task(bool on);
+ bool js_fragment_offset(jsthread *thread, struct dom_node *node, int *x,
+ 		int *y);
+ 
++/**
++ * The user changes a text field (VitaSurf).
++ *
++ * \param thread  the field's page's
++ * \param node    the field
++ * \param type    the change, as Input Events names it, or NULL for one not
++ *                known
++ * \param data    the text put in, UTF-8, or NULL
++ * \param before  beforeinput, which the page may refuse; else input
++ * \return false if the page refused it
++ */
++bool js_field_input(jsthread *thread, struct dom_node *node, const char *type,
++		const char *data, bool before);
++
+ /**
+  * An element's box scrolled (VitaSurf): its scroll event is queued for the
+  * next rendering update, once however often it moved.
+diff --git a/content/handlers/javascript/none/none.c b/content/handlers/javascript/none/none.c
+index 070c818..f43be7a 100644
+--- a/content/handlers/javascript/none/none.c
++++ b/content/handlers/javascript/none/none.c
+@@ -106,6 +106,12 @@ bool js_fragment_offset(jsthread *thread, struct dom_node *node, int *x,
+ 	return false;
+ }
+ 
++bool js_field_input(jsthread *thread, struct dom_node *node, const char *type,
++		const char *data, bool before)
++{
++	return true;
++}
++
+ void js_box_scrolled(jsthread *thread, struct dom_node *node)
+ {
+ }
+diff --git a/desktop/browser_window.c b/desktop/browser_window.c
+index cbe5c66..39075af 100644
+--- a/desktop/browser_window.c
++++ b/desktop/browser_window.c
+@@ -43,6 +43,7 @@
+ #include "netsurf/browser_window.h"
+ #include "netsurf/window.h"
+ #include "netsurf/misc.h"
++#include "netsurf/keypress.h"
+ #include "netsurf/content.h"
+ #include "netsurf/search.h"
+ #include "netsurf/plotters.h"
+@@ -2280,6 +2281,7 @@ nserror browser_window_destroy_internal(struct browser_window *bw)
+ {
+ 	assert(bw);
+ 
++	browser_window_type_stop(bw);
+ 	browser_window_destroy_children(bw);
+ 	browser_window_destroy_iframes(bw);
+ 
+diff --git a/desktop/textarea.c b/desktop/textarea.c
+index d2dd0de..fb1d570 100644
+--- a/desktop/textarea.c
++++ b/desktop/textarea.c
+@@ -141,6 +141,8 @@ struct textarea {
+ 	int sel_start;	/**< Character index of sel start (inclusive) */
+ 	int sel_end;	/**< Character index of sel end (exclusive) */
+ 
++	int max_units;	/**< the most the user may type, or -1 (VitaSurf) */
++
+ 	int h_extent;			/**< Width of content in px */
+ 	int v_extent;			/**< Height of content in px */
+ 
+@@ -1975,6 +1977,7 @@ struct textarea *textarea_create(const textarea_flags flags,
+ 	ret->caret_x = 0;
+ 	ret->caret_y = 0;
+ 	ret->sel_start = -1;
++	ret->max_units = -1;
+ 	ret->sel_end = -1;
+ 
+ 	ret->line_count = 0;
+@@ -2477,6 +2480,60 @@ void textarea_redraw(struct textarea *ta, int x, int y, colour bg, float scale,
+ }
+ 
+ 
++/* exported interface, documented in textarea.h */
++void textarea_set_max_units(struct textarea *ta, int max)
++{
++	ta->max_units = max;
++}
++
++
++/* exported interface, documented in textarea.h */
++bool textarea_is_read_only(const struct textarea *ta)
++{
++	return (ta->flags & TEXTAREA_READONLY) != 0;
++}
++
++
++/**
++ * How much of a text the user may put in the place of the selection
++ * (VitaSurf): as far as the field's maxlength, which counts UTF-16 units.
++ *
++ * \return the length in bytes, whole characters
++ */
++static size_t textarea_room(const struct textarea *ta, const char *text,
++		size_t len)
++{
++	int units = 0;
++	size_t i, fits = 0;
++
++	if (ta->max_units < 0)
++		return len;
++	for (i = 0; i + 1 < ta->text.len; i++) {
++		unsigned char c = (unsigned char) ta->text.data[i];
++
++		units += (c & 0xc0) == 0x80 ? 0 : c >= 0xf0 ? 2 : 1;
++	}
++	if (ta->sel_start != -1) {
++		/* a password shows one byte a character */
++		for (i = ta->sel_start; i < (size_t) ta->sel_end; i++) {
++			unsigned char c = (unsigned char) ta->show->data[i];
++
++			units -= (c & 0xc0) == 0x80 ? 0 : c >= 0xf0 ? 2 : 1;
++		}
++	}
++	for (i = 0; i < len; ) {
++		size_t n = utf8_next(text, len, i);
++		unsigned char c = (unsigned char) text[i];
++
++		units += c >= 0xf0 ? 2 : 1;
++		if (units > ta->max_units)
++			break;
++		fits = i = n;
++	}
++	return fits;
++}
++
++
+ /* exported interface, documented in textarea.h */
+ bool textarea_keypress(struct textarea *ta, uint32_t key)
+ {
+@@ -2505,6 +2562,8 @@ bool textarea_keypress(struct textarea *ta, uint32_t key)
+ 		/* normal character insertion */
+ 		length = utf8_from_ucs4(key, utf8);
+ 		utf8[length] = '\0';
++		if (textarea_room(ta, utf8, length) < length)
++			return true;
+ 
+ 		if (ta->sel_start != -1) {
+ 			if (!textarea_replace_text(ta,
+@@ -2581,7 +2640,7 @@ bool textarea_keypress(struct textarea *ta, uint32_t key)
+ 			break;
+ 		case NS_KEY_CR:
+ 		case NS_KEY_NL:
+-			if (readonly)
++			if (readonly || textarea_room(ta, "\n", 1) < 1)
+ 				break;
+ 
+ 			if (ta->sel_start != -1) {
+@@ -2614,6 +2673,8 @@ bool textarea_keypress(struct textarea *ta, uint32_t key)
+ 			guit->clipboard->get(&clipboard, &clipboard_length);
+ 			if (clipboard == NULL)
+ 				return false;
++			clipboard_length = textarea_room(ta, clipboard,
++					clipboard_length);
+ 
+ 			if (ta->sel_start != -1) {
+ 				if (!textarea_replace_text(ta,
+diff --git a/desktop/textarea.h b/desktop/textarea.h
+index 2b25d44..0881441 100644
+--- a/desktop/textarea.h
++++ b/desktop/textarea.h
+@@ -258,6 +258,19 @@ void textarea_redraw(struct textarea *ta, int x, int y, colour bg, float scale,
+ 		const struct rect *clip, const struct redraw_context *ctx);
+ 
+ 
++/**
++ * Set how much the user may type in a text area (VitaSurf).
++ *
++ * \param ta   The text area
++ * \param max  The most UTF-16 units its text may come to, or -1. Text it is
++ *             given is not held to it.
++ */
++void textarea_set_max_units(struct textarea *ta, int max);
++
++/** Whether the user may not change a text area (VitaSurf). */
++bool textarea_is_read_only(const struct textarea *ta);
++
++
+ /**
+  * Key press handling for text areas.
+  *
+diff --git a/desktop/textinput.c b/desktop/textinput.c
+index b8dced6..a353c76 100644
+--- a/desktop/textinput.c
++++ b/desktop/textinput.c
+@@ -26,6 +26,7 @@
+ 
+ #include <assert.h>
+ #include <ctype.h>
++#include <stdlib.h>
+ #include <string.h>
+ #include <dom/dom.h>
+ 
+@@ -37,6 +38,7 @@
+ #include "netsurf/mouse.h"
+ #include "netsurf/form.h"
+ #include "netsurf/window.h"
++#include "netsurf/misc.h"
+ #include "netsurf/browser_window.h"
+ #include "netsurf/keypress.h"
+ #include "content/content.h"
+@@ -119,3 +121,94 @@ bool browser_window_key_press(struct browser_window *bw, uint32_t key)
+ 	return content_keypress(focus->current_content, key);
+ }
+ 
++
++/* a text of no more characters than this is typed with time between them, as
++ * long as this in milliseconds: a code, and not a sentence */
++#define TYPE_APART_MAX 12
++#define TYPE_APART_MS 30
++
++/* the text being typed (VitaSurf) */
++static struct {
++	struct browser_window *bw;	/**< or NULL where there is none */
++	char *text;
++	size_t at;
++	uint32_t line;
++	bool apart;
++	void (*done)(struct browser_window *bw, void *pw);
++	void *pw;
++} typing;
++
++
++static void browser_window_type_next(void *p)
++{
++	while (typing.bw != NULL) {
++		size_t len = strlen(typing.text);
++		struct browser_window *bw = typing.bw;
++		uint32_t key;
++
++		if (typing.at >= len) {
++			void (*done)(struct browser_window *, void *) =
++					typing.done;
++
++			free(typing.text);
++			typing.text = NULL;
++			typing.bw = NULL;
++			if (done != NULL)
++				done(bw, typing.pw);
++			return;
++		}
++		key = utf8_to_ucs4(typing.text + typing.at, len - typing.at);
++		typing.at = utf8_next(typing.text, len, typing.at);
++		if (key == '\r')
++			continue;
++		if (key == '\n')
++			key = typing.line;
++		browser_window_key_press(bw, key);
++		if (typing.apart && typing.bw != NULL) {
++			guit->misc->schedule(TYPE_APART_MS,
++					browser_window_type_next, NULL);
++			return;
++		}
++	}
++}
++
++
++/* exported interface documented in netsurf/keypress.h */
++void browser_window_type(struct browser_window *bw, const char *text,
++		uint32_t line, void (*done)(struct browser_window *bw,
++			void *pw), void *pw)
++{
++	size_t len = strlen(text), at, n = 0;
++
++	if (typing.bw != NULL) {
++		guit->misc->schedule(-1, browser_window_type_next, NULL);
++		typing.apart = false;
++		browser_window_type_next(NULL);
++	}
++	typing.text = strdup(text);
++	if (typing.text == NULL)
++		return;
++	for (at = 0; at < len && n <= TYPE_APART_MAX; at = utf8_next(text,
++			len, at))
++		n++;
++	typing.bw = bw;
++	typing.at = 0;
++	typing.line = line;
++	typing.apart = n > 1 && n <= TYPE_APART_MAX;
++	typing.done = done;
++	typing.pw = pw;
++	browser_window_type_next(NULL);
++}
++
++
++/* exported interface documented in netsurf/keypress.h */
++void browser_window_type_stop(struct browser_window *bw)
++{
++	if (typing.bw != bw || bw == NULL)
++		return;
++	guit->misc->schedule(-1, browser_window_type_next, NULL);
++	free(typing.text);
++	typing.text = NULL;
++	typing.bw = NULL;
++}
++
+diff --git a/frontends/monkey/browser.c b/frontends/monkey/browser.c
+index 9239bbb..a6d32d7 100644
+--- a/frontends/monkey/browser.c
++++ b/frontends/monkey/browser.c
+@@ -769,6 +769,7 @@ monkey_window_handle_command(int argc, char **argv)
+ 		 * (VitaSurf): select all, then each character, the words
+ 		 * joined by single spaces */
+ 		struct gui_window *gw;
++		char typed[4096] = "";
+ 		int i;
+ 
+ 		if (argc < 4) {
+@@ -782,13 +783,12 @@ monkey_window_handle_command(int argc, char **argv)
+ 		}
+ 		browser_window_key_press(gw->bw, NS_KEY_SELECT_ALL);
+ 		for (i = 4; i < argc; i++) {
+-			const unsigned char *p = (const unsigned char *)argv[i];
+-
+-			if (i > 4)
+-				browser_window_key_press(gw->bw, ' ');
+-			for (; *p != '\0'; p++)
+-				browser_window_key_press(gw->bw, *p);
++			if (snprintf(typed + strlen(typed),
++				     sizeof(typed) - strlen(typed), "%s%s",
++				     i > 4 ? " " : "", argv[i]) < 0)
++				break;
+ 		}
++		browser_window_type(gw->bw, typed, ' ', NULL, NULL);
+ 		moutf(MOUT_WINDOW, "TYPED WIN %s", argv[3]);
+ 	} else if (strcmp(argv[1], "EDITTEXT") == 0) {
+ 		/* `WINDOW EDITTEXT WIN` _%id%_ _%text%_: what the keyboard
+diff --git a/include/netsurf/keypress.h b/include/netsurf/keypress.h
+index 84d9d41..23daf8e 100644
+--- a/include/netsurf/keypress.h
++++ b/include/netsurf/keypress.h
+@@ -82,4 +82,27 @@ enum input_key {
+ bool browser_window_key_press(struct browser_window *bw, uint32_t key);
+ 
+ 
++/**
++ * Type a text that came whole, from a keyboard on the screen (VitaSurf).
++ *
++ * Each character is a key press. A short one's come a little apart, as from
++ * a person's fingers, so that a page that gives the focus to its next box
++ * after each has had the time to; the rest of one still being typed is typed
++ * at once before the next begins.
++ *
++ * \param bw    The root browser window
++ * \param text  UTF-8
++ * \param line  The key for a line's end in it: NS_KEY_NL, or a space
++ * \param done  Called once it is typed, but not if the window goes, or NULL
++ * \param pw    For done
++ */
++void browser_window_type(struct browser_window *bw, const char *text,
++		uint32_t line, void (*done)(struct browser_window *bw,
++			void *pw), void *pw);
++
++
++/** Forget what is still to be typed in a window that goes (VitaSurf). */
++void browser_window_type_stop(struct browser_window *bw);
++
++
+ #endif
+diff --git a/utils/corestringlist.h b/utils/corestringlist.h
+index 16f30f3..8469fd7 100644
+--- a/utils/corestringlist.h
++++ b/utils/corestringlist.h
+@@ -240,6 +240,7 @@ CORESTRING_DOM_STRING(data);
+ CORESTRING_DOM_STRING(dblclick);
+ CORESTRING_DOM_STRING(defer);
+ CORESTRING_DOM_STRING(nomodule);
++CORESTRING_DOM_STRING(maxlength);
+ CORESTRING_DOM_STRING(DOMAttrModified);
+ CORESTRING_DOM_STRING(DOMNodeInserted);
+ CORESTRING_DOM_STRING(DOMNodeInsertedIntoDocument);

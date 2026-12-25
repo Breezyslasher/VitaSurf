@@ -1580,6 +1580,19 @@ var NATIVE_MOUSE=' dblclick mousedown mouseup mousemove mouseover mouseout '+
 var NATIVE_KEY=' keydown keyup keypress ';
 var NATIVE_FOCUS=' focus blur focusin focusout ';
 var NATIVE_INPUT=' input beforeinput ';
+/* the key of an American keyboard that gives a character: the keyboard here
+   is on the screen and has none of its own */
+function keyCodeName(k){
+ var i;
+ if(k.length!==1)return k==='Unidentified'?'':k;
+ if(/[a-z]/i.test(k))return 'Key'+k.toUpperCase();
+ if(k>='0'&&k<='9')return 'Digit'+k;
+ if(k===' ')return 'Space';
+ i=')!@#$%^&*('.indexOf(k);
+ if(i>=0)return 'Digit'+i;
+ i='-_=+[{]}\\|;:\'",<.>/?`~'.indexOf(k);
+ return i<0?'':['Minus','Equal','BracketLeft','BracketRight','Backslash','Semicolon',
+  'Quote','Comma','Period','Slash','Backquote'][i>>1];}
 /* A finger's drag, as Chrome sends it (VitaSurf): one Touch, which the
    lists hold until it lifts. */
 var NATIVE_TOUCH=' touchstart touchmove touchend touchcancel ';
@@ -1613,6 +1626,11 @@ Object.defineProperty(NV,'__vitaNativeEvent',{configurable:true,
     f=['key','code','keyCode','which','charCode','ctrlKey','shiftKey',
        'altKey','metaKey','repeat','isComposing'];
     for(i=0;i<f.length;i++)if(p[f[i]]!==undefined)init[f[i]]=p[f[i]];
+    if(!init.code)init.code=keyCodeName(String(init.key||''));
+    init.cancelable=true;
+    /* keypress is of the character, not of the key */
+    if(t==='keypress'&&init.key&&init.key.length===1)
+     init.keyCode=init.which=init.charCode=init.key.charCodeAt(0);
    }else if(NATIVE_FOCUS.indexOf(k)>=0){C=REAL.FocusEvent;init.view=W;}
    else if(NATIVE_INPUT.indexOf(k)>=0&&REAL.InputEvent){C=REAL.InputEvent;init.view=W;}
    else if(NATIVE_POINTER.indexOf(k)>=0||NATIVE_MOUSE.indexOf(k)>=0){
@@ -1626,7 +1644,7 @@ Object.defineProperty(NV,'__vitaNativeEvent',{configurable:true,
   /* the legacy key numbers, which a KeyboardEvent built from a
      dictionary does not take */
   if(NATIVE_KEY.indexOf(k)>=0&&p.which!==undefined){
-   try{e.which=p.which;}catch(err){}}
+   try{e.which=init.which;}catch(err){}}
   if(p.target)e.target=p.target;
   /* a mutation event's own fields, as DOM Level 3 Events has them */
   if(p.__vsMutation){f=p.__vsMutation;
@@ -14088,6 +14106,10 @@ W.addEventListener('click',function(e){
    inputType:inputType,data:data===undefined?null:data}));
   if(ranges)RANGES_OF.set(e,ranges);
   return e;}
+ /* the user's change to a text field, about to be made or made; whether
+    the page refused it */
+ NV.__vitaFieldInput=function(a){
+  return !NV.__vitaDispatch(a[0],inputEvent(a[3]?'beforeinput':'input',a[1],a[2],a[3]));};
  /* a lone <br> keeping an empty host open goes when text comes */
  function dropPlaceholder(c){
   if(c.nodeType===1&&kidsOf(c).length===1&&c.firstChild.nodeName==='BR')OWN_REMOVE.call(c,c.firstChild);}

@@ -41785,6 +41785,35 @@ static bool call_native(jsthread *thread, const char *name, JSValue arg)
 	return yes;
 }
 
+/* exported function documented in js.h */
+bool js_field_input(jsthread *thread, struct dom_node *node, const char *type,
+		    const char *data, bool before)
+{
+	JSContext *ctx;
+	JSValue arg;
+	bool refused;
+
+	if (thread == NULL || thread->closed || thread->ctx == NULL ||
+	    node == NULL) {
+		return true;
+	}
+	ctx = thread->ctx;
+	arg = JS_NewArray(ctx);
+	if (JS_IsException(arg)) {
+		JS_FreeValue(ctx, JS_GetException(ctx));
+		return true;
+	}
+	JS_SetPropertyUint32(ctx, arg, 0, wrap_node(ctx, node));
+	JS_SetPropertyUint32(ctx, arg, 1,
+			     JS_NewString(ctx, type != NULL ? type : ""));
+	JS_SetPropertyUint32(ctx, arg, 2, data != NULL ?
+			     JS_NewString(ctx, data) : JS_NULL);
+	JS_SetPropertyUint32(ctx, arg, 3, JS_NewBool(ctx, before));
+	refused = call_native(thread, "__vitaFieldInput", arg);
+	JS_FreeValue(ctx, arg);
+	return !refused;
+}
+
 static bool fire_event(jsthread *thread, const char *type,
 		       struct dom_document *doc, struct dom_node *target,
 		       bool catch_up)
