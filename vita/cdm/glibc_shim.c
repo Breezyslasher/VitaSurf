@@ -1050,9 +1050,10 @@ static void g_syscall_exc_handler(KuKernelExceptionContext *ctx)
 	if (ctx == NULL)
 		return;
 	hw = *(const uint16_t *)(uintptr_t)(ctx->pc & ~1u);
-	/* We patch Thumb SVC #0 (0xDF00) to UDF #0 (0xDE00) so it traps as an
-	 * undefined instruction; accept both just in case. */
-	if (hw != 0xDE00u && (hw & 0xFF00u) != 0xDF00u) {
+	/* We patch Thumb SVC #0 (0xDF00) to UDF (0xDE00 | imm8) so it traps
+	 * as an undefined instruction; accept any SVC or UDF immediate just
+	 * in case. */
+	if ((hw & 0xFF00u) != 0xDE00u && (hw & 0xFF00u) != 0xDF00u) {
 		/* a real undefined instruction: hand it to the crash handler
 		 * that was installed before this one (vita_crash.c), if any */
 		if (g_syscall_exc_old != NULL) {

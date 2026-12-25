@@ -159,6 +159,8 @@ struct elf_module {
 	void **stub_of;
 	void **data_of;		/* zeroed stand-ins for data imports */
 	unsigned int unresolved, tpoff_relocs;
+	/* the Widevine build whose code checks the UDF immediate balances */
+	bool widevine_4_10_2662_3;
 };
 
 static struct elf_module *loaded[MODULES_MAX];
@@ -403,9 +405,88 @@ static bool seg_map(struct elf_module *m, struct seg *g, const char *name)
 }
 
 /* Linux ARM syscalls in module code: Thumb `svc #0` (DF 00) becomes
- * `udf #0` (DE 00) so kubridge's undefined-instruction handler can
- * emulate it. Patched while the segment is still writable. */
-static unsigned int patch_svcs(void *addr, size_t size)
+ * `udf` (DE xx) so kubridge's undefined-instruction handler can emulate
+ * it. Patched while the segment is still writable. */
+#if defined(__vita__) && defined(VITASURF_KUBRIDGE)
+static const struct { uint32_t at; uint8_t imm; } svc_fixes[] = {
+	{ 0x5a10f4u, 0x86u }, { 0x5a1e10u, 0xd7u }, { 0x5a233au, 0x40u },
+	{ 0x5a323eu, 0xc0u }, { 0x5a7812u, 0x40u }, { 0x5a8032u, 0x40u },
+	{ 0x5a92a4u, 0x9eu }, { 0x5ba452u, 0x80u }, { 0x5c9086u, 0x80u },
+	{ 0x5cbc98u, 0x9du }, { 0x5d0ae6u, 0x6fu }, { 0x5d5f52u, 0x98u },
+	{ 0x5d65a8u, 0x51u }, { 0x5d6898u, 0x76u }, { 0x5d6ab6u, 0xeau },
+	{ 0x5d81acu, 0x7bu }, { 0x5d94e8u, 0x69u }, { 0x5d95e6u, 0x80u },
+	{ 0x5da9d0u, 0x55u }, { 0x5db732u, 0x80u }, { 0x5db8c2u, 0x40u },
+	{ 0x5dbfb8u, 0x84u }, { 0x5dc3e6u, 0x80u }, { 0x5dcaa0u, 0x37u },
+	{ 0x5dd1feu, 0xe0u }, { 0x5ddaf6u, 0x60u }, { 0x5df970u, 0x02u },
+	{ 0x5e00feu, 0x80u }, { 0x5e0f12u, 0x80u }, { 0x5e1a9au, 0xa0u },
+	{ 0x5e5188u, 0xffu }, { 0x5e6a5au, 0x20u }, { 0x5ea6deu, 0xa2u },
+	{ 0x5ea908u, 0xf2u }, { 0x5eb9b0u, 0x0fu }, { 0x5edaccu, 0x83u },
+	{ 0x5efcb6u, 0x40u }, { 0x5f0304u, 0xc7u }, { 0x5f03e0u, 0x02u },
+	{ 0x5f124eu, 0x20u }, { 0x5f1658u, 0xd7u }, { 0x5f2336u, 0x22u },
+	{ 0x5f2460u, 0xc4u }, { 0x5f28a2u, 0x48u }, { 0x5f3870u, 0xf8u },
+	{ 0x5f86a8u, 0xf0u }, { 0x5f896au, 0x40u }, { 0x5f89b6u, 0x40u },
+	{ 0x5f8a52u, 0xc0u }, { 0x5fd03au, 0xfcu }, { 0x6099c4u, 0x0cu },
+	{ 0x60b76au, 0x40u }, { 0x60dc70u, 0xdfu }, { 0x61240cu, 0x27u },
+	{ 0x612fa6u, 0x40u }, { 0x613b48u, 0x0fu }, { 0x61646cu, 0x94u },
+	{ 0x616a48u, 0xf1u }, { 0x61bf0cu, 0xa4u }, { 0x61daa8u, 0xbau },
+	{ 0x61e71au, 0xa0u }, { 0x61fafeu, 0x59u }, { 0x630cc0u, 0x80u },
+	{ 0x630f68u, 0x59u }, { 0x63aa0au, 0x21u }, { 0x63ab34u, 0x47u },
+	{ 0x642824u, 0x5eu }, { 0x643036u, 0x28u }, { 0x64bc20u, 0x20u },
+	{ 0x64e372u, 0xc0u }, { 0x655c78u, 0xb8u }, { 0x65667au, 0x10u },
+	{ 0x65a46cu, 0x05u }, { 0x65a7a4u, 0xb2u }, { 0x6608a6u, 0x40u },
+	{ 0x6619f8u, 0x53u }, { 0x665ce2u, 0xf8u }, { 0x6667eeu, 0x81u },
+	{ 0x66abdau, 0xb7u }, { 0x66c556u, 0x46u }, { 0x66de22u, 0x80u },
+	{ 0x671d56u, 0xecu }, { 0x67284au, 0x36u }, { 0x673066u, 0xf0u },
+	{ 0x675c2eu, 0xf6u }, { 0x67660cu, 0xb0u }, { 0x67746cu, 0x08u },
+	{ 0x6822dau, 0xa0u }, { 0x685facu, 0x6cu }, { 0x686096u, 0x54u },
+	{ 0x686368u, 0x4bu }, { 0x686a20u, 0xb0u }, { 0x687fdcu, 0x95u },
+	{ 0x6890ceu, 0x51u }, { 0x68afaeu, 0x80u }, { 0x68ca48u, 0xc0u },
+	{ 0x695700u, 0xc4u }, { 0x699410u, 0xb6u }, { 0x69ff24u, 0xe0u },
+	{ 0x6a04b8u, 0xfcu }, { 0x6a2542u, 0x3fu }, { 0x6a3cb0u, 0xf1u },
+	{ 0x6a82f0u, 0x41u }, { 0x6aa5d4u, 0x7bu }, { 0x6b175eu, 0x1du },
+	{ 0x6b25eeu, 0xfau }, { 0x6b2b7cu, 0x0bu }, { 0x6b4208u, 0x92u },
+	{ 0x6b767au, 0xf1u }, { 0x6c73a8u, 0x60u }, { 0x6ca260u, 0x79u },
+};
+#endif
+
+/* A 64-bit FNV-1a of libwidevinecdm.so 4.10.2662.3 as bob's image has it. */
+#define WIDEVINE_4_10_2662_3_BYTES 9460236u
+#define WIDEVINE_4_10_2662_3_FNV 0x2ee315bafe3faa1fULL
+
+static uint64_t fnv1a(const uint8_t *p, size_t n)
+{
+	uint64_t h = 1469598103934665603ULL;
+
+	while (n-- != 0) {
+		h ^= *p++;
+		h *= 1099511628211ULL;
+	}
+	return h;
+}
+
+#if defined(__vita__) && defined(VITASURF_KUBRIDGE)
+static uint8_t svc_imm(const struct elf_module *m, uint32_t at)
+{
+	unsigned int lo = 0, hi = sizeof(svc_fixes) / sizeof(svc_fixes[0]);
+
+	if (!m->widevine_4_10_2662_3)
+		return 0;
+	while (lo < hi) {
+		unsigned int mid = lo + (hi - lo) / 2;
+
+		if (svc_fixes[mid].at == at)
+			return svc_fixes[mid].imm;
+		if (svc_fixes[mid].at < at)
+			lo = mid + 1;
+		else
+			hi = mid;
+	}
+	return 0;
+}
+#endif
+
+static unsigned int patch_svcs(const struct elf_module *m, void *addr,
+			       size_t size)
 {
 #if defined(__vita__) && defined(VITASURF_KUBRIDGE)
 	uint8_t *p = (uint8_t *)addr;
@@ -421,19 +502,25 @@ static unsigned int patch_svcs(void *addr, size_t size)
 	 *   svc  #0          (00 df)
 	 *   pop  {r7}        (80 bc)
 	 * Patch only this pattern to avoid touching unrelated SVCs. The SVC
-	 * becomes UDF #0 so kubridge's undefined-instruction handler can
-	 * emulate it on Vita. */
+	 * becomes UDF so kubridge's undefined-instruction handler can
+	 * emulate it on Vita. The Widevine module hashes its own code, so
+	 * for the known build the UDF's immediate byte makes that hash come
+	 * out as it did with the original svc byte. */
 	for (i = 0; i + 7 < size; i += 2) {
 		if (p[i] == 0x80 && p[i + 1] == 0xB4 &&
 		    (p[i + 3] == 0x46) &&
 		    p[i + 4] == 0x00 && p[i + 5] == 0xDF &&
 		    p[i + 6] == 0x80 && p[i + 7] == 0xBC) {
-			p[i + 5] = 0xDE; /* udf #0 */
+			uint32_t at = (uint32_t)((uintptr_t)p + i + 4 - m->base);
+
+			p[i + 4] = svc_imm(m, at);
+			p[i + 5] = 0xDE; /* udf #imm */
 			n++;
 		}
 	}
 	return n;
 #else
+	(void)m;
 	(void)addr;
 	(void)size;
 	return 0;
@@ -441,7 +528,7 @@ static unsigned int patch_svcs(void *addr, size_t size)
 }
 
 /* A code segment, filled and relocated, made run-only where it is. */
-static bool seg_make_exec(struct seg *g)
+static bool seg_make_exec(struct elf_module *m, struct seg *g)
 {
 #ifdef __vita__
 	/* kubridge writes into run-only memory; the copy is what was
@@ -454,7 +541,7 @@ static bool seg_make_exec(struct seg *g)
 		return false;
 	}
 	{
-		unsigned int svcs = patch_svcs((void *)g->addr, g->size);
+		unsigned int svcs = patch_svcs(m, (void *)g->addr, g->size);
 		if (svcs != 0)
 			cdm_log("cdm: patched %u raw svc instruction(s) for emulation",
 				svcs);
@@ -473,7 +560,7 @@ static bool seg_make_exec(struct seg *g)
 	return true;
 #else
 	{
-		unsigned int svcs = patch_svcs((void *)g->addr, g->size);
+		unsigned int svcs = patch_svcs(m, (void *)g->addr, g->size);
 		if (svcs != 0)
 			cdm_log("cdm: patched %u raw svc instruction(s) for emulation",
 				svcs);
@@ -574,7 +661,7 @@ static bool seg_finish(struct elf_module *m, char *err, size_t errlen)
 	int i;
 
 	for (i = 0; i < m->nsegs; i++) {
-		if (m->segs[i].exec && !seg_make_exec(&m->segs[i])) {
+		if (m->segs[i].exec && !seg_make_exec(m, &m->segs[i])) {
 			snprintf(err, errlen, "its code at 0x%08x could not be "
 				 "made to run", (unsigned int)m->segs[i].addr);
 			return false;
@@ -1059,6 +1146,9 @@ struct elf_module *elf_load(const char *path, elf_resolver resolve,
 		m->name, (unsigned int)eh.flags,
 		(eh.flags & 0x400u) ? "hard" : (eh.flags & 0x200u) ? "soft" :
 		"unstated");
+	if (len == WIDEVINE_4_10_2662_3_BYTES &&
+	    fnv1a(file, len) == WIDEVINE_4_10_2662_3_FNV)
+		m->widevine_4_10_2662_3 = true;
 	if (eh.phentsize != sizeof(struct elf_phdr) || eh.phnum == 0 ||
 	    eh.phoff > len || (size_t)eh.phnum * sizeof(struct elf_phdr) >
 	    len - eh.phoff) {
@@ -1355,7 +1445,7 @@ struct elf_module *elf_load(const char *path, elf_resolver resolve,
 			goto fail_slot;
 	} else {
 		{
-			unsigned int svcs = patch_svcs(m->mem, need);
+			unsigned int svcs = patch_svcs(m, m->mem, need);
 			if (svcs != 0)
 				cdm_log("cdm: patched %u raw svc instruction(s) for emulation",
 					svcs);
