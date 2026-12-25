@@ -2724,7 +2724,9 @@ function csKeptOne(cs,s,k){
  if(k==='quotes')return v;
  if(k==='textRendering'||k==='shapeRendering')return w;
  if(v==='0'&&/^scroll|^translate|^webkitTextStroke|^overflowClip/.test(k))return '0px';
- return /^(scroll(Margin|Padding)|translate$|perspective$|contain|overflowClip|webkitTextStroke)/.test(k)?csPx(cs,v):v;}
+ if(!/^(scroll(Margin|Padding)|translate$|perspective$|contain|overflowClip|webkitTextStroke)/.test(k))return v;
+ if(!/(?:calc|min|max|clamp)\(/i.test(v))return csPx(cs,v);
+ return csTyped(cs,v,'<length-percentage>+');}
 /* names for a property that has another (VitaSurf): the old -webkit- ones,
    by the property they mean, and a page break by the break it is */
 var CS_ALIAS={gridGap:'gap',gridRowGap:'rowGap',gridColumnGap:'columnGap',
@@ -3083,6 +3085,12 @@ function csSize(cs,i){
 function cssProps(){
  if(!NV.__vitaCssProps)NV.__vitaRunUnit('cssprops','a registered custom property');
  return NV.__vitaCssProps;}
+/* a value of a syntax as it computes (cssprops.js) */
+function csTyped(cs,v,syntax){
+ return cssProps().value(v,syntax,{
+  px:function(t){return csPx(cs,t);},
+  colour:function(t){var c=NV.__vitaCssColour(t,true);
+   return c<0?'':cssColour(c%16777216,Math.floor(c/16777216));}});}
 /* a computed declaration's getPropertyValue */
 function csValue(cs,n){
  var s,el,v;
@@ -3092,11 +3100,8 @@ function csValue(cs,n){
   s=csState(cs);el=s.el;
   if(!el||s.off||el.nodeType!==1||typeof NV.__vitaCustomProp!=='function')return '';
   v=NV.__vitaCustomProp(el,n,s.ps);
-  /* one registered with a type reads as it computes (cssprops.js) */
-  return typeof v==='string'?v:cssProps().value(v[0],v[1],{
-   px:function(t){return csPx(cs,t);},
-   colour:function(t){var c=NV.__vitaCssColour(t,true);
-    return c<0?'':cssColour(c%16777216,Math.floor(c/16777216));}});}
+  /* one registered with a type reads as it computes */
+  return typeof v==='string'?v:csTyped(cs,v[0],v[1]);}
  v=csGet(cs,csCamel(n));return v===undefined?'':String(v);}
 /* the members the names above have that a style attribute's do not: made
    by the first getComputedStyle, as most of a page's frames are an ad's,

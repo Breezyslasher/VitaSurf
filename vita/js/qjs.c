@@ -22195,7 +22195,7 @@ static void sm_len_prop(JSContext *ctx, JSValue obj, const char *name,
 	uint8_t type = fn(s, &v, &u);
 
 	/* a calc() is 0, or as if it were not set, but to the other */
-	if (v == 0)
+	if (v == 0 && (type != set || u != CSS_UNIT_PCT))
 		for (i = 0; i < sizeof(px) / sizeof(px[0]); i++)
 			if (px[i].fn == fn &&
 					px[i].in_px(s, uctx, 0, &zero) == set) {
@@ -22711,6 +22711,26 @@ static const char *const sm_mix_blend_mode[] = { NULL, "normal", "multiply",
 	"hard-light", "soft-light", "difference", "exclusion", "hue",
 	"saturation", "color", "luminosity", "plus-lighter" };
 
+/* a calc() a computed value holds outside a property's own value */
+static void sm_held_calc(char *buf, size_t len, const css_computed_style *s,
+		const css_unit_ctx *uctx, lwc_string *calc)
+{
+	css_fixed per = css_unit_len2device_px(s, uctx, INTTOFIX(1),
+			CSS_UNIT_PX);
+	int a = 0, b = 0;
+
+	if (per > 0) {
+		css_computed_calc_px(s, uctx, 0, calc, &a);
+		css_computed_calc_px(s, uctx, 10000, calc, &b);
+	}
+	if (a != b) {
+		sm_sum(buf, len, a, b, per);
+	} else {
+		sm_number(buf, len, per > 0 ? FDIV(INTTOFIX(a), per) : 0);
+		strncat(buf, "px", len - strlen(buf) - 1);
+	}
+}
+
 /* one breadth of a grid track as it was declared */
 static void sm_breadth(char *buf, size_t len, const css_computed_style *s,
 		const css_unit_ctx *uctx, uint8_t type, css_fixed v,
@@ -22734,7 +22754,7 @@ static void sm_breadth(char *buf, size_t len, const css_computed_style *s,
 		break;
 	default:
 		if (u == CSS_UNIT_CALC && calc != NULL)
-			snprintf(l, sizeof(l), "%s", lwc_string_data(calc));
+			sm_held_calc(l, sizeof(l), s, uctx, calc);
 		else
 			sm_length(l, sizeof(l), s, uctx, v, u);
 		if (type == CSS_GRID_TRACK_FIT_CONTENT)
@@ -23978,6 +23998,7 @@ static JSValue win_vita_style_more(JSContext *ctx, JSValueConst this_val,
 	css_unit u = CSS_UNIT_PX;
 	css_color c = 0, colour = 0;
 	int32_t i32 = 0;
+	int at_0 = 0;
 	uint8_t t;
 	const css_select_results *owned = NULL;
 	css_unit_ctx local_uctx;
@@ -24401,8 +24422,15 @@ static JSValue win_vita_style_more(JSContext *ctx, JSValueConst this_val,
 	css_computed_flex_shrink(s, &v);
 	sm_number(buf, sizeof(buf), v);
 	sm_set(ctx, obj, "flexShrink", buf);
+	v = 0;
 	t = css_computed_flex_basis(s, &v, &u);
-	if (t == CSS_FLEX_BASIS_SET) {
+	/* a calc() is as if it were auto, but to the accessor in pixels */
+	if (t == CSS_FLEX_BASIS_AUTO &&
+			css_computed_flex_basis_px(s, uctx, 0, &at_0) ==
+			CSS_FLEX_BASIS_SET) {
+		sm_calc(buf, sizeof(buf), s, uctx, css_computed_flex_basis_px);
+		sm_set(ctx, obj, "flexBasis", buf);
+	} else if (t == CSS_FLEX_BASIS_SET) {
 		sm_length(buf, sizeof(buf), s, uctx, v, u);
 		sm_set(ctx, obj, "flexBasis", buf);
 	} else {
@@ -24422,13 +24450,23 @@ static JSValue win_vita_style_more(JSContext *ctx, JSValueConst this_val,
 	{
 		css_fixed rg = 0, cg = 0;
 		css_unit ru = CSS_UNIT_PX, cu = CSS_UNIT_PX;
-		char rb[32], cb[32];
+		char rb[64], cb[64];
 
-		if (css_computed_row_gap(s, &rg, &ru) == CSS_ROW_GAP_SET)
+		t = css_computed_row_gap(s, &rg, &ru);
+		if (t != CSS_ROW_GAP_SET && css_computed_row_gap_px(s,
+				uctx, 0, &at_0) == CSS_ROW_GAP_SET)
+			sm_calc(rb, sizeof(rb), s, uctx,
+					css_computed_row_gap_px);
+		else if (t == CSS_ROW_GAP_SET)
 			sm_length(rb, sizeof(rb), s, uctx, rg, ru);
 		else
 			strcpy(rb, "normal");
-		if (css_computed_column_gap(s, &cg, &cu) == CSS_COLUMN_GAP_SET)
+		t = css_computed_column_gap(s, &cg, &cu);
+		if (t != CSS_COLUMN_GAP_SET && css_computed_column_gap_px(s,
+				uctx, 0, &at_0) == CSS_COLUMN_GAP_SET)
+			sm_calc(cb, sizeof(cb), s, uctx,
+					css_computed_column_gap_px);
+		else if (t == CSS_COLUMN_GAP_SET)
 			sm_length(cb, sizeof(cb), s, uctx, cg, cu);
 		else
 			strcpy(cb, "normal");
@@ -24694,8 +24732,14 @@ static JSValue win_vita_style_more(JSContext *ctx, JSValueConst this_val,
 				" each-line" : "");
 		sm_set(ctx, obj, "textIndent", buf);
 	}
+	v = 0;
 	t = css_computed_vertical_align(s, &v, &u);
-	if (t == CSS_VERTICAL_ALIGN_SET) {
+	if (t == CSS_VERTICAL_ALIGN_SET && v == 0 && u != CSS_UNIT_PCT) {
+		/* which a calc() is, but to its accessor in pixels */
+		sm_calc(buf, sizeof(buf), s, uctx,
+				css_computed_vertical_align_px);
+		sm_set(ctx, obj, "verticalAlign", buf);
+	} else if (t == CSS_VERTICAL_ALIGN_SET) {
 		sm_length(buf, sizeof(buf), s, uctx, v, u);
 		sm_set(ctx, obj, "verticalAlign", buf);
 	} else {
