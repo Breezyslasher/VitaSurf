@@ -24,11 +24,18 @@ typedef nsfb_bbox_t bbox_t;
 
 /* --- what fbtk asks of the rest of the frontend ------------------------ */
 
+/* texts drawn, and those with room between their letters or an outline */
+static int drawn, spaced;
+
 static nserror no_text(const struct redraw_context *c,
 		const struct plot_font_style *f, int x, int y, const char *s,
 		size_t n)
 {
-	(void)c; (void)f; (void)x; (void)y; (void)s; (void)n;
+	(void)c; (void)x; (void)y; (void)s; (void)n;
+	drawn++;
+	spaced += f->letter_space != 0 || f->word_space != 0 ||
+			f->justify_space != 0 || f->stroke != 0 ||
+			f->families != NULL;
 	return NSERROR_OK;
 }
 
@@ -160,6 +167,32 @@ static fbtk_widget_t *screen(fbtk_widget_t *root, fbtk_widget_t **row)
 	return win;
 }
 
+/* a label, a button and a text box are drawn with their letters where the
+ * font puts them: what the style had for them was what the stack held, and
+ * on the console menus showed the first letter of each text. The script has the
+ * compiler fill what is not set, so that it is never nothing by luck */
+static void labels(fbtk_widget_t *root)
+{
+	fbtk_widget_t *w[3];
+	int i;
+
+	w[0] = fbtk_create_text(root, 0, 0, 100, 20, 0xff000000, 0xffffffff,
+			false);
+	w[1] = fbtk_create_text_button(root, 0, 20, 100, 20, 0xff000000,
+			0xffffffff, on_enter, NULL);
+	w[2] = fbtk_create_writable_text(root, 0, 40, 100, 20, 0xff000000,
+			0xffffffff, false, NULL, NULL);
+	drawn = spaced = 0;
+	for (i = 0; i < 3; i++) {
+		fbtk_set_text(w[i], "Settings");
+		fbtk_post_callback(w[i], FBTK_CBT_REDRAW);
+	}
+	t("labels are drawn", drawn >= 3);
+	t("with no room between their letters", spaced == 0);
+	for (i = 0; i < 3; i++)
+		fbtk_destroy_widget(w[i]);
+}
+
 int main(void)
 {
 	nsfb_t *fb = nsfb_new(NSFB_SURFACE_RAM);
@@ -170,6 +203,7 @@ int main(void)
 
 	nsfb_set_geometry(fb, 320, 240, NSFB_FMT_XRGB8888);
 	nsfb_init(fb);
+	nsfb_cursor_init(fb);	/* a click is where the pointer is */
 	root = fbtk_init(fb);
 	ev.value.keycode = NSFB_KEY_MOUSE_1;
 
@@ -192,6 +226,7 @@ int main(void)
 	t("each row was entered and clicked", entered == 6 && clicked == 6);
 	t("none is told of anything once it has gone", left == 0 && stripped == 0);
 	overlay(root);
+	labels(root);
 	fbtk_destroy_widget(root);
 	nsfb_free(fb);
 	printf(bad ? "%d FAILED\n" : "all passed\n", bad);

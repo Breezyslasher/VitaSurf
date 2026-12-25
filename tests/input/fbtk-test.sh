@@ -9,7 +9,10 @@ trap 'rm -rf "$out"' EXIT
 # a surface puts itself on libnsfb's list as the program starts, so nothing
 # asks the linker for the one wanted
 (cd "$out" && ar x "$OLDPWD/out/native/lib/libnsfb.a" src_surface_ram.o)
-gcc -g -w -fsanitize=address -std=gnu99 -Dnsframebuffer -Iout/native/include \
+# a variable nothing was put in holds a pattern (GCC 12 and later)
+fill=-ftrivial-auto-var-init=pattern
+gcc $fill -E -x c /dev/null -o /dev/null 2>/dev/null || fill=
+gcc -g -w $fill -fsanitize=address -std=gnu99 -Dnsframebuffer -Iout/native/include \
 	-Ideps/netsurf -Ideps/netsurf/include -Ideps/netsurf/frontends \
 	-Ideps/netsurf/build/Linux-monkey tests/input/fbtk-test.c \
 	$fb/fbtk/event.c $fb/fbtk/fbtk.c $fb/fbtk/text.c $fb/fbtk/window.c \
