@@ -30,6 +30,25 @@ own = open(os.path.join(R, 'vita/js/interfaces.js'), encoding='utf-8').read()
 own = own[own.index('var OWNED=('):]
 own = set(re.findall(r'[A-Z]\w+', own[len('var OWNED=('):own.index('.split(')]))
 wrong = 0
+# a unit is a function of its own, without the prelude's names for them
+# (the language's own names it does have)
+LANG = set('''Object Function Array Number String Boolean Symbol Date RegExp
+    Error EvalError RangeError ReferenceError SyntaxError TypeError URIError
+    AggregateError Promise Proxy Map Set WeakMap WeakSet WeakRef DataView
+    FinalizationRegistry ArrayBuffer Int8Array Uint8Array Uint8ClampedArray
+    Int16Array Uint16Array Int32Array Uint32Array Float16Array Float32Array
+    Float64Array BigInt64Array BigUint64Array'''.split())
+PRELUDE = ('natives-open', 'prelude', 'nodes', 'natives-close')
+for p in sorted(glob.glob(os.path.join(R, 'vita/js/*.js'))):
+    if os.path.basename(p)[:-3] in PRELUDE:
+        continue
+    text = open(p, encoding='utf-8').read()
+    for i, line in enumerate(text.split('\n'), 1):
+        for n in re.findall(r'(?<![.\w])new ([A-Z]\w+)\(', re.sub(r'"[^"]*"|\'[^\']*\'', '', line)):
+            if n in own - LANG and not re.search(r'(?:class|function) %s\b|(?<![.\w])%s\s*=(?!=)' % (n, n), text):
+                print('%s:%d: new %s is whatever the page put there: say REAL.%s'
+                      % (os.path.relpath(p, R), i, n, n))
+                wrong += 1
 for p in sorted(glob.glob(os.path.join(R, 'vita/js/*.js'))):
     for i, line in enumerate(open(p, encoding='utf-8'), 1):
         for n in re.findall(r'\bREAL\.([A-Z]\w+)', line):

@@ -1,0 +1,31 @@
+<!doctype html>
+<!-- scheduler.postTask() and yield(), TaskController, and a few older names. The expected lines are Chrome's. -->
+<script>var out=[];function note(s){if(!/NOTHINGDROPPED/.test(s))out.push(s);}</script>
+<script>function L(s){note(''+s);}
+L([webkitURL===URL,typeof webkitRequestAnimationFrame,document.webkitHidden,document.webkitVisibilityState,document.wasDiscarded,document.prerendering,document.pointerLockElement,offscreenBuffering].join());
+document.hasStorageAccess().then(function(v){L('has '+v);});var p=document.requestStorageAccess();p.then(function(v){L('got '+v);},function(e){L('no '+e.name);});
+L([typeof scheduler,typeof scheduler.postTask,typeof scheduler.yield,Object.prototype.toString.call(scheduler)].join());
+var o=[];scheduler.postTask(function(){o.push('bg');},{priority:'background'});scheduler.postTask(function(){o.push('uv');});scheduler.postTask(function(){o.push('ub');},{priority:'user-blocking'});scheduler.postTask(function(){o.push('delay');},{delay:20});
+scheduler.postTask(function(){return 5;}).then(function(v){L('v '+v);});scheduler.postTask(function(){throw new Error('x');}).catch(function(e){L('e '+e.message);});
+var c=new AbortController();scheduler.postTask(function(){L('never');},{signal:c.signal}).catch(function(e){L('a '+e.name);});c.abort();
+scheduler.yield().then(function(v){L('y '+v+o.join());});
+var t=new TaskController({priority:'background'});L(t.signal.priority+(t.signal instanceof AbortSignal)+Object.prototype.toString.call(t.signal));t.signal.onprioritychange=function(e){L('pc '+e.previousPriority+t.signal.priority);};scheduler.postTask(function(){o.push('tc');},{signal:t.signal});t.setPriority('user-blocking');
+try{scheduler.postTask(1);}catch(e){L(e.name);}scheduler.postTask(function(){},{priority:'zz'}).catch(function(e){L('bad '+e.name);});
+setTimeout(function(){L(o.join());},200);
+</script>
+<script>onload=function(){var tries=0,want=[
+ "true,function,false,visible,false,false,,true",
+ "object,function,function,[object Scheduler]",
+ "backgroundtrue[object TaskSignal]",
+ "pc backgrounduser-blocking",
+ "has true",
+ "got undefined",
+ "a AbortError",
+ "bad TypeError",
+ "y undefinedub,tc",
+ "v 5",
+ "e x",
+ "ub,tc,uv,bg,delay"
+ ];
+ (function look(){if(out.length<want.length&&++tries<60){setTimeout(look,100);return;}
+ for(var i=0;i<Math.max(out.length,want.length);i++)console.log((out[i]===want[i]?'PASS ':'FAIL ')+out[i]+(out[i]===want[i]?'':', Chrome: '+want[i]));})();};</script>

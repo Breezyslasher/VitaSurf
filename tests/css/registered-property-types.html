@@ -1,0 +1,97 @@
+<!doctype html>
+<!-- Each type a custom property can be registered with: the values it takes, how they compute, and the syntaxes and initial values that are none. The expected lines are Chrome's. -->
+<meta charset=utf-8><body><div id=d style="font-size:10px"></div>
+<script>var out=[];function note(s){if(!/NOTHINGDROPPED/.test(s))out.push(s);}</script>
+<script>
+function l(s){note(''+s);}
+var k=0,d=document.getElementById('d');
+function t(syn,init,val){var n='--p'+(k++);try{var o={name:n,syntax:syn,inherits:false};if(init!==undefined)o.initialValue=init;CSS.registerProperty(o);
+ var r=getComputedStyle(d).getPropertyValue(n);if(val!==undefined){d.style.setProperty(n,val);r+=' | '+getComputedStyle(d).getPropertyValue(n);}
+ l(syn+' ; '+init+' ; '+val+' => '+r);}catch(e){l(syn+' ; '+init+' => '+e.name+' '+e.message);}}
+t('<length>','1cm');t('<length>','1in','2em');t('<length>','0','calc(1em + 2px)');t('<length>','1px','50%');t('<length>','1px','min(3px,1em)');
+t('<length>','1px',' 4PX ');t('<length>','1px','inherit');t('<length>','1px','5');t('<length>','calc(1px + 1in)');t('<length>','calc(1px + 1em)');
+t('<length-percentage>','1px','50%');t('<length-percentage>','10%','calc(50% + 1em)');t('<percentage>','10%','calc(10% + 5%)');t('<percentage>','1px');
+t('<number>','1','calc(2 * 3)');t('<number>','1','1.50');t('<number>','1','1e2');t('<number>','1','-.5');t('<integer>','1','2.5');t('<integer>','1','+7');t('<integer>','1.5');
+t('<angle>','0deg','1turn');t('<angle>','0deg','100grad');t('<angle>','0');t('<time>','0s','500ms');t('<resolution>','1dppx','96dpi');
+t('<color>','red','#0f08');t('<color>','currentcolor','currentcolor');t('<color>','transparent','hsl(120 100% 50%)');t('<color>','red','oklch(0.5 0.1 20)');t('<color>','#12345');
+t('<custom-ident>','foo','Bar');t('<custom-ident>','foo','12');t('<custom-ident>','inherit');
+t('<string>','"a"');t('<transform-function>','rotate(1deg)','scale(2)');t('<transform-list>','rotate(1deg) scale(1)','translateX(1em)');
+t('<length>+','1px','1em 2px');t('<length>#','1px','1em , 2px,3px');t('<length>#','1px 2px');t('<color>+','red blue');t('small | large','small','large');t('small | large','small','Large');t('auto|<length>','auto','2em');t(' <length> | <percentage> ','1%','3em');
+t('<transform-list>+','rotate(1deg)');t('*+','a');t('|a','a');t('a|','a');t('','a');t('<length','1px');t('< length>','1px');t('inherit','inherit');t('<length> +','1px');t('initial | a','a');t('a b','a');t('<Length>','1px');t('--x','--x','--x');
+t('*','a b',' c d ');t('*',undefined,'x');t('*','');t('*','a;b');t('*','a}b');t('*','var(--z)');t('<length>','var(--z)');t('<length>','');t('<length>','1px/**/');t('*','inherit');t('<length>','initial');
+t('<length>','1px','var(--nope)');t('<length>','1px','var(--nope, 3em)');
+</script>
+<script>onload=function(){var want=[
+ "<length> ; 1cm ; undefined => 37.7953px",
+ "<length> ; 1in ; 2em => 96px | 20px",
+ "<length> ; 0 ; calc(1em + 2px) => 0px | 12px",
+ "<length> ; 1px ; 50% => 1px | 1px",
+ "<length> ; 1px ; min(3px,1em) => 1px | 3px",
+ "<length> ; 1px ;  4PX  => 1px | 4px",
+ "<length> ; 1px ; inherit => 1px | 1px",
+ "<length> ; 1px ; 5 => 1px | 1px",
+ "<length> ; calc(1px + 1in) ; undefined => 97px",
+ "<length> ; calc(1px + 1em) => SyntaxError Failed to execute 'registerProperty' on 'CSS': The initial value provided is not computationally independent.",
+ "<length-percentage> ; 1px ; 50% => 1px | 50%",
+ "<length-percentage> ; 10% ; calc(50% + 1em) => 10% | calc(50% + 10px)",
+ "<percentage> ; 10% ; calc(10% + 5%) => 10% | 15%",
+ "<percentage> ; 1px => SyntaxError Failed to execute 'registerProperty' on 'CSS': The initial value provided does not parse for the given syntax.",
+ "<number> ; 1 ; calc(2 * 3) => 1 | 6",
+ "<number> ; 1 ; 1.50 => 1 | 1.5",
+ "<number> ; 1 ; 1e2 => 1 | 100",
+ "<number> ; 1 ; -.5 => 1 | -0.5",
+ "<integer> ; 1 ; 2.5 => 1 | 1",
+ "<integer> ; 1 ; +7 => 1 | 7",
+ "<integer> ; 1.5 => SyntaxError Failed to execute 'registerProperty' on 'CSS': The initial value provided does not parse for the given syntax.",
+ "<angle> ; 0deg ; 1turn => 0deg | 360deg",
+ "<angle> ; 0deg ; 100grad => 0deg | 90deg",
+ "<angle> ; 0 => SyntaxError Failed to execute 'registerProperty' on 'CSS': The initial value provided does not parse for the given syntax.",
+ "<time> ; 0s ; 500ms => 0s | 0.5s",
+ "<resolution> ; 1dppx ; 96dpi => 1dppx | 1dppx",
+ "<color> ; red ; #0f08 => rgb(255, 0, 0) | rgba(0, 255, 0, 0.533)",
+ "<color> ; currentcolor ; currentcolor => currentcolor | currentcolor",
+ "<color> ; transparent ; hsl(120 100% 50%) => rgba(0, 0, 0, 0) | rgb(0, 255, 0)",
+ "<color> ; red ; oklch(0.5 0.1 20) => rgb(255, 0, 0) | oklch(0.5 0.1 20)",
+ "<color> ; #12345 => SyntaxError Failed to execute 'registerProperty' on 'CSS': The initial value provided does not parse for the given syntax.",
+ "<custom-ident> ; foo ; Bar => foo | Bar",
+ "<custom-ident> ; foo ; 12 => foo | foo",
+ "<custom-ident> ; inherit => SyntaxError Failed to execute 'registerProperty' on 'CSS': The initial value provided does not parse for the given syntax.",
+ "<string> ; \"a\" ; undefined => \"a\"",
+ "<transform-function> ; rotate(1deg) ; scale(2) => rotate(1deg) | scale(2)",
+ "<transform-list> ; rotate(1deg) scale(1) ; translateX(1em) => rotate(1deg) scale(1) | translateX(10px)",
+ "<length>+ ; 1px ; 1em 2px => 1px | 10px 2px",
+ "<length># ; 1px ; 1em , 2px,3px => 1px | 10px, 2px, 3px",
+ "<length># ; 1px 2px => SyntaxError Failed to execute 'registerProperty' on 'CSS': The initial value provided does not parse for the given syntax.",
+ "<color>+ ; red blue ; undefined => rgb(255, 0, 0) rgb(0, 0, 255)",
+ "small | large ; small ; large => small | large",
+ "small | large ; small ; Large => small | small",
+ "auto|<length> ; auto ; 2em => auto | 20px",
+ " <length> | <percentage>  ; 1% ; 3em => 1% | 30px",
+ "<transform-list>+ ; rotate(1deg) => SyntaxError Failed to execute 'registerProperty' on 'CSS': The syntax provided is not a valid custom property syntax.",
+ "*+ ; a => SyntaxError Failed to execute 'registerProperty' on 'CSS': The syntax provided is not a valid custom property syntax.",
+ "|a ; a => SyntaxError Failed to execute 'registerProperty' on 'CSS': The syntax provided is not a valid custom property syntax.",
+ "a| ; a => SyntaxError Failed to execute 'registerProperty' on 'CSS': The syntax provided is not a valid custom property syntax.",
+ " ; a => SyntaxError Failed to execute 'registerProperty' on 'CSS': The syntax provided is not a valid custom property syntax.",
+ "<length ; 1px => SyntaxError Failed to execute 'registerProperty' on 'CSS': The syntax provided is not a valid custom property syntax.",
+ "< length> ; 1px => SyntaxError Failed to execute 'registerProperty' on 'CSS': The syntax provided is not a valid custom property syntax.",
+ "inherit ; inherit => SyntaxError Failed to execute 'registerProperty' on 'CSS': The syntax provided is not a valid custom property syntax.",
+ "<length> + ; 1px => SyntaxError Failed to execute 'registerProperty' on 'CSS': The syntax provided is not a valid custom property syntax.",
+ "initial | a ; a => SyntaxError Failed to execute 'registerProperty' on 'CSS': The syntax provided is not a valid custom property syntax.",
+ "a b ; a => SyntaxError Failed to execute 'registerProperty' on 'CSS': The syntax provided is not a valid custom property syntax.",
+ "<Length> ; 1px => SyntaxError Failed to execute 'registerProperty' on 'CSS': The syntax provided is not a valid custom property syntax.",
+ "--x ; --x => SyntaxError Failed to execute 'registerProperty' on 'CSS': The syntax provided is not a valid custom property syntax.",
+ "* ; a b ;  c d  => a b | c d",
+ "* ; undefined ; x =>  | x",
+ "* ;  ; undefined => ",
+ "* ; a;b => SyntaxError Failed to execute 'registerProperty' on 'CSS': The initial value provided does not parse for the given syntax.",
+ "* ; a}b => SyntaxError Failed to execute 'registerProperty' on 'CSS': The initial value provided does not parse for the given syntax.",
+ "* ; var(--z) => SyntaxError Failed to execute 'registerProperty' on 'CSS': The initial value provided is not computationally independent.",
+ "<length> ; var(--z) => SyntaxError Failed to execute 'registerProperty' on 'CSS': The initial value provided does not parse for the given syntax.",
+ "<length> ;  => SyntaxError Failed to execute 'registerProperty' on 'CSS': The initial value provided does not parse for the given syntax.",
+ "<length> ; 1px/**/ ; undefined => 1px",
+ "* ; inherit => SyntaxError Failed to execute 'registerProperty' on 'CSS': The initial value provided does not parse for the given syntax.",
+ "<length> ; initial => SyntaxError Failed to execute 'registerProperty' on 'CSS': The initial value provided does not parse for the given syntax.",
+ "<length> ; 1px ; var(--nope) => 1px | 1px",
+ "<length> ; 1px ; var(--nope, 3em) => 1px | 30px"
+ ];
+ for(var i=0;i<Math.max(out.length,want.length);i++)console.log((out[i]===want[i]?'PASS ':'FAIL ')+out[i]+(out[i]===want[i]?'':', Chrome: '+want[i]));};</script>

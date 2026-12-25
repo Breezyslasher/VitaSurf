@@ -375,6 +375,11 @@ delete NV.__vitaShadowSet;
  function show(d){
   var parse=NV.__vitaParseDocument,p=parse?parse(TEXT.get(d)):null;
   if(!p||!p.documentElement)return;
+  if(!d.documentElement||!d.head||!d.body){
+   clear(d);
+   if(p.doctype)OWN_APPEND.call(d,d.implementation.createDocumentType(p.doctype.name,p.doctype.publicId,p.doctype.systemId));
+   OWN_APPEND.call(d,d.adoptNode(p.documentElement));
+   return;}
   attrs(p.documentElement,d.documentElement);
   if(d.head)d.head.innerHTML=p.head?p.head.innerHTML:'';
   if(d.body){attrs(p.body,d.body);d.body.innerHTML=p.body?p.body.innerHTML:'';}}
@@ -385,20 +390,31 @@ delete NV.__vitaShadowSet;
   for(i=0;i<list.length;i++)t+=String(list[i]);
   t+=end;TEXT.set(d,t);
   if(t.length<=SHOW)show(d);}
+ function html(d,k){
+  if(NV.__vitaDocKind&&(NV.__vitaDocKind(d)&7)>1)throw new REAL.DOMException(
+   "Failed to execute '"+k+"' on 'Document': Only HTML documents support "+k+"().",'InvalidStateError');}
  var M={
-  open:function(){TEXT.set(this,'');clear(this.head);clear(this.body);
-   return this;},
-  write:function(){write(this,arguments,'');},
-  writeln:function(){write(this,arguments,'\n');},
+  open:function(){html(this,'open');TEXT.set(this,'');clear(this);return this;},
+  write:function(){html(this,'write');write(this,arguments,'');},
+  writeln:function(){html(this,'writeln');write(this,arguments,'\n');},
   close:function(){
    if(!TEXT.has(this))return;
    if(TEXT.get(this).length>SHOW)show(this);
    TEXT['delete'](this);}};
+ NV.__vitaOtherDoc=M;
  Object.keys(M).forEach(function(k){
   Object.defineProperty(M[k],'length',{value:0,configurable:true});
   define(DOCP,k,{value:M[k],writable:true,enumerable:true,configurable:true});});
  define(DOCP,'readyState',{get:function(){return 'complete';},
   enumerable:true,configurable:true});
+ /* and what one with no window says of itself */
+ define(DOCP,'hasFocus',{value:function hasFocus(){return false;},writable:true,enumerable:true,configurable:true});
+ [['hidden',function(){return true;}],['visibilityState',function(){return 'hidden';}],
+  ['fullscreenEnabled',function(){return false;}],['activeElement',function(){return this.body;}],
+  ['scrollingElement',function(){return this.compatMode==='BackCompat'?this.body:this.documentElement;}],
+  ['forms',function(){return this.getElementsByTagName('form');}],
+  ['scripts',function(){return this.getElementsByTagName('script');}]].forEach(function(e){
+   define(DOCP,e[0],{get:e[1],enumerable:true,configurable:true});});
 })();
 /* an attribute is an accessor on its interface's prototype, as WebIDL has
    it: what the prelude gave the document, an element or HTMLElement as a

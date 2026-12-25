@@ -521,7 +521,20 @@ MediaKeyStatusMap|Object|i|0|1|
 MediaKeyMessageEvent|Event|r|2|1|
 MediaEncryptedEvent|Event|r|1|1|
 LockManager|Object|i|0|1|
+Scheduler|Object|i|0|1|
+TaskSignal|AbortSignal|i|0|1|
+TaskController|AbortController|r|0|1|
+TaskPriorityChangeEvent|Event|r|2|1|
+Navigation|EventTarget|i|0|1|
+NavigationHistoryEntry|EventTarget|i|0|1|
+NavigateEvent|Event|r|2|1|
+NavigationCurrentEntryChangeEvent|Event|r|2|1|
+NavigationDestination|Object|i|0|1|
+NavigationTransition|Object|i|0|1|
+NavigationActivation|Object|i|0|1|
 Lock|Object|i|0|1|
+FontFaceSet|EventTarget|i|0|1|
+FontFaceSetLoadEvent|Event|r|1|1|
 MediaSource|EventTarget|r|0|1|
 SourceBuffer|EventTarget|i|0|1|
 SourceBufferList|EventTarget|i|0|1|`;
@@ -617,7 +630,7 @@ var OWNED=(
  'Selection ShadowRoot SharedWorker SourceBuffer SourceBufferList '+
  'SpeechSynthesisErrorEvent SpeechSynthesisEvent '+
  'SpeechSynthesisUtterance Storage StorageEvent StyleSheetList '+
- 'SubmitEvent TextDecoder TextEncoder TimeRanges ToggleEvent Touch '+
+ 'SubmitEvent TaskPriorityChangeEvent TaskSignal TextDecoder TextEncoder TimeRanges ToggleEvent Touch '+
  'TouchEvent TouchList TrackEvent TransitionEvent UIEvent URL '+
  'URLSearchParams WebSocket WheelEvent Window Worker XMLDocument '+
  'XMLHttpRequest XMLSerializer XPathEvaluator XPathResult'+
@@ -638,6 +651,8 @@ NV.__vitaKeepReal();
 /* the same interface under its old name, as in a browser */
 if(W.MutationObserver)define(W,'WebKitMutationObserver',{value:W.MutationObserver,
  writable:true,enumerable:false,configurable:true});
+if(W.URL)define(W,'webkitURL',{value:W.URL,writable:true,enumerable:false,
+ configurable:true});
 if(W.DOMMatrix)define(W,'WebKitCSSMatrix',{value:W.DOMMatrix,
  writable:true,enumerable:false,configurable:true});
 /* Document answers instanceof for every document (the prelude makes the
@@ -662,4 +677,72 @@ if(!W.crossOriginIsolated)try{delete W.SharedArrayBuffer;}catch(e){}
 if(W.DOMStringMap)NV.__vitaDatasetProto=W.DOMStringMap.prototype;
 /* and the DOM's own methods, now that they are what they will be */
 ownMethods();
+/*
+ * What a page is told of the window's own members (VitaSurf): in a browser
+ * each is an accessor, and scripts that wrap the browser take its getter --
+ * Transcend's consent manager, of getOwnPropertyDescriptor(window,
+ * 'document').get, and it stopped there on every site with it. These are
+ * values, as `document` made a call each time it is said would cost every
+ * page; the engine asks here when a script looks (JS_SetDescriber).
+ */
+(function(){
+ if(typeof NV.__vitaDescribe!=='function')return;
+ /* 0 read only; 1 replaced by what a page puts there; 2 kept from it */
+ var HOW={__proto__:null,document:2,window:2,top:2,navigator:0,history:0,customElements:0,crypto:0,
+  indexedDB:0,clientInformation:1,crossOriginIsolated:0,originAgentCluster:0,
+  self:1,frames:1,screen:1,external:1,screenX:1,screenY:1,screenLeft:1,screenTop:1,
+  locationbar:1,menubar:1,personalbar:1,scrollbars:1,statusbar:1,toolbar:1};
+ var WAS={__proto__:null},made={__proto__:null},k;
+ for(k in HOW)if(HOW[k]!==2&&k!=='indexedDB')WAS[k]=W[k];
+ ['document','window','navigator','history','customElements','crypto',
+  'crossOriginIsolated','originAgentCluster'].forEach(function(k){
+  if(HAS.call(W,k))define(W,k,{writable:false});});
+ define(W,'console',{enumerable:false});
+ define(W,'queueMicrotask',{enumerable:true});
+ function called(f,name){
+  if(f&&f.name!==name&&(f.name==='get'||f.name==='set'||f.name===''||f.name==='frameGone'))
+   define(f,'name',{value:name,configurable:true});}
+ /* whose it is asked of: this window, or another, whose getter it is as well */
+ function whose(o){
+  if(o===undefined||o===null||o===W)return W;
+  if(typeof o!=='object'||o.window!==o)throw new TypeError('Illegal invocation');
+  return o;}
+ NV.__vitaDescribe(W,function(d,name){
+  var how=HOW[name],p;
+  if(typeof name!=='string')return undefined;
+  if(!('value' in d)){
+   if(how===undefined&&!/^on[a-z]+$|^(?:inner|outer)(?:Width|Height)$|^(?:scroll|page)[XY]|^(?:devicePixelRatio|name|length|closed|parent|opener|origin|frameElement|isSecureContext|caches|cookieStore|scheduler|status|speechSynthesis|localStorage|sessionStorage|trustedTypes)$/.test(name))return undefined;
+   called(d.get,'get '+name);called(d.set,'set '+name);
+   if(how===2)d.configurable=false;
+   return undefined;}
+  if(how===undefined||name in WAS&&d.value!==WAS[name])return undefined;
+  p=made[name]||(made[name]={
+   get:{get(){return whose(this)[name];}}.get,
+   set:how===1?{set(v){whose(this)[name]=v;}}.set:undefined});
+  called(p.get,'get '+name);called(p.set,'set '+name);
+  return {get:p.get,set:p.set,enumerable:d.enumerable,configurable:how===2?false:d.configurable};});
+ /*
+  * The document's own getters answer for the page's document alone, which is
+  * all `document.body` asks. One a script takes from Document.prototype it may
+  * use on a document it made: Transcend's script parses what the page is given
+  * in one, and had the page's own body emptied and filled instead.
+  */
+ var doc=W.document,DP=doc&&W.Document&&W.Document.prototype,taken=new WeakMap(),
+  text=Function.prototype.toString;
+ if(!DP)return;
+ function other(o){
+  if(o===doc)return false;
+  if(!o||o.nodeType!==9)throw new TypeError('Illegal invocation');
+  return true;}
+ NV.__vitaDescribe(DP,function(d,name){
+  var g=d.get,s=d.set,t;
+  if(typeof name!=='string'||!g||!/\{\s*\[native code\]\s*\}\s*$/.test(text.call(g)))return undefined;
+  t=taken.get(g);
+  if(!t){
+   t={get:{get(){return other(this)&&name in this?this[name]:g.call(doc);}}.get,
+    set:s?{set(v){if(other(this))this[name]=v;else s.call(doc,v);}}.set:undefined};
+   called(t.get,'get '+name);called(t.set,'set '+name);
+   taken.set(g,t);taken.set(t.get,t);}
+  return {get:t.get,set:t.set,enumerable:d.enumerable,configurable:d.configurable};});
+})();
 })();

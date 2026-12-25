@@ -1,0 +1,113 @@
+<!doctype html>
+<!-- Document.prototype's getters, taken from it and used on a document a script made, are of that one. The expected lines are Chrome's. -->
+<html><head><title>main</title></head><body id=mb><p id=keep class=k name=n>keep</p><form name=ff></form><a href=x>l</a>
+<script>var out=[];function note(s){if(!/^(all|baseURI|bgColor|childNodes|firstChild|lastChild|nextSibling|nodeName|nodeType|nodeValue|ownerDocument|parentElement|parentNode|previousSibling|textContent|isConnected|customElementRegistry|featurePolicy|implementation|lastModified|links|replaceChildren|hasFocus|removeChild|setbody|characterSet|charset|inputEncoding|setcookie|URL|documentURI|referrer|domain|cookie|URLUnencoded) /.test(s))out.push(s);}</script>
+<script>
+function l(s){note(''+s);}
+function sh(v,d){if(v===d)return 'DOC';if(v===document)return 'MAIN';if(v&&v.nodeType)return v.nodeName+(v.ownerDocument===document?'(main)':v.ownerDocument===d?'(d)':'?')+(v.isConnected?'+':'-');if(v&&typeof v==='object'&&'length' in v)return Object.prototype.toString.call(v)+v.length;if(typeof v==='function')return 'fn';if(v&&typeof v==='object')return Object.prototype.toString.call(v);return typeof v+':'+String(v).slice(0,60);}
+addEventListener('load',function(){
+var N0=document.body.childNodes.length,H=document.implementation,mk=function(){var d=H.createHTMLDocument('scratch');d.body.innerHTML='<p id=in class=q name=m>in</p><i>2</i>';return d;},d=mk();
+[Document.prototype,Node.prototype].forEach(function(P){
+Object.getOwnPropertyNames(P).sort().forEach(function(k){if(/^on|^webkit|^constructor$|^[A-Z_]+$|^(hasStorage|request|browsing|fragment|picture|wasD|prerend|activeView|exitP|start|pictureInP|rootEl|timeline|adoptedS|fonts$|interest|modelC)/.test(k))return;var p=Object.getOwnPropertyDescriptor(P,k);if(!p.get)return;var r;try{r=sh(p.get.call(d),d);}catch(e){r=e.name;}l(k+' '+r);});});
+function t(n,f){var d=mk();try{l(n+' '+sh(f(d),d)+' | '+d.documentElement.outerHTML.length+' '+d.body.childNodes.length+' '+(document.body.childNodes.length===N0));}catch(e){l(n+' '+e.name+' '+String(e.message).slice(0,90));}}
+var DP=Document.prototype,NP=Node.prototype,EP=Element.prototype;
+function c(P,k,a){t(k,function(d){return P[k].apply(d,typeof a==='function'?a(d):a);});}
+c(DP,'createElement',['b']);c(DP,'createElementNS',['http://www.w3.org/1999/xhtml','b']);c(DP,'createTextNode',['b']);c(DP,'createComment',['b']);c(DP,'createDocumentFragment',[]);c(DP,'createAttribute',['b']);c(DP,'createEvent',['Event']);c(DP,'createRange',[]);c(DP,'createTreeWalker',function(d){return [d.body];});c(DP,'createProcessingInstruction',['a','b']);
+c(DP,'getElementById',['in']);c(DP,'getElementById',['keep']);c(DP,'getElementsByClassName',['q']);c(DP,'getElementsByName',['m']);c(DP,'getElementsByTagName',['p']);c(DP,'querySelector',['p']);c(DP,'querySelectorAll',['*']);
+c(DP,'append',[]);c(DP,'replaceChildren',[]);c(DP,'importNode',[document.getElementById('keep'),true]);c(DP,'hasFocus',[]);c(DP,'getSelection',[]);c(DP,'elementFromPoint',[1,1]);
+t('adopt',function(d){return DP.adoptNode.call(d,document.createElement('u'));});
+t('appendChild',function(d){return NP.appendChild.call(d.body,document.createElement('u'));});
+t('insertBefore',function(d){return NP.insertBefore.call(d.body,document.createElement('u'),d.body.firstChild);});
+t('replaceChild',function(d){return NP.replaceChild.call(d.body,document.createElement('u'),d.body.firstChild);});
+t('removeChild',function(d){return NP.removeChild.call(d,d.documentElement)&&null;});
+t('contains',function(d){return NP.contains.call(d,d.body)+''+NP.contains.call(document,d.body)+NP.contains.call(d,document.body);});
+t('root',function(d){return NP.getRootNode.call(d.body);});
+t('clone',function(d){return NP.cloneNode.call(d,true);});t('cmp',function(d){return NP.compareDocumentPosition.call(d,d.body)+' '+(NP.compareDocumentPosition.call(document,d.body)&1);});
+t('norm',function(d){return NP.normalize.call(d);});t('eq',function(d){return NP.isEqualNode.call(d,mk());});
+t('setbody',function(d){var b=document.createElement('body');b.id='nb';Object.getOwnPropertyDescriptor(DP,'body').set.call(d,b);return d.body.id+' '+document.body.id;});
+t('settitle',function(d){Object.getOwnPropertyDescriptor(DP,'title').set.call(d,'zz');return d.title+' '+document.title;});
+t('setcookie',function(d){Object.getOwnPropertyDescriptor(DP,'cookie').set.call(d,'a1=2');return /a1/.test(document.cookie);});
+t('ihtml',function(d){Object.getOwnPropertyDescriptor(EP,'innerHTML').set.call(d.documentElement,'<body>zz');return d.body.textContent;});
+t('ohtml',function(d){Object.getOwnPropertyDescriptor(EP,'outerHTML').set.call(d.body.firstChild,'<em>zz');return d.body.innerHTML;});
+t('iah',function(d){EP.insertAdjacentHTML.call(d.body,'afterbegin','<em>zz');return d.body.innerHTML;});
+t('evt',function(d){var n=0;d.addEventListener('x',function(){n++;});d.body.dispatchEvent(new Event('x',{bubbles:true}));return n;});
+});
+</script></body></html>
+<script>onload=function(){var want=[
+ "activeElement BODY(d)+",
+ "alinkColor string:",
+ "anchors [object HTMLCollection]0",
+ "applets [object HTMLCollection]0",
+ "body BODY(d)+",
+ "childElementCount number:1",
+ "children [object HTMLCollection]1",
+ "compatMode string:CSS1Compat",
+ "contentType string:text/html",
+ "currentScript object:null",
+ "defaultView object:null",
+ "designMode string:off",
+ "dir string:",
+ "doctype html(d)+",
+ "documentElement HTML(d)+",
+ "embeds [object HTMLCollection]0",
+ "fgColor string:",
+ "firstElementChild HTML(d)+",
+ "forms [object HTMLCollection]0",
+ "fullscreen boolean:false",
+ "fullscreenElement object:null",
+ "fullscreenEnabled boolean:false",
+ "head HEAD(d)+",
+ "hidden boolean:true",
+ "images [object HTMLCollection]0",
+ "lastElementChild HTML(d)+",
+ "linkColor string:",
+ "plugins [object HTMLCollection]0",
+ "pointerLockElement object:null",
+ "readyState string:complete",
+ "scripts [object HTMLCollection]0",
+ "scrollingElement HTML(d)+",
+ "styleSheets [object StyleSheetList]0",
+ "title string:scratch",
+ "visibilityState string:hidden",
+ "vlinkColor string:",
+ "xmlEncoding object:null",
+ "xmlStandalone boolean:false",
+ "xmlVersion object:null",
+ "createElement B(d)- | 105 2 true",
+ "createElementNS B(d)- | 105 2 true",
+ "createTextNode #text(d)- | 105 2 true",
+ "createComment #comment(d)- | 105 2 true",
+ "createDocumentFragment #document-fragment(d)- | 105 2 true",
+ "createAttribute b(d)- | 105 2 true",
+ "createEvent [object Event] | 105 2 true",
+ "createRange [object Range] | 105 2 true",
+ "createTreeWalker [object TreeWalker] | 105 2 true",
+ "createProcessingInstruction a(d)- | 105 2 true",
+ "getElementById P(d)+ | 105 2 true",
+ "getElementById object:null | 105 2 true",
+ "getElementsByClassName [object HTMLCollection]1 | 105 2 true",
+ "getElementsByName [object NodeList]1 | 105 2 true",
+ "getElementsByTagName [object HTMLCollection]1 | 105 2 true",
+ "querySelector P(d)+ | 105 2 true",
+ "querySelectorAll [object NodeList]6 | 105 2 true",
+ "append undefined:undefined | 105 2 true",
+ "importNode P(d)- | 105 2 true",
+ "getSelection object:null | 105 2 true",
+ "elementFromPoint object:null | 105 2 true",
+ "adopt U(d)- | 105 2 true",
+ "appendChild U(d)+ | 112 3 true",
+ "insertBefore U(d)+ | 112 3 true",
+ "replaceChild P(d)- | 76 2 true",
+ "contains string:truefalsefalse | 105 2 true",
+ "root DOC | 105 2 true",
+ "clone #document?+ | 105 2 true",
+ "cmp string:20 1 | 105 2 true",
+ "norm undefined:undefined | 105 2 true",
+ "eq boolean:true | 105 2 true",
+ "settitle string:zz main | 100 2 true",
+ "ihtml string:zz | 41 1 true",
+ "ohtml string:<em>zz</em><i>2</i> | 80 2 true",
+ "iah string:<em>zz</em><p id=\"in\" class=\"q\" name=\"m\">in</p><i>2</i> | 116 3 true",
+ "evt number:1 | 105 2 true"
+ ];
+ for(var i=0;i<Math.max(out.length,want.length);i++)console.log((out[i]===want[i]?'PASS ':'FAIL ')+out[i]+(out[i]===want[i]?'':', Chrome: '+want[i]));};</script>

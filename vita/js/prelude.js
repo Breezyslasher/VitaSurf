@@ -119,8 +119,17 @@ function docQuery(u){
  * every <link>'s href, and each read parsed the URL again: nytimes.com
  * read hrefs for a fifth of its script. At most 4096 kept. */
 var URL_RESOLVED=new Map(),URL_RESOLVED_BASE=null;
-function resolveURL(v){
- var b=D.baseURI,r;
+/* A document made by script has a base of its own (VitaSurf): its first
+   <base>'s, else the page's. Asked for only once there has been one. */
+var OTHER_DOCS=false;
+function otherBase(d){
+ var b=d.querySelector&&d.querySelector('base[href]'),h=d.URL||'about:blank';
+ if(b)try{return new URL(OWN_GET.call(b,'href'),h).href;}catch(e){}
+ return h;}
+function resolveURL(v,el){
+ var b=D.baseURI,r,d;
+ if(OTHER_DOCS&&el&&(d=el.ownerDocument)&&d!==D&&(d=otherBase(d))!==b)
+  try{return new URL(docQuery(v),d).href;}catch(e){return v;}
  if(b!==URL_RESOLVED_BASE){URL_RESOLVED.clear();URL_RESOLVED_BASE=b;}
  r=URL_RESOLVED.get(v);
  if(r!==undefined)return r;
@@ -166,10 +175,11 @@ Object.defineProperty(P,'outerHTML',{configurable:true,get:function(){return '';
   /* a form's address is the document's when it gives none */
   if(v===null){
    t=this.tagName;
+   if(OTHER_DOCS&&this.ownerDocument!==D)return t==='FORM'&&a==='action'&&this.ownerDocument.URL!=='about:blank'?this.ownerDocument.URL:'';
    return t==='FORM'&&a==='action'||t==='BASE'&&a==='href'?D.URL:'';}
   /* a base's own is not resolved against itself */
   if(this.tagName==='BASE')try{return new URL(v,D.URL).href;}catch(e){return v;}
-  return resolveURL(v);
+  return resolveURL(v,this);
  },set:function(v){if(ownStateFor(a,v)||!reflectsOn(this,a))return shadowProp(this,a,v);OWN_SET.call(this,a,String(v));}});});
 ['disabled','checked','hidden','readOnly','selected','multiple','required'].forEach(function(a){var attr=a.toLowerCase();Object.defineProperty(P,a,{configurable:true,get:function(){if(!reflectsOn(this,a))return undefined;return OWN_HAS.call(this,attr);},set:function(v){if(ownStateFor(a,v)||!reflectsOn(this,a))return shadowProp(this,a,v);if(v)OWN_SET.call(this,attr,'');else OWN_DROP.call(this,attr);}});});
 /* Layout geometry. NV.__vitaBox(node) (qjs.c) returns the element's laid-out
@@ -976,7 +986,9 @@ function asciiLower(t){
   if(this.nodeType!==1)return v;
   var ns=this.namespaceURI;
   return ns==='http://www.w3.org/1999/xhtml'?asciiLower(v):v;}});})();
-Object.defineProperty(P,'baseURI',{configurable:true,get:function(){return D.baseURI;}});
+Object.defineProperty(P,'baseURI',{configurable:true,get:function(){
+ var d=OTHER_DOCS?this.nodeType===9?this:this.ownerDocument:D;
+ return d&&d!==D?otherBase(d):D.baseURI;}});
 Object.defineProperty(P,'assignedSlot',{configurable:true,get:function(){return null;}});
 Object.defineProperty(P,'slot',{configurable:true,get:function(){var v=OWN_GET.call(this,'slot');return v===null?'':v;},set:function(v){OWN_SET.call(this,'slot',String(v));}});
 /* Turn each argument into a node: a string becomes a text node. */
@@ -1285,7 +1297,22 @@ function sameDocFragment(from,to){
  var i=from.indexOf('#'),j=to.indexOf('#');
  var a=i<0?from:from.slice(0,i),b=j<0?to:to.slice(0,j);
  return a===b&&j>=0;}
-function goTo(url,replace){
+/* the Navigation API's page is asked, once it has one (navigation.js):
+   whether it has refused the move or made it its own */
+var navAsked=false;
+function navAsk(type,url,o){return !!NV.__vitaNavAsk&&NV.__vitaNavAsk(type,url,o);}
+NV.__vitaNavTap=function(url,el){
+ var here=NV.__vitaHistoryHref(),same;
+ while(el&&!((el.tagName==='A'||el.tagName==='AREA')&&el.href))el=el.parentNode;
+ /* as the link reads now: what was laid out is of the address the page had */
+ if(el)url=el.href;
+ same=sameDocFragment(here,url);
+ return navAsk(url===here?'replace':'push',url,{same:same,hash:same,user:true,el:el});};
+/* navigation.navigate(): asks for itself, with what it was given */
+NV.__vitaGo=function(url,replace){
+ if(url===location.href){if(!navAsk('replace',url,{}))location.reload();return;}
+ goTo(url,replace);};
+function goTo(url,replace,el){
  var here,target;
  if(url===null||url===undefined)return;
  url=String(url);
@@ -1313,6 +1340,7 @@ function goTo(url,replace){
     hashchange for a hash that did not change had the page's own
     handler set it again, and round it went */
  if(abs===here)return;
+ if(navAsk(replace?'replace':'push',abs,{same:sameDocFragment(here,abs),hash:sameDocFragment(here,abs),el:el}))return;
  if(sameDocFragment(here,abs)){
   var hash=abs.slice(abs.indexOf('#'));
   NV.__vitaFragment(here,abs,!!replace);
@@ -1320,7 +1348,7 @@ function goTo(url,replace){
    (D.getElementById(decodeURIComponent(hash.slice(1)))||null):null;}catch(e){}
   if(target&&target.scrollIntoView)try{target.scrollIntoView();}catch(e){}
   return;}
- setTimeout(function(){try{location.href=abs;}catch(e){}},0);}
+ setTimeout(function(){navAsked=true;try{if(replace)location.replace(abs);else location.href=abs;}catch(e){}navAsked=false;},0);}
 /* The window moved to another fragment by itself (VitaSurf): a link the
    user followed, the address bar or history, which NetSurf scrolls to.
    The page's location reads the new address and hashchange fires, as
@@ -1352,6 +1380,7 @@ function hashChanged(from,to){
    try{abs=new URL(String(v),NV.__vitaHref||d.get.call(location)).href;}
    catch(e){abs=String(v);}
    if(sameDocFragment(NV.__vitaHref||d.get.call(location),abs)){goTo(abs);return;}
+   if(!navAsked&&navAsk(abs===location.href?'replace':'push',abs,{}))return;
    NV.__vitaHref=null;d.set.call(location,v);}});
  ['assign','replace'].forEach(function(k){
   var f=location[k];
@@ -1360,6 +1389,7 @@ function hashChanged(from,to){
    var abs,h=location.href;
    try{abs=new URL(docQuery(v),D.baseURI||h).href;}catch(e){abs='';}
    if(abs&&sameDocFragment(h,abs)){goTo(abs,k==='replace');return;}
+   if(abs&&!navAsked&&navAsk(k==='replace'||abs===h?'replace':'push',abs,{}))return;
    NV.__vitaHref=null;return f.call(location,v);}});});
  Object.defineProperty(location,'hash',{configurable:true,
   get:function(){var h=location.href,i=h.indexOf('#');return i<0?'':h.slice(i);},
@@ -1424,7 +1454,7 @@ function followLink(el){
  var href=OWN_GET.call(el,'href'),t=OWN_GET.call(el,'target'),b,win,abs;
  if(t===null){b=D.querySelector('base[target]');t=b?OWN_GET.call(b,'target'):'';}
  win=targetWindow(t||'');
- if(win===W||/^\s*javascript:/i.test(String(href))){goTo(href);return;}
+ if(win===W||/^\s*javascript:/i.test(String(href))){goTo(href,false,el);return;}
  try{abs=el.href;win.location.href=abs;}
  catch(e){goTo(href);}}
 function cancelActivate(was){
@@ -1745,6 +1775,7 @@ D.createAttribute=function(n){return new Attr(null,String(n).toLowerCase(),'');}
 function scratchDocument(title){var html=OWN_MAKE.call(D,'html'),head=OWN_MAKE.call(D,'head'),body=OWN_MAKE.call(D,'body');OWN_APPEND.call(html,head);OWN_APPEND.call(html,body);var doc={nodeType:9,nodeName:'#document',documentElement:html,head:head,body:body,title:title||'',defaultView:null,implementation:D.implementation,createElement:function(t){return OWN_MAKE.call(D,t);},createElementNS:function(ns,t){return OWN_MAKE.call(D,t);},createTextNode:function(t){return OWN_TEXT.call(D,t);},createDocumentFragment:function(){return D.createDocumentFragment();},createComment:function(){return OWN_TEXT.call(D,'');},getElementsByTagName:function(t){return html.getElementsByTagName(t);},getElementById:function(id){return html.querySelector('#'+id);},querySelector:function(s){return html.querySelector(s);},querySelectorAll:function(s){return html.querySelectorAll(s);},addEventListener:function(){},removeEventListener:function(){},write:function(){},open:function(){},close:function(){}};return doc;}
 D.implementation={
  createHTMLDocument:function(t){
+  OTHER_DOCS=true;
   var d=NV.__vitaParseDocument?NV.__vitaParseDocument(
    '<!DOCTYPE html><html><head><title>'+
    String(t===undefined?'':t).replace(/&/g,'&amp;').replace(/</g,'&lt;')+
@@ -1754,6 +1785,7 @@ D.implementation={
    OWN_APPEND.call(l,d.createTextNode(''));
   return d||scratchDocument(t);},
  createDocument:function(ns,qname,doctype){
+  OTHER_DOCS=true;
   if(qname!==undefined&&qname!==null&&String(qname)!==''){
    checkElementName(qname);
    nsExtract(ns,qname,'createDocument');}
@@ -2011,7 +2043,17 @@ Object.defineProperty(D,'activeElement',{configurable:true,get:function(){return
   if(D.body){attrs(p.body,D.body);D.body.innerHTML=p.body?p.body.innerHTML:'';}
   if(D.head)live(D.head);
   if(D.body)live(D.body);}
+ /* these are on Document.prototype, and a script may take one from there and
+    use it on a document it made, as Transcend's consent script does to parse
+    what the page is given: it had emptied and written the page itself */
+ function elsewhere(d,k,args){
+  if(d===undefined||d===null||d===D)return false;
+  if(!isDoc(d))throw new TypeError('Illegal invocation');
+  if(!NV.__vitaOtherDoc||args.length>2&&k==='open')return false;
+  return [NV.__vitaOtherDoc[k].apply(d,args)];}
  D.open=function(){
+  var o=elsewhere(this,'open',arguments);
+  if(o)return o[0];
   /* the three-argument form is window.open */
   if(arguments.length>2)return W.open.apply(W,arguments);
   if(parsing())return D;
@@ -2020,19 +2062,21 @@ Object.defineProperty(D,'activeElement',{configurable:true,get:function(){return
   return D;};
  function write(t){
   if(parserTakes(t.isWellFormed()?t:t.toWellFormed()))return;
-  if(buf===null)D.open();
+  if(buf===null)D.open.call(D);
   buf+=t;
   if(!pending){pending=true;
    setTimeout(function(){pending=false;flush();},0);}}
  D.write=function(){
-  var i,t='';
+  var i,t='',o=elsewhere(this,'write',arguments);
+  if(o)return o[0];
   for(i=0;i<arguments.length;i++)t+=domString(arguments[i],'write');
   write(t);};
  D.writeln=function(){
-  var i,t='';
+  var i,t='',o=elsewhere(this,'writeln',arguments);
+  if(o)return o[0];
   for(i=0;i<arguments.length;i++)t+=domString(arguments[i],'write');
   write(t+'\n');};
- D.close=function(){flush();};
+ D.close=function(){if(!elsewhere(this,'close',arguments))flush();};
 })();
 /* any name: a form's a[] had been no selector, and thrown (VitaSurf) */
 function byName(d,n){
@@ -2076,7 +2120,7 @@ Object.defineProperty(W,'devicePixelRatio',{configurable:true,enumerable:true,ge
    are framed, and a missing top is a ReferenceError that takes the script
    out: Google's page header does exactly that. */
 W.frames=W;
-try{Object.defineProperty(W,'length',{configurable:true,get:function(){return D.getElementsByTagName('iframe').length;},configurable:true});}catch(e){}
+try{Object.defineProperty(W,'length',{enumerable:true,configurable:true,get:function(){return D.getElementsByTagName('iframe').length;},configurable:true});}catch(e){}
 W.screen={colorDepth:32,pixelDepth:32,orientation:{type:'landscape-primary'}};
 [['width',960],['availWidth',960],['height',544],['availHeight',544]].forEach(function(e){Object.defineProperty(W.screen,e[0],{configurable:true,enumerable:true,get:function(){return Math.round(e[1]/deviceRatio());}});});
 W.focus=W.blur=W.stop=W.print=function(){};
@@ -3027,6 +3071,9 @@ function csSize(cs,i){
  if(csGet(cs,'boxSizing')==='border-box')return b[i-2]+'px';
  return Math.max(0,b[i]-(parseFloat(csGet(cs,i===4?'paddingLeft':'paddingTop'))|0)-
   (parseFloat(csGet(cs,i===4?'paddingRight':'paddingBottom'))|0))+'px';}
+function cssProps(){
+ if(!NV.__vitaCssProps)NV.__vitaRunUnit('cssprops','a registered custom property');
+ return NV.__vitaCssProps;}
 /* a computed declaration's getPropertyValue */
 function csValue(cs,n){
  var s,el,v;
@@ -3034,8 +3081,13 @@ function csValue(cs,n){
  /* a custom property is the cascade's, read as the page wrote it */
  if(n.charCodeAt(0)===45&&n.charCodeAt(1)===45){
   s=csState(cs);el=s.el;
-  return el&&!s.off&&el.nodeType===1&&typeof NV.__vitaCustomProp==='function'?
-   NV.__vitaCustomProp(el,n,s.ps):'';}
+  if(!el||s.off||el.nodeType!==1||typeof NV.__vitaCustomProp!=='function')return '';
+  v=NV.__vitaCustomProp(el,n,s.ps);
+  /* one registered with a type reads as it computes (cssprops.js) */
+  return typeof v==='string'?v:cssProps().value(v[0],v[1],{
+   px:function(t){return csPx(cs,t);},
+   colour:function(t){var c=NV.__vitaCssColour(t,true);
+    return c<0?'':cssColour(c%16777216,Math.floor(c/16777216));}});}
  v=csGet(cs,csCamel(n));return v===undefined?'':String(v);}
 /* the members the names above have that a style attribute's do not: made
    by the first getComputedStyle, as most of a page's frames are an ad's,
@@ -3194,9 +3246,13 @@ W.localStorage=new Storage();W.sessionStorage=new Storage();
   if(stack.length>=50)stack.shift();
   stack.push(e);
   apply(stack.length-1);}
- function tellPage(e,from,back){
-  setTimeout(function(){
-   var ev,i=e.url.indexOf('#'),t;
+ /* taken: the page has made the move its own, and hears of no hashchange;
+    a fragment's popstate comes at once, a step's in a task of its own, and
+    hashchange in one after either */
+ function tellPage(e,from,back,taken){
+  var i=e.url.indexOf('#');
+  function popped(){
+   var ev,t;
    try{ ev=new REAL.PopStateEvent('popstate',{bubbles:false,cancelable:false}); }
    catch(err){ ev=new Event('popstate'); }
    uaEvent(ev);
@@ -3206,21 +3262,34 @@ W.localStorage=new Storage();W.sessionStorage=new Storage();
    if(back&&stack[at]===e&&H.scrollRestoration!=='manual'){
     if(e.y!==undefined)try{W.scrollTo(e.x,e.y);}catch(err){}
     else if(i>=0&&(t=D.getElementById(e.url.slice(i+1))))try{t.scrollIntoView();}catch(err){}}
-   if(from!==e.url&&(i>=0||from.indexOf('#')>=0)&&
-      from.split('#')[0]===e.url.split('#')[0])hashChanged(from,e.url);
-  },0);
+  }
+  function hashed(){
+   if(!taken&&from!==e.url&&(i>=0||from.indexOf('#')>=0)&&
+      from.split('#')[0]===e.url.split('#')[0])hashChanged(from,e.url);}
+  if(back)setTimeout(function(){popped();hashed();},0);
+  else{popped();setTimeout(hashed,0);}
  }
- function walk(i){
-  var from=stack[at].url;
+ function moved(type,was){if(NV.__vitaNavMoved)NV.__vitaNavMoved(type,was);}
+ function walk(i,quiet){
+  var was=stack[at];
+  if(!quiet&&navAsk('traverse',stack[i].url,{same:true,hash:sameDocFragment(was.url,stack[i].url)||
+    sameDocFragment(stack[i].url,was.url),index:i,user:quiet===false}))return;
   leave();apply(i);came=acts();
-  tellPage(stack[i],from,true);
-  tell(false);}
+  tellPage(stack[i],was.url,true,quiet===true);
+  tell(false);
+  moved('traverse',was);}
  /* the document moved to another fragment of itself */
  NV.__vitaFragment=function(from,url,replace){
-  var e={state:null,url:url};
-  if(replace){stack[at]=e;apply(at);}else push(e);
+  var was=stack[at],e={state:null,url:url,navState:was.navState};
+  if(replace){e.key=was.key;stack[at]=e;apply(at);}else push(e);
   tell(replace);
+  moved(replace?'replace':'push',was);
   tellPage(e,from,false);};
+ /* what the Navigation API goes by */
+ NV.__vitaHist={stack:function(){return stack;},at:function(){return at;},ua:uaEvent,
+  abort:function(s,r){signalAbort(s,r);},
+  move:function(e,replace){if(replace){stack[at]=e;apply(at);}else push(e);tell(replace);},
+  walk:function(i){walk(i,true);},go:function(i){if(i<0||i>=stack.length)return false;walk(i);return true;}};
  NV.__vitaHistoryHref=function(){return stack[at].url;};
  /* the browser's back (-1) or forward (1), or with 2 asked only whether
     there is a way for it here: false when the window's history is to go */
@@ -3228,7 +3297,7 @@ W.localStorage=new Storage();W.sessionStorage=new Storage();
   var d=n<0?-1:1,i=at+d;
   while(i>=0&&i<stack.length&&stack[i].idle&&(d<0||i<stack.length-1))i+=d;
   if(i<0||i>=stack.length)return false;
-  if(n===d)walk(i);
+  if(n===d)walk(i,false);
   return true;};
  var H={
   get length(){
@@ -3237,14 +3306,19 @@ W.localStorage=new Storage();W.sessionStorage=new Storage();
   get state(){ return state; },
   scrollRestoration:'auto',
   pushState:function(state,title,url){
-   push({state:clone(state),url:resolve(url)});
+   var was=stack[at],c=clone(state),u=resolve(url);
+   if(navAsk('push',u,{same:true,hash:false,state:c}))return;
+   push({state:c,url:u});
    tell(false);
+   moved('push',was);
   },
   replaceState:function(state,title,url){
-   stack[at]={state:clone(state),
-              url:url===undefined?stack[at].url:resolve(url)};
+   var was=stack[at],c=clone(state),u=url===undefined?was.url:resolve(url);
+   if(navAsk('replace',u,{same:true,hash:false,state:c}))return;
+   stack[at]={state:c,url:u,key:was.key};
    apply(at);
    tell(true);
+   moved('replace',was);
   },
   go:function(n){
    n=(n===undefined||n===null)?0:(parseInt(n,10)||0);
@@ -3268,7 +3342,7 @@ W.localStorage=new Storage();W.sessionStorage=new Storage();
 /* performance is made in performance.js; it measures from here */
 var t0=Date.now();NV.__vitaT0=t0;NV.__vitaHr0=typeof NV.__vitaNow==='function'?NV.__vitaNow():0;
 (function(){var l=String(typeof NV.__vitaLanguages==='function'?NV.__vitaLanguages():'en-US,en').split(',').map(function(t){return t.trim();}).filter(Boolean);if(!l.length)l=['en-US','en'];navigator.language=l[0];navigator.languages=Object.freeze(l);})();navigator.cookieEnabled=true;navigator.webdriver=false;navigator.onLine=true;navigator.doNotTrack=null;navigator.maxTouchPoints=1;/* Chrome's vendor where the user agent is Chrome's (VitaSurf) */navigator.vendor=(function(){try{return / Chrome\/[0-9]/.test(String(navigator.userAgent))?'Google Inc.':'';}catch(e){return '';}})();navigator.hardwareConcurrency=1;navigator.sendBeacon=function(url){if(!arguments.length)throw new TypeError("Failed to execute 'sendBeacon' on 'Navigator': 1 argument required, but only 0 present.");return beacon(String(url),arguments[1]);};navigator.javaEnabled=function(){return false;};
-location.reload=function(){if(location.href.indexOf('#')>=0&&NV.__vitaReload)NV.__vitaReload();else location.href=location.href;};
+location.reload=function(){if(navAsk('reload',location.href,{}))return;if(location.href.indexOf('#')>=0&&NV.__vitaReload)NV.__vitaReload();else location.href=location.href;};
 ['protocol','host','hostname','port','pathname','search','hash','origin'].forEach(function(k){Object.defineProperty(location,k,{configurable:true,get:function(){var h=location.href,m=h.match(/^([a-z][a-z0-9+.-]*:)\/\/((\[[^\]]*\]|[^\/:?#]*)(?::(\d+))?)([^?#]*)(\?[^#]*)?(#.*)?/i);if(!m){
  /* about:blank, or a blob's, whose origin is that of the page that made it */
  m=/^([a-z][a-z0-9+.-]*:)([^?#]*)(\?[^#]*)?(#.*)?/i.exec(h)||[];
@@ -7167,7 +7241,7 @@ function tokenList(el,a){
 function isURLEl(el){var t=el.tagName;return t==='A'||t==='AREA';}
 function urlOf(el){
  var h=OWN_GET.call(el,'href');if(h===null)return null;
- try{return new URL(docQuery(h),D.baseURI);}catch(e){return null;}}
+ try{return new URL(docQuery(h),OTHER_DOCS?el.baseURI:D.baseURI);}catch(e){return null;}}
 /* On anything that is not a link these are the page's own property to
  * use, so an assignment keeps what it was given rather than vanishing. */
 ['protocol','username','password','hostname','port','pathname','search','hash'].forEach(function(k){
@@ -8684,23 +8758,24 @@ Object.defineProperty(P,'sheet',{configurable:true,get:function(){return null;}}
    getPrototypeOf:function(){return null;},
    setPrototypeOf:function(){deny('prototype');}});
   return self;}
+ /* a page's own global of the name, `var parent`, takes its place */
+ function ownOf(k,v){Object.defineProperty(W,k,{value:v,writable:true,configurable:true,enumerable:true});}
  Object.defineProperties(W,{
   /* a frame taken out of its document has nothing around it, from that
      moment on */
-  closed:{configurable:true,enumerable:true,get:frameGone,set:function(){}},
-  parent:{configurable:true,get:function(){
+  closed:{configurable:true,enumerable:true,get:frameGone},
+  parent:{configurable:true,enumerable:true,get:function(){
    if(frameGone())return null;
    var p=call(NP);return p?view(p):W;},
-   set:function(){}},
-  top:{configurable:true,get:function(){
+   set:function(v){ownOf('parent',v);}},
+  top:{configurable:true,enumerable:true,get:function(){
    if(frameGone())return null;
-   var t=call(NT);return t?view(t):W;},
-   set:function(){}},
-  frameElement:{configurable:true,get:function(){
+   var t=call(NT);return t?view(t):W;}},
+  frameElement:{configurable:true,enumerable:true,get:function(){
    if(frameGone())return null;
    var p=call(NP);
    if(!p||keyOf(p)!==myKey())return null;
-   return call(NE);},set:function(){}}});
+   return call(NE);}}});
  /* window[n] is the nth frame's window. A browser's window has as many
     of these as it has frames, and none when it has none; ten were made
     for every page, which Object.keys(window) showed. They follow the
@@ -8729,8 +8804,8 @@ Object.defineProperty(P,'sheet',{configurable:true,get:function(){return null;}}
   indexed=count;
   return count;}
  NV.__vitaSyncFrames=syncIndexes;
- Object.defineProperty(W,'length',{configurable:true,
-  get:function(){return syncIndexes();},set:function(){}});
+ Object.defineProperty(W,'length',{configurable:true,enumerable:true,
+  get:function(){return syncIndexes();},set:function(v){ownOf('length',v);}});
  D.addEventListener('DOMContentLoaded',syncIndexes);
  W.addEventListener('load',syncIndexes);
  /*
@@ -8869,8 +8944,8 @@ Object.defineProperty(P,'sheet',{configurable:true,get:function(){return null;}}
    window:{configurable:true,get:function(){return proxy;}},
    self:{configurable:true,get:function(){return proxy;}},
    frames:{configurable:true,get:function(){return proxy;}},
-   parent:{configurable:true,get:function(){return W;}},
-   top:{configurable:true,get:function(){return W.top;}},
+   parent:{configurable:true,enumerable:true,get:function(){return W;}},
+   top:{configurable:true,enumerable:true,get:function(){return W.top;}},
    name:{configurable:true,get:function(){return OWN_GET.call(el,'name')||'';}},
    location:{configurable:true,get:function(){
     var src=OWN_GET.call(el,'src');
@@ -9546,7 +9621,10 @@ Object.defineProperty(D,'doctype',{configurable:true,get:function(){
 Object.defineProperty(D,'scrollingElement',{configurable:true,get:function(){
  if(!NV.__vitaQuirks())return D.documentElement;
  return D.body&&scrollsPage(D.body)?D.body:null;}});
-Object.defineProperty(D,'lastModified',{configurable:true,get:function(){return new Date().toString();}});
+Object.defineProperty(D,'lastModified',{configurable:true,get:function(){
+ var t=new Date();
+ function two(n){return (n<10?'0':'')+n;}
+ return two(t.getMonth()+1)+'/'+two(t.getDate())+'/'+t.getFullYear()+' '+two(t.getHours())+':'+two(t.getMinutes())+':'+two(t.getSeconds());}});
 /* The document's encoding, as the parser settled it. NV.__vitaEncoding is
    the one NetSurf actually decoded with; a page with no declaration is
    not UTF-8 just because we would like it to be. */
@@ -9921,13 +9999,18 @@ P.setAttributeNode=function(a){
  a._e=this;attrMap(this)[attrKeyOf(ns,local)]=a;
  return old||null;};
 P.setAttributeNodeNS=P.setAttributeNode;
+/* what a page holds of its attributes has one less */
+function attrGone(el){var c=el.__vitaAttrMap;if(c)nnmFresh(c.m);}
 P.removeAttributeNode=function(a){
- if(!a||a.nodeType!==2||a._e!==this)
-  throw new DOMException('the attribute is not on this element',
+ needArgs(arguments.length,1,'removeAttributeNode');
+ if(!a||a.nodeType!==2)throw new TypeError("Failed to execute 'removeAttributeNode' on 'Element': parameter 1 is not of type 'Attr'.");
+ if(a._e!==this)
+  throw new DOMException("Failed to execute 'removeAttributeNode' on 'Element': The node provided is owned by another element.",
                          'NotFoundError');
  var ns=a.namespaceURI||null,local=a.localName||a.name;
  detachAttr(this,ns,local);
- if(ns===null)OWN_DROP.call(this,a.name);
+ /* by name it is the lower case one of an HTML element */
+ if(ns===null&&a.name===a.name.toLowerCase()){OWN_DROP.call(this,a.name);attrGone(this);}
  else this.removeAttributeNS(ns,local);
  return a;};
 (function(){
@@ -9937,10 +10020,10 @@ P.removeAttributeNode=function(a){
   n=domString(n,'removeAttribute');
   var raw=rawByName(this,n);
   if(raw)detachAttr(this,raw.namespace||null,raw.localName||raw.name);
-  return origRm.call(this,n);};
+  origRm.call(this,n);attrGone(this);};
  P.removeAttributeNS=function(ns,n){
   detachAttr(this,(ns===''||ns===undefined)?null:ns,String(n));
-  return origRmNS.apply(this,arguments);};})();
+  origRmNS.apply(this,arguments);attrGone(this);};})();
 /* --- live collections ---------------------------------------------------
  * getElementsByTagName and friends return a collection that reflects the
  * document as it is now, not as it was when the call was made. Ours were
@@ -10074,7 +10157,8 @@ W.HTMLFormControlsCollection=FormControls;W.HTMLAllCollection=HTMLCollection;
 Object.defineProperty(W,'name',{configurable:true,enumerable:true,
  get:function(){return NV.__vitaWinName?NV.__vitaWinName():'';},
  set:function(v){if(NV.__vitaWinName)NV.__vitaWinName(String(v));}});
-W.status='';
+(function(s){Object.defineProperty(W,'status',{configurable:true,enumerable:true,
+ get:function(){return s;},set:function(v){s=String(v);}});})('');
 W.external={AddSearchProvider:function(){},IsSearchProviderInstalled:function(){return false;}};
 /* about:blank and about:srcdoc have the origin of the page that made
    them, which for a frame is its parent */
@@ -10082,7 +10166,8 @@ function inheritsOrigin(){
  return /^about:(blank|srcdoc)([?#]|$)/i.test(String(location.href))&&W.parent!==W;}
 /* the parent's, kept: a frame's window outlives its place in the page */
 var origin_kept;
-Object.defineProperty(W,'origin',{configurable:true,get:function(){
+Object.defineProperty(W,'origin',{configurable:true,enumerable:true,set:function(v){
+ Object.defineProperty(W,'origin',{configurable:true,enumerable:true,writable:true,value:v});},get:function(){
  if(NV.__vitaOpaque)return 'null';
  if(inheritsOrigin()){
   if(origin_kept===undefined)try{origin_kept=W.parent.origin;}catch(e){return 'null';}
@@ -10099,7 +10184,7 @@ function trustworthy(href){
  if(p!=='http:'&&p!=='ws:')return false;
  return h==='localhost'||/\.localhost$/.test(h)||h==='[::1]'||
   /^127\.\d+\.\d+\.\d+$/.test(h);}
-Object.defineProperty(W,'isSecureContext',{configurable:true,get:function(){
+Object.defineProperty(W,'isSecureContext',{configurable:true,enumerable:true,get:function(){
  return secureHere();}});
 /* a blank or srcdoc frame is as its maker is, whose page a sandbox keeps
    from it */
@@ -10126,12 +10211,21 @@ Object.defineProperty(W,'visualViewport',{configurable:true,get:function(){
  return {offsetLeft:0,offsetTop:0,pageLeft:s[0],pageTop:s[1],width:s[2],height:s[3],
   scale:1,addEventListener:function(){},removeEventListener:function(){},dispatchEvent:function(){return true;},
   onresize:null,onscroll:null};}});
-W.navigation={entries:function(){return [];},currentEntry:null,canGoBack:true,canGoForward:false,
- navigate:function(u){location.href=u;return {committed:Promise.resolve(),finished:Promise.resolve()};},
- back:function(){history.back();},forward:function(){history.forward();},
- addEventListener:function(){},removeEventListener:function(){}};
 W.moveBy=W.moveTo=W.resizeBy=W.resizeTo=W.captureEvents=W.releaseEvents=function(){};
 W.fetchLater=function(){return {activated:false};};
+/* older names of things, and what a page of one window never has */
+W.offscreenBuffering=true;W.onappinstalled=W.onbeforeinstallprompt=null;
+W.webkitRequestAnimationFrame={webkitRequestAnimationFrame:function(f){return requestAnimationFrame(f);}}.webkitRequestAnimationFrame;
+W.webkitCancelAnimationFrame={webkitCancelAnimationFrame:function(n){cancelAnimationFrame(n);}}.webkitCancelAnimationFrame;
+[['webkitHidden','hidden'],['webkitVisibilityState','visibilityState']].forEach(function(k){
+ Object.defineProperty(D,k[0],{configurable:true,enumerable:true,get:function(){return D[k[1]];}});});
+D.wasDiscarded=D.prerendering=D.xmlStandalone=D.pictureInPictureEnabled=false;
+D.xmlVersion=D.xmlEncoding=D.pointerLockElement=D.pictureInPictureElement=D.rootElement=null;
+D.onfreeze=D.onresume=null;D.exitPointerLock=function exitPointerLock(){};
+/* a page's own cookies are its own; a frame of another site's is given what
+   the cookies' own rules leave it */
+D.hasStorageAccess=function hasStorageAccess(){return Promise.resolve(true);};
+D.requestStorageAccess=function requestStorageAccess(){return Promise.resolve();};
 
 history.scrollRestoration='auto';
 Object.defineProperty(location,'ancestorOrigins',{configurable:true,get:function(){
@@ -11759,10 +11853,14 @@ function adoptText(list){
   if(adoptTexts.size>=64)adoptTexts.clear();
   t=list.map(function(s){return s._text();}).join('\n');adoptTexts.set(key,t);}
  return t;}
+/* CSS.registerProperty's, as the rules they are the same as, after all else */
+var adoptRules='';
+NV.__vitaCssRegister=function(rule){adoptRules+='\n'+rule;adoptWrite(D);};
+NV.__vitaCloseValue=closeValue;
 function adoptWrite(target){
  var list=adoptedOf.get(target)||[],text,el;
  if(target===D){
-  text=adoptText(list);el=adoptEl.get(target);
+  text=adoptText(list)+adoptRules;el=adoptEl.get(target);
   /* marked so the engine keeps it in the cascade though it is not
      in the document, as no other <style> out of it is */
   if(!el){el=OWN_MAKE.call(D,'style');OWN_SET.call(el,'data-adopted','document');adoptEl.set(target,el);}
@@ -11815,10 +11913,30 @@ function NamedNodeMap(el){
    every read made a for-of or Array.from over the map quadratic, and
    Alpine does that for every element it starts. */
 Object.defineProperty(NamedNodeMap.prototype,'length',{configurable:true,
- get:function(){var n=this[NNM_LEN];if(n!==undefined)return n;
-  n=0;while(Object.prototype.hasOwnProperty.call(this,n))n++;
-  return n;}});
+ get:function(){nnmFresh(this);return this[NNM_LEN];}});
+/* It is live, one for an element (VitaSurf): its count, which a loop over it
+   asks for, sees to it that it is what the element has now, and so does
+   taking an attribute away. React 19 keeps the list and removes its first
+   until there is none, and had the one removed before given it again. */
+function nnmFill(map,el,raw){
+ var g=domGen(),n=map[NNM_LEN],i,a;
+ if(n)Object.getOwnPropertyNames(map).forEach(function(k){delete map[k];});
+ /* The C side hands back plain name-and-value pairs; an attribute is a
+    node, and code reads nodeValue, ownerElement and localName off one. */
+ for(i=0;i<raw.length;i++){
+  a=attrNodeFor(el,raw[i],g);
+  Object.defineProperty(map,i,{value:a,enumerable:true,configurable:true});
+  if(!HAS.call(map,a.name))
+   Object.defineProperty(map,a.name,{value:a,enumerable:false,configurable:true});}
+ map[NNM_LEN]=raw.length;}
+function nnmFresh(map){
+ var el=map[NNM_OWNER],c=el&&el.__vitaAttrMap,st;
+ if(!el)throw new TypeError('Illegal invocation');
+ if(!c||c.m!==map)return;
+ st=NV.__vitaAttrStamp.call(el);
+ if(c.s!==st){c.s=st;nnmFill(map,el,rawAttrs.call(el));}}
 NamedNodeMap.prototype.item=function(i){
+ nnmFresh(this);
  i=i>>>0;return Object.prototype.hasOwnProperty.call(this,i)?this[i]:null;};
 NamedNodeMap.prototype.getNamedItem=function(n){
  var el=this[NNM_OWNER];return el?el.getAttributeNode(n):null;};
@@ -11843,29 +11961,19 @@ W.NamedNodeMap=NamedNodeMap;
  if(!d||!d.get)return;
  rawAttrs=d.get;
  Object.defineProperty(P,'attributes',{configurable:true,get:function(){
-  var el=this,g=domGen(),c=el.__vitaAttrMap,
-      st=NV.__vitaAttrStamp?NV.__vitaAttrStamp.call(el):-1,
-      raw,map,i,a;
+  var el=this,c=el.__vitaAttrMap,map,
+      st=NV.__vitaAttrStamp?NV.__vitaAttrStamp.call(el):-1;
   /* The same map while nothing has written this element's attributes
      since (VitaSurf): el.attributes===el.attributes, as in a browser,
      and a page that reads it twice builds it once. It used to go stale
      on any change to the document, and Alpine, which writes attributes
      as it walks, had every element's map built again on each read. */
-  if(c&&st>=0&&c.s===st)return c.m;
-  raw=d.get.call(this);map=new NamedNodeMap(el);
-  /* The C side hands back plain name-and-value pairs; an attribute is a
-     node, and code reads nodeValue, ownerElement and localName off one. */
-  for(i=0;i<raw.length;i++){
-   a=attrNodeFor(el,raw[i],g);
-   Object.defineProperty(map,i,{value:a,enumerable:true,configurable:true});
-   if(!Object.prototype.hasOwnProperty.call(map,a.name))
-    Object.defineProperty(map,a.name,
-     {value:a,enumerable:false,configurable:true});}
-  map[NNM_LEN]=raw.length;
-  if(st>=0){
-   if(c){c.s=st;c.m=map;}
-   else Object.defineProperty(el,'__vitaAttrMap',
-    {value:{s:st,m:map},configurable:true});}
+  if(c&&st>=0){
+   if(c.s!==st){c.s=st;nnmFill(c.m,el,d.get.call(el));}
+   return c.m;}
+  map=new NamedNodeMap(el);
+  nnmFill(map,el,d.get.call(el));
+  if(st>=0)Object.defineProperty(el,'__vitaAttrMap',{value:{s:st,m:map},configurable:true});
   return map;}});
 })();
 
@@ -12234,7 +12342,12 @@ function docOverride(name,get,set){
 docOverride('documentElement',function(){return docElement(this);});
 docOverride('head',function(){return docChild(this,'HEAD');});
 docOverride('body',function(){
- return docChild(this,'BODY')||docChild(this,'FRAMESET');});
+ return docChild(this,'BODY')||docChild(this,'FRAMESET');},function(b){
+ var was=this.body,h=docElement(this);
+ if(!b||!/^(BODY|FRAMESET)$/.test(b.tagName))throw new REAL.DOMException(
+  "Failed to set the 'body' property on 'Document': The new body element is of type '"+(b&&b.tagName)+"'. It must be either a 'BODY' or 'FRAMESET' element.",'HierarchyRequestError');
+ if(was===b||!h)return;
+ if(was)h.replaceChild(b,was);else h.appendChild(b);});
 /* document.title as the HTML standard has it (VitaSurf): the first HTML
    title element in the document, its text stripped and collapsed; set,
    that element's text, made in the head if there is none. The page's own
@@ -12507,6 +12620,7 @@ W.DOMParser=REAL.DOMParser||function(){};
 REAL.DOMParser.prototype.parseFromString=function(str,type){
  var k,d;
  needArgs(arguments.length,2,'parseFromString');
+ OTHER_DOCS=true;
  str=String(str);k=DOC_TYPES.indexOf(type=String(type));
  if(k<1)throw new TypeError("Failed to execute 'parseFromString' on "+
   "'DOMParser': The provided value '"+type+
@@ -14495,13 +14609,20 @@ Object.defineProperty(P,'shadowRootCustomElementRegistry',{configurable:true,
   if(key===roKey&&!roFresh)return;
   roKey=key;roFresh=false;
   roCheck();}
+ /* never from inside observe() (VitaSurf): with the layout made already the
+    callback ran there, before its caller had noted what it observes, and
+    Wix's scroll animations each stopped at an entry they did not know */
+ var roSoon=false;
  function roWake(){
   roFresh=true;
   if(roTimer===null)roTimer=setInterval(roTick,100);
+  if(roSoon)return;
+  roSoon=true;
   var t0=Date.now();
-  (function first(){
+  setTimeout(function first(){
    if(layoutState()[0]&&Date.now()-t0<FIRST_WAIT_MS){setTimeout(first,30);return;}
-   roTick();})();}
+   roSoon=false;
+   roTick();},0);}
  function ResizeObserver(cb){
   if(!new.target)
    throw new TypeError("Failed to construct 'ResizeObserver': Please use the 'new' operator, this DOM object constructor cannot be called as a function.");
@@ -15173,6 +15294,9 @@ W.CSS.supports=function(a,b){
   return NV.__vitaCSSSupports('('+p+':'+v+')');}
  var c=String(a);
  return NV.__vitaCSSSupports(c)||NV.__vitaCSSSupports('('+c+')');};
+if(D)W.CSS.registerProperty=function registerProperty(definition){
+ if(!arguments.length)throw new TypeError("Failed to execute 'registerProperty' on 'CSS': 1 argument required, but only 0 present.");
+ cssProps().register(definition);};
 /* sendBeacon: a POST nobody waits for, of 64 KB at the most */
 var beaconFetch=W.fetch;
 function beacon(url,data){
@@ -15306,45 +15430,8 @@ if(W.customElements)Object.setPrototypeOf(W.customElements,REAL.CustomElementReg
  * document.fonts.ready or opens a database and waits for a callback
  * stops where it stands if the object is not there at all.
  */
-(function(){
- /* FontFaceSet. Fonts are whatever FreeType already has, so the set is
-    empty and ready at once; a page gates its first paint on this. */
- function FontFace(family,source,desc){
-  this.family=String(family);this.style='normal';this.weight='normal';
-  this.stretch='normal';this.unicodeRange='U+0-10FFFF';this.variant='normal';
-  this.featureSettings='normal';this.variationSettings='normal';
-  this.display='auto';this.ascentOverride='normal';
-  this.features='normal';this.palettes='normal';this.variations='normal';
-  this.descentOverride='normal';this.lineGapOverride='normal';
-  this.status='loaded';
-  if(desc)Object.keys(desc).forEach(function(k){this[k]=desc[k];},this);
-  this.loaded=Promise.resolve(this);}
- FontFace.prototype.load=function(){return Promise.resolve(this);};
- W.FontFace=FontFace;
- var faces=[];
- var fontSet={
-  onloading:null,onloadingdone:null,onloadingerror:null,
-  status:'loaded',
-  ready:Promise.resolve(undefined),
-  add:function(f){if(faces.indexOf(f)<0)faces.push(f);return this;},
-  delete:function(f){var i=faces.indexOf(f);if(i<0)return false;
-   faces.splice(i,1);return true;},
-  clear:function(){faces.length=0;},
-  check:function(){return true;},
-  load:function(){return Promise.resolve([]);},
-  forEach:function(f,t){faces.slice().forEach(function(v){f.call(t,v,v,this);},this);},
-  keys:function(){return faces.slice()[Symbol.iterator]();},
-  values:function(){return faces.slice()[Symbol.iterator]();},
-  entries:function(){return faces.map(function(v){return [v,v];})[Symbol.iterator]();},
-  addEventListener:function(){},removeEventListener:function(){},
-  dispatchEvent:function(){return true;}};
- Object.defineProperty(fontSet,'size',{configurable:true,
-  get:function(){return faces.length;}});
- fontSet[Symbol.iterator]=fontSet.values;
- Object.defineProperty(D,'fonts',{configurable:true,
-  get:function(){return fontSet;}});
- fontSet.ready.then(function(){});
-})();
+/* the browser's own fetch, for units */
+NV.__vitaPageFetch=W.fetch;
 
 (function(){
  /* Fullscreen: the element is put in the top layer, which :fullscreen's
@@ -17446,16 +17533,6 @@ W.HTMLCollection=HTMLCollection;W.NodeList=NodeList;
    var v=o[k];delete o[k];o[k]=v;});}
  protoize(W.customElements,REAL.CustomElementRegistry);
  protoize(D.implementation,REAL.DOMImplementation);
- (function(){
-  function FontFaceSet(){}
-  FontFaceSet.prototype=Object.create(EventTarget.prototype,
-   {constructor:{value:FontFaceSet,writable:true,configurable:true},
-    [Symbol.toStringTag]:{value:'FontFaceSet',configurable:true}});
-  var f=D.fonts;
-  if(f&&Object.getPrototypeOf(f)===Object.prototype){
-   ['addEventListener','removeEventListener','dispatchEvent'].forEach(function(k){
-    delete f[k];});
-   protoize(f,FontFaceSet);}})();
  slots(REAL.WebSocket,null,['__ws']);
  slots(REAL.Worker,null,['__vitaWorker']);
  slots(REAL.SharedWorker,null,['__vitaPort']);
@@ -17469,9 +17546,6 @@ W.HTMLCollection=HTMLCollection;W.NodeList=NodeList;
  slots(REAL.AbortSignal,['aborted','reason'],null);
  slots(REAL.AbortController,['signal'],null);
  slots(REAL.TextDecoder,['encoding','fatal','ignoreBOM'],null);
- slots(REAL.FontFace,['family','style','weight','stretch','unicodeRange','variant',
-  'featureSettings','variationSettings','display','ascentOverride','descentOverride',
-  'lineGapOverride','status','loaded','features','palettes','variations'],null);
  slots(REAL.Touch,['identifier','target','screenX','screenY','clientX','clientY',
   'pageX','pageY','radiusX','radiusY','rotationAngle','force','altitudeAngle',
   'azimuthAngle','touchType'],null);

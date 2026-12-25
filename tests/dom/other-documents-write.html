@@ -1,0 +1,49 @@
+<!doctype html>
+<!-- The document's methods, taken from its prototype and used on one a script made, leave the page alone. The expected lines are Chrome's. -->
+<html><head><title>main</title></head><body><p id=keep>keep</p>
+<script>var out=[];function note(s){if(!/NOTHINGDROPPED/.test(s))out.push(s);}</script>
+<script>
+function l(s){note(''+s);}function t(n,f){try{l(n+' '+f());}catch(e){l(n+' '+e.name+': '+e.message);}}
+function doc(d){return d.documentElement?d.documentElement.outerHTML.replace(/\n/g,'~'):'none';}
+var P=Document.prototype,open=P.open,write=P.write,writeln=P.writeln,close=P.close,H=document.implementation;
+addEventListener('load',function(){
+t('own',function(){return ['open','write','close'].map(function(k){return document.hasOwnProperty(k)+typeof P[k]});});
+var d=H.createHTMLDocument('');
+t('open',function(){return open.call(d)===d;});t('opened',function(){return doc(d);});
+t('write',function(){write.call(d,'<title>a</title><p class=k>hi<script>window.bad=1;document.title="no"<\/script>','<b>x');return doc(d);});
+t('close',function(){close.call(d);return doc(d)+' '+d.readyState+' '+d.title;});
+t('again',function(){d.open();d.write('<i>two');d.close();return doc(d);});
+t('ln',function(){var e=H.createHTMLDocument('q');e.open();e.writeln('a','b');e.close();return doc(e);});
+t('noopen',function(){var e=H.createHTMLDocument('q');e.write('<u>1</u>');e.close();return doc(e);});
+t('table',function(){var e=H.createHTMLDocument('q');e.open();e.write('<tr><td>1');e.write('<td>2');e.close();return doc(e);});
+t('doctype',function(){var e=H.createHTMLDocument('q');e.open();e.write('<!doctype html><html lang=x><head><base href=/z/></head><body class=c>');e.close();return doc(e)+e.compatMode+e.childNodes.length+' '+e.body.className;});
+t('xml',function(){var e=H.createDocument(null,'x');e.write('a');});
+t('clone',function(){var e=document.cloneNode(false);return doc(e)+e.nodeType;});
+l('main '+(doc(document).length>900)+' '+document.title+' '+!!document.getElementById('keep')+' '+window.bad);
+t('inner',function(){var s=Object.getOwnPropertyDescriptor(Element.prototype,'innerHTML').set,e=H.createHTMLDocument('');s.call(e.documentElement,'<head><title>z</title></head><body><p>q<script>window.bad=2<\/script>');return doc(e);});
+t('inner2',function(){var s=Object.getOwnPropertyDescriptor(Element.prototype,'innerHTML').set,e=H.createHTMLDocument('');s.call(e.documentElement,'<script src=a.js async><\/script>');return doc(e);});
+t('scripts',function(){var e=H.createHTMLDocument('');e.head.innerHTML='<base href="http://q.test/a/">';var x=e.createElement('script');x.src='b.js';e.body.appendChild(x);return x.src+' '+e.baseURI+' '+x.isConnected+(e.defaultView===null);});
+t('imp',function(){var e=H.createHTMLDocument(''),n=e.importNode(document.getElementById('keep'),true);return (n.ownerDocument===e)+''+(document.getElementById('keep')!==null);});
+
+});
+</script></body></html>
+<script>onload=function(){var want=[
+ "own falsefunction,falsefunction,falsefunction",
+ "open true",
+ "opened none",
+ "write <html><head><title>a<\/title><\/head><body><p class=\"k\">hi<script>window.bad=1;document.title=\"no\"<\/script><b>x<\/b><\/p><\/body><\/html>",
+ "close <html><head><title>a<\/title><\/head><body><p class=\"k\">hi<script>window.bad=1;document.title=\"no\"<\/script><b>x<\/b><\/p><\/body><\/html> complete a",
+ "again <html><head><\/head><body><i>two<\/i><\/body><\/html>",
+ "ln <html><head><\/head><body>ab~<\/body><\/html>",
+ "noopen <html><head><\/head><body><u>1<\/u><\/body><\/html>",
+ "table <html><head><\/head><body>12<\/body><\/html>",
+ "doctype <html lang=\"x\"><head><base href=\"/z/\"><\/head><body class=\"c\"><\/body><\/html>CSS1Compat2 c",
+ "xml InvalidStateError: Failed to execute 'write' on 'Document': Only HTML documents support write().",
+ "clone none9",
+ "main true main true undefined",
+ "inner <html><head><title>z<\/title><\/head><body><p>q<script>window.bad=2<\/script><\/p><\/body><\/html>",
+ "inner2 <html><head><script src=\"a.js\" async=\"\"><\/script><\/head><body><\/body><\/html>",
+ "scripts http://q.test/a/b.js http://q.test/a/ truetrue",
+ "imp truetrue"
+ ];
+ for(var i=0;i<Math.max(out.length,want.length);i++)console.log((out[i]===want[i]?'PASS ':'FAIL ')+out[i]+(out[i]===want[i]?'':', Chrome: '+want[i]));};</script>

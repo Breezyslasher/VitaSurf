@@ -105,13 +105,22 @@ UNITS.devices={lazy:!!W.document&&!!W.navigator,props:function(){
  return onWindow(['Geolocation','GeolocationPosition','GeolocationCoordinates',
   'GeolocationPositionError','SpeechSynthesis','SpeechSynthesisUtterance',
   'SpeechSynthesisVoice','SpeechSynthesisEvent','SpeechSynthesisErrorEvent',
-  'NetworkInformation'].concat(
+  'NetworkInformation','Scheduler','TaskSignal','TaskController',
+  'TaskPriorityChangeEvent'].concat(
   W.isSecureContext?['CredentialsContainer','Credential','MediaDevices',
    'MediaDeviceInfo','InputDeviceInfo','WakeLock','WakeLockSentinel',
    'CookieStore','CookieChangeEvent']:[]),CW);}};
+UNITS.navigation={lazy:!!W.document&&!!NV.__vitaHist,props:function(){
+ return onWindow(['Navigation','NavigationHistoryEntry','NavigateEvent',
+  'NavigationCurrentEntryChangeEvent','NavigationDestination',
+  'NavigationTransition','NavigationActivation'],CW);}};
+UNITS.fonts={lazy:!!W.document&&!!NV.__vitaFonts,props:function(){
+ return onWindow(['FontFace','FontFaceSet','FontFaceSetLoadEvent'],CW);}};
 UNITS.mathml={lazy:true,props:function(){return onWindow(['MathMLElement'],CW);}};
 /* nothing of it shows: document.evaluate and its like run it by name */
 UNITS.xpath={lazy:true,props:function(){return [];}};
+/* nor of this: the prelude runs it for a property with a type */
+UNITS.cssprops={lazy:true,props:function(){return [];}};
 
 var LAZY=[];
 Object.keys(UNITS).forEach(function(name){
@@ -142,18 +151,32 @@ function run(name,reason){
 Object.defineProperty(NV,'__vitaRunUnit',{value:run});
 /* navigator's member is an accessor on its prototype (singletons.js) */
 /* what of a device a page may ask for, its unit run as one is read */
-function device(o,k){
+function device(o,k,replaced){
  var g={};
  g['get '+k]=function(){
   if(!NV.__vitaDevices)run('devices',k);
   return NV.__vitaDevices[k];};
- Object.defineProperty(o,k,{configurable:true,enumerable:true,get:g['get '+k]});}
+ Object.defineProperty(o,k,{configurable:true,enumerable:true,get:g['get '+k],
+  set:replaced?function(v){Object.defineProperty(o,k,{value:v,writable:true,configurable:true,enumerable:true});}:undefined});}
 if(UNITS.devices.lazy){
  device(W.navigator,'geolocation');device(W.navigator,'connection');
- device(W,'speechSynthesis');
+ device(W,'speechSynthesis');device(W,'scheduler',true);
  if(W.isSecureContext)['mediaDevices','credentials','wakeLock'].forEach(function(k){
   device(W.navigator,k);});
  if(W.isSecureContext)device(W,'cookieStore');}
+if(UNITS.fonts.lazy)
+ Object.defineProperty(W.Document&&W.Document.prototype||W.document,'fonts',{configurable:true,enumerable:true,
+  get:{'get fonts':function(){
+   if(!NV.__vitaFontSet)run('fonts','document.fonts');
+   return NV.__vitaFontSet;}}['get fonts']});
+if(UNITS.navigation.lazy){
+ Object.defineProperty(W,'navigation',{configurable:true,enumerable:true,
+  get:{'get navigation':function(){
+   if(!NV.__vitaNavigation)run('navigation','navigation');
+   return NV.__vitaNavigation;}}['get navigation'],
+  /* [Replaceable]: a page's own global of the name is its own */
+  set:function(v){Object.defineProperty(W,'navigation',{value:v,writable:true,
+   configurable:true,enumerable:true});}});}
 if(UNITS.locks.lazy&&W.navigator)
  Object.defineProperty(W.navigator,'locks',{configurable:true,enumerable:true,
   get:{'get locks':function(){

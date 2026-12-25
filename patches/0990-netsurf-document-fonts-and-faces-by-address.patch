@@ -1,0 +1,838 @@
+diff --git a/content/handlers/html/html.c b/content/handlers/html/html.c
+index 0195876..547069c 100644
+--- a/content/handlers/html/html.c
++++ b/content/handlers/html/html.c
+@@ -3901,6 +3901,8 @@ html_open(struct content *c,
+ 
+ 	html_object_open_objects(html, bw);
+ 
++	html_webfont_shown(html);
++
+ 	return NSERROR_OK;
+ }
+ 
+diff --git a/content/handlers/html/private.h b/content/handlers/html/private.h
+index 13497cd..4bd6d65 100644
+--- a/content/handlers/html/private.h
++++ b/content/handlers/html/private.h
+@@ -342,6 +342,10 @@ typedef struct html_content {
+ 	bool early_all_trees;
+ 	/** bumped whenever a sheet is added or its text changes */
+ 	unsigned int css_generation;
++	/** its script has asked what its fonts are, and is told of them */
++	bool fonts_watched;
++	/** a page shown since took the place of a font of its (VitaSurf) */
++	bool fonts_taken;
+ 	/** the css_generation select_ctx was built from (VitaSurf) */
+ 	unsigned int select_ctx_gen;
+ 	/** the tree changed, so a sheet's element may have left it or
+diff --git a/content/handlers/html/webfont.c b/content/handlers/html/webfont.c
+index 33c3534..ff17a8f 100644
+--- a/content/handlers/html/webfont.c
++++ b/content/handlers/html/webfont.c
+@@ -50,7 +50,9 @@
+ #include "content/content_protected.h"
+ #include "content/llcache.h"
+ #include "content/fetch.h"
++#include "content/handlers/javascript/js.h"
+ #include "desktop/gui_internal.h"
++#include "netsurf/misc.h"
+ 
+ #include "html/page_policy.h"
+ #include "html/private.h"
+@@ -80,6 +82,9 @@ struct webfont {
+ 	char *family;			/**< lower case */
+ 	int weight;			/**< 100..900 */
+ 	bool italic;
++	/** where it is from, which tells one page's "icons" from another's,
++	 * or NULL for bytes a script gave (VitaSurf) */
++	char *url;
+ 	enum webfont_state state;
+ 	llcache_handle *fetch;
+ 	uint8_t *data;
+@@ -94,6 +99,25 @@ struct webfont {
+ static struct webfont *webfonts;
+ static size_t webfont_bytes;
+ 
++/** A page whose script has asked about its fonts hears of a change. */
++static void webfont_tell_page(void *pw)
++{
++	struct html_content *html = pw;
++
++	js_fonts_changed(html->jsthread);
++}
++
++static void webfont_tell(struct webfont *wf)
++{
++	unsigned i;
++
++	for (i = 0; i < wf->n_users; i++) {
++		if (wf->users[i]->fonts_watched)
++			guit->misc->schedule(0, webfont_tell_page,
++					wf->users[i]);
++	}
++}
++
+ /** Whether a family name is one of the generic ones, which no @font-face
+  * describes. */
+ static bool webfont_generic(const char *name)
+@@ -147,17 +171,6 @@ static struct webfont *webfont_find(const char *family, int weight, bool italic)
+ 	return NULL;
+ }
+ 
+-static bool webfont_family_known(const char *family)
+-{
+-	struct webfont *wf;
+-
+-	for (wf = webfonts; wf != NULL; wf = wf->next) {
+-		if (strcasecmp(wf->family, family) == 0)
+-			return true;
+-	}
+-	return false;
+-}
+-
+ /** The most families a page may be remembered as having no face for. */
+ #define WEBFONT_MISS_MAX 64
+ 
+@@ -195,21 +208,21 @@ static void webfont_miss_clear(void)
+ }
+ 
+ /** Whether this page is already known to have no face for the family. */
+-static bool webfont_missed(struct html_content *html, lwc_string *family)
++static bool webfont_missed(struct html_content *html, css_select_ctx *ctx,
++		lwc_string *family)
+ {
+ 	uint32_t n_sheets = 0;
+ 	uint32_t i;
+ 
+-	if (css_select_ctx_count_sheets(html->select_ctx,
+-			&n_sheets) != CSS_OK)
++	if (css_select_ctx_count_sheets(ctx, &n_sheets) != CSS_OK)
+ 		return false;
+ 
+ 	if (webfont_miss.page != html ||
+-			webfont_miss.ctx != html->select_ctx ||
++			webfont_miss.ctx != ctx ||
+ 			webfont_miss.n_sheets != n_sheets) {
+ 		webfont_miss_clear();
+ 		webfont_miss.page = html;
+-		webfont_miss.ctx = html->select_ctx;
++		webfont_miss.ctx = ctx;
+ 		webfont_miss.n_sheets = n_sheets;
+ 		return false;
+ 	}
+@@ -223,11 +236,12 @@ static bool webfont_missed(struct html_content *html, lwc_string *family)
+ }
+ 
+ /** Remember that this page has no face for the family. */
+-static void webfont_miss_add(struct html_content *html, lwc_string *family)
++static void webfont_miss_add(struct html_content *html,
++		const css_select_ctx *ctx, lwc_string *family)
+ {
+ 	/* the list belongs to whichever page webfont_missed() last saw, so
+ 	 * only add to it while that is still this one */
+-	if (webfont_miss.page != html || webfont_miss.ctx != html->select_ctx)
++	if (webfont_miss.page != html || webfont_miss.ctx != ctx)
+ 		return;
+ 
+ 	if (webfont_miss.n_families >= WEBFONT_MISS_MAX)
+@@ -410,9 +424,22 @@ static void webfont_drop(struct webfont **pp)
+ 	free(wf->data);
+ 	free(wf->users);
+ 	free(wf->family);
++	free(wf->url);
+ 	free(wf);
+ }
+ 
++/** Whether a face is held only by pages no window shows. */
++static bool webfont_idle(const struct webfont *wf)
++{
++	unsigned i;
++
++	for (i = 0; i < wf->n_users; i++) {
++		if (content_count_users(&wf->users[i]->base) > 0)
++			return false;
++	}
++	return true;
++}
++
+ /**
+  * Make room for more bytes of face (VitaSurf). A page left behind stays
+  * in the cache for a move back, without a window, and keeps its faces
+@@ -428,18 +455,9 @@ static void webfont_make_room(size_t more)
+ 	while (webfont_bytes + more > WEBFONT_BYTES_MAX) {
+ 		oldest = NULL;
+ 		for (pp = &webfonts; *pp != NULL; pp = &(*pp)->next) {
+-			struct webfont *wf = *pp;
+-			unsigned i;
+-
+-			if (wf->state != WEBFONT_LOADED)
+-				continue;
+-			for (i = 0; i < wf->n_users; i++) {
+-				if (content_count_users(
+-						&wf->users[i]->base) > 0)
+-					break;
+-			}
+ 			/* the list is newest first */
+-			if (i == wf->n_users)
++			if ((*pp)->state == WEBFONT_LOADED &&
++					webfont_idle(*pp))
+ 				oldest = pp;
+ 		}
+ 		if (oldest == NULL)
+@@ -479,6 +497,7 @@ static nserror webfont_callback(llcache_handle *handle,
+ 			llcache_handle_abort(handle);
+ 			llcache_handle_release(handle);
+ 			wf->fetch = NULL;
++			webfont_tell(wf);
+ 			return NSERROR_OK;
+ 		}
+ 		if (wf->len + event->data.data.len > wf->cap) {
+@@ -493,6 +512,7 @@ static nserror webfont_callback(llcache_handle *handle,
+ 				llcache_handle_abort(handle);
+ 				llcache_handle_release(handle);
+ 				wf->fetch = NULL;
++				webfont_tell(wf);
+ 				return NSERROR_OK;
+ 			}
+ 			wf->data = n;
+@@ -507,6 +527,7 @@ static nserror webfont_callback(llcache_handle *handle,
+ 	case LLCACHE_EVENT_DONE:
+ 		llcache_handle_release(handle);
+ 		wf->fetch = NULL;
++		webfont_tell(wf);
+ 		offered = wf->len > 0 && guit->layout->add_face != NULL;
+ 		if (!offered || guit->layout->add_face(wf->family, wf->weight,
+ 				wf->italic, wf->data, wf->len) != NSERROR_OK) {
+@@ -544,6 +565,7 @@ static nserror webfont_callback(llcache_handle *handle,
+ 		wf->data = NULL;
+ 		webfont_bytes -= wf->len;
+ 		wf->len = wf->cap = 0;
++		webfont_tell(wf);
+ 		break;
+ 
+ 	case LLCACHE_EVENT_REDIRECT:
+@@ -586,7 +608,10 @@ static void webfont_fetch(struct html_content *html, const char *family,
+ 		return;
+ 	}
+ 	wf->family = strdup(family);
+-	if (wf->family == NULL) {
++	wf->url = strdup(url);
++	if (wf->family == NULL || wf->url == NULL) {
++		free(wf->family);
++		free(wf->url);
+ 		free(wf);
+ 		nsurl_unref(nurl);
+ 		return;
+@@ -596,6 +621,7 @@ static void webfont_fetch(struct html_content *html, const char *family,
+ 	wf->state = WEBFONT_LOADING;
+ 	if (!webfont_use(wf, html)) {
+ 		free(wf->family);
++		free(wf->url);
+ 		free(wf);
+ 		nsurl_unref(nurl);
+ 		return;
+@@ -614,6 +640,7 @@ static void webfont_fetch(struct html_content *html, const char *family,
+ 		NSLOG(netsurf, INFO, "web font %s: fetch not started (%d)",
+ 				family, (int) err);
+ 	}
++	webfont_tell(wf);
+ }
+ 
+ /**
+@@ -646,42 +673,60 @@ static bool webfont_face_covers_latin(const css_font_face *face)
+ 	return false;
+ }
+ 
+-/**
+- * Look one family up among the @font-face rules and fetch its faces.
+- */
+-static void webfont_request_family(struct html_content *html,
+-		lwc_string *family)
++/** A face of a family to fetch: one of the four the frontend picks
++ * between. */
++struct webfont_pick {
++	int weight;
++	bool italic;
++	const char *url;	/**< its sheet's */
++	const css_font_face *face;
++};
++
++/** Which of the four a face is. */
++static void webfont_slot(const css_font_face *face, int *weight, bool *italic)
+ {
+-	css_select_font_faces_results *faces = NULL;
+-	const char *name = lwc_string_data(family);
+-	uint32_t i;
+-	int fetched = 0;
+-	bool latin_only = false;
++	uint8_t style = css_font_face_font_style(face);
+ 
+-	if (webfont_generic(name))
+-		return;
+-	if (webfont_family_known(name)) {
+-		/* this page holds the faces another asked for too */
+-		struct webfont *wf;
++	*italic = style == CSS_FONT_STYLE_ITALIC ||
++			style == CSS_FONT_STYLE_OBLIQUE;
++	*weight = webfont_weight(css_font_face_font_weight(face)) >= 600 ?
++			700 : 400;
++}
+ 
+-		for (wf = webfonts; wf != NULL; wf = wf->next) {
+-			if (strcasecmp(wf->family, name) == 0)
+-				webfont_use(wf, html);
++/** The best source of a face, or NULL. */
++static const char *webfont_source(const css_font_face *face)
++{
++	const char *best = NULL;
++	int best_rank = 0;
++	uint32_t n = 0, j;
++
++	if (css_font_face_count_srcs(face, &n) != CSS_OK)
++		return NULL;
++	for (j = 0; j < n; j++) {
++		const css_font_face_src *src;
++		lwc_string *loc = NULL;
++		int rank;
++
++		if (css_font_face_get_src(face, j, &src) != CSS_OK ||
++				css_font_face_src_get_location(src,
++					&loc) != CSS_OK || loc == NULL)
++			continue;
++		rank = webfont_src_rank(src, lwc_string_data(loc));
++		if (rank > best_rank) {
++			best_rank = rank;
++			best = lwc_string_data(loc);
+ 		}
+-		return;
+ 	}
++	return best;
++}
+ 
+-	if (webfont_missed(html, family))
+-		return;
+-
+-	if (css_select_font_faces(html->select_ctx, &html->media,
+-			&html->unit_len_ctx, family, &faces) != CSS_OK)
+-		return;
+-
+-	if (faces == NULL) {
+-		webfont_miss_add(html, family);
+-		return;
+-	}
++/** The faces of a family's rules to fetch, at most four. */
++static unsigned webfont_pick(const css_select_font_faces_results *faces,
++		struct webfont_pick picks[4])
++{
++	bool latin_only = false;
++	unsigned n = 0, k;
++	uint32_t i;
+ 
+ 	/* the faces for other scripts are left alone while there is one
+ 	 * for this one; a family that is all symbols, as an icon font is,
+@@ -693,56 +738,111 @@ static void webfont_request_family(struct html_content *html,
+ 		}
+ 	}
+ 
+-	for (i = 0; i < faces->n_font_faces && fetched < 4; i++) {
++	for (i = 0; i < faces->n_font_faces && n < 4; i++) {
+ 		const css_font_face *face = faces->font_faces[i];
+-		const css_font_face_src *best = NULL;
+-		int best_rank = 0;
+-		uint32_t n = 0, j;
+-		lwc_string *loc = NULL;
+-		int weight;
+-		bool italic;
++		struct webfont_pick *p = &picks[n];
+ 
+-		if (latin_only && webfont_face_covers_latin(face) == false) {
++		if (latin_only && !webfont_face_covers_latin(face))
+ 			continue;
++		webfont_slot(face, &p->weight, &p->italic);
++		for (k = 0; k < n; k++) {
++			if (picks[k].weight == p->weight &&
++					picks[k].italic == p->italic)
++				break;
+ 		}
++		if (k < n)
++			continue;
++		p->url = webfont_source(face);
++		p->face = face;
++		if (p->url != NULL)
++			n++;
++	}
++	return n;
++}
+ 
+-		weight = webfont_weight(css_font_face_font_weight(face));
+-		italic = css_font_face_font_style(face) ==
+-				CSS_FONT_STYLE_ITALIC ||
+-				css_font_face_font_style(face) ==
+-				CSS_FONT_STYLE_OBLIQUE;
+-		/* only the four the frontend picks between */
+-		weight = weight >= 600 ? 700 : 400;
++/**
++ * Look one family up among the @font-face rules and fetch its faces.
++ *
++ * \return whether there is a face of the family, or was
++ */
++static bool webfont_request_family(struct html_content *html,
++		css_select_ctx *ctx, lwc_string *family)
++{
++	css_select_font_faces_results *faces = NULL;
++	const char *name = lwc_string_data(family);
++	struct webfont_pick picks[4];
++	struct webfont *wf, **pp;
++	bool known = false, other = false, busy = false;
++	unsigned n, i;
+ 
+-		if (css_font_face_count_srcs(face, &n) != CSS_OK)
++	if (webfont_generic(name))
++		return false;
++	for (wf = webfonts; wf != NULL; wf = wf->next) {
++		if (strcasecmp(wf->family, name) != 0)
+ 			continue;
+-		for (j = 0; j < n; j++) {
+-			const css_font_face_src *src;
+-			int rank;
++		for (i = 0; i < wf->n_users; i++) {
++			if (wf->users[i] == html)
++				return true;
++		}
++		known = true;
++		busy = busy || !webfont_idle(wf);
++	}
++
++	if (webfont_missed(html, ctx, family))
++		return false;
+ 
+-			if (css_font_face_get_src(face, j, &src) != CSS_OK ||
+-					css_font_face_src_get_location(src,
+-						&loc) != CSS_OK || loc == NULL)
++	if (css_select_font_faces(ctx, &html->media,
++			&html->unit_len_ctx, family, &faces) != CSS_OK)
++		return false;
++
++	if (faces == NULL) {
++		webfont_miss_add(html, ctx, family);
++		return false;
++	}
++
++	n = webfont_pick(faces, picks);
++
++	/*
++	 * Another page has faces of the name (VitaSurf). They are this one's
++	 * too when they are the same ones; else, and once no window shows
++	 * that page, they make way: every site's icon font is "icomoon" or
++	 * "icons", and a site drew the icons of the one before it.
++	 */
++	for (i = 0; known && i < n; i++) {
++		wf = webfont_find(name, picks[i].weight, picks[i].italic);
++		if (wf != NULL && (wf->url == NULL ||
++				strcmp(wf->url, picks[i].url) != 0))
++			other = true;
++	}
++	if (other && busy) {
++		/* the page being left is shown until this one is: asked again
++		 * when it is opened, and not for each element meanwhile */
++		html->fonts_taken = true;
++		webfont_miss_add(html, ctx, family);
++		css_select_font_faces_results_destroy(faces);
++		return true;
++	}
++	if (other) {
++		for (pp = &webfonts; *pp != NULL; ) {
++			wf = *pp;
++			if (strcasecmp(wf->family, name) != 0) {
++				pp = &wf->next;
+ 				continue;
+-			rank = webfont_src_rank(src, lwc_string_data(loc));
+-			if (rank > best_rank) {
+-				best_rank = rank;
+-				best = src;
+ 			}
++			for (i = 0; i < wf->n_users; i++)
++				wf->users[i]->fonts_taken = true;
++			webfont_drop(pp);
+ 		}
+-		if (best == NULL ||
+-				css_font_face_src_get_location(best, &loc) !=
+-					CSS_OK)
+-			continue;
+-		webfont_fetch(html, name, weight, italic,
+-				lwc_string_data(loc));
+-		fetched++;
+ 	}
+ 
+-	if (fetched == 0 && faces->n_font_faces > 0) {
++	for (i = 0; i < n; i++)
++		webfont_fetch(html, name, picks[i].weight, picks[i].italic,
++				picks[i].url);
++
++	if (n == 0) {
+ 		/* remembered as tried, so the rules are not walked again
+ 		 * for every element */
+-		struct webfont *wf = calloc(1, sizeof(*wf));
++		wf = calloc(1, sizeof(*wf));
+ 
+ 		if (wf != NULL && (wf->family = strdup(name)) != NULL &&
+ 				webfont_use(wf, html)) {
+@@ -758,6 +858,183 @@ static void webfont_request_family(struct html_content *html,
+ 	}
+ 
+ 	css_select_font_faces_results_destroy(faces);
++	return true;
++}
++
++/* exported interface documented in html/webfont.h */
++bool html_webfont_ask(struct html_content *html, lwc_string *family)
++{
++	css_select_ctx *ctx = html_select_ctx_now(html);
++
++	return ctx != NULL && guit->layout->add_face != NULL &&
++			webfont_request_family(html, ctx, family);
++}
++
++/* exported interface documented in html/webfont.h */
++void html_webfont_list(struct html_content *html, lwc_string *family,
++		html_webfont_list_cb cb, void *pw)
++{
++	css_select_font_faces_results *faces = NULL;
++	css_select_ctx *ctx = html_select_ctx_now(html);
++	uint32_t i;
++
++	html->fonts_watched = true;
++	if (ctx == NULL || css_select_font_faces(ctx, &html->media,
++			&html->unit_len_ctx, family, &faces) != CSS_OK ||
++			faces == NULL)
++		return;
++	for (i = 0; i < faces->n_font_faces; i++) {
++		const css_font_face *face = faces->font_faces[i];
++		enum html_webfont_state state = HTML_WEBFONT_UNLOADED;
++		const char *url = webfont_source(face);
++		lwc_string *name = NULL;
++		struct webfont *wf;
++		int weight;
++		bool italic;
++		unsigned k;
++
++		css_font_face_get_font_family(face, &name);
++		webfont_slot(face, &weight, &italic);
++		wf = webfont_find(lwc_string_data(name), weight, italic);
++		for (k = 0; wf != NULL && k < wf->n_users; k++) {
++			if (wf->users[k] == html && wf->url != NULL &&
++					url != NULL &&
++					strcmp(wf->url, url) == 0)
++				state = wf->state == WEBFONT_LOADING ?
++						HTML_WEBFONT_LOADING :
++					wf->state == WEBFONT_LOADED ?
++						HTML_WEBFONT_LOADED :
++						HTML_WEBFONT_FAILED;
++		}
++		cb(pw, face, name, state);
++	}
++	css_select_font_faces_results_destroy(faces);
++}
++
++/* exported interface documented in html/webfont.h */
++bool html_webfont_loading(const struct html_content *html)
++{
++	const struct webfont *wf;
++	unsigned i;
++
++	for (wf = webfonts; wf != NULL; wf = wf->next) {
++		for (i = 0; wf->state == WEBFONT_LOADING &&
++				i < wf->n_users; i++) {
++			if (wf->users[i] == html)
++				return true;
++		}
++	}
++	return false;
++}
++
++/* exported interface documented in html/webfont.h */
++bool html_webfont_wanted(struct html_content *html, const char *family)
++{
++	struct box *root = html->layout, *b = root;
++
++	while (b != NULL) {
++		if (b->text != NULL && b->style != NULL &&
++				webfont_style_names(b->style, family))
++			return true;
++		if (b->children != NULL) {
++			b = b->children;
++			continue;
++		}
++		while (b != root && b->next == NULL)
++			b = b->parent;
++		b = b == root ? NULL : b->next;
++	}
++	return false;
++}
++
++/** A page lets go of a face a script gave it. */
++static void webfont_unuse(struct webfont **pp, struct html_content *html)
++{
++	struct webfont *wf = *pp;
++	unsigned i, n = 0;
++
++	webfont_reformat(wf);
++	for (i = 0; i < wf->n_users; i++) {
++		if (wf->users[i] != html)
++			wf->users[n++] = wf->users[i];
++	}
++	wf->n_users = n;
++	if (n == 0 && guit->layout->remove_face != NULL)
++		webfont_drop(pp);
++}
++
++/* exported interface documented in html/webfont.h */
++void html_webfont_remove(struct html_content *html, const char *family,
++		int weight, bool italic)
++{
++	struct webfont **pp;
++
++	for (pp = &webfonts; *pp != NULL; pp = &(*pp)->next) {
++		if ((*pp)->url == NULL && (*pp)->state == WEBFONT_LOADED &&
++				(*pp)->weight == weight &&
++				(*pp)->italic == italic &&
++				strcasecmp((*pp)->family, family) == 0) {
++			webfont_unuse(pp, html);
++			return;
++		}
++	}
++}
++
++/* exported interface documented in html/webfont.h */
++bool html_webfont_add(struct html_content *html, const char *family,
++		int weight, bool italic, const uint8_t *data, size_t len)
++{
++	struct webfont *wf, **pp;
++	uint8_t *copy;
++
++	if (guit->layout->add_face == NULL || len == 0 ||
++			len > WEBFONT_FACE_MAX)
++		return false;
++	/* it takes the place of what the page had, or one it left had */
++	for (pp = &webfonts; *pp != NULL; pp = &(*pp)->next) {
++		wf = *pp;
++		if (wf->weight != weight || wf->italic != italic ||
++				strcasecmp(wf->family, family) != 0)
++			continue;
++		if (!webfont_idle(wf) && !(wf->n_users == 1 &&
++				wf->users[0] == html))
++			return false;
++		webfont_drop(pp);
++		break;
++	}
++	webfont_make_room(len);
++	if (webfont_bytes + len > WEBFONT_BYTES_MAX)
++		return false;
++
++	wf = calloc(1, sizeof(*wf));
++	copy = malloc(len);
++	if (wf == NULL || copy == NULL ||
++			(wf->family = strdup(family)) == NULL ||
++			!webfont_use(wf, html)) {
++		if (wf != NULL)
++			free(wf->family);
++		free(wf);
++		free(copy);
++		return false;
++	}
++	memcpy(copy, data, len);
++	wf->weight = weight;
++	wf->italic = italic;
++	if (guit->layout->add_face(family, weight, italic, copy, len) !=
++			NSERROR_OK) {
++		/* the bytes were the frontend's, taken or not */
++		free(wf->users);
++		free(wf->family);
++		free(wf);
++		return false;
++	}
++	wf->state = WEBFONT_LOADED;
++	wf->len = len;
++	webfont_bytes += len;
++	wf->next = webfonts;
++	webfonts = wf;
++	webfont_reformat(wf);
++	return true;
+ }
+ 
+ /* exported interface documented in html/webfont.h */
+@@ -776,7 +1053,18 @@ void html_webfont_request(struct html_content *html,
+ 		return;
+ 
+ 	for (i = 0; families[i] != NULL && i < 8; i++)
+-		webfont_request_family(html, families[i]);
++		webfont_request_family(html, html->select_ctx, families[i]);
++}
++
++/* exported interface documented in html/webfont.h */
++void html_webfont_shown(struct html_content *html)
++{
++	if (!html->fonts_taken)
++		return;
++	html->fonts_taken = false;
++	if (webfont_miss.page == html)
++		webfont_miss_clear();
++	html_webfont_request_all(html);
+ }
+ 
+ /* exported interface documented in html/webfont.h */
+@@ -808,6 +1096,8 @@ void html_webfont_forget(struct html_content *html)
+ {
+ 	struct webfont **pp = &webfonts, *wf;
+ 
++	guit->misc->schedule(-1, webfont_tell_page, html);
++
+ 	/* the faces no page holds any more go, and their bytes with them
+ 	 * (VitaSurf); a frontend that cannot let a face go keeps it */
+ 	while ((wf = *pp) != NULL) {
+diff --git a/content/handlers/html/webfont.h b/content/handlers/html/webfont.h
+index b0e2451..8ba845e 100644
+--- a/content/handlers/html/webfont.h
++++ b/content/handlers/html/webfont.h
+@@ -24,6 +24,12 @@
+ #ifndef NETSURF_HTML_WEBFONT_H
+ #define NETSURF_HTML_WEBFONT_H
+ 
++#include <stdbool.h>
++#include <stddef.h>
++#include <stdint.h>
++
++#include <libcss/libcss.h>
++
+ struct html_content;
+ struct css_computed_style;
+ 
+@@ -52,4 +58,54 @@ void html_webfont_request_all(struct html_content *html);
+ 
+ void html_webfont_forget(struct html_content *html);
+ 
++/** The page is the one its window shows now: it asks for the fonts of its
++ * that another page had the name of (VitaSurf). */
++void html_webfont_shown(struct html_content *html);
++
++/*
++ * What document.fonts is made of (VitaSurf).
++ */
++
++enum html_webfont_state {
++	HTML_WEBFONT_UNLOADED,
++	HTML_WEBFONT_LOADING,
++	HTML_WEBFONT_LOADED,
++	HTML_WEBFONT_FAILED
++};
++
++typedef void (*html_webfont_list_cb)(void *pw, const css_font_face *face,
++		lwc_string *family, enum html_webfont_state state);
++
++/**
++ * Go through the page's @font-face rules, in their order, a family's or with
++ * NULL all of them. The page's script is told of every change of a face from
++ * then on (js_fonts_changed).
++ */
++void html_webfont_list(struct html_content *html, lwc_string *family,
++		html_webfont_list_cb cb, void *pw);
++
++/** Fetch a family's faces, as an element set in it would; false when no
++ * rule describes one. */
++bool html_webfont_ask(struct html_content *html, lwc_string *family);
++
++/** Whether a face the page asked for is on its way. */
++bool html_webfont_loading(const struct html_content *html);
++
++/** Whether any text of the page is set in a family. */
++bool html_webfont_wanted(struct html_content *html, const char *family);
++
++/**
++ * Take a face a script made, of weight 400 or 700, until the page goes or
++ * html_webfont_remove.
++ *
++ * \param data  its bytes, copied
++ * \return whether the frontend could read it and there was room
++ */
++bool html_webfont_add(struct html_content *html, const char *family,
++		int weight, bool italic, const uint8_t *data, size_t len);
++
++/** Let one go again. */
++void html_webfont_remove(struct html_content *html, const char *family,
++		int weight, bool italic);
++
+ #endif
+diff --git a/content/handlers/javascript/js.h b/content/handlers/javascript/js.h
+index 6c8e984..2b5e676 100644
+--- a/content/handlers/javascript/js.h
++++ b/content/handlers/javascript/js.h
+@@ -279,6 +279,10 @@ bool js_fragment_navigated(jsthread *thread, const char *href, bool replace);
+  */
+ bool js_navigating(jsthread *thread, const char *href, struct dom_node *node);
+ 
++/** A web font of the document began to load, came or did not (VitaSurf): its
++ * script, which has asked about them, works out what document.fonts says. */
++void js_fonts_changed(jsthread *thread);
++
+ /**
+  * The pointer is over an element, with no button down (VitaSurf): the page
+  * hears what it left, what it came to and the move, where it asked to.
+diff --git a/content/handlers/javascript/none/none.c b/content/handlers/javascript/none/none.c
+index 09d94e6..070c818 100644
+--- a/content/handlers/javascript/none/none.c
++++ b/content/handlers/javascript/none/none.c
+@@ -135,6 +135,10 @@ bool js_navigating(jsthread *thread, const char *href, struct dom_node *node)
+ 	return false;
+ }
+ 
++void js_fonts_changed(jsthread *thread)
++{
++}
++
+ void js_hover(jsthread *thread, struct dom_node *node, int x, int y, bool tap)
+ {
+ }
+diff --git a/frontends/monkey/layout.c b/frontends/monkey/layout.c
+index c6e1b4a..e84818a 100644
+--- a/frontends/monkey/layout.c
++++ b/frontends/monkey/layout.c
+@@ -591,6 +591,29 @@ static nserror nsfont_add_face(const char *family, int weight, bool italic,
+ 	return NSERROR_OK;
+ }
+ 
++/* fonts are fetched here as on the device, and set in the harness's own: with
++ * MONKEY_WEBFONTS it says what it takes, and measures them otherwise */
++static nserror nsfont_take_face(const char *family, int weight, bool italic,
++			       uint8_t *data, size_t len)
++{
++	static const char magic[][5] = { "\0\1\0\0", "OTTO", "true", "ttcf",
++			"wOFF", "wOF2" };
++	bool font = false;
++	size_t i;
++
++	(void) family; (void) weight; (void) italic;
++	for (i = 0; i < sizeof(magic) / sizeof(magic[0]); i++)
++		font = font || (len > 12 && memcmp(data, magic[i], 4) == 0);
++	free(data);
++	return font ? NSERROR_OK : NSERROR_INVALID;
++}
++
++static nserror nsfont_drop_face(const char *family, int weight, bool italic)
++{
++	(void) family; (void) weight; (void) italic;
++	return NSERROR_OK;
++}
++
+ static nserror nsfont_remove_face(const char *family, int weight, bool italic)
+ {
+ 	fprintf(stdout, "FONT REMOVE %s %d%s\n", family, weight,
+@@ -683,6 +706,8 @@ static struct gui_layout_table layout_table = {
+ 	.split = nsfont_split,
+ 	.aspect = nsfont_aspect,
+ 	.ink = nsfont_ink,
++	.add_face = nsfont_take_face,
++	.remove_face = nsfont_drop_face,
+ #ifdef VITASURF_MONKEY_FREETYPE
+ 	.outline = nsfont_outline,
+ #endif

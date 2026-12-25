@@ -134,6 +134,7 @@
 #include "content/handlers/html/css.h"
 #include "content/handlers/html/frame_doc.h"
 #include "content/handlers/html/image_source.h"
+#include "content/handlers/html/webfont.h"
 #include "desktop/browser_private.h"
 #include "desktop/scrollbar.h"
 #include "desktop/textarea.h"
@@ -142,8 +143,8 @@
 /* ------------------------------------------------------------------------ */
 /* Heap and thread                                                          */
 
-/* the prelude and its five units */
-#define HEAP_TEMPLATES 15	/* checked beside prelude_units */
+/* the prelude and its units */
+#define HEAP_TEMPLATES 18	/* checked beside prelude_units */
 
 /* a script compiled in one of a runtime's realms, kept for the others */
 struct heap_script {
@@ -9377,6 +9378,176 @@ static JSValue win_vita_css_supports(JSContext *ctx, JSValueConst this_val,
 	return JS_NewBool(ctx, yes);
 }
 
+/* __vitaDescribe(object, function): what looks over the descriptors a script
+ * asks for of its own properties (VitaSurf) */
+static JSValue win_vita_describe(JSContext *ctx, JSValueConst this_val,
+				 int argc, JSValueConst *argv)
+{
+	(void)this_val;
+	if (argc < 2 || !JS_IsObject(argv[0]) || !JS_IsFunction(ctx, argv[1]))
+		return JS_UNDEFINED;
+	if (JS_SetDescriber(ctx, argv[0], JS_DupValue(ctx, argv[1])) < 0)
+		return JS_EXCEPTION;
+	return JS_UNDEFINED;
+}
+
+struct fonts_list {
+	JSContext *ctx;
+	JSValue array;
+	uint32_t n;
+};
+
+static JSValue lwc_value(JSContext *ctx, lwc_string *s)
+{
+	return s == NULL ? JS_NULL :
+			JS_NewStringLen(ctx, lwc_string_data(s),
+					lwc_string_length(s));
+}
+
+/* one @font-face rule: its key, family, weight, style, stretch, display,
+ * unicode-range and state */
+static void fonts_list_one(void *pw, const css_font_face *face,
+			   lwc_string *family, enum html_webfont_state state)
+{
+	static const char *const styles[] = { "normal", "normal", "italic",
+					      "oblique" };
+	struct fonts_list *l = pw;
+	JSContext *ctx = l->ctx;
+	JSValue r = JS_NewArray(ctx);
+	uint32_t n = css_font_face_count_unicode_ranges(face), i;
+	JSValue text = JS_NULL;
+
+	if (n > 0) {
+		/* ", U+10FFFF-10FFFF" at the longest */
+		char *buf = n <= 4096 ? malloc(n * 20 + 1) : NULL;
+		size_t at = 0;
+
+		for (i = 0; buf != NULL && i < n; i++) {
+			uint32_t from = 0, to = 0;
+
+			css_font_face_get_unicode_range(face, i, &from, &to);
+			at += snprintf(buf + at, 12, "%sU+%X", i ? ", " : "",
+				       (unsigned int)(from & 0xffffff));
+			if (to != from)
+				at += snprintf(buf + at, 8, "-%X",
+					       (unsigned int)(to & 0xffffff));
+		}
+		if (buf != NULL)
+			text = JS_NewStringLen(ctx, buf, at);
+		free(buf);
+	}
+	JS_SetPropertyUint32(ctx, r, 0, JS_NewFloat64(ctx,
+			(double)(uintptr_t)face));
+	JS_SetPropertyUint32(ctx, r, 1, lwc_value(ctx, family));
+	JS_SetPropertyUint32(ctx, r, 2, lwc_value(ctx,
+			css_font_face_get_text(face, CSS_FONT_FACE_WEIGHT)));
+	JS_SetPropertyUint32(ctx, r, 3, JS_NewString(ctx,
+			styles[css_font_face_font_style(face) & 3]));
+	JS_SetPropertyUint32(ctx, r, 4, lwc_value(ctx,
+			css_font_face_get_text(face, CSS_FONT_FACE_STRETCH)));
+	JS_SetPropertyUint32(ctx, r, 5, lwc_value(ctx,
+			css_font_face_get_text(face, CSS_FONT_FACE_DISPLAY)));
+	JS_SetPropertyUint32(ctx, r, 6, text);
+	JS_SetPropertyUint32(ctx, r, 7, JS_NewInt32(ctx, (int)state));
+	JS_SetPropertyUint32(ctx, l->array, l->n++, r);
+}
+
+/*
+ * __vitaFonts(what, ...): the page's web fonts, for document.fonts
+ * (vita/js/fonts.js, VitaSurf).
+ *
+ *   0                                     its @font-face rules, an array each
+ *   1, family                             fetch them; whether there are any
+ *   2, family, weight, italic, buffer     take a script's; whether it did
+ *   3, family, weight, italic             let it go
+ *   4, family                             whether text is set in it
+ *   5                                     whether the page is laid out and
+ *                                         nothing is on its way
+ */
+static JSValue win_vita_fonts(JSContext *ctx, JSValueConst this_val,
+			      int argc, JSValueConst *argv)
+{
+	C_WHERE;
+	jsthread *thread = JS_GetContextOpaque(ctx);
+	html_content *c = thread != NULL ? thread->htmlc : NULL;
+	int32_t what = 0, weight = 400;
+	const char *family = NULL;
+	lwc_string *name = NULL;
+	JSValue ret = JS_FALSE;
+	uint8_t *data;
+	size_t len = 0;
+	bool italic;
+
+	(void)this_val;
+	if (argc > 0)
+		JS_ToInt32(ctx, &what, argv[0]);
+	if (what == 0) {
+		struct fonts_list l = { ctx, JS_NewArray(ctx), 0 };
+
+		if (c != NULL)
+			html_webfont_list(c, NULL, fonts_list_one, &l);
+		return l.array;
+	}
+	if (c == NULL)
+		return what == 5 ? JS_TRUE : JS_FALSE;
+	if (what == 5)
+		return JS_NewBool(ctx, c->layout != NULL &&
+				  !html_webfont_loading(c));
+	if (argc < 2 || (family = JS_ToCString(ctx, argv[1])) == NULL)
+		return JS_FALSE;
+	if (argc > 2)
+		JS_ToInt32(ctx, &weight, argv[2]);
+	italic = argc > 3 && JS_ToBool(ctx, argv[3]) > 0;
+	switch (what) {
+	case 1:
+		if (lwc_intern_string(family, strlen(family), &name) ==
+		    lwc_error_ok) {
+			ret = JS_NewBool(ctx, html_webfont_ask(c, name));
+			lwc_string_unref(name);
+		}
+		break;
+	case 2:
+		data = argc > 4 ? JS_GetArrayBuffer(ctx, &len, argv[4]) : NULL;
+		if (data != NULL)
+			ret = JS_NewBool(ctx, html_webfont_add(c, family,
+					weight, italic, data, len));
+		break;
+	case 3:
+		html_webfont_remove(c, family, weight, italic);
+		break;
+	case 4:
+		ret = JS_NewBool(ctx, html_webfont_wanted(c, family));
+		break;
+	}
+	JS_FreeCString(ctx, family);
+	return ret;
+}
+
+/* Whether the text of an @property rule registers a property, or with a
+ * second argument whether the text is the syntax of one, for
+ * CSS.registerProperty() (VitaSurf). */
+static JSValue win_vita_css_registers(JSContext *ctx, JSValueConst this_val,
+				      int argc, JSValueConst *argv)
+{
+	C_WHERE;
+	const char *text;
+	size_t len = 0;
+	bool yes = false;
+
+	(void)this_val;
+	if (argc < 1)
+		return JS_FALSE;
+	text = JS_ToCStringLen(ctx, &len, argv[0]);
+	if (text == NULL)
+		return JS_EXCEPTION;
+	if (argc > 1 && JS_ToBool(ctx, argv[1]))
+		yes = css_property_syntax(text, len);
+	else if (css_registers(text, len, &yes) != CSS_OK)
+		yes = false;
+	JS_FreeCString(ctx, text);
+	return JS_NewBool(ctx, yes);
+}
+
 /* The same encoding, reachable from the prelude as a global. */
 static JSValue win_vita_encoding(JSContext *ctx, JSValueConst this_val,
 				 int argc, JSValueConst *argv)
@@ -15512,7 +15683,7 @@ static const struct {
 	{ "wasm", CSP_WASM }, { "worker", CSP_WORKER },
 	{ "form", CSP_FORM }, { "connect", CSP_CONNECT },
 	{ "script", CSP_SCRIPT }, { "media", CSP_MEDIA },
-	{ "base", CSP_BASE },
+	{ "base", CSP_BASE }, { "font", CSP_FONT },
 };
 
 /*
@@ -25362,8 +25533,48 @@ static JSValue win_vita_quiet_attr(JSContext *ctx, JSValueConst this_val,
  * __vitaCustomProp(node, name): a custom property's value on an element,
  * as getComputedStyle().getPropertyValue("--name") answers it, or ""
  * when nothing declares it (VitaSurf). Theme code reads its colours this
- * way: Home Assistant's cards ask for --primary-color and the like.
+ * way: Home Assistant's cards ask for --primary-color and the like. For one
+ * registered with a syntax of its own, [value, syntax].
  */
+static const css_computed_style *style_above(jsthread *thread,
+		struct dom_node *node, bool selected)
+{
+	const css_computed_style *style = NULL;
+	struct dom_node *up = NULL, *host;
+	dom_node_type type = DOM_DOCUMENT_NODE;
+	struct style_memo *kept;
+	struct box *box;
+
+	if (dom_node_get_parent_node(node, &up) != DOM_NO_ERR || up == NULL)
+		return NULL;
+	host = shadow_host_of(up);
+	if (host != NULL) {
+		dom_node_unref(up);
+		up = host;
+	}
+	dom_node_get_node_type(up, &type);
+	if (type == DOM_ELEMENT_NODE) {
+		box = layout_current(thread) && !style_stale(thread) ?
+				box_for_node(up) : NULL;
+		kept = style_memo_find(thread, up);
+		if (box != NULL && box->style != NULL) {
+			style = box->style;
+		} else if (kept != NULL) {
+			style = kept->res->styles[CSS_PSEUDO_ELEMENT_NONE];
+		} else if (!selected) {
+			/* the element's own is its box's, which this does
+			 * not let go of */
+			const css_select_results *r =
+					select_without_box(thread, up);
+
+			if (r != NULL)
+				style = r->styles[CSS_PSEUDO_ELEMENT_NONE];
+		}
+	}
+	dom_node_unref(up);
+	return style;
+}
+
 static JSValue win_vita_custom_prop(JSContext *ctx, JSValueConst this_val,
 				    int argc, JSValueConst *argv)
 {
@@ -25371,10 +25582,11 @@ static JSValue win_vita_custom_prop(JSContext *ctx, JSValueConst this_val,
 	jsthread *thread = JS_GetContextOpaque(ctx);
 	struct dom_node *node;
 	struct box *box;
-	const css_computed_style *style;
+	const css_computed_style *style, *above = NULL;
 	const css_select_results *owned = NULL;
 	const char *name;
-	lwc_string *lname = NULL;
+	lwc_string *lname = NULL, *syntax = NULL;
+	css_select_ctx *sctx;
 	char small[256];
 	char *buf = small;
 	size_t len = 0;
@@ -25451,17 +25663,32 @@ static JSValue win_vita_custom_prop(JSContext *ctx, JSValueConst this_val,
 				owned = select_without_box(thread, node);
 				r = owned;
 			}
-			if (r != NULL && r->styles[which] != NULL)
+			if (r != NULL && r->styles[which] != NULL) {
+				above = style;
 				style = r->styles[which];
+			}
 		}
 	}
-	if (css_computed_custom_property(style, lname, buf,
-			sizeof(small), &len) == CSS_OK) {
+	if (above == NULL)
+		above = style_above(thread, node, owned != NULL);
+	/* the sheets its style came from, which are kept with it */
+	sctx = thread->htmlc->select_ctx;
+	if (sctx == NULL || style_stale(thread)) {
+		void *scopes[STYLE_READ_SCOPES];
+		int n_scopes = style_read_scopes(node, scopes,
+				STYLE_READ_SCOPES);
+
+		sctx = n_scopes < 0 ? html_select_ctx_now(thread->htmlc) :
+				html_select_ctx_for(thread->htmlc, scopes,
+						(unsigned int) n_scopes);
+	}
+	if (sctx != NULL && css_select_ctx_custom_property(sctx, style, above,
+			lname, buf, sizeof(small), &len, &syntax) == CSS_OK) {
 		if (len >= sizeof(small)) {
 			buf = malloc(len + 1);
-			if (buf != NULL && css_computed_custom_property(
-					style, lname, buf, len + 1,
-					&len) != CSS_OK) {
+			if (buf != NULL && css_select_ctx_custom_property(
+					sctx, style, above, lname, buf,
+					len + 1, &len, &syntax) != CSS_OK) {
 				free(buf);
 				buf = NULL;
 			}
@@ -25472,6 +25699,15 @@ static JSValue win_vita_custom_prop(JSContext *ctx, JSValueConst this_val,
 			if (buf != small)
 				free(buf);
 		}
+	}
+	if (syntax != NULL) {
+		JSValue pair = JS_NewArray(ctx);
+
+		JS_SetPropertyUint32(ctx, pair, 0, ret);
+		JS_SetPropertyUint32(ctx, pair, 1, JS_NewStringLen(ctx,
+				lwc_string_data(syntax),
+				lwc_string_length(syntax)));
+		ret = pair;
 	}
 out:
 	lwc_string_unref(lname);
@@ -34344,6 +34580,12 @@ static struct prelude_unit prelude_units[] = {
 	  prelude_mathml_js, sizeof(prelude_mathml_js) - 1, NULL, 0 },
 	{ "devices", BC_OWN_URL("devices"), "<prelude-devices>",
 	  prelude_devices_js, sizeof(prelude_devices_js) - 1, NULL, 0 },
+	{ "navigation", BC_OWN_URL("navigation"), "<prelude-navigation>",
+	  prelude_navigation_js, sizeof(prelude_navigation_js) - 1, NULL, 0 },
+	{ "cssprops", BC_OWN_URL("cssprops"), "<prelude-cssprops>",
+	  prelude_cssprops_js, sizeof(prelude_cssprops_js) - 1, NULL, 0 },
+	{ "fonts", BC_OWN_URL("fonts"), "<prelude-fonts>",
+	  prelude_fonts_js, sizeof(prelude_fonts_js) - 1, NULL, 0 },
 };
 /* the prelude's slot and one for each unit: a unit more than there were
    slots for had its template written over has_tmpl, and the runtime then
@@ -35255,6 +35497,15 @@ static bool setup_globals(jsthread *thread)
 	JS_SetPropertyStr(ctx, global, "__vitaCSSSupports",
 			  JS_NewCFunction(ctx, win_vita_css_supports,
 					  "__vitaCSSSupports", 1));
+	JS_SetPropertyStr(ctx, global, "__vitaFonts",
+			  JS_NewCFunction(ctx, win_vita_fonts,
+					  "__vitaFonts", 5));
+	JS_SetPropertyStr(ctx, global, "__vitaDescribe",
+			  JS_NewCFunction(ctx, win_vita_describe,
+					  "__vitaDescribe", 2));
+	JS_SetPropertyStr(ctx, global, "__vitaCSSRegisters",
+			  JS_NewCFunction(ctx, win_vita_css_registers,
+					  "__vitaCSSRegisters", 1));
 	JS_SetPropertyStr(ctx, global, "__vitaCreateIn",
 			  JS_NewCFunction(ctx, win_vita_create_in,
 					  "__vitaCreateIn", 3));
@@ -42055,6 +42306,65 @@ bool js_history_step(jsthread *thread, int by, bool ask)
 		return false;
 	return call_native(thread, "__vitaHistoryStep",
 			   JS_NewInt32(thread->ctx, ask ? 2 * by : by));
+}
+
+/* exported interface documented in js.h (VitaSurf) */
+void js_fonts_changed(jsthread *thread)
+{
+	JSContext *ctx;
+	JSValue fn, r;
+
+	if (thread == NULL || thread->closed || thread->ctx == NULL)
+		return;
+	ctx = thread->ctx;
+	begin_script(thread, SCRIPT_EVENT);
+	fn = natives_get(ctx, "__vitaFontsChanged");
+	if (JS_IsFunction(ctx, fn)) {
+		r = JS_Call(ctx, fn, JS_UNDEFINED, 0, NULL);
+		if (JS_IsException(r))
+			qjs_report_exception(ctx);
+		JS_FreeValue(ctx, r);
+	}
+	JS_FreeValue(ctx, fn);
+	end_script(thread);
+}
+
+bool js_navigating(jsthread *thread, const char *href, struct dom_node *node)
+{
+	JSContext *ctx;
+	JSValue ask, fn, arg[2], r;
+	bool stop = false;
+
+	if (thread == NULL || thread->closed || thread->ctx == NULL ||
+	    href == NULL) {
+		return false;
+	}
+	ctx = thread->ctx;
+	/* only a page that has asked for navigation hears of one */
+	ask = natives_get(ctx, "__vitaNavAsk");
+	if (!JS_IsFunction(ctx, ask)) {
+		JS_FreeValue(ctx, ask);
+		return false;
+	}
+	JS_FreeValue(ctx, ask);
+	begin_script(thread, SCRIPT_EVENT);
+	fn = natives_get(ctx, "__vitaNavTap");
+	if (JS_IsFunction(ctx, fn)) {
+		arg[0] = JS_NewString(ctx, shown_url(href));
+		arg[1] = node != NULL ? wrap_node(ctx, node) : JS_NULL;
+		r = JS_Call(ctx, fn, JS_UNDEFINED, 2, (JSValueConst *) arg);
+		if (JS_IsException(r)) {
+			qjs_report_exception(ctx);
+		} else {
+			stop = JS_ToBool(ctx, r) > 0;
+		}
+		JS_FreeValue(ctx, r);
+		JS_FreeValue(ctx, arg[0]);
+		JS_FreeValue(ctx, arg[1]);
+	}
+	JS_FreeValue(ctx, fn);
+	end_script(thread);
+	return stop;
 }
 
 /* exported interface documented in js.h (VitaSurf) */

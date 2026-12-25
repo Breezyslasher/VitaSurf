@@ -163,9 +163,6 @@ if(ET){
   set:named(function(v){define(W,'visualViewport',{value:v,writable:true,
    enumerable:true,configurable:true});},'set visualViewport')});}
 
-/* navigation */
-if(W.navigation&&typeof W.navigation==='object'&&ET)
- adopt(W.navigation,iface('Navigation',ET),'');
 
 /* history: scrollRestoration is the one attribute a page writes */
 if(W.history&&typeof W.history==='object'){
