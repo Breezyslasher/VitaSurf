@@ -348,7 +348,7 @@ What is in a table's cell with a height in percent has its share of the height t
 
 A table stretched by its grid shares the height out between its rows (`grid_relayout_at`), as a flex row's did.
 
-An inline graphic whose height in percent has nothing to be a share of is as tall as its height attribute (`svg_natural_side`), where it had been 150 pixels. `tests/layout/svg-attribute-size.html`.
+An inline graphic whose height in percent has nothing to be a share of is as tall as its height attribute (`svg_natural_side`), where it had been 150 pixels. `tests/layout/svg-attribute-size.html`. A side its style gives with `calc()` is given, and not automatic, which only the readers that take a unit context say (patch 1010): archive.org's logo was drawn at the 16 pixels its attributes have. `tests/paint/svg-calc-size.html`.
 
 ## Cells on their row's baseline (patch 0950)
 
