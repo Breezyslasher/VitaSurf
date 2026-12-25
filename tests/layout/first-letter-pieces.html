@@ -1,0 +1,25 @@
+<!doctype html>
+<!-- The first letter of a block put together at once and piece by piece. -->
+<script>var out=[];function note(s){out.push(s);}</script>
+<style>body{margin:0;font:16px/28px serif}#o>div{display:flow-root;width:454px}i{float:left;width:50px;height:40px}.l::first-letter{float:left;font-size:72px;line-height:90px}.n::first-letter{line-height:90px}</style><div id=o></div><script>addEventListener('load',function(){['A<b>bc</b> de','<b>A</b>bc <u>d</u>','<i></i>A<b>bc</b>','"A" b','<img width=9 height=9>A','<br>A','<input style="width:9px;height:9px">A','A<i></i>bc','<i></i>A<i></i><b>b</b>c'].forEach(function(h){['l','n'].forEach(function(c){o.innerHTML='<div class='+c+'>'+h+'</div>';var a=o.firstChild.offsetHeight;o.innerHTML='<div class='+c+'></div>';var d=o.firstChild;d.offsetHeight;var t=document.createElement('div');t.innerHTML=h;while(t.firstChild){d.appendChild(t.firstChild);d.offsetHeight}var b=d.offsetHeight;d.insertBefore(document.createElement('i'),d.firstChild);note(''+c+' '+a+' '+b+' '+d.offsetHeight+' '+h)})})})</script>
+<script>onload=function(){var want=[
+ "l 90 90 90 A<b>bc<\/b> de",
+ "n 90 90 90 A<b>bc<\/b> de",
+ "l 90 90 90 <b>A<\/b>bc <u>d<\/u>",
+ "n 90 90 90 <b>A<\/b>bc <u>d<\/u>",
+ "l 90 90 90 <i><\/i>A<b>bc<\/b>",
+ "n 90 90 90 <i><\/i>A<b>bc<\/b>",
+ "l 90 90 90 \"A\" b",
+ "n 90 90 90 \"A\" b",
+ "l 28 28 40 <img width=9 height=9>A",
+ "n 28 28 40 <img width=9 height=9>A",
+ "l 56 56 56 <br>A",
+ "n 56 56 56 <br>A",
+ "l 28 28 40 <input style=\"width:9px;height:9px\">A",
+ "n 28 28 40 <input style=\"width:9px;height:9px\">A",
+ "l 90 90 90 A<i><\/i>bc",
+ "n 90 90 90 A<i><\/i>bc",
+ "l 90 90 90 <i><\/i>A<i><\/i><b>b<\/b>c",
+ "n 90 90 90 <i><\/i>A<i><\/i><b>b<\/b>c"
+ ];
+ for(var i=0;i<Math.max(out.length,want.length);i++)console.log((out[i]===want[i]?'PASS ':'FAIL ')+out[i]+(out[i]===want[i]?'':', Chrome: '+want[i]));};</script>

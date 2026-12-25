@@ -1,0 +1,317 @@
+diff --git a/content/handlers/html/box_construct.c b/content/handlers/html/box_construct.c
+index 62fca1b..2172cfc 100644
+--- a/content/handlers/html/box_construct.c
++++ b/content/handlers/html/box_construct.c
+@@ -3360,6 +3360,52 @@ static size_t box_first_letter_len(const char *text)
+ 	return i + 4;
+ }
+ 
++/**
++ * The ::first-letter style of the block a text is put in, where no letter
++ * of the block's comes before it (VitaSurf): what is floated or positioned
++ * out of the line, and inlines with nothing in them, are not in the way.
++ *
++ * \return the style, or NULL
++ */
++static css_computed_style *box_first_letter_style(const struct box *block)
++{
++	const struct box *line = block->children, *b;
++	css_computed_style *style;
++
++	if (block->styles == NULL || (block->type != BOX_BLOCK &&
++			block->type != BOX_INLINE_BLOCK &&
++			block->type != BOX_TABLE_CELL))
++		return NULL;
++	style = block->styles->styles[CSS_PSEUDO_ELEMENT_FIRST_LETTER];
++	if (style == NULL || line == NULL)
++		return style;
++	if (line != block->last || line->type != BOX_INLINE_CONTAINER)
++		return NULL;
++
++	for (b = line->children; b != NULL; b = b->next) {
++		switch (b->type) {
++		case BOX_FLOAT_LEFT:
++		case BOX_FLOAT_RIGHT:
++			/* the letter itself, floated */
++			if (b->children != NULL && b->children->style == style)
++				return NULL;
++			break;
++		case BOX_INLINE:
++		case BOX_INLINE_END:
++			if (b->text != NULL || b->object != NULL ||
++					b->gadget != NULL ||
++					b->flags & (IS_REPLACED | IFRAME))
++				return NULL;
++			break;
++		default:
++			if (!box_out_of_flow(b))
++				return NULL;
++			break;
++		}
++	}
++	return style;
++}
++
+ /**
+  * Build the boxes for a block's ::first-letter (VitaSurf): the letter
+  * in a box of its own with the pseudo element's style, floated when
+@@ -3593,12 +3639,24 @@ static bool box_construct_text_data(struct box_construct_ctx *ctx,
+ 		size_t length)
+ {
+ 	struct box *box = NULL;
++	const struct box *block = props->containing_block;
++
++	/* text of white space alone is no item of a flex or grid container,
++	 * kept as it is written or not (VitaSurf): the line ends between the
++	 * lines of a block of code laid out as a grid had each made a row */
++	if (props->inline_container == NULL && block != NULL &&
++			(block->type == BOX_FLEX ||
++			 block->type == BOX_INLINE_FLEX ||
++			 (block->flags & GRID_CONTAINER)) &&
++			strspn(data, " \t\r\n\f") == strlen(data))
++		return true;
+ 
+ 	if (css_computed_white_space(props->parent_style) ==
+ 			CSS_WHITE_SPACE_NORMAL ||
+ 			css_computed_white_space(props->parent_style) ==
+ 			CSS_WHITE_SPACE_NOWRAP) {
+ 		char *text;
++		css_computed_style *fl_style;
+ 
+ 		text = squash_whitespace(data);
+ 
+@@ -3649,22 +3707,12 @@ static bool box_construct_text_data(struct box_construct_ctx *ctx,
+ 			return false;
+ 		}
+ 
+-		if (props->inline_container == NULL) {
+-			css_computed_style *fl_style = NULL;
++		fl_style = box_first_letter_style(props->containing_block);
+ 
++		if (props->inline_container == NULL) {
+ 			/* Child of a block without a current container
+ 			 * (i.e. this box is the first child of its parent, or
+ 			 * was preceded by block-level siblings) */
+-			if (props->containing_block->children == NULL &&
+-					props->containing_block->styles != NULL &&
+-					(props->containing_block->type == BOX_BLOCK ||
+-					 props->containing_block->type ==
+-						BOX_INLINE_BLOCK ||
+-					 props->containing_block->type ==
+-						BOX_TABLE_CELL))
+-				fl_style = props->containing_block->styles->
+-						styles[CSS_PSEUDO_ELEMENT_FIRST_LETTER];
+-
+ 			props->inline_container = box_create(NULL, NULL, false,
+ 					NULL, NULL, NULL, NULL, ctx->bctx);
+ 			if (props->inline_container == NULL) {
+@@ -3676,34 +3724,32 @@ static bool box_construct_text_data(struct box_construct_ctx *ctx,
+ 
+ 			box_add_child(props->containing_block,
+ 					props->inline_container);
++		}
+ 
+-			/* the first letter of the block's first text goes in
+-			 * a box of its own (VitaSurf) */
+-			if (fl_style != NULL) {
+-				const char *start = text[0] == ' ' ? text + 1 :
+-						text;
+-				size_t len = box_first_letter_len(start);
+-
+-				if (len > 0) {
+-					bool space_after = start[len] == ' ';
+-
+-					if (!box_construct_first_letter(ctx,
+-							props, fl_style, start,
+-							len, space_after)) {
+-						free(text);
+-						return false;
+-					}
+-					/* the rest, with the space the
+-					 * letter's box now carries */
+-					memmove(text, start + len +
+-							(space_after ? 1 : 0),
+-							strlen(start + len +
+-							(space_after ? 1 : 0)) +
+-							1);
+-					if (text[0] == '\0') {
+-						free(text);
+-						return true;
+-					}
++		/* the first letter of the block's first text goes in
++		 * a box of its own (VitaSurf) */
++		if (fl_style != NULL) {
++			const char *start = text[0] == ' ' ? text + 1 : text;
++			size_t len = box_first_letter_len(start);
++
++			if (len > 0) {
++				bool space_after = start[len] == ' ';
++
++				if (!box_construct_first_letter(ctx,
++						props, fl_style, start,
++						len, space_after)) {
++					free(text);
++					return false;
++				}
++				/* the rest, with the space the
++				 * letter's box now carries */
++				memmove(text, start + len +
++						(space_after ? 1 : 0),
++						strlen(start + len +
++						(space_after ? 1 : 0)) + 1);
++				if (text[0] == '\0') {
++					free(text);
++					return true;
+ 				}
+ 			}
+ 		}
+@@ -3847,6 +3893,11 @@ static bool box_construct_text_data(struct box_construct_ctx *ctx,
+ 			}
+ 			text[at] = '\0';
+ 			text_len = at;
++			/* nothing of it left makes no line */
++			if (at == 0) {
++				free(text);
++				return true;
++			}
+ 		}
+ 
+ 		if (css_computed_text_transform(props->parent_style) !=
+@@ -8874,11 +8925,11 @@ static bool box_child_text(html_content *c, dom_node *e, dom_node *child,
+ 	 * ::first-line may style otherwise */
+ 	child_why_set(child, "is text at the start of a block with a "
+ 			"::first-letter or ::first-line");
+-	if (tail->prev == NULL && pb->styles != NULL &&
++	if (pb->styles != NULL &&
+ 			(pb->styles->styles[CSS_PSEUDO_ELEMENT_FIRST_LETTER] !=
+-				NULL ||
++				NULL || (tail->prev == NULL &&
+ 			 pb->styles->styles[CSS_PSEUDO_ELEMENT_FIRST_LINE] !=
+-				NULL))
++				NULL)))
+ 		return false;
+ 
+ 	/* the boxes from the tail on are set aside while the text is
+diff --git a/content/handlers/html/layout.c b/content/handlers/html/layout.c
+index 73c1408..aea9e9a 100644
+--- a/content/handlers/html/layout.c
++++ b/content/handlers/html/layout.c
+@@ -5354,24 +5354,21 @@ static void layout_float_under(struct box *b, int width, int cx, int cy,
+ 
+ 
+ /**
+- * Place the floats under a line again, now that its height is known
+- * (VitaSurf).
++ * Take a line's floats out of its container, for the line to be laid out
++ * again (VitaSurf): one put in twice is its own next, and what goes through
++ * the list never ends.
+  *
+- * \param  under  the first of them
+- * \param  end    the box after the line
+- * \param  left   the float on the left of the line when it was placed
+- * \param  right  the one on the right
+- * \param  level  cont's cached_place_below_level then
++ * \param  first  the first box of them
++ * \param  end    the box after the last
++ * \param  level  cont's cached_place_below_level before they were placed
+  * \param  clear  and its clear_level
+  */
+-static void layout_floats_under_again(struct box *under, struct box *end,
+-		int width, int cx, int cy, int line, struct box *cont,
+-		struct box *left, struct box *right, int level, int clear)
++static void layout_floats_take_out(struct box *first, struct box *end,
++		struct box *cont, int level, int clear)
+ {
+ 	struct box *b, **at;
+-	int fy = cy;
+ 
+-	for (b = under; b != NULL && b != end; b = b->next) {
++	for (b = first; b != NULL && b != end; b = b->next) {
+ 		if (!lh__box_is_float_box(b))
+ 			continue;
+ 		for (at = &cont->float_children; *at != NULL && *at != b;
+@@ -5382,6 +5379,27 @@ static void layout_floats_under_again(struct box *under, struct box *end,
+ 	}
+ 	cont->cached_place_below_level = level;
+ 	cont->clear_level = clear;
++}
++
++/**
++ * Place the floats under a line again, now that its height is known
++ * (VitaSurf).
++ *
++ * \param  under  the first of them
++ * \param  end    the box after the line
++ * \param  left   the float on the left of the line when it was placed
++ * \param  right  the one on the right
++ * \param  level  cont's cached_place_below_level then
++ * \param  clear  and its clear_level
++ */
++static void layout_floats_under_again(struct box *under, struct box *end,
++		int width, int cx, int cy, int line, struct box *cont,
++		struct box *left, struct box *right, int level, int clear)
++{
++	struct box *b;
++	int fy = cy;
++
++	layout_floats_take_out(under, end, cont, level, clear);
+ 	for (b = under; b != NULL && b != end; b = b->next) {
+ 		if (!lh__box_is_float_box(b))
+ 			continue;
+@@ -7426,15 +7444,20 @@ layout_line(struct box *first,
+ 		if (below) {
+ 			below_floats = true;
+ 			used_height = 0;
+-			/* below the nearer of the two, where there may be room
+-			 * (VitaSurf): it had been below both, and a pixel */
+-			if (left)
+-				used_height = left->y + left->height - cy;
+-			if (right && (left == NULL || used_height >
+-					right->y + right->height - cy))
+-				used_height = right->y + right->height - cy;
+-			if (used_height < 0)
+-				used_height = 0;
++			/* below the first that ends of those beside it, where
++			 * there may be room (VitaSurf): it had been below the
++			 * nearer of the last on either side, which may be one
++			 * put under this line for want of room */
++			for (d = cont->float_children; d != NULL;
++					d = d->next_float) {
++				int end = d->y + d->height - cy;
++
++				if (end > 0 && (d->y <= cy ||
++						d->y < cy + height) &&
++						(used_height == 0 ||
++						end < used_height))
++					used_height = end;
++			}
+ 			x = 0;
+ 		}
+ 		move_y = true;
+@@ -7746,7 +7769,7 @@ static bool layout_inline_container(struct box *inline_container, int width,
+ 	const css_computed_style *first_line_style = NULL;
+ 	/* the block's line height, what its lines are over it by when they are
+ 	 * whole pixels, and are together so far (VitaSurf) */
+-	int line = 0, top;
++	int line = 0, top, level, clear;
+ 	css_fixed over = 0, carried = 0;
+ 
+ 	assert(inline_container->type == BOX_INLINE_CONTAINER);
+@@ -7862,6 +7885,8 @@ static bool layout_inline_container(struct box *inline_container, int width,
+ 		NSLOG(layout, DEBUG, "c %p", c);
+ 
+ 		top = y;
++		level = cont->cached_place_below_level;
++		clear = cont->clear_level;
+ 		curwidth = inline_container->width;
+ 		indent = layout_line_indented(inline_container->parent->style,
+ 				first_line, c->prev != NULL &&
+@@ -7888,6 +7913,8 @@ static bool layout_inline_container(struct box *inline_container, int width,
+ 			 * own style ends it */
+ 			while (stop != NULL && (stop->flags & CLONE))
+ 				stop = stop->next;
++			/* and its floats placed by that line alone */
++			layout_floats_take_out(c, stop, cont, level, clear);
+ 			layout_text_join(c);
+ 			for (b = c; b != NULL && b != stop; b = b->next) {
+ 				if (b->type != BOX_TEXT || b->style == NULL)
