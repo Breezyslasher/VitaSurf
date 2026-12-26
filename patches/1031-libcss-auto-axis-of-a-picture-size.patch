@@ -1,0 +1,109 @@
+diff --git a/include/libcss/properties.h b/include/libcss/properties.h
+index b3c038c..2a4e350 100644
+--- a/include/libcss/properties.h
++++ b/include/libcss/properties.h
+@@ -1056,6 +1056,10 @@ enum css_stroke_width_e {
+ 	CSS_STROKE_WIDTH_SET			= 0x1
+ };
+ 
++/** The length of an axis background-size or mask-size leaves auto (VitaSurf):
++ * no size written is negative, and one of 0 is a picture of nothing */
++#define CSS_SIZE_AXIS_AUTO (-1024)
++
+ enum css_background_size_e {
+ 	CSS_BACKGROUND_SIZE_INHERIT		= 0x0,
+ 	CSS_BACKGROUND_SIZE_AUTO		= 0x1,
+diff --git a/src/parse/properties/picture_size.c b/src/parse/properties/picture_size.c
+index 26a63f2..0a93f18 100644
+--- a/src/parse/properties/picture_size.c
++++ b/src/parse/properties/picture_size.c
+@@ -72,9 +72,8 @@ css_error css__parse_background_size_layer(css_language *c,
+ 	}
+ 
+ 	/*
+-	 * One or two sizes, each a length, a percentage or auto. auto is
+-	 * carried as a zero length in pixels, which is what the drawing
+-	 * side reads as "this axis follows the picture".
++	 * One or two sizes, each a length, a percentage or auto, which is
++	 * carried as CSS_SIZE_AXIS_AUTO: "this axis follows the picture".
+ 	 */
+ 	while (n < 2) {
+ 		token = parserutils_vector_peek(vector, *ctx);
+@@ -87,7 +86,7 @@ css_error css__parse_background_size_layer(css_language *c,
+ 		    lwc_string_caseless_isequal(token->idata, c->strings[AUTO],
+ 				&match) == lwc_error_ok && match) {
+ 			parserutils_vector_iterate(vector, ctx);
+-			length[n] = 0;
++			length[n] = CSS_SIZE_AXIS_AUTO;
+ 			unit[n] = UNIT_PX;
+ 		} else {
+ 			int32_t before = *ctx;
+@@ -114,7 +113,7 @@ css_error css__parse_background_size_layer(css_language *c,
+ 		return CSS_INVALID;
+ 	}
+ 	if (n == 1) {
+-		length[1] = 0;		/* the other axis follows */
++		length[1] = CSS_SIZE_AXIS_AUTO;
+ 		unit[1] = UNIT_PX;
+ 	}
+ 
+diff --git a/src/select/blend.c b/src/select/blend.c
+index a713e3e..2475ea3 100644
+--- a/src/select/blend.c
++++ b/src/select/blend.c
+@@ -251,6 +251,43 @@ static bool mix_len(const struct blend *c, struct blend_len a,
+ 		break;							\
+ 	}
+ 
++/** One axis of a picture's size: auto goes only to auto. */
++static bool mix_size_axis(const struct blend *c, struct blend_len a,
++		struct blend_len b, struct blend_len *out)
++{
++	if (a.v < 0 || b.v < 0) {
++		*out = a;
++		return a.v < 0 && b.v < 0;
++	}
++	if (!mix_len(c, a, b, out))
++		return false;
++	if (out->v < 0)
++		out->v = 0;
++	return true;
++}
++
++/** A picture's size, of two lengths or auto. */
++#define BLEND_SIZE(PROP, prop, SETTYPE)					\
++	case CSS_PROP_##PROP: {						\
++		struct blend_len a[2] = { { 0, CSS_UNIT_PX },		\
++				{ 0, CSS_UNIT_PX } };			\
++		struct blend_len b[2] = { { 0, CSS_UNIT_PX },		\
++				{ 0, CSS_UNIT_PX } };			\
++		uint8_t ta = get_##prop(c->a, &a[0].v, &a[0].u,		\
++				&a[1].v, &a[1].u);			\
++		uint8_t tb = get_##prop(c->b, &b[0].v, &b[0].u,		\
++				&b[1].v, &b[1].u);			\
++									\
++		if (ta != (SETTYPE) || tb != (SETTYPE) ||		\
++				!mix_size_axis(c, a[0], b[0], &a[0]) ||	\
++				!mix_size_axis(c, a[1], b[1], &a[1]))	\
++			break;						\
++		c->error = set_##prop(c->out, SETTYPE, a[0].v, a[0].u,	\
++				a[1].v, a[1].u);			\
++		c->ok = true;						\
++		break;							\
++	}
++
+ /** A colour, currentcolor being the style's own; both ends of a value
+  * with no colour, such as none, do not blend. */
+ #define BLEND_COLOUR(PROP, prop, SETTYPE, CURRENT)			\
+@@ -1298,9 +1335,8 @@ static void blend_one(struct blend *c, enum css_properties_e prop)
+ 			CSS_PERSPECTIVE_ORIGIN_SET, NO_LIMIT)
+ 	BLEND_PAIR(TRANSFORM_ORIGIN, transform_origin,
+ 			CSS_TRANSFORM_ORIGIN_SET, NO_LIMIT)
+-	BLEND_PAIR(BACKGROUND_SIZE, background_size, CSS_BACKGROUND_SIZE_SET,
+-			0)
+-	BLEND_PAIR(MASK_SIZE, mask_size, CSS_MASK_SIZE_SET, 0)
++	BLEND_SIZE(BACKGROUND_SIZE, background_size, CSS_BACKGROUND_SIZE_SET)
++	BLEND_SIZE(MASK_SIZE, mask_size, CSS_MASK_SIZE_SET)
+ 	BLEND_PAIR(MASK_POSITION, mask_position, CSS_MASK_POSITION_SET,
+ 			NO_LIMIT)
+ 

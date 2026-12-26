@@ -23281,17 +23281,17 @@ static void sm_background_list(JSContext *ctx, JSValue obj, const char *name,
 			else if (l.size == CSS_BACKGROUND_SIZE_CONTAIN)
 				word = "contain";
 			else if (l.size != CSS_BACKGROUND_SIZE_SET ||
-					(l.width == 0 && l.height == 0))
+					(l.width == CSS_SIZE_AXIS_AUTO &&
+					 l.height == CSS_SIZE_AXIS_AUTO))
 				word = "auto";
 			if (word != NULL)
 				break;
-			/* libcss encodes an axis left auto as a length of 0 */
 			strcpy(a, "auto");
 			strcpy(b, "auto");
-			if (l.width != 0)
+			if (l.width != CSS_SIZE_AXIS_AUTO)
 				sm_length(a, sizeof(a), s, uctx, l.width,
 						l.width_unit);
-			if (l.height != 0)
+			if (l.height != CSS_SIZE_AXIS_AUTO)
 				sm_length(b, sizeof(b), s, uctx, l.height,
 						l.height_unit);
 			break;

@@ -1,0 +1,21 @@
+<!doctype html>
+<!-- background-size of 0 is 0 and not auto. The expected lines are Chrome's. -->
+<body><script>var out=[];function note(s){out.push(s);}</script>
+<script>['100% 0','0 100%','0 auto','auto 0','0','0 0','100% auto','auto 100%','auto','10px','0% 5px','5px 0%','calc(0px) 5px'].forEach(function(s){var d=document.createElement('div');d.style.background='linear-gradient(red,red)';d.style.backgroundSize=s;document.body.appendChild(d);note(''+s+' -> '+d.style.backgroundSize+' | '+getComputedStyle(d).backgroundSize)})</script>
+<script>onload=function(){var tries=0,want=[
+ "100% 0 -> 100% 0px | 100% 0px",
+ "0 100% -> 0px 100% | 0px 100%",
+ "0 auto -> 0px auto | 0px auto",
+ "auto 0 -> auto 0px | auto 0px",
+ "0 -> 0px auto | 0px auto",
+ "0 0 -> 0px 0px | 0px 0px",
+ "100% auto -> 100% auto | 100% auto",
+ "auto 100% -> auto 100% | auto 100%",
+ "auto -> auto | auto",
+ "10px -> 10px auto | 10px auto",
+ "0% 5px -> 0% 5px | 0% 5px",
+ "5px 0% -> 5px 0% | 5px 0%",
+ "calc(0px) 5px -> calc(0px) 5px | 0px 5px"
+ ];
+ (function look(){if(out.length<want.length&&++tries<60){setTimeout(look,100);return;}
+ for(var i=0;i<Math.max(out.length,want.length);i++)console.log((out[i]===want[i]?'PASS ':'FAIL ')+out[i]+(out[i]===want[i]?'':', Chrome: '+want[i]));})();};</script>
