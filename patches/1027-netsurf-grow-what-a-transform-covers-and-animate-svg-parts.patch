@@ -1,0 +1,601 @@
+diff --git a/content/handlers/html/box_construct.c b/content/handlers/html/box_construct.c
+index 2172cfc..87a8310 100644
+--- a/content/handlers/html/box_construct.c
++++ b/content/handlers/html/box_construct.c
+@@ -57,6 +57,7 @@
+ #include "html/object.h"
+ #include "html/box.h"
+ #include "html/box_inspect.h"
++#include "html/layout.h"
+ #include "html/box_manipulate.h"
+ #include "content/fetch.h"
+ #include "content/hlcache.h"
+@@ -662,11 +663,12 @@ box_get_style(html_content *c,
+ }
+ 
+ 
+-/* exported function documented in html/box_construct.h */
+-css_select_results *html_select_style(html_content *c,
++/** Select an element's style on its own, for a script that reads it or to
++ * draw one that has no box. */
++static css_select_results *select_style_alone(html_content *c,
+ 		const css_computed_style *parent_style,
+ 		const css_computed_style *root_style,
+-		dom_node *n)
++		dom_node *n, bool script)
+ {
+ 	css_select_results *res;
+ 	dom_node *parent = NULL;
+@@ -705,7 +707,7 @@ css_select_results *html_select_style(html_content *c,
+ 	if (parent != NULL)
+ 		kept_parent = nscss_take_node_data(parent);
+ 	kept = nscss_take_node_data(n);
+-	box_style_for_script = true;
++	box_style_for_script = script;
+ 	res = box_get_style(c, parent_style, root_style, n);
+ 	box_style_for_script = false;
+ 	nscss_put_node_data(n, kept);
+@@ -718,6 +720,24 @@ css_select_results *html_select_style(html_content *c,
+ 	return res;
+ }
+ 
++/* exported function documented in html/box_construct.h */
++css_select_results *html_select_style(html_content *c,
++		const css_computed_style *parent_style,
++		const css_computed_style *root_style,
++		dom_node *n)
++{
++	return select_style_alone(c, parent_style, root_style, n, true);
++}
++
++/* exported function documented in html/box_construct.h */
++css_select_results *html_select_style_drawn(html_content *c,
++		const css_computed_style *parent_style,
++		const css_computed_style *root_style,
++		dom_node *n)
++{
++	return select_style_alone(c, parent_style, root_style, n, false);
++}
++
+ static unsigned int box_text_transform(char *s, unsigned int len,
+ 		enum css_text_transform_e tt);
+ 
+@@ -6878,7 +6898,9 @@ static void restyle_fetch_images(html_content *c, struct box *b)
+ static void restyle_remap_one(html_content *c, struct box *b,
+ 		const css_select_results *old, const css_select_results *new)
+ {
+-	int i;
++	bool turned = false, filtered = false;
++	int i, ox, oy, nx, ny;
++	float m[8], n[8];
+ 
+ 	if (b->flags & STYLE_OWNED) {
+ 		restyle_owned(c, b);
+@@ -6890,11 +6912,29 @@ static void restyle_remap_one(html_content *c, struct box *b,
+ 			continue;
+ 		if (b->style != old->styles[i])
+ 			continue;
++		if (b->type != BOX_TEXT && b->type != BOX_INLINE_END &&
++				b->type != BOX_INLINE_CONTAINER)
++			turned = box_transform(&c->unit_len_ctx, b, m,
++					&ox, &oy);
+ 		/* a ::before's or ::after's own box (VitaSurf) */
+ 		if (i != CSS_PSEUDO_ELEMENT_NONE && b->type != BOX_TEXT &&
+-				b->type != BOX_INLINE_END)
++				b->type != BOX_INLINE_END) {
++			filtered = b->filter != NULL;
+ 			restyle_filter(b, old->styles[i], new->styles[i]);
++			filtered |= b->filter != NULL;
++		}
+ 		b->style = new->styles[i];
++		/* what it paints is as large as its new transform makes it
++		 * (VitaSurf) */
++		if (filtered || (b->type != BOX_TEXT &&
++				b->type != BOX_INLINE_END &&
++				b->type != BOX_INLINE_CONTAINER &&
++				(box_transform(&c->unit_len_ctx, b, n, &nx,
++					&ny) != turned ||
++				 (turned && (ox != nx || oy != ny ||
++					memcmp(m, n, sizeof(m)) != 0)))))
++			layout_bbox_restyled(&c->unit_len_ctx, b);
++		filtered = turned = false;
+ 		if ((b->styles == old || i == CSS_PSEUDO_ELEMENT_BEFORE ||
+ 				i == CSS_PSEUDO_ELEMENT_AFTER) &&
+ 				b->type != BOX_TEXT &&
+diff --git a/content/handlers/html/box_construct.h b/content/handlers/html/box_construct.h
+index d33b389..f4ad100 100644
+--- a/content/handlers/html/box_construct.h
++++ b/content/handlers/html/box_construct.h
+@@ -390,6 +390,16 @@ struct css_select_results *html_select_style(struct html_content *c,
+ 		const struct css_computed_style *root_style,
+ 		struct dom_node *n);
+ 
++/**
++ * The same to draw the element, which has no box (VitaSurf): one inside an
++ * inline <svg>. Its animations begin and go on with it, where a script's
++ * reading of a style starts none.
++ */
++css_select_results *html_select_style_drawn(struct html_content *c,
++		const css_computed_style *parent_style,
++		const css_computed_style *root_style,
++		dom_node *n);
++
+ /** Note whether an image is shown at a size known before it is fetched, or
+  * at its picture's (VitaSurf). */
+ void box_image_dim(struct box *box);
+diff --git a/content/handlers/html/box_special.c b/content/handlers/html/box_special.c
+index 4f2f431..3f06f08 100644
+--- a/content/handlers/html/box_special.c
++++ b/content/handlers/html/box_special.c
+@@ -2156,6 +2156,8 @@ struct svg_buf {
+ 	dom_node *svg;
+ 	unsigned int copies;
+ 	char href[24];
++	/* the element written now has an animation */
++	bool animated;
+ };
+ 
+ /** Elements inside one graphic that take the page's rules. */
+@@ -3091,7 +3093,7 @@ static void svg_child_attributes(struct svg_buf *b, dom_node *node,
+ 	unsigned int own = 0, theirs = 0;
+ 	struct svg_buf a = { NULL, 0, 0, false, false, "",
+ 			b->unit_len_ctx, NULL, NULL, 0, { 0, 0 }, false,
+-			NULL, 0, "" };
++			NULL, 0, "", false };
+ 	struct svg_buf p = a;
+ 
+ 	css_computed_color(style, &cur);
+@@ -3261,6 +3263,31 @@ static bool svg_picture_address(struct svg_buf *b, dom_node *node,
+ 	return image;
+ }
+ 
++/** Write the attributes from one place in the markup to another again as
++ * declarations in a style attribute (VitaSurf). */
++static void svg_buf_restate(struct svg_buf *b, size_t from, size_t to)
++{
++	char *own, *at, *eq, *end;
++
++	if (b->oom || from >= to)
++		return;
++	/* the buffer moves as it grows */
++	own = strndup(b->data + from, to - from);
++	if (own == NULL)
++		return;
++	for (at = own; *at == ' '; at = end + 1) {
++		eq = strstr(at + 1, "=\"");
++		end = eq != NULL ? strchr(eq + 2, '"') : NULL;
++		if (end == NULL)
++			break;
++		svg_buf_lit(b, ";");
++		svg_buf_append(b, at + 1, eq - at - 1);
++		svg_buf_lit(b, ":");
++		svg_buf_append(b, eq + 2, end - eq - 2);
++	}
++	free(own);
++}
++
+ static void svg_serialise_attributes(struct svg_buf *b, dom_node *node,
+ 				     bool root,
+ 				     const css_computed_style *style,
+@@ -3276,6 +3303,7 @@ static void svg_serialise_attributes(struct svg_buf *b, dom_node *node,
+ 	bool wrote_stroke_width = false, turned = false;
+ 	char moved[SVG_TRANSFORM_MAX] = "";
+ 	unsigned int wrote_geometry = 0;
++	size_t said = 0, said_end = 0;
+ 
+ 	if (root) {
+ 		css_fixed tv[2];
+@@ -3313,12 +3341,14 @@ static void svg_serialise_attributes(struct svg_buf *b, dom_node *node,
+ 			}
+ 		}
+ 	} else if (style != NULL && parent != NULL) {
++		said = b->len;
+ 		svg_child_attributes(b, node, style, parent, &wrote_fill,
+ 				&wrote_stroke, &wrote_stroke_width, &wrote_fop,
+ 				&wrote_sop, &wrote_op, &wrote_visibility,
+ 				svg_is_text(node), &wrote_font, &wrote_rule,
+ 				&wrote_clip, &wrote_mask,
+ 				&wrote_geometry);
++		said_end = b->len;
+ 		turned = svg_child_transform(b, style, moved);
+ 		if (b->hits)
+ 			svg_hit_attribute(b, node, style);
+@@ -3437,6 +3467,11 @@ static void svg_serialise_attributes(struct svg_buf *b, dom_node *node,
+ 						if (root)
+ 							svg_buf_lit(b,
+ 								";opacity:1");
++						/* an animation's values are
++						 * over the element's own style */
++						if (b->animated)
++							svg_buf_restate(b, said,
++								said_end);
+ 						svg_buf_lit(b, moved);
+ 						moved[0] = '\0';
+ 					} else {
+@@ -3806,7 +3841,7 @@ static void svg_serialise_node(struct svg_buf *b, dom_node *node,
+ 
+ 	if (parent_style != NULL && b->content != NULL && b->select_left > 0) {
+ 		b->select_left--;
+-		res = html_select_style(b->content, parent_style,
++		res = html_select_style_drawn(b->content, parent_style,
+ 				b->root_style, node);
+ 		if (res != NULL)
+ 			style = res->styles[CSS_PSEUDO_ELEMENT_NONE];
+@@ -3825,7 +3860,9 @@ static void svg_serialise_node(struct svg_buf *b, dom_node *node,
+ 	svg_buf_lit(b, "<");
+ 	svg_buf_append(b, dom_string_data(name),
+ 		       dom_string_byte_length(name));
++	b->animated = res != NULL && res->animated != NULL;
+ 	svg_serialise_attributes(b, node, false, style, parent_style);
++	b->animated = false;
+ 	b->href[0] = '\0';
+ 	svg_buf_lit(b, ">");
+ 	dom_string_unref(name);
+@@ -4264,7 +4301,7 @@ static char *svg_markup(dom_node *n, html_content *content,
+ {
+ 	struct svg_buf buf = { NULL, 0, 0, false, false, "",
+ 			&content->unit_len_ctx, content, NULL,
+-			SVG_STYLED_MAX, { 0, 0 }, hits, n, 0, "" };
++			SVG_STYLED_MAX, { 0, 0 }, hits, n, 0, "", false };
+ 
+ 	{
+ 		/*
+diff --git a/content/handlers/html/html.c b/content/handlers/html/html.c
+index 3e15b75..4c638cf 100644
+--- a/content/handlers/html/html.c
++++ b/content/handlers/html/html.c
+@@ -6621,11 +6621,8 @@ static void html_animation_area(html_content *c, dom_node *n,
+ }
+ 
+ 
+-/* what a box being restyled covered without its own transform, worked
+- * out from its old style, until its new style is on it (VitaSurf) */
+-static struct box *html_restyle_turned;
+-static struct rect html_restyle_turned_base;
+-static bool html_restyle_turned_known;
++/** Whether the box being restyled had a filter (VitaSurf). */
++static bool html_restyle_filtered;
+ 
+ /* exported interface documented in html/private.h */
+ struct rect *html_restyle_area_begin(struct rect *area)
+@@ -6633,149 +6630,26 @@ struct rect *html_restyle_area_begin(struct rect *area)
+ 	struct rect *was = html_restyle_area;
+ 
+ 	html_restyle_area = area;
+-	html_restyle_turned = NULL;
+ 	return was;
+ }
+ 
+-/**
+- * The corners of a rectangle given from a box's padding edge put
+- * through the box's matrix about its transform-origin, or back through
+- * it, into the rectangle around them (VitaSurf).
+- */
+-static bool html_turn_rect(const float m[8], int ox, int oy,
+-		const struct box *box, bool back, struct rect *r)
+-{
+-	float inv[8];
+-	float cx = ox - box->border[LEFT].width;
+-	float cy = oy - box->border[TOP].width;
+-	float minx = 1e9f, miny = 1e9f, maxx = -1e9f, maxy = -1e9f;
+-	int i;
+-
+-	if (back) {
+-		if (!box_transform_invert(m, inv))
+-			return false;
+-		m = inv;
+-	}
+-	for (i = 0; i < 4; i++) {
+-		float px = (i & 1) ? r->x1 : r->x0;
+-		float py = (i & 2) ? r->y1 : r->y0;
+-		float tx, ty;
+-
+-		box_transform_point(m, px - cx, py - cy, &tx, &ty);
+-		tx += cx;
+-		ty += cy;
+-		if (tx < minx) minx = tx;
+-		if (tx > maxx) maxx = tx;
+-		if (ty < miny) miny = ty;
+-		if (ty > maxy) maxy = ty;
+-	}
+-	if (minx < -1000000) minx = -1000000;
+-	if (miny < -1000000) miny = -1000000;
+-	if (maxx > 1000000) maxx = 1000000;
+-	if (maxy > 1000000) maxy = 1000000;
+-	r->x0 = (int) floorf(minx) - 1;
+-	r->y0 = (int) floorf(miny) - 1;
+-	r->x1 = (int) ceilf(maxx) + 1;
+-	r->y1 = (int) ceilf(maxy) + 1;
+-	return true;
+-}
+-
+ /* exported interface documented in html/private.h */
+ void html_restyle_area_before(html_content *c, struct box *box)
+ {
+-	float m[8];
+-	int ox, oy;
+-	struct rect r;
+-
+-	if (html_restyle_area == NULL)
+-		return;
++	html_restyle_filtered = box->filter != NULL;
+ 	/* where it paints now, its old transform included */
+-	html_animation_area_of(c, box, html_restyle_area);
+-	html_restyle_turned = NULL;
+-	if (box->style == NULL ||
+-			!box_transform(&c->unit_len_ctx, box, m, &ox, &oy))
+-		return;
+-	/* and what it covers without that transform, to put through the
+-	 * new one: its descendant bbox was grown by the old one at layout,
+-	 * and turned back it holds what was there before */
+-	r.x0 = box->descendant_x0;
+-	r.y0 = box->descendant_y0;
+-	r.x1 = box->descendant_x1;
+-	r.y1 = box->descendant_y1;
+-	html_restyle_turned = box;
+-	html_restyle_turned_known = html_turn_rect(m, ox, oy, box, true, &r);
+-	html_restyle_turned_base = r;
++	if (html_restyle_area != NULL)
++		html_animation_area_of(c, box, html_restyle_area);
+ }
+ 
+ /* exported interface documented in html/private.h */
+ void html_restyle_area_note(html_content *c, struct box *box)
+ {
+-	struct rect *area = html_restyle_area;
+-	struct rect r;
+-	float m[8];
+-	int ox, oy, x, y;
+-	bool was_turned = (html_restyle_turned == box);
+-
+-	if (area == NULL)
+-		return;
+-	html_restyle_turned = NULL;
+-	if (box->style == NULL ||
+-			!box_transform(&c->unit_len_ctx, box, m, &ox, &oy)) {
+-		if (!was_turned)
+-			/* no transform before or now: where it was laid
+-			 * out, which html_restyle_area_before added */
+-			html_animation_area_of(c, box, area);
+-		else if (html_restyle_turned_known) {
+-			/* a transform gone: what it covered without it */
+-			box_coords(box, &x, &y);
+-			r = html_restyle_turned_base;
+-			html_area_add(area, x + r.x0, y + r.y0, x + r.x1,
+-					y + r.y1);
+-		} else {
+-			html_area_add(area, 0, 0, c->base.width,
+-					c->base.height);
+-		}
+-		return;
+-	}
+-	if (html_turned_above(c, box) != NULL) {
+-		/* a new transform under another: what that one paints was
+-		 * worked out with the old one, so all of it */
+-		html_area_add(area, 0, 0, c->base.width, c->base.height);
+-		return;
+-	}
+-	if (was_turned && !html_restyle_turned_known) {
+-		/* scaled to nothing before: from the box as laid out, its
+-		 * border box and its descendants */
+-		r.x0 = box->descendant_x0;
+-		r.y0 = box->descendant_y0;
+-		r.x1 = box->descendant_x1;
+-		r.y1 = box->descendant_y1;
+-		if (r.x0 > -box->border[LEFT].width)
+-			r.x0 = -box->border[LEFT].width;
+-		if (r.y0 > -box->border[TOP].width)
+-			r.y0 = -box->border[TOP].width;
+-		if (r.x1 < box->padding[LEFT] + box->width +
+-				box->padding[RIGHT] + box->border[RIGHT].width)
+-			r.x1 = box->padding[LEFT] + box->width +
+-				box->padding[RIGHT] + box->border[RIGHT].width;
+-		if (r.y1 < box->padding[TOP] + box->height +
+-				box->padding[BOTTOM] +
+-				box->border[BOTTOM].width)
+-			r.y1 = box->padding[TOP] + box->height +
+-				box->padding[BOTTOM] +
+-				box->border[BOTTOM].width;
+-	} else if (was_turned) {
+-		r = html_restyle_turned_base;
+-	} else {
+-		/* no transform before: as laid out */
+-		r.x0 = box->descendant_x0;
+-		r.y0 = box->descendant_y0;
+-		r.x1 = box->descendant_x1;
+-		r.y1 = box->descendant_y1;
+-	}
+-	html_turn_rect(m, ox, oy, box, false, &r);
+-	box_coords(box, &x, &y);
+-	html_area_add(area, x + r.x0, y + r.y0, x + r.x1, y + r.y1);
++	/* a new transform's is worked out as its style is put on */
++	if (html_restyle_filtered || box->filter != NULL)
++		layout_bbox_restyled(&c->unit_len_ctx, box);
++	if (html_restyle_area != NULL)
++		html_animation_area_of(c, box, html_restyle_area);
+ }
+ 
+ /* exported interface documented in html/private.h */
+diff --git a/content/handlers/html/layout.c b/content/handlers/html/layout.c
+index aea9e9a..707de21 100644
+--- a/content/handlers/html/layout.c
++++ b/content/handlers/html/layout.c
+@@ -11632,6 +11632,24 @@ static bool layout_box_fixed_or_holds(const struct box *b)
+ 			css_computed_position(b->style) == CSS_POSITION_FIXED;
+ }
+ 
++/** Grow a box's descendant bbox by its filter: a blur softens the box and
++ * what is in it outwards by three of its standard deviations, and a drop
++ * shadow lies past them, as they are drawn (VitaSurf). */
++static void layout_filter_bbox(struct box *box)
++{
++	int left, top, right, bottom;
++
++	if (box->filter == NULL)
++		return;
++	html_paint_filter_reach(box->filter, &left, &top, &right, &bottom);
++	box->descendant_x0 -= left;
++	box->descendant_y0 -= top;
++	box->descendant_x1 += right;
++	box->descendant_y1 += bottom;
++	if (left > 0 || top > 0 || right > 0 || bottom > 0)
++		box->flags |= INK_INSIDE;
++}
++
+ /**
+  * Recursively calculate the descendant_[xy][01] values for a laid-out box tree
+  * and inform iframe browser windows of their size and position.
+@@ -11648,22 +11666,7 @@ static void layout_calculate_descendant_bboxes(
+ {
+ 	layout_calculate_descendant_bboxes_inner(unit_len_ctx, box);
+ 
+-	/* a blur softens the box and what is in it outwards by three of its
+-	 * standard deviations, and a drop shadow lies past them, as they are
+-	 * drawn (VitaSurf) */
+-	if (box->filter != NULL) {
+-		int left, top, right, bottom;
+-
+-		html_paint_filter_reach(box->filter, &left, &top, &right,
+-				&bottom);
+-		box->descendant_x0 -= left;
+-		box->descendant_y0 -= top;
+-		box->descendant_x1 += right;
+-		box->descendant_y1 += bottom;
+-		if (left > 0 || top > 0 || right > 0 || bottom > 0)
+-			box->flags |= INK_INSIDE;
+-	}
+-
++	layout_filter_bbox(box);
+ 	if (box->style != NULL) {
+ 		layout_transform_bbox(unit_len_ctx, box,
+ 				&box->descendant_x0, &box->descendant_y0,
+@@ -12056,8 +12059,7 @@ void layout_element_scroll_extent(const css_unit_ctx *unit_len_ctx,
+  * own transform applied, as layout_calculate_descendant_bboxes() gives it
+  * when every child's is already right (VitaSurf). An INLINE_END child's
+  * covers the boxes of its inline, which are its siblings, so it is worked
+- * out again first. No iframe or HTML object can be such a box, as it has
+- * the changed box below it.
++ * out again first. An HTML object's document is not taken in.
+  */
+ static void layout_descendant_bbox_shallow(const css_unit_ctx *unit_len_ctx,
+ 		struct box *box)
+@@ -12072,6 +12074,16 @@ static void layout_descendant_bbox_shallow(const css_unit_ctx *unit_len_ctx,
+ 			box->descendant_x1, box->descendant_y1))
+ 		box->flags |= INK_INSIDE;
+ 
++	/* a slider's thumb may stand out of it */
++	if (box->parts != NULL) {
++		int inner[4], outer[4];
++
++		if (layout_control_parts(unit_len_ctx, box, inner, outer) &
++				(CONTROL_OUTER | CONTROL_INNER))
++			layout_update_descendant_bbox(unit_len_ctx, box,
++					box->parts, 0, 0);
++	}
++
+ 	if (box->type != BOX_INLINE && box->type != BOX_TEXT &&
+ 			box->type != BOX_INLINE_END &&
+ 			!(box->flags & REPLACE_DIM)) {
+@@ -12103,6 +12115,7 @@ static void layout_descendant_bbox_shallow(const css_unit_ctx *unit_len_ctx,
+ 		layout_note_ink_inside(box);
+ 	}
+ 
++	layout_filter_bbox(box);
+ 	if (box->style != NULL) {
+ 		layout_transform_bbox(unit_len_ctx, box,
+ 				&box->descendant_x0, &box->descendant_y0,
+@@ -12110,6 +12123,56 @@ static void layout_descendant_bbox_shallow(const css_unit_ctx *unit_len_ctx,
+ 	}
+ }
+ 
++/* exported interface documented in html/layout.h */
++void layout_bbox_restyled(const css_unit_ctx *unit_len_ctx, struct box *box)
++{
++	const struct box *holder = NULL;
++	struct box *b;
++	struct rect was;
++
++	for (b = box; b != NULL; b = b->parent) {
++		/* one the next layout is to measure has none yet */
++		if (b->width == UNKNOWN_WIDTH || b->height == AUTO)
++			return;
++		was.x0 = b->descendant_x0;
++		was.y0 = b->descendant_y0;
++		was.x1 = b->descendant_x1;
++		was.y1 = b->descendant_y1;
++		layout_descendant_bbox_shallow(unit_len_ctx, b);
++		if (b->object != NULL &&
++				content_get_type(b->object) == CONTENT_HTML) {
++			/* its document's size is not a child's */
++			if (b->descendant_x1 < was.x1)
++				b->descendant_x1 = was.x1;
++			if (b->descendant_y1 < was.y1)
++				b->descendant_y1 = was.y1;
++		}
++		if (b->floats_through) {
++			/* a float painted with it is another box's child */
++			if (b->descendant_x0 > was.x0)
++				b->descendant_x0 = was.x0;
++			if (b->descendant_y0 > was.y0)
++				b->descendant_y0 = was.y0;
++			if (b->descendant_x1 < was.x1)
++				b->descendant_x1 = was.x1;
++			if (b->descendant_y1 < was.y1)
++				b->descendant_y1 = was.y1;
++		}
++		/* a float counts in the box that holds it, further up */
++		if ((b->type == BOX_FLOAT_LEFT ||
++				b->type == BOX_FLOAT_RIGHT) &&
++				holder == NULL)
++			holder = b->float_container;
++		else if (b == holder)
++			holder = NULL;
++		if (holder == NULL && was.x0 == b->descendant_x0 &&
++				was.y0 == b->descendant_y0 &&
++				was.x1 == b->descendant_x1 &&
++				was.y1 == b->descendant_y1)
++			return;
++	}
++}
++
+ /**
+  * Whether a box in a line is inside an inline that a relative position
+  * or a translation moves: layout_position_relative() moves the boxes
+diff --git a/content/handlers/html/layout.h b/content/handlers/html/layout.h
+index eb3c53e..f2bc556 100644
+--- a/content/handlers/html/layout.h
++++ b/content/handlers/html/layout.h
+@@ -82,6 +82,18 @@ bool layout_image_settled(struct box *box, struct hlcache_handle *object);
+  */
+ bool layout_absolute_again(struct html_content *content, struct box *box);
+ 
++/**
++ * Work a box's descendant bbox out again after a new transform or filter
++ * that lays nothing out, and those of the boxes around it as far as they
++ * change (VitaSurf). What is painted is clipped to it, so a box that grows
++ * from nothing would show no more than it did at the start.
++ *
++ * \param unit_len_ctx  length conversion context
++ * \param box           the box, its new style on it
++ */
++void layout_bbox_restyled(const struct css_unit_ctx *unit_len_ctx,
++		struct box *box);
++
+ /** Why the last layout_absolute_again() refused, for the log (VitaSurf). */
+ extern const char *layout_again_why;
+ 
+diff --git a/content/handlers/html/private.h b/content/handlers/html/private.h
+index c437cb2..cac95e0 100644
+--- a/content/handlers/html/private.h
++++ b/content/handlers/html/private.h
+@@ -1163,9 +1163,7 @@ void html_restyle_area_note(struct html_content *c, struct box *box);
+ 
+ /**
+  * Note, before a box takes a new style that changes only how it is
+- * painted, where it paints with its old one (VitaSurf); with its own
+- * transform, what it covers without that transform is kept for
+- * html_restyle_area_note() to put through the new one.
++ * painted, where it paints with its old one (VitaSurf).
+  */
+ void html_restyle_area_before(struct html_content *c, struct box *box);
+ 
