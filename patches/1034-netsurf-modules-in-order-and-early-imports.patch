@@ -1,0 +1,305 @@
+diff --git a/content/handlers/html/html.c b/content/handlers/html/html.c
+index 4c638cf..c24fcea 100644
+--- a/content/handlers/html/html.c
++++ b/content/handlers/html/html.c
+@@ -2295,7 +2295,8 @@ html_begin_conversion(html_content *htmlc)
+ 	return ret;
+ }
+ 
+-static void html_begin_conversion_soon(void *p)
++/* exported internal interface documented in html/private.h */
++void html_begin_conversion_soon(void *p)
+ {
+ 	html_content *htmlc = p;
+ 
+@@ -2419,11 +2420,18 @@ html_begin_conversion_inner(html_content *htmlc)
+ 	 * A deferred script a compile thread is compiling now is waited
+ 	 * for from the scheduler, before the end begins (VitaSurf): the
+ 	 * deferred scripts run in order there, each waited for in js_exec
+-	 * with the page's thread held otherwise.
++	 * with the page's thread held otherwise. So is what a module among
++	 * them imports: the ones after it had run before it, and an inline
++	 * module that starts what the page's own bundle defines failed.
+ 	 */
+-	if (htmlc->jsthread != NULL && html_script_defer_compiling(htmlc)) {
+-		guit->misc->schedule(16, html_begin_conversion_soon, htmlc);
+-		return true;
++	if (htmlc->jsthread != NULL) {
++		unsigned int wait = html_script_defer_waiting(htmlc);
++
++		if (wait != 0) {
++			guit->misc->schedule((int) wait,
++					html_begin_conversion_soon, htmlc);
++			return true;
++		}
+ 	}
+ 
+ 	/* boxes laid out during the parse go before the page's own are
+diff --git a/content/handlers/html/html.h b/content/handlers/html/html.h
+index 01dc465..3d55550 100644
+--- a/content/handlers/html/html.h
++++ b/content/handlers/html/html.h
+@@ -141,6 +141,9 @@ struct html_script {
+ 	/** such a one whose fetch failed, its error event waiting for its
+ 	 * turn (VitaSurf) */
+ 	bool failed_pending;
++	/** a module that has come and whose imports are still to be asked
++	 * for (VitaSurf) */
++	bool imports_due;
+ };
+ 
+ 
+diff --git a/content/handlers/html/private.h b/content/handlers/html/private.h
+index cac95e0..4788793 100644
+--- a/content/handlers/html/private.h
++++ b/content/handlers/html/private.h
+@@ -605,6 +605,9 @@ typedef struct html_content {
+ 	/** an async script has waited while the page was being left,
+ 	 * which the log has said (VitaSurf) */
+ 	bool async_held;
++	/** since when the end of the parse has waited for modules' imports
++	 * with none coming, or 0 (VitaSurf) */
++	uint64_t module_wait_ms;
+ 	/** the next layout is one a container restyle set off */
+ 	bool container_caused;
+ 	unsigned container_rebuilds;
+@@ -700,10 +703,16 @@ bool html_exec(struct content *c, const char *src, size_t srclen);
+ nserror html_script_exec(html_content *htmlc, bool allow_defer);
+ 
+ /**
+- * Whether a deferred script that has arrived is being compiled by a
+- * compile thread now, so the end of the parse waits for it (VitaSurf).
++ * How many milliseconds the end of the parse waits before it looks at its
++ * deferred scripts again, or 0 to run them (VitaSurf): one is being compiled
++ * by a compile thread, or something a module among them imports is still on
++ * its way. They run in order, each when it is ready, and DOMContentLoaded
++ * comes after them all.
+  */
+-bool html_script_defer_compiling(html_content *c);
++unsigned int html_script_defer_waiting(html_content *c);
++
++/** Begin the conversion from the scheduler if nothing holds it (VitaSurf). */
++void html_begin_conversion_soon(void *p);
+ 
+ /**
+  * How many async scripts, the parser's with the attribute and those a
+diff --git a/content/handlers/html/script.c b/content/handlers/html/script.c
+index 31ed7f7..ad753ed 100644
+--- a/content/handlers/html/script.c
++++ b/content/handlers/html/script.c
+@@ -142,6 +142,7 @@ static script_handler_t *select_script_handler(content_type ctype)
+ 
+ /* exported internal interface documented in html/html_internal.h */
+ static void html_script_async_soon(void *p);
++static void html_script_module_came(html_content *c, struct html_script *s);
+ static void script_error_soon(html_content *c, dom_node *node);
+ 
+ /*
+@@ -418,27 +419,114 @@ nsurl *html_script_first_in_flight(html_content *c)
+ 	return NULL;
+ }
+ 
++/** How long a page's end waits for a module's imports when none come. */
++#define MODULE_WAIT_MS 10000
++
++/**
++ * Ask for what the modules that have come import (VitaSurf), rather than when
++ * they run, once the document is parsed: each layer of a graph is a round trip.
++ * One a compile thread has now is asked again shortly.
++ */
++static void html_script_imports_soon(void *p)
++{
++	html_content *c = p;
++	unsigned int i;
++	bool again = false;
++
++	if (c->jsthread == NULL || c->aborted)
++		return;
++	/* what is asked for is added to the scripts, and may move them */
++	for (i = 0; i != c->scripts_count; i++) {
++		struct html_script *s = &c->scripts[i];
++		const uint8_t *data;
++		size_t size;
++
++		if (!s->imports_due)
++			continue;
++		s->imports_due = false;
++		if (s->type == HTML_SCRIPT_INLINE || s->data.handle == NULL ||
++				content_get_status(s->data.handle) !=
++				CONTENT_STATUS_DONE)
++			continue;
++		data = content_get_source_data(s->data.handle, &size);
++		if (data != NULL && !js_module_fetch_imports(c->jsthread, data,
++				size, nsurl_access(hlcache_handle_get_url(
++						s->data.handle)))) {
++			c->scripts[i].imports_due = true;
++			again = true;
++		}
++	}
++	if (again)
++		guit->misc->schedule(SCRIPT_COMPILE_POLL_MS,
++				html_script_imports_soon, c);
++}
++
++/** A module has come: its imports are asked for from the scheduler, and an
++ * end that waits for them looks again (VitaSurf). */
++static void html_script_module_came(html_content *c, struct html_script *s)
++{
++	s->imports_due = true;
++	guit->misc->schedule(0, html_script_imports_soon, c);
++	if (c->module_wait_ms != 0) {
++		c->module_wait_ms = 0;
++		guit->misc->schedule(0, html_begin_conversion_soon, c);
++	}
++}
++
+ /* exported internal interface documented in html/private.h */
+-bool html_script_defer_compiling(html_content *c)
++unsigned int html_script_defer_waiting(html_content *c)
+ {
+ 	unsigned int i;
+-	struct html_script *s;
+-	bool busy = false;
++	bool compiling = false, arriving = false;
++	uint64_t now;
+ 
+-	for (i = 0, s = c->scripts; i != c->scripts_count; i++, s++) {
++	for (i = 0; i != c->scripts_count; i++) {
++		struct html_script *s = &c->scripts[i];
+ 		const uint8_t *data;
+ 		size_t size;
+ 
+-		if (s->already_started || s->type != HTML_SCRIPT_DEFER ||
+-		    s->data.handle == NULL ||
++		if (s->already_started)
++			continue;
++		if (s->type == HTML_SCRIPT_INLINE && s->defer &&
++		    s->data.string != NULL) {
++			if (!arriving && js_module_arriving(c->jsthread,
++					(const uint8_t *)
++					dom_string_data(s->data.string),
++					dom_string_byte_length(s->data.string),
++					"?inline script?"))
++				arriving = true;
++			continue;
++		}
++		if (s->type != HTML_SCRIPT_DEFER || s->data.handle == NULL ||
+ 		    content_get_status(s->data.handle) !=
+ 				CONTENT_STATUS_DONE)
+ 			continue;
+ 		data = content_get_source_data(s->data.handle, &size);
+-		if (data != NULL && script_compile_pending(c, s, size))
+-			busy = true;
++		if (data == NULL)
++			continue;
++		if (script_compile_pending(c, s, size))
++			compiling = true;
++		else if (!arriving && script_type_is_module(s->mimetype) &&
++				js_module_arriving(c->jsthread, data, size,
++					nsurl_access(hlcache_handle_get_url(
++						s->data.handle))))
++			arriving = true;
++	}
++	if (compiling)
++		return SCRIPT_COMPILE_POLL_MS;
++	if (!arriving)
++		return 0;
++	/* not for ever for one that never comes: it is tried again later */
++	nsu_getmonotonic_ms(&now);
++	if (c->module_wait_ms == 0) {
++		c->module_wait_ms = now | 1;
++	} else if (now - c->module_wait_ms > MODULE_WAIT_MS) {
++		vita_log("script: the page's end waits no longer for a "
++			 "module's imports");
++		return 0;
+ 	}
+-	return busy;
++	/* looked at again as each comes, and now and then */
++	return 250;
+ }
+ 
+ /* create new html script entry */
+@@ -472,6 +560,7 @@ html_process_new_script(html_content *c,
+ 	nscript->sync_waiting = false;
+ 	nscript->ordered = false;
+ 	nscript->failed_pending = false;
++	nscript->imports_due = false;
+ 
+ 	nscript->type = type;
+ 
+@@ -1126,6 +1215,8 @@ convert_script_defer_cb(hlcache_handle *script,
+ 		      nsurl_access(hlcache_handle_get_url(script)));
+ 		parent->base.active--;
+ 		NSLOG(netsurf, INFO, "%d fetches active", parent->base.active);
++		if (script_type_is_module(s->mimetype))
++			html_script_module_came(parent, s);
+ 
+ 		break;
+ 
+@@ -1680,6 +1771,10 @@ exec_inline_script(html_content *c, dom_node *node, dom_string *mimetype)
+ 				&async) == DOM_NO_ERR && !async) {
+ 			nscript->already_started = false;
+ 			nscript->defer = true;
++			(void) js_module_fetch_imports(c->jsthread,
++				(const uint8_t *) dom_string_data(script),
++				dom_string_byte_length(script),
++				"?inline script?");
+ 			return DOM_HUBBUB_OK;
+ 		}
+ 	}
+@@ -1746,6 +1841,7 @@ convert_script_preload_cb(hlcache_handle *script,
+ 	case CONTENT_MSG_DONE:
+ 		NSLOG(netsurf, INFO, "modulepreload %d done '%s'", i,
+ 		      nsurl_access(hlcache_handle_get_url(script)));
++		html_script_module_came(parent, s);
+ 		break;
+ 
+ 	case CONTENT_MSG_ERROR:
+@@ -1754,6 +1850,10 @@ convert_script_preload_cb(hlcache_handle *script,
+ 		      event->data.errordata.errormsg);
+ 		hlcache_handle_release(script);
+ 		s->data.handle = NULL;
++		/* what waits for it runs without it, and fails */
++		if (parent->module_wait_ms != 0)
++			guit->misc->schedule(0, html_begin_conversion_soon,
++					parent);
+ 		break;
+ 
+ 	default:
+@@ -2106,6 +2206,7 @@ nserror html_script_free(html_content *html)
+ 	unsigned int i;
+ 
+ 	guit->misc->schedule(-1, html_script_async_soon, html);
++	guit->misc->schedule(-1, html_script_imports_soon, html);
+ 	guit->misc->schedule(-1, script_sync_later, html);
+ 
+ 	/* a script still waiting for stylesheets never runs (VitaSurf) */
+diff --git a/content/handlers/javascript/js.h b/content/handlers/javascript/js.h
+index a6cff60..71605e4 100644
+--- a/content/handlers/javascript/js.h
++++ b/content/handlers/javascript/js.h
+@@ -136,6 +136,24 @@ bool js_exec(jsthread *thread, const uint8_t *txt, size_t txtlen, const char *na
+  */
+ bool js_script_compiling(jsthread *thread, size_t txtlen, const char *name);
+ 
++/**
++ * Fetch what a module imports, as soon as its text is here (VitaSurf): the
++ * module's own statements alone, as each of what they name does the same when
++ * it comes.
++ *
++ * \return false while a compile thread has the module, which then knows
++ *         what it imports better than its text does; ask again shortly
++ */
++bool js_module_fetch_imports(jsthread *thread, const uint8_t *txt,
++		size_t txtlen, const char *name);
++
++/**
++ * Whether something under a module is still on its way (VitaSurf), so that
++ * it cannot run yet.
++ */
++bool js_module_arriving(jsthread *thread, const uint8_t *txt, size_t txtlen,
++		const char *name);
++
+ /**
+  * Run a script whose text the page itself holds (VitaSurf): the address
+  * of a Blob the page made, which nothing can fetch.

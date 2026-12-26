@@ -40096,9 +40096,10 @@ static enum mod_src module_source(jsthread *thread, const char *url,
 				return MOD_SRC_HERE;
 			}
 			if (best == MOD_SRC_NONE) best = MOD_SRC_FAILED;
-		} else if (st == CONTENT_STATUS_ERROR) {
-			if (best == MOD_SRC_NONE) best = MOD_SRC_FAILED;
 		} else {
+			/* one whose answer has not begun has no content and
+			 * reads as an error; one that failed has let its
+			 * handle go (VitaSurf) */
 			best = MOD_SRC_ARRIVING;
 		}
 	}
@@ -40109,12 +40110,21 @@ static enum mod_src module_source(jsthread *thread, const char *url,
 static struct mod_deps *mod_deps_get(jsthread *thread, const char *url,
 				     const char *src, size_t len)
 {
-	struct mod_deps *e = mod_deps_find(thread, url);
+	struct mod_deps *e;
 	size_t outsz = 64 * 1024;
-	char *out, *p;
+	char *out, *p, key[64];
 	int n, i;
 	bool fresh = false;
 
+	/* inline ones share a name, so they go by their text (VitaSurf) */
+	if (strstr(url, "://") == NULL) {
+		uint64_t h = bc_hash(src, len);
+
+		snprintf(key, sizeof(key), "?inline %08x%08x?",
+			 (unsigned)(h >> 32), (unsigned)h);
+		url = key;
+	}
+	e = mod_deps_find(thread, url);
 	if (e != NULL && e->scanned) {
 		return e;
 	}
@@ -40867,7 +40877,7 @@ static void js_free_deferred(jsthread *thread)
 static void defer_module(jsthread *thread, const char *src, size_t len,
 			 const char *name)
 {
-	struct js_deferred *d = calloc(1, sizeof(*d));
+	struct js_deferred *d = calloc(1, sizeof(*d)), **last;
 
 	if (d == NULL) return;
 	d->src = malloc(len + 1);
@@ -40876,8 +40886,10 @@ static void defer_module(jsthread *thread, const char *src, size_t len,
 	d->src[len] = 0;
 	d->len = len;
 	d->name = strdup(name != NULL ? name : "<script>");
-	d->next = thread->deferred;
-	thread->deferred = d;
+	/* in the order they came, as they are tried (VitaSurf) */
+	for (last = &thread->deferred; *last != NULL; last = &(*last)->next) {
+	}
+	*last = d;
 	if (!thread->deferred_scheduled) {
 		thread->deferred_scheduled = true;
 		guit->misc->schedule(MODULE_RETRY_MS, module_retry_callback,
@@ -40913,7 +40925,11 @@ static void module_retry_callback(void *p)
 		 * once everything it imports is here; bc_load_module checks
 		 * that, so resolving it cannot fail.
 		 */
-		fn = bc_load_module(thread->ctx, d->name, d->src, d->len);
+		fn = strstr(d->name, "://") != NULL ?
+			JS_GetRunModule(thread->ctx, d->name) : JS_UNDEFINED;
+		if (JS_IsUndefined(fn))
+			fn = bc_load_module(thread->ctx, d->name, d->src,
+					    d->len);
 		if (!JS_IsUndefined(fn) &&
 		    JS_ResolveModule(thread->ctx, fn) < 0) {
 			vita_log("qjs: cached module '%s' did not resolve",
@@ -41156,6 +41172,60 @@ bool js_script_compiling(jsthread *thread, size_t txtlen, const char *name)
 }
 
 /* exported interface documented in js.h (VitaSurf) */
+bool js_module_fetch_imports(jsthread *thread, const uint8_t *txt,
+			     size_t txtlen, const char *name)
+{
+	struct mod_deps *e, *de;
+	int i;
+
+	if (thread == NULL || thread->closed || thread->htmlc == NULL ||
+	    txt == NULL || name == NULL) {
+		return true;
+	}
+	if (precompile_busy(name, txtlen)) {
+		return false;
+	}
+	e = mod_deps_get(thread, name, (const char *)txt, txtlen);
+	if (e == NULL || !e->scanned) {
+		return e == NULL;
+	}
+	for (i = 0; i < e->n; i++) {
+		const char *d = e->deps[i];
+		const uint8_t *data = NULL;
+		size_t size = 0;
+		dom_string *href;
+
+		de = mod_deps_find(thread, d);
+		if ((de != NULL && (de->asked || de->scanned)) ||
+		    url_is_local(d) || strstr(d, "://") == NULL ||
+		    module_source(thread, d, &data, &size) != MOD_SRC_NONE) {
+			continue;
+		}
+		href = to_dom_string(d);
+		if (href == NULL) {
+			continue;
+		}
+		if (html_process_module_preload(thread->htmlc, href)) {
+			mod_deps_asked(thread, d);
+			thread->js_import_fetches++;
+		}
+		dom_string_unref(href);
+	}
+	return true;
+}
+
+/* exported interface documented in js.h (VitaSurf) */
+bool js_module_arriving(jsthread *thread, const uint8_t *txt, size_t txtlen,
+			const char *name)
+{
+	char waiting[512];
+
+	return txt != NULL && name != NULL &&
+		module_graph_check(thread, name, (const char *)txt, txtlen,
+				   waiting, sizeof(waiting)) == 0;
+}
+
+/* exported interface documented in js.h (VitaSurf) */
 bool js_exec_local(jsthread *thread, const char *url)
 {
 	JSContext *ctx;
@@ -41330,6 +41400,18 @@ bool js_exec(jsthread *thread, const uint8_t *txt, size_t txtlen, const char *na
 		src_hash = txtlen >= PRECOMPILE_MIN_HASH ?
 			bc_hash(src, txtlen) : 0;
 		src_len = txtlen;
+		/* a module something has imported, named by an element as
+		 * well, has run: an app's one store had been made twice
+		 * (VitaSurf) */
+		if (hinted && strstr(name, "://") != NULL) {
+			fn = JS_GetRunModule(thread->ctx, name);
+			if (!JS_IsUndefined(fn) && !JS_IsException(fn)) {
+				module = true;
+				cached = true;
+				precompile_forget(name, txtlen, src_hash);
+				goto compiled;
+			}
+		}
 		fn = heap_script_take(thread, name, src_hash, src_len);
 		if (!JS_IsUndefined(fn)) {
 			shared = true;
