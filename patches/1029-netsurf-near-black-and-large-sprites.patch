@@ -1,0 +1,95 @@
+diff --git a/content/handlers/html/svg_file.c b/content/handlers/html/svg_file.c
+index 97ee332..657f8b6 100644
+--- a/content/handlers/html/svg_file.c
++++ b/content/handlers/html/svg_file.c
+@@ -44,7 +44,7 @@
+ 
+ /** Files of one page, how long each may be, and all of them together. */
+ #define SVG_FILES_MAX 128
+-#define SVG_FILE_BYTES_MAX (1024 * 1024)
++#define SVG_FILE_BYTES_MAX (2 * 1024 * 1024)
+ #define SVG_FILES_BYTES_MAX (3 * 1024 * 1024)
+ 
+ /** Graphics that wait for one file. */
+@@ -276,8 +276,6 @@ static const char *svg_file_past(const char *p, const char *end,
+ /* exported interface documented in html/svg_file.h */
+ const char *svg_file_tag_end(const char *p, const char *end)
+ {
+-	char quote = 0;
+-
+ 	if (end - p >= 4 && memcmp(p, "<!--", 4) == 0)
+ 		return svg_file_past(p + 4, end, "-->");
+ 	if (end - p >= 9 && memcmp(p, "<![CDATA[", 9) == 0)
+@@ -285,13 +283,14 @@ const char *svg_file_tag_end(const char *p, const char *end)
+ 	if (end - p >= 2 && p[1] == '?')
+ 		return svg_file_past(p + 2, end, "?>");
+ 	for (p++; p < end; p++) {
+-		if (quote != 0) {
+-			if (*p == quote)
+-				quote = 0;
+-		} else if (*p == '"' || *p == '\'') {
+-			quote = *p;
+-		} else if (*p == '>') {
++		if (*p == '>')
+ 			return p + 1;
++		/* over a value at once: a path or a picture in one is most of
++		 * a file */
++		if (*p == '"' || *p == '\'') {
++			p = memchr(p + 1, *p, end - p - 1);
++			if (p == NULL)
++				break;
+ 		}
+ 	}
+ 	return end;
+diff --git a/content/handlers/image/svg.c b/content/handlers/image/svg.c
+index fad64bf..41f0381 100644
+--- a/content/handlers/image/svg.c
++++ b/content/handlers/image/svg.c
+@@ -1013,9 +1013,6 @@ static colour svg_with_alpha(colour c, float opacity)
+ 	if (!(opacity < 1.0f))
+ 		return c & 0x00ffffff;
+ 	a = (int)(opacity * 255.0f + 0.5f);
+-	/* 254 would be black's 0x01000000, NetSurf's NS_TRANSPARENT */
+-	if (a >= 254)
+-		return c & 0x00ffffff;
+ 	if (a < 1)
+ 		a = 1;
+ 	return (c & 0x00ffffff) | ((colour)(255 - a) << 24);
+diff --git a/frontends/framebuffer/framebuffer.c b/frontends/framebuffer/framebuffer.c
+index f7457a3..cd8b2fc 100644
+--- a/frontends/framebuffer/framebuffer.c
++++ b/frontends/framebuffer/framebuffer.c
+@@ -247,14 +247,12 @@ framebuffer_plot_rectangle(const struct redraw_context *ctx,
+ 	if (style->fill_type != PLOT_OP_TYPE_NONE) {
+ 		/*
+ 		 * NetSurf keeps a colour's alpha inverted in its top byte:
+-		 * 0x00 is opaque and 0xff transparent, with NS_TRANSPARENT a
+-		 * sentinel. Anything in between used to be painted solid,
++		 * 0x00 is opaque and 0xff transparent. Anything in between used to be painted solid,
+ 		 * which is wrong for an rgba() overlay and useless for a
+ 		 * box-shadow, so it now goes to the blending fill with the
+ 		 * alpha the right way up (VitaSurf).
+ 		 */
+-		if ((style->fill_colour & 0xff000000) == 0 ||
+-				style->fill_colour == NS_TRANSPARENT) {
++		if ((style->fill_colour & 0xff000000) == 0) {
+ 			nsfb_plot_rectangle_fill(nsfb, &rect,
+ 					style->fill_colour);
+ 		} else {
+diff --git a/include/netsurf/plot_style.h b/include/netsurf/plot_style.h
+index 5cdc939..2bc2911 100644
+--- a/include/netsurf/plot_style.h
++++ b/include/netsurf/plot_style.h
+@@ -35,8 +35,10 @@
+ /** black blob colour */
+ #define WIDGET_BLOBC 0x000000
+ 
+-/** Transparent colour value. */
+-#define NS_TRANSPARENT 0x01000000
++/** Transparent colour value: black of no opacity, the top byte being how much
++ * shows through (VitaSurf). As 0x01000000 it was black of 254 parts in 255
++ * too, which a gradient passes through on its way to black. */
++#define NS_TRANSPARENT 0xff000000
+ 
+ /** 22:10 fixed point */
+ #define PLOT_STYLE_RADIX (10)
