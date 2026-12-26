@@ -1,0 +1,193 @@
+diff --git a/quickjs.c b/quickjs.c
+index 3d0b02f..343b03a 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -27766,6 +27766,57 @@ static bool is_regexp_allowed(int tok)
+     }
+ }
+ 
++/*
++ * What a scan without the parser goes by to tell a '/' that divides from
++ * one that starts a regular expression (VitaSurf). A name after a dot is a
++ * name whatever it is: "o.in/2" had been read as a regular expression, and
++ * what follows the brackets around it wrongly with it. "of" is an operator
++ * only after what it can follow: scripts whose names are made up have
++ * variables called that, and Cloudflare's check failed to compile now and
++ * then on a "for(i=of/2;" of theirs.
++ */
++static inline bool scan_after_dot(int last_tok, int tok)
++{
++    /* "a?.(" and "a?.[" have no name */
++    return (last_tok == '.' || last_tok == TOK_QUESTION_MARK_DOT) &&
++        (tok == TOK_IDENT ||
++         (tok >= TOK_FIRST_KEYWORD && tok <= TOK_LAST_KEYWORD));
++}
++
++static inline bool scan_of_operates(int last_tok)
++{
++    return last_tok == TOK_IDENT || last_tok == TOK_PRIVATE_NAME ||
++        last_tok == ']' || last_tok == '}' || last_tok == ')';
++}
++
++/* whether a statement may begin after the bracket's match: one after the
++   token last_tok, a loop's or an if's '(' or a block's '{' */
++static inline bool scan_opens_statement(int open, int last_tok)
++{
++    switch (last_tok) {
++    case TOK_IF:
++    case TOK_WHILE:
++    case TOK_FOR:
++    case TOK_WITH:
++        return open == '(';
++    case ')':
++    case ';':
++    case '{':
++    case '}':
++    case TOK_ARROW:
++    case TOK_ELSE:
++    case TOK_DO:
++    case TOK_TRY:
++    case TOK_CATCH:
++    case TOK_FINALLY:
++    case TOK_CLASS:
++    case TOK_IDENT:
++        return open == '{';
++    default:
++        return false;
++    }
++}
++
+ #define SKIP_HAS_SEMI       (1 << 0)
+ #define SKIP_HAS_ELLIPSIS   (1 << 1)
+ #define SKIP_HAS_ASSIGNMENT (1 << 2)
+@@ -28471,6 +28522,7 @@ static int js_parse_skip_parens_light(JSParseState *s, int *pbits,
+     char state[256];
+     const uint8_t *start[256];
+     uint8_t lbits[256];
++    bool opens[256], reopened = false;
+     const uint8_t *pend = NULL;
+     int pend_bits = 0;
+     bool last_by_function = false;
+@@ -28504,6 +28556,8 @@ static int js_parse_skip_parens_light(JSParseState *s, int *pbits,
+                 return -1;
+             start[level] = L.ptr;
+             lbits[level] = 0;
++            opens[level] = !last_by_function &&
++                scan_opens_statement(L.val, last_tok);
+             state[level++] = L.val;
+             break;
+         case ')':
+@@ -28514,6 +28568,7 @@ static int js_parse_skip_parens_light(JSParseState *s, int *pbits,
+             if (state[--level] != '[')
+                 return -1;
+         popped:
++            reopened = opens[level];
+             lbits[level - 1] |= lbits[level] & SKIP_HAS_ASSIGNMENT;
+             if (L.ptr - start[level] >= SKIP_MEMO_MIN_SPAN) {
+                 pend = start[level];
+@@ -28562,19 +28617,25 @@ static int js_parse_skip_parens_light(JSParseState *s, int *pbits,
+             /* what '/' means after these depends on the function */
+             if (last_by_function)
+                 return -1;
+-            if (is_regexp_allowed(last_tok)) {
++            if (last_tok == ')' || last_tok == '}' ? reopened :
++                is_regexp_allowed(last_tok)) {
+                 if (light_regexp(&L))
+                     return -1;
+             }
+             break;
+         }
+-        if (L.val == TOK_IDENT && (L.is_of ||
+-            (L.by_function && L.ptr[0] == 'y'))) {
++        if (scan_after_dot(last_tok, L.val)) {
++            last_tok = TOK_IDENT;
++            last_by_function = false;
++        } else if (L.val == TOK_IDENT &&
++                   (L.is_of ? scan_of_operates(last_tok) :
++                    L.by_function && L.ptr[0] == 'y')) {
+             last_tok = TOK_OF;
++            last_by_function = L.by_function;
+         } else {
+             last_tok = L.val;
++            last_by_function = L.by_function;
+         }
+-        last_by_function = L.by_function;
+         if (light_next(&L, html))
+             return -1;
+         if (pend) {
+@@ -28610,6 +28671,7 @@ static int js_parse_skip_parens_token(JSParseState *s, int *pbits, bool no_line_
+     /* per open bracket (VitaSurf): where it began and what is in it */
+     const uint8_t *start[256];
+     uint8_t lbits[256];
++    bool opens[256], reopened = false;
+     const uint8_t *pend = NULL;
+     int pend_bits = 0;
+     bool last_by_function = false;
+@@ -28646,6 +28708,8 @@ static int js_parse_skip_parens_token(JSParseState *s, int *pbits, bool no_line_
+                 goto done;
+             start[level] = s->token.ptr;
+             lbits[level] = 0;
++            opens[level] = !last_by_function &&
++                scan_opens_statement(s->token.val, last_tok);
+             state[level++] = s->token.val;
+             break;
+         case ')':
+@@ -28656,6 +28720,7 @@ static int js_parse_skip_parens_token(JSParseState *s, int *pbits, bool no_line_
+             if (state[--level] != '[')
+                 goto done;
+         popped:
++            reopened = opens[level];
+             /* what the parent inherits, and the answer to keep once
+                the token after it is known */
+             lbits[level - 1] |= lbits[level] & (SKIP_HAS_ASSIGNMENT | SKIP_UNSURE);
+@@ -28724,7 +28789,8 @@ static int js_parse_skip_parens_token(JSParseState *s, int *pbits, bool no_line_
+         parse_regexp:
+             if (last_by_function)
+                 lbits[level - 1] |= SKIP_UNSURE;
+-            if (is_regexp_allowed(last_tok)) {
++            if (last_tok == ')' || last_tok == '}' ? reopened :
++                is_regexp_allowed(last_tok)) {
+                 s->buf_ptr -= tok_len;
+                 if (js_parse_regexp(s)) {
+                     /* XXX: should clear the exception */
+@@ -28734,14 +28800,20 @@ static int js_parse_skip_parens_token(JSParseState *s, int *pbits, bool no_line_
+             break;
+         }
+         /* last_tok is only used to recognize regexps */
+-        if (s->token.val == TOK_IDENT &&
+-            (token_is_pseudo_keyword(s, JS_ATOM_of) ||
+-             token_is_pseudo_keyword(s, JS_ATOM_yield))) {
++        last_by_function = token_reads_by_function(&s->token);
++        if (scan_after_dot(last_tok, s->token.val)) {
++            last_tok = TOK_IDENT;
++            last_by_function = false;
++        } else if (s->token.val == TOK_IDENT &&
++                   (token_is_pseudo_keyword(s, JS_ATOM_of) ?
++                    scan_of_operates(last_tok) :
++                    /* a name in this function, and a keyword perhaps in
++                       one inside it */
++                    level > 2 && token_is_pseudo_keyword(s, JS_ATOM_yield))) {
+             last_tok = TOK_OF;
+         } else {
+             last_tok = s->token.val;
+         }
+-        last_by_function = token_reads_by_function(&s->token);
+         if (next_token(s)) {
+             /* XXX: should clear the exception generated by next_token() */
+             break;
+@@ -42940,6 +43012,15 @@ static int js_lazy_skip_body(JSParseState *s, JSFunctionDef *fd,
+                 goto fail;
+             break;
+         }
++        /* a name after a dot is one whatever it is */
++        if (after_dot && scan_after_dot(last_tok, t)) {
++            after_dot = false;
++            last_ctl = last_unsure = false;
++            last_tok = TOK_IDENT;
++            if (next_token(s))
++                goto give_up_error;
++            continue;
++        }
+         after_dot = (t == '.' || t == TOK_QUESTION_MARK_DOT);
+         last_ctl = ctl;
+         /* a '/' after these could be either */
