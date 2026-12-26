@@ -77,7 +77,7 @@ A page that strokes a path it keeps adding to without beginning a new one draws 
 
 ## Blobs as pictures
 
-`URL.createObjectURL`'s addresses have a fetcher (`vita/js/blobfetch.c`), so an `<img>`, a style sheet or a frame can show a Blob: only script's own `fetch` had read the table, and such an image neither loaded nor failed. The bytes are taken when the fetch is made, as a page may revoke the address straight after.
+`URL.createObjectURL`'s addresses have a fetcher (`vita/js/blobfetch.c`), so an `<img>`, a style sheet or a frame can show a Blob: only script's own `fetch` had read the table, and such an image neither loaded nor failed. The bytes are taken when the fetch is made, as a page may revoke the address straight after. A frame's own Blobs are in its top same-origin window's table with bytes of another realm, so the fetcher asks `ArrayBuffer.isView`, not `instanceof`: no `blob:` frame or picture inside a frame had loaded, and Cloudflare's check stood at "Verifying..." for good. A frame's address may be taken back straight after it is set (`blobGone` in `prelude.js`, five seconds and 16 MB), and its document has the Content-Security-Policy of the page that made the address (`js_blob_policy`). `tests/dom/blob-frames.html`.
 
 ## Lazy images
 
@@ -147,6 +147,7 @@ The outer element of an inline graphic is written for the parser as 100% wide an
 
 ### Sizes of pictures and of SVG with little said (patch 0949)
 
+- A name with a prefix other than `xlink:` or `xml:` is not written into an inline graphic's markup (`svg_name_ok`): to the XML reader an unknown one is an error of the whole picture, and Alpine and Vue leave `:class` and `x-on:click` on icons (mashable.com's logo). `tests/paint/svg-odd-attributes.html`.
 - An inline `<svg>` that draws nothing has its picture too, made of its tag alone (`svg_markup`, `bare`), so it has its size: a chart or an animation library measures the element it is about to fill, and it had been an empty inline (duolingo.com's animation was not seen at all).
 - An SVG with no `viewBox` that does not give both sides has no ratio (`content_get_no_ratio`): at `width: 50px` it is 150 high, where it kept 2 to 1. It is read for the size it is drawn at, not stretched.
 - A picture, frame or form control whose `display` is a container's or a table's is a block or an inline-block, and has no box for `contents` (`box_display_of`, which `used_display` in `qjs.c` asks as well): slack.com's logos, `<img>` of `display: flex`, had no height.

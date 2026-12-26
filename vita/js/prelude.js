@@ -15028,13 +15028,32 @@ URL.createObjectURL=function(o){
  var c=W.crypto,id=c&&typeof c.randomUUID==='function'?c.randomUUID():
   String(++blobSeq);
  var u='blob:'+W.origin+'/'+id;
- blobTable()[u]=o;return u;};
-URL.revokeObjectURL=function(u){delete blobTable()[String(u).split('#')[0]];};
+ blobTable()[u]=o;blobMine[u]=true;return u;};
+/* A page taken back is still there for a frame given it before: a browser
+   looks a frame's address up as it is set, where the fetch here is made a
+   little later (VitaSurf). "f.src=u;URL.revokeObjectURL(u)" had loaded
+   nothing. A picture's is gone at once, as in Chrome. Kept five seconds, up
+   to 16 MB in all, and seen by the fetcher alone. */
+var blobGone={},blobGoneSize=0,blobMine={};
+/* whether an address was made here: what is loaded from it has this page's
+   policy (js_blob_policy in qjs.c) */
+Object.defineProperty(NV,'__vitaBlobMine',{value:function(u){
+ u=String(u).split('#')[0];return blobMine[u]===true||blobGone[u]!==undefined;}});
+URL.revokeObjectURL=function(u){
+ var t=blobTable(),b,n;
+ u=String(u).split('#')[0];b=t[u];delete t[u];delete blobMine[u];
+ n=b&&ArrayBuffer.isView(b._u)?b._u.byteLength:0;
+ if(!n||blobGoneSize+n>16777216||!/^text\/|xhtml/.test(b.type))return;
+ blobGone[u]=b;blobGoneSize+=n;
+ setTimeout(function(){delete blobGone[u];blobGoneSize-=n;},5000);};
 /* the bytes a blob: address names, for the fetcher (blobfetch.c); a page's
    own table alone, as each page is asked */
 Object.defineProperty(NV,'__vitaBlobBytes',{value:function(u){
- var b=blobURLs[String(u).split('#')[0]];
- return b&&b._u instanceof Uint8Array?[b._u,b.type]:undefined;}});
+ u=String(u).split('#')[0];
+ var b=blobURLs[u]||blobGone[u];
+ /* a Blob of a frame inside is in this table too, its bytes another
+    realm's (VitaSurf) */
+ return b&&ArrayBuffer.isView(b._u)?[b._u,b.type]:undefined;}});
 /* A module imported from an object URL or a data: URL has nothing to
    fetch: qjs.c asks here for its text, or null if there is none. */
 NV.__vitaLocalModule=function(u){

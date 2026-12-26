@@ -36099,6 +36099,46 @@ static bool qjs_blob_find(const char *url, uint8_t **data, size_t *len,
 	return false;
 }
 
+/* exported function documented in js.h */
+bool js_blob_policy(struct nsurl *url, struct csp **csp)
+{
+	struct jsthread *t;
+
+	if (strncmp(nsurl_access(url), "blob:", 5) != 0)
+		return false;
+	for (t = all_threads; t != NULL; t = t->all_next) {
+		JSContext *ctx = t->ctx;
+		JSValue fn, arg, r;
+		html_content *c;
+		bool mine;
+
+		if (t->closed || ctx == NULL)
+			continue;
+		fn = natives_get(ctx, "__vitaBlobMine");
+		if (!JS_IsFunction(ctx, fn)) {
+			JS_FreeValue(ctx, fn);
+			continue;
+		}
+		arg = JS_NewString(ctx, nsurl_access(url));
+		r = JS_Call(ctx, fn, JS_UNDEFINED, 1, &arg);
+		JS_FreeValue(ctx, arg);
+		JS_FreeValue(ctx, fn);
+		if (JS_IsException(r)) {
+			JS_FreeValue(ctx, JS_GetException(ctx));
+			continue;
+		}
+		mine = JS_VALUE_GET_TAG(r) == JS_TAG_BOOL &&
+			JS_VALUE_GET_BOOL(r);
+		JS_FreeValue(ctx, r);
+		if (mine) {
+			c = policy_page(t);
+			*csp = c != NULL ? csp_ref(c->csp) : NULL;
+			return true;
+		}
+	}
+	return false;
+}
+
 void js_initialise(void)
 {
 	if (vitasurf_schedule_page_callback != NULL)
