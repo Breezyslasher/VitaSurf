@@ -127,7 +127,7 @@ Joiners, marks of direction, variation selectors, fillers and tags take no room 
 
 `tests/font/measured/line-breaks.html` (69 answers, Chromium's) needs a real font: `VITASURF_MONKEY_FONT=resources/fonts` measures text with DejaVu Sans in the harness, and Chrome sets the same font, so text can be compared with it. Of 1,200 random paragraphs 91 differ by more than 2 pixels, for whole-pixel letter widths.
 
-An inline's background, border and rectangles, and a text range's, go round its own letters, as tall as its font's ascent and descent, whatever the line height or what is in it (`box_inline_letters`, `box_text_letters` in `box_inspect.c`, patch 0862; `tests/font/measured/inline-rects.html`, `tests/paint/inline-letters.html`). They had been as tall as the line, so a highlight over two lines had no gap and a code tag filled its line. Its bbox takes in letters a tight line height is less than. Without a font's metrics, as in the harness by default, letters are 0.93 and 0.24 of an em about the baseline.
+An inline's background, border and rectangles, and a text range's, go round its own letters, as tall as its font's ascent and descent, whatever the line height or what is in it (`box_inline_letters`, `box_text_letters` in `box_inspect.c`, patch 0862; `tests/font/measured/inline-rects.html`, `tests/paint/inline-letters.html`). They had been as tall as the line, so a highlight over two lines had no gap and a code tag filled its line. Its bbox takes in letters a tight line height is less than. Without a font's metrics, as in the harness by default, letters are 0.93 and 0.24 of an em about the baseline. So they do at a line height of 0, as an advertisement's fitted button has, where a box of no height had been taken for one with nothing in it and the lower half of the letters was not painted; only a line of nothing but spaces and empty inlines has none (`box_line_lettered`, `tests/css/line-height-nought.html`, `tests/paint/line-height-nought.html`).
 
 The random layouts these came from (blocks, margins from -20 to 30, floats, `clear: left`, `overflow: hidden`, compared to a pixel) differed in 868 of 1,200 and now in 130. What is left is negative margins through nested boxes that clear, and a float's own container under a box with a formatting context that clears.
 
@@ -196,6 +196,8 @@ tall. `html` and `body` are as tall as what is in them; only in quirks mode do
 they fill the window. The root's `scrollHeight` (the body's in quirks mode) is
 the page's, no less than the window's (`win_vita_box`). A frame's srcdoc is
 never in quirks mode (`html_quirks_now`).
+
+An element's scrolling area has the floats in it that a block round it holds (`layout_floats_extent`), so a block of nothing but floats says how far to open it (`tests/dom/scroll-height-floats.html`). `getClientRects` has a rectangle for a box of no size, which jQuery's `:visible` goes by, and none for `display: contents` (`tests/dom/rects-of-no-size.html`).
 
 Margins stop at a multi-column box and a vertical one (`layout_next_margin_block`,
 patch 0816), as at any box with a formatting context of its own. Going into one

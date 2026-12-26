@@ -242,7 +242,8 @@ P.getClientRects=function(){
  var a=NV.__vitaInlineRects(this),r;
  if(a)return pageRects(a);
  if((r=svgRect(this)))return [this.getBoundingClientRect()];
- r=this.getBoundingClientRect();return r.width||r.height?[r]:[];};
+ /* one of no size too, for a box of none: jQuery's :visible goes by it */
+ r=this.getBoundingClientRect();return r.width||r.height||NV.__vitaBox(this)?[r]:[];};
 P.focus=P.blur=P.select=function(){};
 /* CSSOM View's scroll into view: each box around the element that scrolls,
    then the page, by as much as puts the element where it is asked for, less

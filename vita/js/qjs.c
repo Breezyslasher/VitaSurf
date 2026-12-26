@@ -33288,7 +33288,7 @@ static JSValue win_vita_inline_rects(JSContext *ctx, JSValueConst this_val,
 	thread = node_window(thread, node);
 	layout_flush_node(thread, node);
 	if (!layout_current(thread) || (box = box_for_node(node)) == NULL ||
-	    !inline_plain(box)) {
+	    (box->flags & DISPLAY_CONTENTS) || !inline_plain(box)) {
 		return JS_NULL;
 	}
 	arr = JS_NewArray(ctx);
