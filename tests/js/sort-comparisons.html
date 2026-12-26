@@ -1,0 +1,80 @@
+<!doctype html>
+<!-- Array.prototype.sort() makes the comparisons V8 makes, in its order (VitaSurf): a list in order, or the other way round, is seen to be in one pass, and a comparator that is not consistent, as one that gives a boolean, sorts as it does in Chrome. The expected numbers, a hash of every pair compared and of the order left, are V8's. -->
+<body><script>
+var seed=7;function R(n){seed=(seed*1103515245+12345)&0x7fffffff;return (seed>>8)%n;}
+function H(h,x){return (Math.imul(h,31)+x)|0;}
+var kinds=['random','sorted','reverse','few','runs','nearly','saw','equal'],cmps={
+ num:function(a,b){return a.k-b.k;},bool:function(a,b){return a.k>b.k;},boolr:function(a,b){return a.k<b.k;},
+ le:function(a,b){return a.k<=b.k?-1:1;},wild:function(){return R(3)-1;},neg:function(){return -1;},nan:function(){return NaN;}};
+function mk(kind,n){var a=[],i;for(i=0;i<n;i++)a.push({i:i,k:kind=='random'?R(1e6):kind=='sorted'?i:kind=='reverse'?n-i:kind=='few'?R(5):
+ kind=='runs'?(i%200)*7+(i/200|0):kind=='nearly'?(R(20)?i:R(n)):kind=='saw'?(i<n/2?i*2:(n-i)*2+1):1});return a;}
+var got=[];
+kinds.forEach(function(kd){for(var c in cmps){var all=0,calls=0;for(var t=0;t<12;t++){var n=t<6?R(70):R(900),a=mk(kd,n),f=cmps[c],h=0;
+ a.sort(function(x,y){calls++;h=H(H(h,x.i),y.i);return f(x,y);});for(var i=0;i<n;i++)h=H(h,a[i].i);all=H(all,h);}
+ got.push(kd+' '+c+' '+calls+' '+all);}});
+var z=mk('random',200);z.sort(function(x,y){z.length=0;return x.k-y.k;});got.push('emptied '+z.length+' '+z.map(function(x){return x.i;}).reduce(H,0));
+z=mk('random',300);var m=0;try{z.sort(function(x,y){if(++m===99)throw 1;return x.k-y.k;});}catch(e){}got.push('threw '+m+' '+z.map(function(x){return x.i;}).reduce(H,0));
+got.push('default '+[3,,undefined,1,,2,'b',100,null].sort().map(String).join());
+var want=[
+ "random num 21335 -535932003",
+ "random bool 2289 255090541",
+ "random boolr 2308 345789356",
+ "random le 22543 731072955",
+ "random wild 16264 -572080845",
+ "random neg 1928 -781302519",
+ "random nan 3635 602176955",
+ "sorted num 3170 -984546466",
+ "sorted bool 3424 -1698462244",
+ "sorted boolr 3731 -1020458576",
+ "sorted le 2491 733776889",
+ "sorted wild 16774 849758111",
+ "sorted neg 3387 1650709507",
+ "sorted nan 3495 1942855552",
+ "reverse num 3009 -2027084089",
+ "reverse bool 3344 1802554487",
+ "reverse boolr 3575 -1982007995",
+ "reverse le 3173 -1719030662",
+ "reverse wild 15014 -1640676096",
+ "reverse neg 3117 898624522",
+ "reverse nan 2619 1536166658",
+ "few num 21371 1298443609",
+ "few bool 2694 861492411",
+ "few boolr 2984 -1371711411",
+ "few le 13672 -861424379",
+ "few wild 23943 -2127522416",
+ "few neg 2535 -1006596994",
+ "few nan 3464 129090161",
+ "runs num 9228 -983483457",
+ "runs bool 1993 1092140982",
+ "runs boolr 3218 -2124689884",
+ "runs le 7215 -1723278311",
+ "runs wild 17566 1834251171",
+ "runs neg 2987 2039942333",
+ "runs nan 2284 528080240",
+ "nearly num 13096 -1708474553",
+ "nearly bool 3150 -814696884",
+ "nearly boolr 3771 -1968754362",
+ "nearly le 12810 -1727236588",
+ "nearly wild 14118 -2139967253",
+ "nearly neg 3665 -2147033077",
+ "nearly nan 2900 -1238838079",
+ "saw num 5245 323687149",
+ "saw bool 2657 532820067",
+ "saw boolr 2321 71271605",
+ "saw le 5606 -887317364",
+ "saw wild 11252 1941822257",
+ "saw neg 2003 267310872",
+ "saw nan 3347 1934118698",
+ "equal num 2541 647913649",
+ "equal bool 2433 -1221949048",
+ "equal boolr 1630 -2134951643",
+ "equal le 2230 1743546091",
+ "equal wild 17924 -831686164",
+ "equal neg 2776 1489716209",
+ "equal nan 2341 298817990",
+ "emptied 200 1983246902",
+ "threw 99 -466969450",
+ "default 1,100,2,3,b,null,undefined,,"];
+want.forEach(function(w,i){console.log((got[i]===w?'PASS ':'FAIL ')+w+(got[i]===w?'':': '+got[i]));});
+if(got.length!==want.length)console.log('FAIL '+got.length+' answers, want '+want.length);
+</script></body>
