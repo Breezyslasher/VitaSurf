@@ -1,0 +1,213 @@
+diff --git a/src/parse/language.c b/src/parse/language.c
+index 42fa431..1a7517b 100644
+--- a/src/parse/language.c
++++ b/src/parse/language.c
+@@ -4601,7 +4601,9 @@ fail:
+  * only for itself; Selectors 4 gives :is() and :not() the most specific
+  * of their arguments, in every one of them. Nested :is(), :not() and
+  * :has() count for their own most specific argument, :where() for
+- * nothing, and any other functional pseudo-class as one.
++ * nothing, and any other functional pseudo-class as one. An id is a B here,
++ * as css__stylesheet_selector_append_specific() has it, A being a style
++ * attribute's: a class in an :is() had outranked any number out of it.
+  */
+ static uint32_t groupMostSpecific(const parserutils_vector *vector,
+ 		int32_t ctx, int32_t *end)
+@@ -4622,13 +4624,13 @@ static uint32_t groupMostSpecific(const parserutils_vector *vector,
+ 			continue;
+ 		}
+ 		if (t->type == CSS_TOKEN_HASH) {
+-			cur += CSS_SPECIFICITY_A;
++			cur += CSS_SPECIFICITY_B;
+ 			ctx++;
+ 		} else if (tokenIsChar(t, '.')) {
+-			cur += CSS_SPECIFICITY_B;
++			cur += CSS_SPECIFICITY_C;
+ 			ctx += 2;
+ 		} else if (tokenIsChar(t, '[')) {
+-			cur += CSS_SPECIFICITY_B;
++			cur += CSS_SPECIFICITY_C;
+ 			for (ctx++; (t = parserutils_vector_peek(vector,
+ 					ctx)) != NULL; ctx++) {
+ 				if (tokenIsChar(t, ']')) {
+@@ -4639,7 +4641,7 @@ static uint32_t groupMostSpecific(const parserutils_vector *vector,
+ 		} else if (tokenIsChar(t, ':')) {
+ 			t = parserutils_vector_peek(vector, ctx + 1);
+ 			if (t != NULL && tokenIsChar(t, ':')) {
+-				cur += CSS_SPECIFICITY_C;
++				cur += CSS_SPECIFICITY_D;
+ 				ctx += 2;
+ 				t = parserutils_vector_peek(vector, ctx);
+ 				if (t != NULL && t->type == CSS_TOKEN_FUNCTION) {
+@@ -4663,17 +4665,17 @@ static uint32_t groupMostSpecific(const parserutils_vector *vector,
+ 					cur += groupMostSpecific(vector, after,
+ 							&after);
+ 				} else {
+-					cur += CSS_SPECIFICITY_B;
++					cur += CSS_SPECIFICITY_C;
+ 					skipToCloseParen(vector, &after);
+ 					after++;
+ 				}
+ 				ctx = after;
+ 			} else {
+-				cur += CSS_SPECIFICITY_B;
++				cur += CSS_SPECIFICITY_C;
+ 				ctx += 2;
+ 			}
+ 		} else if (t->type == CSS_TOKEN_IDENT) {
+-			cur += CSS_SPECIFICITY_C;
++			cur += CSS_SPECIFICITY_D;
+ 			ctx++;
+ 		} else if (t->type == CSS_TOKEN_FUNCTION || tokenIsChar(t, '(')) {
+ 			ctx++;
+@@ -4804,9 +4806,12 @@ static css_error parseAppendArgument(css_language *c,
+ 			dropPrefixChain(c);
+ 			return CSS_INVALID;
+ 		}
+-		if (which == WHERE_FN)
+-			(*parent)->specificity = before;
+-		else
++		/* the compounds in front count in this one, as the whole of
++		 * the argument, or not at all */
++		for (n = prefix_n; n < c->prefix_n; n++)
++			c->prefix[n]->specificity = 0;
++		(*parent)->specificity = before;
++		if (which != WHERE_FN)
+ 			groupSpecificity(*parent, before, most);
+ 		return CSS_OK;
+ 	}
+diff --git a/src/parse/nesting.c b/src/parse/nesting.c
+index 9fb387a..c5b0f86 100644
+--- a/src/parse/nesting.c
++++ b/src/parse/nesting.c
+@@ -858,6 +858,76 @@ static bool sel_ws(char c)
+ 	return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f';
+ }
+ 
++static bool sel_prefix(const char *s, size_t n, const char *p);
++
++/** Whether a character is of a name in a selector. */
++static bool sel_name(char c)
++{
++	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
++			(c >= '0' && c <= '9') || c == '-' || c == '_' ||
++			c == '\\' || (unsigned char) c >= 0x80;
++}
++
++/**
++ * The specificity of the most specific selector of a list, as its ids times
++ * 65536, its classes times 256 and its types (VitaSurf), for which argument
++ * of a :not() counts.
++ */
++static unsigned long sel_weight(const char *s, size_t n)
++{
++	unsigned long most = 0, cur = 0;
++	size_t i = 0;
++
++	while (i < n) {
++		char c = s[i];
++
++		if (c == ',') {
++			if (cur > most)
++				most = cur;
++			cur = 0;
++			i++;
++		} else if (c == '[') {
++			const char *end = memchr(s + i, ']', n - i);
++
++			cur += 256;
++			i = end != NULL ? (size_t) (end - s) + 1 : n;
++		} else if (c == '(') {
++			size_t end = sel_close(s, n, i);
++
++			i = end != 0 ? end : n;
++		} else if (c == '#' || c == '.' || c == ':' || sel_name(c)) {
++			size_t at = i, end;
++			bool pseudo = c == ':', type = sel_name(c);
++
++			while (i < n && (s[i] == '#' || s[i] == '.' ||
++					s[i] == ':') && i - at < 2)
++				i++;
++			while (i < n && sel_name(s[i]))
++				i += s[i] == '\\' && i + 1 < n ? 2 : 1;
++			if (i == at)
++				i++;
++			end = i < n && s[i] == '(' ? sel_close(s, n, i) : 0;
++			if (type || (pseudo && s[at + 1] == ':'))
++				cur += 1;
++			else if (c == '#')
++				cur += 65536;
++			else if (pseudo && end != 0 &&
++					(sel_prefix(s + at, n - at, ":is(") ||
++					 sel_prefix(s + at, n - at, ":not(") ||
++					 sel_prefix(s + at, n - at, ":has(")))
++				cur += sel_weight(s + i + 1, end - i - 2);
++			else if (!(pseudo && sel_prefix(s + at, n - at,
++					":where(")))
++				cur += 256;
++			if (end != 0)
++				i = end;
++		} else {
++			i++;
++		}
++	}
++	return cur > most ? cur : most;
++}
++
+ /** Whether a selector has a combinator outside its parentheses. */
+ static bool sel_has_combinator(const char *s, size_t n)
+ {
+@@ -1101,7 +1171,7 @@ static void sel_rewrite_prelude(struct sbuf *b, const char *s, size_t n)
+ 			const char *it[SEL_MAX_ITEMS], *sub[SEL_MAX_ITEMS];
+ 			size_t il[SEL_MAX_ITEMS], sl[SEL_MAX_ITEMS];
+ 			int k, m, j, total = 0;
+-			bool ok = end != 0, group;
++			bool ok = end != 0, group, nought = false;
+ 			struct sbuf inner = { NULL, 0, 0, false };
+ 
+ 			/* the argument, with its own any() forms rewritten */
+@@ -1125,6 +1195,7 @@ static void sel_rewrite_prelude(struct sbuf *b, const char *s, size_t n)
+ 					       it[0][1] == 'I') ? 3 : 6;
+ 
+ 				if (sel_close(it[0], il[0], open) == il[0]) {
++					nought = open == 6;	/* :where() */
+ 					k = sel_split(it[0] + open + 1,
+ 						      il[0] - open - 2,
+ 						      it, il, SEL_MAX_ITEMS);
+@@ -1156,19 +1227,34 @@ static void sel_rewrite_prelude(struct sbuf *b, const char *s, size_t n)
+ 				/* each item its own :not(), and one with a
+ 				 * combinator in it, or more than one simple
+ 				 * selector, :-vita-not(), which takes a
+-				 * complex selector (VitaSurf) */
++				 * complex selector (VitaSurf). The list counts
++				 * as its most specific item: the others go in
++				 * a :where() */
++				int most = 0;
++
++				for (j = 1; j < k; j++)
++					if (sel_weight(it[j], il[j]) >
++							sel_weight(it[most],
++								il[most]))
++						most = j;
+ 				for (j = 0; j < k; j++) {
+ 					bool cx = sel_has_combinator(it[j],
+ 							il[j]) ||
+ 						sel_is_compound(it[j], il[j]) ||
+ 						sel_is_group(it[j], il[j]);
+ 
++					bool where = !cx && (nought ||
++							j != most);
++
++					if (where)
++						sb_put(b, ":where(", 7);
+ 					if (cx)
+ 						sb_put(b, ":-vita-not(", 11);
+ 					else
+ 						sb_put(b, ":not(", 5);
+ 					sb_put(b, it[j], il[j]);
+-					sb_put(b, ")", 1);
++					sb_put(b, where ? "))" : ")",
++							where ? 2 : 1);
+ 				}
+ 			} else if (end != 0) {
+ 				sb_put(b, ":not(", 5);

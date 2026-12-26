@@ -160,6 +160,8 @@ A custom property may have an empty value: `--tw-ring-inset: ;` is a value, and 
 
 An argument with a combinator is asked of the element whole wherever there is anything to the left of the `:is()` or `:where()`, a combinator included. Tailwind's typography is all of the form `.prose :where(.prose > :first-child)`, and none of it had matched. `tests/css/is-where-complex.html`.
 
+A list in an `:is()`, `:not()` or `:has()` counts as its most specific argument and a `:where()` as nothing. `groupMostSpecific` reads that off the tokens, by libcss's levels (an id is `CSS_SPECIFICITY_B`, A being a style attribute's): it had been a level out, so a class in an `:is()` outranked any number of classes, and Live Science's header fell apart. A `:not()` of a list is written out as one `:not()` for each item (`nesting.c`), all but the most specific in a `:where()` (`sel_weight`), where they had been added up. The compounds in front of the last in `:is(.a .b)` count in the last. `tests/css/specificity.html`, 64 selectors.
+
 ### Translations after a turn (patch 0898)
 
 `rotate(45deg) translate(-50%, -50%)`, as most drawn checkbox ticks have it, moves a box along each axis by a share of its width and one of its height. A transform's two lengths hold only a share of the axis's own side, so the rest, and pixels beside a length of another unit, are in `more` (`css_computed_transform_more`), kept in the string a transform out of the page has; it does not make the box one. `layout_transform_offset` adds it. The `rotate` and `scale` properties go through the same (`composed_transform`), and `getComputedStyle().transform` is of the property alone (`css_computed_transform_alone`), its percentages of the border box. `tests/css/transform-percent-order.html`.
