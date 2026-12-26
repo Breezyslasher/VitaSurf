@@ -13,7 +13,6 @@
 #include <unistd.h>
 #include "quickjs.h"
 #include "vita_dialog.h"
-void vita_subtle_register(JSContext *ctx, JSValueConst global) { (void)ctx; (void)global; }
 const char *volatile vita_c_where;
 unsigned int vita_main_stack_bytes = 8u << 20;
 void vita_js_report_profile(void);

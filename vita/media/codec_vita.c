@@ -148,7 +148,10 @@ bool backend_video_supported(enum media_codec c, int profile, int level,
 	    profile != 88) {
 		return false;
 	}
-	return width <= AVC_MAX_W && height <= AVC_MAX_H;
+	/* a phone's upright video is as many pixels, the other way up; what
+	 * the decoder will not open it says so of (backend_vdec_open) */
+	return (width <= AVC_MAX_W && height <= AVC_MAX_H) ||
+		(width <= AVC_MAX_H && height <= AVC_MAX_W);
 }
 
 static bool lib_init(int w, int h, int refs)
@@ -233,6 +236,7 @@ struct backend_vdec *backend_vdec_open(const struct media_track_info *info,
 	v->config_len = info->config_len;
 	if (!lib_init(v->w, v->h, refs)) {
 		snprintf(why, why_len, "the video decoder would not start");
+		free(v->config_copy);
 		free(v);
 		return NULL;
 	}

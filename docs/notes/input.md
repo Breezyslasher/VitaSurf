@@ -41,6 +41,8 @@ A field's keyboard opens from the scheduler once the tap's events are over, for 
 
 A Cloudflare check ("Just a moment...") that comes round again, or is still there after a minute and has done nothing, nor been tapped, for 20 seconds (`check_working`; it works for minutes on the Vita, and Retry throws that away) or has gone on for five minutes, asks whether to retry or go back (`check_loaded`, `vita_menu_check_prompt`), and FlareSolverr, where one is set up, is asked on a thread of its own and polled (`vita_flaresolverr_start`, `_poll`), where the browser had stood still for it.
 
+Cloudflare's own test keys show how the widget fares without a site: `1x00000000000000000000AA` passes, `2x00000000000000000000AB` fails, `3x00000000000000000000FF` asks for a tap. In the harness each now ends as in Chrome, the box, the tap and the tick with it. They say nothing of what a real check decides.
+
 ## Settings
 
 The Start menu's Settings (`vita/input/vita_settings.c`) holds every switch, by category (Pages, Network, Images and video, Log), each with what it does and when it takes effect: the NetSurf options it changes are saved in the user's Choices file, and the rest are still the flag files in the data directory (`enum vita_flag` in `vita_platform.h`: `vita_flag_saved`, `vita_flag_at_start`, `vita_flag_save`), each read once, so a file dropped there from a PC still counts. One read only as the browser starts (a thread made or not, the log's level) says what it will be at the next start and what this run uses; the rest are asked each time they are used.

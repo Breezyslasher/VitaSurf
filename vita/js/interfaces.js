@@ -696,7 +696,10 @@ ownMethods();
  for(k in HOW)if(HOW[k]!==2&&k!=='indexedDB')WAS[k]=W[k];
  ['document','window','navigator','history','customElements','crypto',
   'crossOriginIsolated','originAgentCluster'].forEach(function(k){
-  if(HAS.call(W,k))define(W,k,{writable:false});});
+  /* an accessor has no value to keep, and made a value was undefined: every
+     page's crypto on the Vita, and in no test, as the harness had none */
+  var d=Object.getOwnPropertyDescriptor(W,k);
+  if(d&&'value' in d)define(W,k,{writable:false});});
  define(W,'console',{enumerable:false});
  define(W,'queueMicrotask',{enumerable:true});
  function called(f,name){

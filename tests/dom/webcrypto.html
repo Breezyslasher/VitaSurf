@@ -10,6 +10,8 @@ function ok(n,c){var m=(c?"PASS ":"FAIL ")+n;console.log(m);var d=document.creat
 var S = crypto.subtle, te = new TextEncoder(), iv = new Uint8Array(12);
 function hex(b){return Array.from(new Uint8Array(b)).map(function(x){return (x+256).toString(16).slice(1);}).join('');}
 ok("crypto.subtle is a SubtleCrypto", Object.prototype.toString.call(S) === '[object SubtleCrypto]');
+var cd = Object.getOwnPropertyDescriptor(window, 'crypto');
+ok("window.crypto is an accessor to a script that asks", cd && typeof cd.get === 'function' && cd.get.call(window) === crypto);
 ok("the registration hook is gone", typeof window.__vitaRegisterKeyClone === 'undefined');
 S.digest('SHA-256', te.encode('abc')).then(function (d) {
  ok("SHA-256 of abc", hex(d) === 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad');

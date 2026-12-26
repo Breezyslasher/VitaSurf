@@ -1,0 +1,453 @@
+diff --git a/quickjs.c b/quickjs.c
+index 769841e..3d0b02f 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -51195,7 +51195,6 @@ exception:
+ typedef struct ValueSlot {
+     JSValue val;
+     JSString *str;
+-    int64_t pos;
+ } ValueSlot;
+ 
+ struct array_sort_context {
+@@ -51255,17 +51254,405 @@ static int js_array_cmp_generic(const void *a, const void *b, void *opaque) {
+         }
+         cmp = js_string_compare(ap->str, bp->str);
+     }
+-    if (cmp != 0)
+-        return cmp;
++    return cmp;
+ cmp_same:
+-    /* make sort stable: compare array offsets */
+-    return (ap->pos > bp->pos) - (ap->pos < bp->pos);
++    return 0;
+ 
+ exception:
+     psc->exception = 1;
+     return 0;
+ }
+ 
++/*
++ * The merge sort V8 has (Tim Peters's), comparison for comparison
++ * (VitaSurf). The page's comparator is nearly all a sort costs, and a list
++ * already in order, or put together from lists that are, is common: it is
++ * seen to be in one pass, where the quicksort made some n log n calls.
++ * With the same comparisons in the same order, a comparator that is not
++ * consistent, as the many that give a boolean, sorts as it does there.
++ * Every step leaves the slots a permutation of what they were, whatever
++ * the comparator answers, so one that threw needs no care: the rest are
++ * answered 0 without it.
++ */
++#define TIM_MIN_GALLOP 7
++/* each run is longer than the two after it together, so 2^64 take fewer */
++#define TIM_RUNS 90
++
++typedef struct TimSort {
++    struct array_sort_context *psc;
++    ValueSlot *w, *temp;
++    int64_t temp_size;
++    int64_t base[TIM_RUNS], len[TIM_RUNS];
++    int n_runs;
++    int64_t min_gallop;
++} TimSort;
++
++static inline int tim_cmp(TimSort *t, const ValueSlot *a, const ValueSlot *b)
++{
++    return js_array_cmp_generic(a, b, t->psc);
++}
++
++static inline void tim_move(ValueSlot *d, const ValueSlot *s, int64_t n)
++{
++    memmove(d, s, (size_t)n * sizeof(*d));
++}
++
++static bool tim_temp(TimSort *t, int64_t n)
++{
++    ValueSlot *p;
++
++    if (n <= t->temp_size)
++        return true;
++    p = js_realloc(t->psc->ctx, t->temp, (size_t)n * sizeof(*p));
++    if (!p) {
++        t->psc->exception = 1;
++        return false;
++    }
++    t->temp = p;
++    t->temp_size = n;
++    return true;
++}
++
++/* how long the run at lo is, one going strictly down turned round */
++static int64_t tim_run(TimSort *t, int64_t lo, int64_t hi)
++{
++    ValueSlot *w = t->w, x;
++    int64_t i, j, k;
++    bool down;
++
++    if (lo + 1 == hi)
++        return 1;
++    down = tim_cmp(t, &w[lo + 1], &w[lo]) < 0;
++    for (i = lo + 2; i < hi; i++) {
++        if ((tim_cmp(t, &w[i], &w[i - 1]) < 0) != down)
++            break;
++    }
++    if (down) {
++        for (k = lo, j = i - 1; k < j; k++, j--) {
++            x = w[k];
++            w[k] = w[j];
++            w[j] = x;
++        }
++    }
++    return i - lo;
++}
++
++static void tim_insert(TimSort *t, int64_t lo, int64_t start, int64_t hi)
++{
++    ValueSlot *w = t->w, x;
++    int64_t left, right, mid;
++
++    for (; start < hi; start++) {
++        left = lo;
++        right = start;
++        x = w[start];
++        while (left < right) {
++            mid = left + ((right - left) >> 1);
++            if (tim_cmp(t, &x, &w[mid]) < 0)
++                right = mid;
++            else
++                left = mid + 1;
++        }
++        tim_move(&w[left + 1], &w[left], start - left);
++        w[left] = x;
++    }
++}
++
++/* where in the n slots at a key goes, looked for from hint: before those
++   it is equal to, or with after set, after them */
++static int64_t tim_gallop(TimSort *t, const ValueSlot *key, const ValueSlot *a,
++                          int64_t n, int64_t hint, bool after)
++{
++    int64_t last = 0, ofs = 1, max, m;
++    bool up;
++
++#define TIM_PAST(i) (after ? !(tim_cmp(t, key, &a[i]) < 0) \
++                           : tim_cmp(t, &a[i], key) < 0)
++    up = TIM_PAST(hint);
++    max = up ? n - hint : hint + 1;
++    while (ofs < max) {
++        if (TIM_PAST(up ? hint + ofs : hint - ofs) != up)
++            break;
++        last = ofs;
++        ofs = ofs * 2 + 1;
++    }
++    if (ofs > max)
++        ofs = max;
++    if (up) {
++        last += hint;
++        ofs += hint;
++    } else {
++        m = last;
++        last = hint - ofs;
++        ofs = hint - m;
++    }
++    last++;
++    while (last < ofs) {
++        m = last + ((ofs - last) >> 1);
++        if (TIM_PAST(m))
++            last = m + 1;
++        else
++            ofs = m;
++    }
++#undef TIM_PAST
++    return ofs;
++}
++
++/* merge the na slots at a with the nb after them, the first the shorter */
++static void tim_merge_low(TimSort *t, ValueSlot *a, int64_t na, ValueSlot *b,
++                          int64_t nb)
++{
++    ValueSlot *d = a, *c;
++    int64_t gallop = t->min_gallop, wa, wb;
++    bool first;
++
++    if (!tim_temp(t, na))
++        return;
++    c = t->temp;
++    tim_move(c, a, na);
++    *d++ = *b++;
++    if (--nb == 0)
++        goto succeed;
++    if (na == 1)
++        goto copy_b;
++    for (;;) {
++        wa = wb = 0;
++        for (;;) {
++            if (tim_cmp(t, b, c) < 0) {
++                *d++ = *b++;
++                wb++;
++                wa = 0;
++                if (--nb == 0)
++                    goto succeed;
++                if (wb >= gallop)
++                    break;
++            } else {
++                *d++ = *c++;
++                wa++;
++                wb = 0;
++                if (--na == 1)
++                    goto copy_b;
++                if (wa >= gallop)
++                    break;
++            }
++        }
++        gallop++;
++        first = true;
++        while (wa >= TIM_MIN_GALLOP || wb >= TIM_MIN_GALLOP || first) {
++            first = false;
++            gallop = gallop > 2 ? gallop - 1 : 1;
++            t->min_gallop = gallop;
++            wa = tim_gallop(t, b, c, na, 0, true);
++            if (wa > 0) {
++                tim_move(d, c, wa);
++                d += wa;
++                c += wa;
++                na -= wa;
++                if (na == 1)
++                    goto copy_b;
++                /* only a comparator that is not consistent gets here */
++                if (na == 0)
++                    goto succeed;
++            }
++            *d++ = *b++;
++            if (--nb == 0)
++                goto succeed;
++            wb = tim_gallop(t, c, b, nb, 0, false);
++            if (wb > 0) {
++                tim_move(d, b, wb);
++                d += wb;
++                b += wb;
++                nb -= wb;
++                if (nb == 0)
++                    goto succeed;
++            }
++            *d++ = *c++;
++            if (--na == 1)
++                goto copy_b;
++        }
++        gallop++;
++        t->min_gallop = gallop;
++    }
++succeed:
++    if (na > 0)
++        tim_move(d, c, na);
++    return;
++copy_b:
++    /* the last of the first goes after all that is left of the second */
++    tim_move(d, b, nb);
++    d[nb] = *c;
++}
++
++/* the same, the second the shorter, from the end */
++static void tim_merge_high(TimSort *t, ValueSlot *a, int64_t na, ValueSlot *b,
++                           int64_t nb)
++{
++    ValueSlot *d = b + nb - 1, *temp, *c, *e;
++    int64_t gallop = t->min_gallop, wa, wb;
++    bool first;
++
++    if (!tim_temp(t, nb))
++        return;
++    temp = t->temp;
++    tim_move(temp, b, nb);
++    c = temp + nb - 1;
++    e = a + na - 1;
++    *d-- = *e--;
++    if (--na == 0)
++        goto succeed;
++    if (nb == 1)
++        goto copy_a;
++    for (;;) {
++        wa = wb = 0;
++        for (;;) {
++            if (tim_cmp(t, c, e) < 0) {
++                *d-- = *e--;
++                wa++;
++                wb = 0;
++                if (--na == 0)
++                    goto succeed;
++                if (wa >= gallop)
++                    break;
++            } else {
++                *d-- = *c--;
++                wb++;
++                wa = 0;
++                if (--nb == 1)
++                    goto copy_a;
++                if (wb >= gallop)
++                    break;
++            }
++        }
++        gallop++;
++        first = true;
++        while (wa >= TIM_MIN_GALLOP || wb >= TIM_MIN_GALLOP || first) {
++            first = false;
++            gallop = gallop > 2 ? gallop - 1 : 1;
++            t->min_gallop = gallop;
++            wa = na - tim_gallop(t, c, a, na, na - 1, true);
++            if (wa > 0) {
++                d -= wa;
++                e -= wa;
++                tim_move(d + 1, e + 1, wa);
++                na -= wa;
++                if (na == 0)
++                    goto succeed;
++            }
++            *d-- = *c--;
++            if (--nb == 1)
++                goto copy_a;
++            wb = nb - tim_gallop(t, e, temp, nb, nb - 1, false);
++            if (wb > 0) {
++                d -= wb;
++                c -= wb;
++                tim_move(d + 1, c + 1, wb);
++                nb -= wb;
++                if (nb == 1)
++                    goto copy_a;
++                if (nb == 0)
++                    goto succeed;
++            }
++            *d-- = *e--;
++            if (--na == 0)
++                goto succeed;
++        }
++        gallop++;
++        t->min_gallop = gallop;
++    }
++succeed:
++    if (nb > 0)
++        tim_move(d - (nb - 1), temp, nb);
++    return;
++copy_a:
++    d -= na;
++    e -= na;
++    tim_move(d + 1, e + 1, na);
++    *d = *c;
++}
++
++static void tim_merge_at(TimSort *t, int i)
++{
++    ValueSlot *w = t->w;
++    int64_t a = t->base[i], na = t->len[i], b = t->base[i + 1],
++            nb = t->len[i + 1], k;
++
++    t->len[i] = na + nb;
++    if (i == t->n_runs - 3) {
++        t->base[i + 1] = t->base[i + 2];
++        t->len[i + 1] = t->len[i + 2];
++    }
++    t->n_runs--;
++    /* what of the first is before all the second is where it belongs, and
++       what of the second is after all the first */
++    k = tim_gallop(t, &w[b], &w[a], na, 0, true);
++    a += k;
++    na -= k;
++    if (na == 0)
++        return;
++    nb = tim_gallop(t, &w[a + na - 1], &w[b], nb, nb - 1, false);
++    if (nb == 0)
++        return;
++    if (na <= nb)
++        tim_merge_low(t, &w[a], na, &w[b], nb);
++    else
++        tim_merge_high(t, &w[a], na, &w[b], nb);
++}
++
++static bool tim_apart(const TimSort *t, int n)
++{
++    return n < 2 || t->len[n - 2] > t->len[n - 1] + t->len[n];
++}
++
++static void js_tim_sort(ValueSlot *w, int64_t n, struct array_sort_context *psc)
++{
++    TimSort t;
++    int64_t lo = 0, left = n, min_run = n, run, r = 0;
++    int i;
++
++    if (n < 2)
++        return;
++    t.psc = psc;
++    t.w = w;
++    t.temp = NULL;
++    t.temp_size = 0;
++    t.n_runs = 0;
++    t.min_gallop = TIM_MIN_GALLOP;
++    while (min_run >= 64) {
++        r |= min_run & 1;
++        min_run >>= 1;
++    }
++    min_run += r;
++    while (left > 0 && !psc->exception) {
++        run = tim_run(&t, lo, lo + left);
++        if (run < min_run) {
++            r = min_run < left ? min_run : left;
++            tim_insert(&t, lo, lo + run, lo + r);
++            run = r;
++        }
++        t.base[t.n_runs] = lo;
++        t.len[t.n_runs++] = run;
++        while (t.n_runs > 1) {
++            i = t.n_runs - 2;
++            if (!tim_apart(&t, i + 1) || !tim_apart(&t, i)) {
++                if (t.len[i - 1] < t.len[i + 1])
++                    i--;
++            } else if (t.len[i] > t.len[i + 1]) {
++                break;
++            }
++            tim_merge_at(&t, i);
++        }
++        lo += run;
++        left -= run;
++    }
++    while (t.n_runs > 1 && !psc->exception) {
++        i = t.n_runs - 2;
++        if (i > 0 && t.len[i - 1] < t.len[i + 1])
++            i--;
++        tim_merge_at(&t, i);
++    }
++    js_free(psc->ctx, t.temp);
++}
++
+ static JSValue js_array_sort(JSContext *ctx, JSValueConst this_val,
+                              int argc, JSValueConst *argv)
+ {
+@@ -51308,10 +51695,9 @@ static JSValue js_array_sort(JSContext *ctx, JSValueConst this_val,
+             continue;
+         }
+         array[pos].str = NULL;
+-        array[pos].pos = i;
+         pos++;
+     }
+-    rqsort(array, pos, sizeof(*array), js_array_cmp_generic, &asc);
++    js_tim_sort(array, pos, &asc);
+     if (asc.exception)
+         goto exception;
+ 
+@@ -51319,13 +51705,11 @@ static JSValue js_array_sort(JSContext *ctx, JSValueConst this_val,
+     while (n < pos) {
+         if (array[n].str)
+             JS_FreeValue(ctx, JS_MKPTR(JS_TAG_STRING, array[n].str));
+-        if (array[n].pos == n) {
+-            JS_FreeValue(ctx, array[n].val);
+-        } else {
+-            if (JS_SetPropertyInt64(ctx, obj, n, array[n].val) < 0) {
+-                n++;
+-                goto exception;
+-            }
++        /* one that has not moved too, as the comparator may have changed the
++           array (VitaSurf) */
++        if (JS_SetPropertyInt64(ctx, obj, n, array[n].val) < 0) {
++            n++;
++            goto exception;
+         }
+         n++;
+     }
