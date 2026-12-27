@@ -13867,11 +13867,6 @@ bool js_events_from_task(bool on)
  * entries out while nothing is (VitaSurf); see bc_flush_callback.
  */
 static uint64_t bc_last_activity_ms;
-/* when the last script or promise job of SCRIPT_BUSY_MS or more ended:
-   a page at work for a minute has pauses between its jobs, and one at
-   rest has timers that take nothing (VitaSurf) */
-static uint64_t script_busy_at_ms;
-#define SCRIPT_BUSY_MS 50u
 
 /*
  * Atomics.waitAsync (VitaSurf): a promise a notify from another thread
@@ -14068,9 +14063,6 @@ static void end_script(jsthread *thread)
 	if (script_entered_ms != 0) {
 		unsigned took = (unsigned)(now_ms() - script_entered_ms);
 
-		if (took >= SCRIPT_BUSY_MS) {
-			script_busy_at_ms = now_ms();
-		}
 		vitasurf_ms_script += took;
 		switch (script_why) {
 		case SCRIPT_TIMER:
@@ -14191,9 +14183,6 @@ static void end_script(jsthread *thread)
 
 			r = JS_ExecutePendingJob(thread->heap->rt, &c);
 			bc_last_activity_ms = now_ms();
-			if (bc_last_activity_ms - d0 >= SCRIPT_BUSY_MS) {
-				script_busy_at_ms = bc_last_activity_ms;
-			}
 			if (r != 0) {
 				prof_tail("a promise job");
 			}
@@ -37108,10 +37097,6 @@ nserror js_newthread(jsheap *heap, void *win_priv, void *doc_priv,
  */
 /* How long the collection of closed pages waits for the next page */
 #define HEAP_COLLECT_WAIT_MS 20000u
-/* and for the script of the pages still open to pause, and how long that
-   pause has to be */
-#define HEAP_COLLECT_BUSY_MS 60000u
-#define HEAP_COLLECT_QUIET_MS 1000u
 
 /** Whether a page with script in this runtime is still loading. */
 static bool heap_page_loading(jsheap *heap)
@@ -37482,21 +37467,6 @@ static void heap_collect_cb(void *p)
 	    (heap->retired ? any_page_loading() :
 	     (heap_page_loading(heap) || heap_window_loading(heap)))) {
 		guit->misc->schedule(250, heap_collect_cb, heap);
-		return;
-	}
-	/*
-	 * Nor while the pages still open are at work (VitaSurf): a frame
-	 * closing collected the whole runtime between two pieces of its
-	 * page's script, most of it still live. Cloudflare's check on
-	 * claude.ai makes and closes frames all along, and on the Vita five
-	 * such collections took 5 s of a minute and a half it has one minute
-	 * for. QuickJS collects by itself when the heap grows, and a heap
-	 * short of room does not wait.
-	 */
-	if (t0 - script_busy_at_ms < HEAP_COLLECT_QUIET_MS &&
-	    t0 - heap->closed_at < HEAP_COLLECT_BUSY_MS &&
-	    vita_heap_free_kb() >= RETIRED_FREE_MIN_KB) {
-		guit->misc->schedule(500, heap_collect_cb, heap);
 		return;
 	}
 	JS_RunGC(heap->rt);
