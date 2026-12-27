@@ -947,7 +947,7 @@ P.querySelector=function(sel){
 function matchesAny(el,groups){
  for(var g=0;g<groups.length;g++)if(matchAt(el,groups[g],groups[g].length-1))return true;
  return false;}
-P.matches=P.webkitMatchesSelector=P.msMatchesSelector=function(sel){
+P.matches=function(sel){
  var f=tagFast(this,sel,0);if(f!==undefined)return f;
  selCount(4);
  var groups=compile(String(sel));
@@ -1089,9 +1089,10 @@ P.insertAdjacentText=function(where,t){
 /* the page's scrolling element scrolls the page, and any other what is in
    it, if it scrolls at all */
 function elScrollArgs(a,b){if(a&&typeof a==='object')return [a.left,a.top,a.behavior];return [a,b];}
-P.scrollTo=P.scroll=function(a,b){var p=elScrollArgs(a,b);
+P.scroll=function(a,b){var p=elScrollArgs(a,b);
  if(scrollsPage(this))window.scrollTo(a,b);
  else scrollGo(this,p[0]===undefined?null:Number(p[0])||0,p[1]===undefined?null:Number(p[1])||0,p[2]);};
+(function(scroll){P.scrollTo=function(a,b){return scroll.call(this,a,b);};})(P.scroll);
 P.scrollBy=function(a,b){var p=elScrollArgs(a,b);
  if(scrollsPage(this))window.scrollBy(a,b);
  else scrollGo(this,p[0]===undefined?null:this.scrollLeft+(Number(p[0])||0),p[1]===undefined?null:this.scrollTop+(Number(p[1])||0),p[2]);};
@@ -2151,12 +2152,13 @@ Object.defineProperty(W,'devicePixelRatio',{configurable:true,enumerable:true,ge
    out: Google's page header does exactly that. */
 W.frames=W;
 try{Object.defineProperty(W,'length',{enumerable:true,configurable:true,get:function(){return D.getElementsByTagName('iframe').length;},configurable:true});}catch(e){}
-W.screen={colorDepth:32,pixelDepth:32,orientation:{type:'landscape-primary'}};
+W.screen={colorDepth:24,pixelDepth:24,orientation:{type:'landscape-primary'}};
 [['width',960],['availWidth',960],['height',544],['availHeight',544]].forEach(function(e){Object.defineProperty(W.screen,e[0],{configurable:true,enumerable:true,get:function(){return Math.round(e[1]/deviceRatio());}});});
-W.focus=W.blur=W.stop=W.print=function(){};
+W.focus=function(){};W.blur=function(){};W.stop=function(){};W.print=function(){};
 /* one of the two left out stays as it is */
 function scrollArg(v){return v===undefined?null:Number(v)||0;}
-W.scrollTo=W.scroll=function(a,b){var p=elScrollArgs(a,b);scrollGo(W,scrollArg(p[0]),scrollArg(p[1]),p[2]);};
+W.scrollTo=function(a,b){var p=elScrollArgs(a,b);scrollGo(W,scrollArg(p[0]),scrollArg(p[1]),p[2]);};
+W.scroll=function(a,b){var p=elScrollArgs(a,b);scrollGo(W,scrollArg(p[0]),scrollArg(p[1]),p[2]);};
 W.scrollBy=function(a,b){var p=elScrollArgs(a,b),s=viewport();scrollGo(W,s[0]+scrollArg(p[0]),s[1]+scrollArg(p[1]),p[2]);};
 /* a page's dialogs, which script waits on (vita/input/vita_dialog.c). Who
    asks is said first, as in any browser: the words are the page's and could
@@ -9742,7 +9744,7 @@ Object.defineProperty(D,'timeline',{configurable:true,enumerable:true,
  get:function(){return webAnim().timeline;}});
 ['alinkColor','bgColor','fgColor','linkColor','vlinkColor'].forEach(function(k){D[k]='';});
 D.append=P.append;D.prepend=P.prepend;D.replaceChildren=P.replaceChildren;
-D.captureEvents=D.releaseEvents=D.clear=function(){};
+D.captureEvents=function(){};D.releaseEvents=function(){};D.clear=function(){};
 /*
  * Find in page (VitaSurf): the Start menu's, which vita_input.c asks for by
  * __vitaFindText, and window.find(). The page's text is put in one string, white
@@ -10079,7 +10081,7 @@ P.setAttributeNode=function(a){
  else this.setAttributeNS(ns,a.name,value);
  a._e=this;attrMap(this)[attrKeyOf(ns,local)]=a;
  return old||null;};
-P.setAttributeNodeNS=P.setAttributeNode;
+(function(set){P.setAttributeNodeNS=function(a){return set.call(this,a);};})(P.setAttributeNode);
 /* what a page holds of its attributes has one less */
 function attrGone(el){var c=el.__vitaAttrMap;if(c)nnmFresh(c.m);}
 P.removeAttributeNode=function(a){
@@ -10292,7 +10294,9 @@ Object.defineProperty(W,'visualViewport',{configurable:true,get:function(){
  return {offsetLeft:0,offsetTop:0,pageLeft:s[0],pageTop:s[1],width:s[2],height:s[3],
   scale:1,addEventListener:function(){},removeEventListener:function(){},dispatchEvent:function(){return true;},
   onresize:null,onscroll:null};}});
-W.moveBy=W.moveTo=W.resizeBy=W.resizeTo=W.captureEvents=W.releaseEvents=function(){};
+/* one of its own each: a function has one name and one length */
+W.moveBy=function(){};W.moveTo=function(){};W.resizeBy=function(){};W.resizeTo=function(){};
+W.captureEvents=function(){};W.releaseEvents=function(){};
 W.fetchLater=function(){return {activated:false};};
 /* older names of things, and what a page of one window never has */
 W.offscreenBuffering=true;W.onappinstalled=W.onbeforeinstallprompt=null;
@@ -10311,13 +10315,19 @@ D.requestStorageAccess=function requestStorageAccess(){return Promise.resolve();
 history.scrollRestoration='auto';
 Object.defineProperty(location,'ancestorOrigins',{configurable:true,get:function(){
  return NV.__vitaStaticList([],REAL.DOMStringList.prototype);}});
-navigator.appVersion=navigator.userAgent.replace(/^Mozilla\//,'');
+/* HTML has three compatibility modes, and oscpu and taintEnabled are Gecko's
+   alone, with its date and an appVersion cut at the first semicolon; the
+   other date had been here beside them. With "Ask for mobile sites" on it is
+   what the name sent has */
+(function(){var v=navigator.userAgent.replace(/^Mozilla\//,''),chrome=/ Chrome\//.test(v);
+ navigator.appVersion=chrome||v.indexOf(';')<0?v:v.slice(0,v.indexOf(';'))+')';
+ navigator.productSub=chrome?'20030107':'20100101';})();
 navigator.oscpu='';
-navigator.productSub='20030107';
 navigator.vendorSub='';
 navigator.pdfViewerEnabled=false;
 navigator.userActivation=Object.create(null,{hasBeenActive:{enumerable:true,get:function(){return !!NV.__vitaUserActs&&NV.__vitaUserActs()>0;}},isActive:{enumerable:true,get:function(){return !!NV.__vitaUserActive&&NV.__vitaUserActive('transient');}}});
-navigator.registerProtocolHandler=navigator.unregisterProtocolHandler=GAP('navigator.registerProtocolHandler');
+navigator.registerProtocolHandler=GAP('navigator.registerProtocolHandler');
+navigator.unregisterProtocolHandler=GAP('navigator.unregisterProtocolHandler');
 navigator.taintEnabled=function(){return false;};
 
 /* --- odds and ends the specifications list ------------------------------- */
@@ -12066,7 +12076,8 @@ NamedNodeMap.prototype.getNamedItemNS=function(ns,n){
  return this.getNamedItem(n);};
 NamedNodeMap.prototype.setNamedItem=function(a){
  var el=this[NNM_OWNER];return el?el.setAttributeNode(a):null;};
-NamedNodeMap.prototype.setNamedItemNS=NamedNodeMap.prototype.setNamedItem;
+NamedNodeMap.prototype.setNamedItemNS=function(a){
+ var el=this[NNM_OWNER];return el?el.setAttributeNode(a):null;};
 NamedNodeMap.prototype.removeNamedItem=function(n){
  var a=this.getNamedItem(n);
  if(!a)throw new DOMException('no such attribute','NotFoundError');
@@ -12542,8 +12553,8 @@ docOverride('title',titleGet,titleSet);
    replaces. GitHub made 400,000 of these calls in one load, and the
    frames around each, not the matching, filled a 20 s timer. */
 if(typeof NV.__vitaSelectorNative==='function'){
- P.matches=P.webkitMatchesSelector=P.msMatchesSelector=
-  NV.__vitaSelectorNative(0,P.matches);
+ P.webkitMatchesSelector=NV.__vitaSelectorNative(0,P.matches);
+ P.matches=NV.__vitaSelectorNative(0,P.matches);
  P.querySelector=NV.__vitaSelectorNative(1,P.querySelector);
  P.querySelectorAll=NV.__vitaSelectorNative(2,P.querySelectorAll);
  P.closest=NV.__vitaSelectorNative(3,P.closest);}
@@ -14814,7 +14825,7 @@ Object.defineProperty(P,'shadowRootCustomElementRegistry',{configurable:true,
  if(s.height===undefined)s.height=v[3];
  if(s.availWidth===undefined)s.availWidth=s.width;
  if(s.availHeight===undefined)s.availHeight=s.height;
- s.colorDepth=32;s.pixelDepth=32;
+ s.colorDepth=24;s.pixelDepth=24;
  s.orientation=s.orientation||{type:'landscape-primary',angle:0,
   addEventListener:function(){},removeEventListener:function(){}};})();
 /* XMLHttpRequestEventTarget holds the handlers XMLHttpRequest and its
@@ -15678,8 +15689,8 @@ NV.__vitaPageFetch=W.fetch;
  if(!('onfullscreenerror' in P))P.onfullscreenerror=null;
  /* WebKit's spellings, which pages written for Safari still use: the
     request answers nothing, as WebKit's did */
- P.webkitRequestFullscreen=P.webkitRequestFullScreen=function(){
-  enter(this,true).catch(function(){});};
+ P.webkitRequestFullscreen=function(){enter(this,true).catch(function(){});};
+ P.webkitRequestFullScreen=function(){enter(this,true).catch(function(){});};
  [['webkitFullscreenElement',top],['webkitCurrentFullScreenElement',top],
   ['webkitIsFullScreen',function(){return !!top();}],['webkitFullscreenEnabled',enabled]].forEach(function(k){
   Object.defineProperty(D,k[0],{configurable:true,get:k[1]});});
@@ -16256,7 +16267,7 @@ NV.__vitaReportError=function(err,where){
  var msg='';
  /* "Uncaught TypeError: ...", as Chrome words it */
  try{msg='Uncaught '+describeError(err);}catch(e){msg='Script error.';}
- var file=where?String(where):String(location.href),line=0,col=0;
+ var file=where&&where!=='?inline script?'?String(where):String(location.href),line=0,col=0;
  /* QuickJS puts "  at f (url:line:col)" in the stack, and for a
     syntax error, which has no function, "  at url:line:col"; the first
     frame with a position is the one the page wants */

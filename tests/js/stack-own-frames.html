@@ -1,0 +1,82 @@
+<!doctype html>
+<title>A stack holds the page's frames alone</title>
+<body><script>
+/* What a page calls is not written in script as far as it can tell: no stack
+   shows the browser's own script, and an error thrown in it is reported from
+   the page's line. */
+function t(name, got, want) {
+  console.log((got === want ? 'PASS ' : 'FAIL ') + name + (got === want ? '' : ': ' + got + ', not ' + want));
+}
+function ours(s) { return /prelude|vita|<intl>/i.test(String(s).split(location.href).join('')); }
+function caught(f) { try { f(); } catch (e) { return e.stack; } return 'nothing thrown'; }
+function inPage(s) { return /stack-own-frames/.test(s); }
+var calls = {
+  'createElement': function () { document.createElement(' '); },
+  'querySelector': function () { document.querySelector('['); },
+  'new URL': function () { new URL('::'); },
+  'setItem': function () { sessionStorage.setItem(); },
+  'atob': function () { atob('\u0100'); },
+  'appendChild': function () { document.body.appendChild(1); },
+  'an illegal constructor': function () { new Node(); },
+  'Intl': function () { new Intl.NumberFormat('en', {style: 'zz'}); }
+};
+for (var k in calls) {
+  var s = caught(calls[k]);
+  t(k + ' throws', s !== 'nothing thrown', true);
+  t(k + ' shows none of ours', ours(s), false);
+}
+/* a stack taken by the page's code as the browser's calls it */
+var seen = [];
+document.createElement({toString: function () { seen.push(new Error().stack); return 'p'; }});
+[3, 1].sort(function () { seen.push(new Error().stack); return 0; });
+document.body.addEventListener('q', function () { seen.push(new Error().stack); });
+document.body.dispatchEvent(new Event('q'));
+new URLSearchParams('a=1').forEach(function () { seen.push(new Error().stack); });
+t('called back four times', seen.length >= 4, true);
+t('none of ours beneath', seen.some(ours), false);
+t('the page is there', seen.every(inPage), true);
+/* captureStackTrace and prepareStackTrace see the same frames */
+if (Error.captureStackTrace) {
+  var o = {};
+  document.createElement({toString: function () { Error.captureStackTrace(o); return 'p'; }});
+  t('captureStackTrace', ours(o.stack), false);
+  Error.prepareStackTrace = function (e, sites) { return sites.map(function (c) { return String(c.getFileName()); }).join(); };
+  var names = null;
+  document.createElement({toString: function () { names = new Error().stack; return 'p'; }});
+  delete Error.prepareStackTrace;
+  t('prepareStackTrace', ours(names), false);
+}
+/* the stack's options are the page's own values */
+if ('stackTraceLimit' in Error) {
+  var d = Object.getOwnPropertyDescriptor(Error, 'stackTraceLimit');
+  t('stackTraceLimit', [d.value, d.writable, d.enumerable, d.configurable].join(), '10,true,true,true');
+  t('prepareStackTrace is not there', 'prepareStackTrace' in Error, false);
+  Error.prepareStackTrace = function () { return 'mine'; };
+  t('it is asked', new Error().stack, 'mine');
+  delete Error.prepareStackTrace;
+  t('and not once removed', new Error().stack === 'mine', false);
+  Error.stackTraceLimit = 1;
+  t('one frame', new Error().stack.split('\n').filter(function (l) { return /:\d+:\d+/.test(l); }).length, 1);
+  Error.stackTraceLimit = '1';
+  t('a limit that is no number', new Error().stack, undefined);
+  delete Error.stackTraceLimit;
+  t('no limit', new Error().stack, undefined);
+  Error.stackTraceLimit = 10;
+}
+/* each member a function of its own, with its own name */
+t('names', [moveBy, moveTo, resizeBy, resizeTo, captureEvents, releaseEvents, focus, blur, stop, print, scroll, scrollTo].map(function (f) { return f.name; }).join(),
+  'moveBy,moveTo,resizeBy,resizeTo,captureEvents,releaseEvents,focus,blur,stop,print,scroll,scrollTo');
+var E = Element.prototype;
+t('element names', [E.scroll, E.scrollTo, E.matches, E.webkitMatchesSelector, E.setAttributeNode, E.setAttributeNodeNS].map(function (f) { return f.name; }).join(),
+  'scroll,scrollTo,matches,webkitMatchesSelector,setAttributeNode,setAttributeNodeNS');
+/* an uncaught one is reported from the page's line */
+window.onerror = function (m, file, line) {
+  t('onerror file', inPage(file), true);
+  t('onerror line', line > 0, true);
+  return true;
+};
+setTimeout(function () { document.createElement(' '); }, 0);
+t('screen depth', screen.colorDepth + ',' + screen.pixelDepth, '24,24');
+/* one compatibility mode, Gecko's having the two names and this date */
+t('navigator mode', 'oscpu' in navigator ? navigator.productSub + navigator.vendor : '20100101', '20100101');
+</script></body>

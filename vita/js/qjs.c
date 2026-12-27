@@ -370,6 +370,7 @@ struct jsthread {
 	 * page's window and content for fetching and base URLs, and has no
 	 * document. The page owns its workers and takes them down with it.
 	 */
+	bool page_named;          /**< JS_SetPageName has been told */
 	bool is_worker;
 	bool worker_closing;      /**< its close is scheduled */
 	/*
@@ -41396,6 +41397,13 @@ bool js_exec(jsthread *thread, const uint8_t *txt, size_t txtlen, const char *na
 	}
 	begin_script(thread, SCRIPT_PAGE);
 	thread->current_script = name;
+	/* a page's inline scripts are its own address's in what it sees */
+	if (!thread->page_named && !thread->is_worker &&
+	    thread->htmlc != NULL) {
+		JS_SetPageName(thread->ctx, nsurl_access(
+				content_get_url(&thread->htmlc->base)));
+		thread->page_named = true;
+	}
 	{
 		/*
 		 * Compiling and running are separated so a log says which
