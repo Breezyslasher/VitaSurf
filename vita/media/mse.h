@@ -198,4 +198,8 @@ void mse_set_decryptor(struct mse_source *s, mse_decrypt_fn fn, void *ctx);
 void mse_set_cdm_decoder(struct mse_source *s, int mk);
 int mse_cdm_handle(struct mse_source *s);
 
+typedef bool (*mse_key_check_fn)(void *ctx, const uint8_t kid[16]);
+void mse_set_key_checker(struct mse_source *s, mse_key_check_fn fn,
+			 void *ctx);
+
 #endif

@@ -279,7 +279,8 @@ members(MediaKeySystemAccess.prototype,{
   return attempt(function(){
    var a=self(me,'MediaKeySystemAccess');
    var k=Object.create(MediaKeys.prototype),st={is:{MediaKeys:1},ks:a.ks,
-    config:a.config,keys:new Map(),els:new Set(),sessions:new Set(),poll:0};
+    config:a.config,keys:new Map(),els:new Set(),sessions:new Set(),
+    poll:0,ops:{}};
    if(a.ks===WIDEVINE){
     if(typeof NV.__vitaCdmCreate!=='function')
      throw ex('NotSupportedError','Widevine is not available here.');
@@ -319,22 +320,28 @@ members(MediaKeys.prototype,{
    throw ex('NotSupportedError','Policy checks are not supported by this key system.');});},
  setServerCertificate:function(serverCertificate){
   var me=this,args=arguments.length;
-  return attempt(function(){
-   var k=self(me,'MediaKeys');
-   if(args<1)throw fail('MediaKeys','setServerCertificate',
-    '1 argument required, but only 0 present.');
-   if(!isBuffer(serverCertificate))throw fail('MediaKeys','setServerCertificate',
-    "The provided value is not of type '(ArrayBuffer or ArrayBufferView)'.");
-   var data=bytesOf(serverCertificate);
-   if(!data.length)throw fail('MediaKeys','setServerCertificate',
-    'The serverCertificate parameter is empty.');
-   if(k.ks===WIDEVINE&&typeof NV.__vitaCdmSetServerCertificate==='function'){
-    var r=NV.__vitaCdmSetServerCertificate(k.cdm,data.buffer);
-    if(r&&r.ok)return true;
-    if(r&&r.exception===1)return false;
-    throw cdmFail(r);}
-   /* Clear Key has no use for one */
-   return false;});}});
+  return new Promise(function(resolve,reject){
+   try{
+    var k=self(me,'MediaKeys');
+    if(args<1)throw fail('MediaKeys','setServerCertificate',
+     '1 argument required, but only 0 present.');
+    if(!isBuffer(serverCertificate))throw fail('MediaKeys',
+     'setServerCertificate',"The provided value is not of type "+
+     "'(ArrayBuffer or ArrayBufferView)'.");
+    var data=bytesOf(serverCertificate);
+    if(!data.length)throw fail('MediaKeys','setServerCertificate',
+     'The serverCertificate parameter is empty.');
+    if(k.ks===WIDEVINE&&typeof NV.__vitaCdmSetServerCertificate==='function'){
+     var op=NV.__vitaCdmSetServerCertificate(k.cdm,data.buffer);
+     if(!op)throw ex('NotSupportedError',
+      'Widevine did not accept the server certificate request.');
+     k.ops[op]={kind:'cert',resolve:resolve,reject:reject};
+     ensurePoll(k);
+     return;}
+    /* Clear Key has no use for one */
+    resolve(false);
+   }catch(e){reject(e);}
+  });}});
 /* ---- Widevine's asynchronous CDM events ------------------------------- */
 function cdmKeyList(keys){
  var list=[], kids=[];
@@ -353,6 +360,38 @@ function sessionById(k,id){
   if(st&&st.id===id)found=s;});
  return found;}
 function handleCdmEvent(k,r){
+ if(r.event===5){
+  var op=k.ops[r.opId];
+  if(!op)return;
+  delete k.ops[r.opId];
+  if(!r.opOk){
+   if(op.kind==='cert'&&r.exception===1){op.resolve(false);return;}
+   op.reject(cdmFail(r));return;}
+  if(op.kind==='cert'){
+   op.resolve(true);
+   return;}
+  if(op.kind==='remove'){
+   var rs=op.s,rst=rs?S.get(rs):null;
+   if(rst&&!rst.closed){
+    var rl=S.get(rst.statuses).list.map(function(e){
+     return [e[0].slice(),'released'];});
+    rst.kids=[];
+    setStatuses(rs,rst,rl);}
+   op.resolve(undefined);
+   return;}
+  if(op.kind==='load'){
+   var ls=op.s,lst=ls?S.get(ls):null;
+   if(!lst||lst.closed){op.resolve(false);return;}
+   if(r.notFound){op.resolve(false);return;}
+   lst.requested=true;lst.id=r.sessionId;lst.callable=true;
+   var q=cdmKeyList(r.keys);
+   lst.kids=q.kids;
+   setCdmExpiration(lst,r);
+   S.get(lst.statuses).list=q.list;
+   if(q.list.length)fireOn(ls,new EV('keystatuseschange'));
+   op.resolve(true);
+   return;}
+  return;}
  var id=r.sessionId||'', s=sessionById(k,id);
  if(!s)return;
  var st=S.get(s);
@@ -380,10 +419,18 @@ function pollWidevine(k){
   var r=NV.__vitaCdmPoll(k.cdm);
   if(!r||!r.ok)break;
   handleCdmEvent(k,r);}}
+function hasOps(k){
+ for(var x in k.ops)
+  if(Object.prototype.hasOwnProperty.call(k.ops,x))return true;
+ return false;}
+function stopPollIfIdle(k){
+ if(k.ks===WIDEVINE&&k.poll&&!k.sessions.size&&!hasOps(k)){
+  clearInterval(k.poll);k.poll=0;}}
 function ensurePoll(k){
  if(k.poll||typeof NV.__vitaCdmPoll!=='function')return;
  k.poll=setInterval(function(){
-  if(!k.sessions.size){clearInterval(k.poll);k.poll=0;return;}
+  if(!k.sessions.size&&!hasOps(k)){
+   clearInterval(k.poll);k.poll=0;return;}
   pollWidevine(k);},250);}
 
 /* every usable key, to each element that holds these MediaKeys */
@@ -450,8 +497,7 @@ function sessionClose(target,s,reason){
  s.kids.forEach(function(h){k.keys.delete(h);});
  s.kids=[];
  k.sessions.delete(target);
- if(k.ks===WIDEVINE&&!k.sessions.size&&k.poll){
-  clearInterval(k.poll);k.poll=0;}
+ stopPollIfIdle(k);
  setStatuses(target,s,[]);
  s.resolveClosed(reason);}
 members(MediaKeySession.prototype,{
@@ -510,31 +556,29 @@ members(MediaKeySession.prototype,{
    return undefined;});},
  load:function(sessionId){
   var me=this,args=arguments.length;
-  return attempt(function(){
-   var s=sessionOf(me);
-   if(args<1)throw fail('MediaKeySession','load','1 argument required, but only 0 present.');
-   if(s.closing||s.closed)throw ex('InvalidStateError',"Failed to execute 'load' on "+
-    "'MediaKeySession': The session is already closed.");
-   if(s.id!==''||s.requested)throw ex('InvalidStateError',"Failed to execute 'load' on "+
-    "'MediaKeySession': The session is already initialized.");
-   if(String(sessionId)==='')throw fail('MediaKeySession','load','The sessionId parameter is empty.');
-   if(s.type!=='persistent-license')
+  return new Promise(function(resolve,reject){
+   try{
+    var s=sessionOf(me);
+    if(args<1)throw fail('MediaKeySession','load','1 argument required, but only 0 present.');
+    if(s.closing||s.closed)throw ex('InvalidStateError',"Failed to execute 'load' on "+
+     "'MediaKeySession': The session is already closed.");
+    if(s.id!==''||s.requested)throw ex('InvalidStateError',"Failed to execute 'load' on "+
+     "'MediaKeySession': The session is already initialized.");
+    if(String(sessionId)==='')throw fail('MediaKeySession','load','The sessionId parameter is empty.');
+    if(s.type!=='persistent-license')
+     throw fail('MediaKeySession','load','The session type is not persistent.');
+    var k=S.get(s.mk);
+    if(k.ks===WIDEVINE){
+     if(typeof NV.__vitaCdmLoad!=='function')
+      throw ex('NotSupportedError','Loading a saved session is not supported here.');
+     var op=NV.__vitaCdmLoad(k.cdm,String(sessionId));
+     if(!op)throw ex('NotSupportedError','Loading a saved session failed to start.');
+     k.ops[op]={kind:'load',s:s,resolve:resolve,reject:reject};
+     ensurePoll(k);
+     return;}
     throw fail('MediaKeySession','load','The session type is not persistent.');
-   var k=S.get(s.mk);
-   if(k.ks===WIDEVINE){
-    if(typeof NV.__vitaCdmLoad!=='function')
-     throw ex('NotSupportedError','Loading a saved session is not supported here.');
-    var r=NV.__vitaCdmLoad(k.cdm,String(sessionId));
-    if(!r||!r.ok)throw cdmFail(r);
-    if(r.notFound)return false;
-    s.requested=true;s.id=String(sessionId);s.callable=true;
-    var q=cdmKeyList(r.keys);
-    s.kids=q.kids;
-    setCdmExpiration(s,r);
-    S.get(s.statuses).list=q.list;
-    if(q.list.length)fireOn(me,new EV('keystatuseschange'));
-    return true;}
-   throw fail('MediaKeySession','load','The session type is not persistent.');});},
+   }catch(e){reject(e);}
+  });},
  update:function(response){
   var me=this,args=arguments.length;
   return attempt(function(){
@@ -589,8 +633,7 @@ members(MediaKeySession.prototype,{
     /* a session never given a request closes as it is */
     var k0=S.get(s.mk);
     s.closed=true;k0.sessions.delete(me);
-    if(k0.ks===WIDEVINE&&!k0.sessions.size&&k0.poll){
-     clearInterval(k0.poll);k0.poll=0;}
+    stopPollIfIdle(k0);
     s.resolveClosed('closed-by-application');
     return undefined;}
    if(S.get(s.mk).ks===WIDEVINE){
@@ -604,31 +647,33 @@ members(MediaKeySession.prototype,{
     task(function(){sessionClose(me,s,'closed-by-application');resolve();});});});},
  remove:function(){
   var me=this;
-  return attempt(function(){
-   var s=sessionOf(me);
-   if(s.closing||s.closed)throw ex('InvalidStateError',"Failed to execute 'remove' on "+
-    "'MediaKeySession': The session is already closed.");
-   if(!s.callable)throw ex('InvalidStateError',"Failed to execute 'remove' on "+
-    "'MediaKeySession': The session is not yet initialized.");
-   /* a temporary session's keys are released, and it stays open */
-   var k=S.get(s.mk);
-   if(k.ks===WIDEVINE){
-    if(typeof NV.__vitaCdmRemove!=='function')
-     throw ex('NotSupportedError',"Failed to execute 'remove' on "+
+  return new Promise(function(resolve,reject){
+   try{
+    var s=sessionOf(me);
+    if(s.closing||s.closed)throw ex('InvalidStateError',"Failed to execute 'remove' on "+
+     "'MediaKeySession': The session is already closed.");
+    if(!s.callable)throw ex('InvalidStateError',"Failed to execute 'remove' on "+
+     "'MediaKeySession': The session is not yet initialized.");
+    /* a temporary session's keys are released, and it stays open */
+    var k=S.get(s.mk);
+    if(k.ks===WIDEVINE){
+     if(typeof NV.__vitaCdmRemove!=='function')
+      throw ex('NotSupportedError',"Failed to execute 'remove' on "+
+       "'MediaKeySession': Not supported for this key system.");
+     var op=NV.__vitaCdmRemove(k.cdm,s.id);
+     if(!op)throw ex('NotSupportedError',"Failed to execute 'remove' on "+
       "'MediaKeySession': Not supported for this key system.");
-    var r=NV.__vitaCdmRemove(k.cdm,s.id);
-    if(!r||!r.ok)throw cdmFail(r);
-    var wl=S.get(s.statuses).list.map(function(e){
-     return [e[0].slice(),'released'];});
+     k.ops[op]={kind:'remove',s:s,resolve:resolve,reject:reject};
+     ensurePoll(k);
+     return;}
+    var list=s.kids.map(function(h){
+     return [k.keys.get(h).kid.slice(),'released'];});
+    s.kids.forEach(function(h){k.keys.delete(h);});
     s.kids=[];
-    setStatuses(me,s,wl);
-    return undefined;}
-   var list=s.kids.map(function(h){
-    return [k.keys.get(h).kid.slice(),'released'];});
-   s.kids.forEach(function(h){k.keys.delete(h);});
-   s.kids=[];
-   setStatuses(me,s,list);
-   return undefined;});}});
+    setStatuses(me,s,list);
+    resolve(undefined);
+   }catch(e){reject(e);}
+  });}});
 defH(MediaKeySession.prototype,['keystatuseschange','message']);
 
 /* ---- the events ---- */

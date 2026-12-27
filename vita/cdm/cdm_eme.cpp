@@ -317,6 +317,7 @@ struct EmeService;
 struct EmeInstance;
 struct EmeSession;
 struct EmeWait;
+struct EmeOp;
 
 struct EmeKey {
 	uint8_t *kid;
@@ -371,6 +372,21 @@ struct EmeWait {
 	char error[160];
 };
 
+enum {
+	EME_OP_CERT = 1,
+	EME_OP_LOAD,
+	EME_OP_REMOVE
+};
+
+struct EmeOp {
+	EmeOp *next;
+	uint32_t id;
+	uint32_t promise_id;
+	int kind;
+	bool done;
+	struct vita_cdm_result res;
+};
+
 struct EmeInstance {
 	EmeService *svc;
 	int handle;
@@ -382,7 +398,9 @@ struct EmeInstance {
 	int video_w, video_h;
 	EmeSession *sessions;
 	EmeWait *waits;
+	EmeOp *ops;
 	uint32_t next_promise;
+	uint32_t next_op;
 	EmeInstance *next;
 };
 
@@ -500,10 +518,42 @@ EmeWait *find_wait_locked(EmeInstance *inst, uint32_t promise_id)
 	return NULL;
 }
 
+EmeOp *find_op_locked(EmeInstance *inst, uint32_t promise_id)
+{
+	EmeOp *op;
+
+	for (op = inst->ops; op != NULL; op = op->next) {
+		if (op->promise_id == promise_id)
+			return op;
+	}
+	return NULL;
+}
+
+void reject_op_locked(EmeOp *op, uint32_t exception, uint32_t code,
+		      const char *msg, uint32_t n)
+{
+	uint32_t k;
+
+	if (op == NULL || op->done)
+		return;
+	op->res.ok = false;
+	op->res.exception = exception;
+	op->res.system_code = code;
+	k = n < sizeof(op->res.error) - 1 ? n :
+		(uint32_t)sizeof(op->res.error) - 1;
+	if (msg != NULL && k != 0)
+		memcpy(op->res.error, msg, k);
+	op->res.error[k] = '\0';
+	op->done = true;
+}
+
 /* ---- Production Host_10 / Host_11 ------------------------------------- */
 
 void post_simple(EmeInstance *inst, int what);
 void host_set_timer(EmeInstance *inst, int64_t delay_ms, void *context);
+void put_session_id(EmeSession *sess, struct vita_cdm_result *out);
+void take_keys_locked(EmeSession *sess, struct vita_cdm_result *out);
+void take_expiration_locked(EmeSession *sess, struct vita_cdm_result *out);
 
 class EmeHost10;
 class EmeHost11;
@@ -719,6 +769,29 @@ void EmeFile::Write(const uint8_t *data, uint32_t size)
 			if (w->kind == EME_WAIT_LOAD && w->got_session)      \
 				w->resolved = true;                          \
 		}                                                            \
+		EmeOp *op = find_op_locked(inst_, id);                       \
+		if (op != NULL && op->kind == EME_OP_LOAD && !op->done) {    \
+			op->res.ok = true;                                   \
+			if (sid != NULL && n > 0) {                          \
+				EmeSession *sess =                           \
+					find_session_locked(inst_, sid, n,   \
+							    true);           \
+				if (sess != NULL) {                          \
+					put_session_id(sess, &op->res);      \
+					take_keys_locked(sess, &op->res);    \
+					sess->reported_keys_gen =            \
+						sess->keys_gen;              \
+					take_expiration_locked(sess,         \
+							       &op->res);    \
+				} else {                                     \
+					op->res.ok = false;                  \
+					op->res.exception = 3;               \
+				}                                            \
+			} else {                                             \
+				op->res.not_found = true;                    \
+			}                                                    \
+			op->done = true;                                     \
+		}                                                            \
 		eme_wake(&inst_->svc->lock);                   \
 		eme_unlock(&inst_->svc->lock);                     \
 	}                                                                    \
@@ -727,6 +800,12 @@ void EmeFile::Write(const uint8_t *data, uint32_t size)
 		EmeWait *w = find_wait_locked(inst_, id);                    \
 		if (w != NULL)                                               \
 			w->resolved = true;                                  \
+		EmeOp *op = find_op_locked(inst_, id);                       \
+		if (op != NULL && !op->done &&                               \
+		    (op->kind == EME_OP_CERT || op->kind == EME_OP_REMOVE)) { \
+			op->res.ok = true;                                   \
+			op->done = true;                                     \
+		}                                                            \
 		eme_wake(&inst_->svc->lock);                   \
 		eme_unlock(&inst_->svc->lock);                     \
 	}                                                                    \
@@ -745,6 +824,9 @@ void EmeFile::Write(const uint8_t *data, uint32_t size)
 				memcpy(w->error, msg, k);                    \
 			w->error[k] = '\0';                                  \
 		}                                                            \
+		EmeOp *op = find_op_locked(inst_, id);                       \
+		if (op != NULL)                                              \
+			reject_op_locked(op, (uint32_t)e, code, msg, n);     \
 		eme_wake(&inst_->svc->lock);                   \
 		eme_unlock(&inst_->svc->lock);                     \
 		cdm_log("cdm: Widevine promise %u rejected: %u, code %u",    \
@@ -1985,6 +2067,25 @@ void take_expiration_locked(EmeSession *sess, struct vita_cdm_result *out)
 	sess->reported_expiry_gen = sess->expiry_gen;
 }
 
+EmeOp *new_op(EmeInstance *inst, int kind, uint32_t *opid,
+	      uint32_t *promise_id)
+{
+	EmeOp *op = (EmeOp *)calloc(1, sizeof(*op));
+
+	if (op == NULL)
+		return NULL;
+	eme_lock(&inst->svc->lock);
+	op->id = ++inst->next_op;
+	op->promise_id = ++inst->next_promise;
+	op->kind = kind;
+	op->next = inst->ops;
+	inst->ops = op;
+	*opid = op->id;
+	*promise_id = op->promise_id;
+	eme_unlock(&inst->svc->lock);
+	return op;
+}
+
 } /* namespace */
 
 /* ---- C API ------------------------------------------------------------ */
@@ -2627,16 +2728,172 @@ bool vita_cdm_set_server_certificate(int mk, const uint8_t *cert,
 	return true;
 }
 
+bool vita_cdm_key_usable(int mk, const uint8_t kid[16])
+{
+	EmeService *s = eme_service;
+	EmeInstance *inst;
+	EmeSession *sess;
+	bool found = false;
+
+	if (s == NULL || kid == NULL ||
+	    (inst = find_instance(s, mk)) == NULL)
+		return false;
+	eme_lock(&s->lock);
+	for (sess = inst->sessions; sess != NULL && !found;
+	     sess = sess->next) {
+		uint32_t i;
+
+		for (i = 0; i < sess->n_keys; i++) {
+			if (sess->keys[i].kid_len == 16 &&
+			    memcmp(sess->keys[i].kid, kid, 16) == 0 &&
+			    sess->keys[i].status == cdm::kUsable) {
+				found = true;
+				break;
+			}
+		}
+	}
+	eme_unlock(&s->lock);
+	return found;
+}
+
+uint32_t vita_cdm_start_set_server_certificate(int mk, const uint8_t *cert,
+					       uint32_t cert_len)
+{
+	EmeService *s = eme_service;
+	EmeInstance *inst;
+	CertArg *arg;
+	EmeOp *op;
+	uint32_t opid = 0, promise_id = 0;
+
+	if (s == NULL || cert == NULL || cert_len == 0 ||
+	    cert_len > (4u << 20) ||
+	    (inst = find_instance(s, mk)) == NULL)
+		return 0;
+	arg = (CertArg *)malloc(sizeof(*arg));
+	if (arg == NULL)
+		return 0;
+	memset(arg, 0, sizeof(*arg));
+	arg->data = copy_bytes(cert, cert_len);
+	if (arg->data == NULL) {
+		free(arg);
+		return 0;
+	}
+	op = new_op(inst, EME_OP_CERT, &opid, &promise_id);
+	if (op == NULL) {
+		free(arg->data);
+		free(arg);
+		return 0;
+	}
+	arg->inst = inst;
+	arg->promise_id = promise_id;
+	arg->len = cert_len;
+	post_task(s, task_set_cert, arg, 0);
+	return opid;
+}
+
+uint32_t vita_cdm_start_load(int mk, const char *sid, uint32_t sid_len)
+{
+	EmeService *s = eme_service;
+	EmeInstance *inst;
+	LoadArg *arg;
+	EmeOp *op;
+	uint32_t opid = 0, promise_id = 0;
+
+	if (s == NULL || sid == NULL || sid_len == 0 || sid_len > 255 ||
+	    (inst = find_instance(s, mk)) == NULL)
+		return 0;
+	arg = (LoadArg *)malloc(sizeof(*arg));
+	if (arg == NULL)
+		return 0;
+	memset(arg, 0, sizeof(*arg));
+	arg->sid = (char *)malloc(sid_len + 1);
+	if (arg->sid == NULL) {
+		free(arg);
+		return 0;
+	}
+	memcpy(arg->sid, sid, sid_len);
+	arg->sid[sid_len] = '\0';
+	arg->sid_len = sid_len;
+	op = new_op(inst, EME_OP_LOAD, &opid, &promise_id);
+	if (op == NULL) {
+		free(arg->sid);
+		free(arg);
+		return 0;
+	}
+	arg->inst = inst;
+	arg->promise_id = promise_id;
+	post_task(s, task_load, arg, 0);
+	return opid;
+}
+
+uint32_t vita_cdm_start_remove(int mk, const char *sid, uint32_t sid_len)
+{
+	EmeService *s = eme_service;
+	EmeInstance *inst;
+	RemoveArg *arg;
+	EmeOp *op;
+	uint32_t opid = 0, promise_id = 0;
+
+	if (s == NULL || sid == NULL || sid_len == 0 ||
+	    (inst = find_instance(s, mk)) == NULL)
+		return 0;
+	arg = (RemoveArg *)malloc(sizeof(*arg));
+	if (arg == NULL)
+		return 0;
+	memset(arg, 0, sizeof(*arg));
+	arg->sid = (char *)malloc(sid_len + 1);
+	if (arg->sid == NULL) {
+		free(arg);
+		return 0;
+	}
+	memcpy(arg->sid, sid, sid_len);
+	arg->sid[sid_len] = '\0';
+	arg->sid_len = sid_len;
+	op = new_op(inst, EME_OP_REMOVE, &opid, &promise_id);
+	if (op == NULL) {
+		free(arg->sid);
+		free(arg);
+		return 0;
+	}
+	arg->inst = inst;
+	arg->promise_id = promise_id;
+	post_task(s, task_remove, arg, 0);
+	return opid;
+}
+
 bool vita_cdm_poll(int mk, struct vita_cdm_result *out)
 {
 	EmeService *s = eme_service;
 	EmeInstance *inst;
 	EmeSession *sess;
+	EmeOp **pp;
 
 	memset(out, 0, sizeof(*out));
 	if (s == NULL || (inst = find_instance(s, mk)) == NULL)
 		return false;
 	eme_lock(&s->lock);
+	for (pp = &inst->ops; *pp != NULL; ) {
+		EmeOp *op = *pp;
+
+		if (!op->done) {
+			pp = &op->next;
+			continue;
+		}
+		*pp = op->next;
+		{
+			bool op_ok = op->res.ok;
+
+			*out = op->res;
+			memset(&op->res, 0, sizeof(op->res));
+			out->ok = true;
+			out->event = VITA_CDM_EVENT_OP;
+			out->op_id = op->id;
+			out->op_ok = op_ok;
+		}
+		free(op);
+		eme_unlock(&s->lock);
+		return true;
+	}
 	for (sess = inst->sessions; sess != NULL; sess = sess->next) {
 		if (sess->n_msgs > 0) {
 			out->ok = true;

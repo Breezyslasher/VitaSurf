@@ -48,12 +48,15 @@ enum vita_cdm_event {
 	VITA_CDM_EVENT_MESSAGE,
 	VITA_CDM_EVENT_KEYS,
 	VITA_CDM_EVENT_EXPIRATION,
-	VITA_CDM_EVENT_CLOSED
+	VITA_CDM_EVENT_CLOSED,
+	VITA_CDM_EVENT_OP
 };
 
 struct vita_cdm_result {
 	bool ok;
 	uint32_t event;		/* enum vita_cdm_event from poll */
+	uint32_t op_id;		/* asynchronous operation, when event is OP */
+	bool op_ok;		/* whether that operation succeeded */
 	uint32_t exception;	/* cdm::Exception when rejected */
 	uint32_t system_code;
 	char error[160];
@@ -97,8 +100,18 @@ bool vita_cdm_set_server_certificate(int mk, const uint8_t *cert,
 				     uint32_t cert_len,
 				     struct vita_cdm_result *out);
 
-/** Take one asynchronous session event, false when there is none. */
+/** Queue asynchronous operations; they return an id (>0) for poll's OP
+ * event, or 0 when the request could not be queued. */
+uint32_t vita_cdm_start_set_server_certificate(int mk, const uint8_t *cert,
+					       uint32_t cert_len);
+uint32_t vita_cdm_start_load(int mk, const char *sid, uint32_t sid_len);
+uint32_t vita_cdm_start_remove(int mk, const char *sid, uint32_t sid_len);
+
+/** Take one asynchronous session or operation event, false when none. */
 bool vita_cdm_poll(int mk, struct vita_cdm_result *out);
+
+/** Whether any session of the instance has this key as usable. */
+bool vita_cdm_key_usable(int mk, const uint8_t kid[16]);
 
 /**
  * Decrypt one sample with the instance's CDM, in place into a new buffer.

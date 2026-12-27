@@ -306,6 +306,31 @@ bool vita_cdm_poll(int mk, struct vita_cdm_result *out)
 	return no_cdm(out);
 }
 
+uint32_t vita_cdm_start_set_server_certificate(int mk, const uint8_t *cert,
+					       uint32_t cert_len)
+{
+	(void)mk; (void)cert; (void)cert_len;
+	return 0;
+}
+
+uint32_t vita_cdm_start_load(int mk, const char *sid, uint32_t sid_len)
+{
+	(void)mk; (void)sid; (void)sid_len;
+	return 0;
+}
+
+uint32_t vita_cdm_start_remove(int mk, const char *sid, uint32_t sid_len)
+{
+	(void)mk; (void)sid; (void)sid_len;
+	return 0;
+}
+
+bool vita_cdm_key_usable(int mk, const uint8_t kid[16])
+{
+	(void)mk; (void)kid;
+	return false;
+}
+
 bool vita_cdm_video_open(int mk, const struct media_track_info *info,
 			 char *why, size_t why_len)
 {

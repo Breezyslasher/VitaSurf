@@ -134,6 +134,8 @@ struct mse_source {
 	mse_decrypt_fn decrypt;	/* Widevine, or NULL for Clear Key */
 	void *decrypt_ctx;
 	int cdm_mk;		/* video decoded inside this Widevine instance */
+	mse_key_check_fn key_ok;
+	void *key_ok_ctx;
 };
 
 /* --- the source --------------------------------------------------------- */
@@ -1456,6 +1458,12 @@ int mse_next(struct mse_source *s, enum media_kind kind,
 		return MR_WAIT;
 	}
 	if (kind == MK_VIDEO && s->cdm_mk > 0) {
+		if (f->locked != NULL && s->key_ok != NULL &&
+		    !s->key_ok(s->key_ok_ctx, f->cfg->crypt.kid)) {
+			s->key_wait = true;
+			media_unlock(&s->lock);
+			return MR_WAIT;
+		}
 		cur->cdm_encrypted = f->locked != NULL;
 		cur->cdm_crypt = f->cfg->crypt;
 		cur->cdm_n_subs = 0;
@@ -1668,6 +1676,15 @@ int mse_cdm_handle(struct mse_source *s)
 	mk = s->cdm_mk;
 	media_unlock(&s->lock);
 	return mk;
+}
+
+void mse_set_key_checker(struct mse_source *s, mse_key_check_fn fn,
+			 void *ctx)
+{
+	media_lock(&s->lock);
+	s->key_ok = fn;
+	s->key_ok_ctx = ctx;
+	media_unlock(&s->lock);
 }
 
 void mse_cursor_clear(struct mse_cursor *cur)
