@@ -6,6 +6,8 @@ name: CSS census
 
 on:
   push:
+    # a tag's push ignores paths, and would run this on no branch
+    branches: ['**']
     paths:
       - fixtures/css-census.txt
       - scripts/css-census.py

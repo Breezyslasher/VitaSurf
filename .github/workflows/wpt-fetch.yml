@@ -12,6 +12,8 @@ name: Fetch the web platform tests
 
 on:
   push:
+    # a tag's push ignores paths, and would run this on no branch
+    branches: ['**']
     paths:
       - fixtures/wpt-request.txt
   workflow_dispatch:

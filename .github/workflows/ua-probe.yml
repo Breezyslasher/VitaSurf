@@ -14,6 +14,8 @@ name: Probe what a user agent is served
 
 on:
   push:
+    # a tag's push ignores paths, and would run this on no branch
+    branches: ['**']
     paths:
       - fixtures/ua-request.txt
   workflow_dispatch:
