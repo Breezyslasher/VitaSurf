@@ -21,7 +21,7 @@ if(NOT DEFINED CMAKE_TOOLCHAIN_FILE)
     endif()
 endif()
 
-project(VitaSurf VERSION 0.1.0 LANGUAGES C CXX)
+project(VitaSurf VERSION 0.1.0 LANGUAGES C CXX ASM)
 
 include("${VITASDK}/share/vita.cmake" REQUIRED)
 
@@ -77,6 +77,11 @@ set(NETSURF_STAGE "${CMAKE_SOURCE_DIR}/out/netsurf" CACHE PATH
 # the heap takes whatever budget the system actually grants, so a build
 # that asks and is refused starts with the ordinary heap.
 option(VITASURF_EXTENDED_MEMORY "Request the extended memory budget" ON)
+# Linux file calls through vproc's virtual filesystem (vita/vproc): open,
+# openat, read, close, lseek, fstat, pread, stat and fopen are wrapped at
+# the final link, and everything that is not a virtual path or fd goes to
+# newlib unchanged. OFF links the calls straight to newlib as before.
+option(VITASURF_VPROC "Virtual filesystem for Linux file calls (vita/vproc)" ON)
 set(VITA_MKSFOEX_FLAGS "${VITA_MKSFOEX_FLAGS} -d PARENTAL_LEVEL=1")
 if(VITASURF_EXTENDED_MEMORY)
     set(VITA_MKSFOEX_FLAGS "${VITA_MKSFOEX_FLAGS} -d ATTRIBUTE2=12")
@@ -133,6 +138,19 @@ add_executable(${PROJECT_NAME}
     vita/input/vita_sitetest.c
     vita/input/vita_remote.c
 )
+# vproc itself is always built: a decryption module's opens of
+# /proc/self/maps and /proc/net/unix (vita/cdm/glibc_shim.c) call it.
+target_sources(${PROJECT_NAME} PRIVATE vita/vproc/vproc.c)
+if(VITASURF_VPROC)
+    target_compile_definitions(${PROJECT_NAME} PRIVATE
+        VITASURF_VPROC=1
+        VPROC_WRAP VPROC_WRAP_PREAD VPROC_WRAP_STAT VPROC_WRAP_STDIO)
+    # Every object in the link, NetSurf's libraries and newlib's own
+    # included, reaches these names through vproc.
+    target_link_options(${PROJECT_NAME} PRIVATE
+        -Wl,--wrap=open,--wrap=openat,--wrap=read,--wrap=close
+        -Wl,--wrap=lseek,--wrap=fstat,--wrap=pread,--wrap=stat,--wrap=fopen)
+endif()
 if(VITASURF_JS_ENGINE STREQUAL "quickjs")
     if(NOT EXISTS "${VITASDK}/arm-vita-eabi/include/quickjs.h")
         message(FATAL_ERROR "quickjs.h not found: build it with scripts/build-quickjs.sh")
@@ -320,9 +338,11 @@ endif()
 # run through the CDM interface (vita/cdm/api, Chromium's, BSD); the
 # host is C++ for the interface's virtual classes alone
 target_sources(${PROJECT_NAME} PRIVATE vita/cdm/elf_arm.c
-    vita/cdm/glibc_shim.c vita/cdm/cdm_log.c vita/cdm/cdm_host.cpp
-    vita/cdm/cdm_fetch.c vita/cdm/vita_cdm.c)
-set_source_files_properties(vita/cdm/cdm_host.cpp PROPERTIES
+    vita/cdm/glibc_shim.c vita/cdm/cdm_log.c vita/cdm/cdm_trace.c
+    vita/cdm/cdm_host.cpp vita/cdm/cdm_eme.cpp vita/cdm/cdm_fetch.c
+    vita/cdm/vita_cdm.c vita/cdm/svc_bridge_user.S)
+target_include_directories(${PROJECT_NAME} PRIVATE vita/media)
+set_source_files_properties(vita/cdm/cdm_host.cpp vita/cdm/cdm_eme.cpp PROPERTIES
     COMPILE_OPTIONS "-std=gnu++17;-fno-exceptions;-fno-rtti")
 # Linux's openat, read and close over the Vita's files (vita/linux):
 # compiled so that it is known to build here, and not linked, as nothing
@@ -338,8 +358,17 @@ set(VITASURF_KUBRIDGE_LIBS "")
 if(EXISTS "${SYSROOT}/lib/libkubridge_stub_weak.a")
     list(APPEND VITASURF_KUBRIDGE_LIBS kubridge_stub_weak)
     set_source_files_properties(vita/cdm/elf_arm.c
+        vita/cdm/glibc_shim.c
         vita/platform/vita_crash.c PROPERTIES
         COMPILE_DEFINITIONS "VITASURF_KUBRIDGE=1")
+    if(EXISTS "${SYSROOT}/lib/libtaihen_stub_weak.a")
+        list(APPEND VITASURF_KUBRIDGE_LIBS taihen_stub_weak)
+        set_source_files_properties(vita/cdm/glibc_shim.c PROPERTIES
+            COMPILE_DEFINITIONS "VITASURF_KUBRIDGE=1;VITASURF_TAIHEN=1")
+        message(STATUS "taihen: its weak stubs are linked")
+    else()
+        message(STATUS "taihen: no weak stubs; raw svc bridge not built")
+    endif()
     message(STATUS "kubridge: its weak stubs are linked")
 else()
     message(STATUS "kubridge: no weak stubs; a module over 16 MB will not load")
@@ -348,6 +377,7 @@ endif()
 target_include_directories(${PROJECT_NAME} PRIVATE
     vita/platform
     vita/cdm
+    vita/vproc
     vita/surface
     vita/input
     # vita_input.c uses the framebuffer frontend's headers and NetSurf's
@@ -514,8 +544,31 @@ target_link_libraries(${PROJECT_NAME}
 # ---------------------------------------------------------------------------
 vita_create_self(eboot.bin ${PROJECT_NAME} UNSAFE)
 
+# ---------------------------------------------------------------------------
+# Kernel-side SVC bridge (vita/cdm/svc_bridge_kernel.c/.S): loaded at run
+# time by the CDM test to answer the module's raw Linux syscalls without
+# changing its code.  It registers its own SVC exception handler and reads
+# its configuration through a private SVC.
+# ---------------------------------------------------------------------------
+add_executable(vitasurf_cdm_kernel
+    vita/cdm/svc_bridge_kernel.c
+    vita/cdm/svc_bridge_kernel.S)
+set_target_properties(vitasurf_cdm_kernel PROPERTIES LINK_FLAGS "-nostdlib")
+target_compile_options(vitasurf_cdm_kernel PRIVATE
+    -O2 -Wall -Wextra -fno-builtin -fno-stack-protector
+    -fno-optimize-sibling-calls)
+target_link_libraries(vitasurf_cdm_kernel PRIVATE
+    taihenModuleUtils_stub
+    SceThreadmgrForDriver_stub
+    SceProcEventForDriver_stub)
+vita_create_self(vitasurf_cdm.skprx vitasurf_cdm_kernel
+    CONFIG vita/cdm/svc_bridge_kernel.yml UNSAFE)
+
+
 file(GLOB NETSURF_RESOURCE_FILES "${NETSURF_STAGE}/resources/*")
 set(VPK_FILES)
+list(APPEND VPK_FILES FILE "${CMAKE_CURRENT_BINARY_DIR}/vitasurf_cdm.skprx"
+    vitasurf_cdm.skprx)
 # Bundled DejaVu fonts (Bitstream Vera licence, see resources/fonts/LICENSE).
 file(GLOB VITASURF_FONT_FILES "${CMAKE_SOURCE_DIR}/resources/fonts/*.ttf")
 foreach(font ${VITASURF_FONT_FILES})

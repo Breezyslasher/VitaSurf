@@ -35,6 +35,7 @@
 #include "audio_demux.h"
 #include "media_sys.h"
 #include "vita_platform.h"
+#include "../vproc/vproc.h"
 
 #define ALIGN(x, a) (((x) + (a) - 1) & ~((a) - 1))
 /* the decoder's limit */
@@ -84,6 +85,7 @@ static bool block_alloc_in(struct memblock *b, uint32_t size,
 		b->uid = -1;
 		return false;
 	}
+	vproc_maps_changed();
 	return true;
 }
 
@@ -91,6 +93,7 @@ static void block_free(struct memblock *b)
 {
 	if (b->uid >= 0) {
 		sceKernelFreeMemBlock(b->uid);
+		vproc_maps_changed();
 	}
 	b->uid = -1;
 	b->base = NULL;

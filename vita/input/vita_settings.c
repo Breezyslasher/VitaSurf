@@ -131,6 +131,7 @@ enum setting {
 	SET_VERBOSE,
 	SET_NETLOG,
 	SET_DUMP_LAYOUT,
+	SET_CDM_TRACE,
 	SET_REMOTE,
 	SET_ADBLOCK,
 	SET_COUNT
@@ -252,6 +253,12 @@ static const struct setting_info settings[SET_COUNT] = {
 		"Write every page's boxes to the log once it has loaded, to "
 		"see why a page comes out wrong. Long, and slow on large "
 		"pages. The menu's row writes the page shown now." },
+	[SET_CDM_TRACE] = { CAT_LOG, "Trace the module test's calls",
+		WHEN_RESTART, VITA_FLAG_CDM_TRACE, false,
+		"With the module test on, write every call the module makes "
+		"into VitaSurf, and what each returned, to "
+		"ux0:data/VitaSurf/cdm/trace.txt as it happens. Slows the "
+		"test a great deal." },
 };
 
 /* room for any category's settings, and a row more to go back; the rows made

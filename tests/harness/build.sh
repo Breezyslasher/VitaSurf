@@ -50,7 +50,8 @@ CFLAGS_ALL="-O1 -g -std=gnu99 -Wno-format-truncation
     $(pkg-config --cflags libdom libcss libwapcaplet libparserutils \
         libnsutils libnslog libcurl freetype2)
     -I$OUT/gen -I$ROOT/vita/js -I$ROOT/vita/media -I$ROOT/vita/platform
-    -I$ROOT/vita/input -I$ROOT/vita/surface -I$ROOT/deps/netsurf
+    -I$ROOT/vita/input -I$ROOT/vita/surface -I$ROOT/vita/cdm
+    -I$ROOT/deps/netsurf
     -I$ROOT/deps/netsurf/include -I$ROOT/deps/netsurf/frontends
     -I$ROOT/deps/netsurf/build/Linux-monkey -I$NATIVE/include/vitambed
     -I$NATIVE/include

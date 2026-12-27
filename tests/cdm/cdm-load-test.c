@@ -22,6 +22,8 @@
 
 #include "cdm_host.h"
 #include "cdm_log.h"
+#include "cdm_trace.h"
+#include "elf_arm.h"
 
 static void emit(const char *line)
 {
@@ -37,10 +39,19 @@ int main(int argc, char **argv)
 	bool passed = false;
 
 	if (argc < 3) {
-		fprintf(stderr, "usage: cdm-load-test MODULE STORE_DIR\n");
+		fprintf(stderr, "usage: cdm-load-test MODULE STORE_DIR "
+			"[TRACE_FILE]\n");
 		return 2;
 	}
 	setvbuf(stdout, NULL, _IOLBF, 0);
+	if (argc > 3) {
+		if (!cdm_trace_start(argv[3])) {
+			fprintf(stderr, "the trace could not be made at %s\n",
+				argv[3]);
+			return 2;
+		}
+		elf_set_call_hook(cdm_trace_wrap);
+	}
 	for (i = 0; i < 16; i++) {
 		key[i] = (uint8_t)(0x10 + i);
 		kid[i] = (uint8_t)(0xa0 + i);

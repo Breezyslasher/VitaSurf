@@ -13,6 +13,7 @@
 #include <unistd.h>
 #include "quickjs.h"
 #include "vita_dialog.h"
+#include "cdm_eme.h"
 const char *volatile vita_c_where;
 unsigned int vita_main_stack_bytes = 8u << 20;
 void vita_js_report_profile(void);
@@ -236,4 +237,53 @@ bool vita_gamepad_read(unsigned int *buttons, int axes[4])
 			&axes[2], &axes[3]) == 5;
 	fclose(f);
 	return ok;
+}
+
+/* A content decryption module (vita/cdm/cdm_eme.cpp): there is none here,
+ * as on a Vita without one, so a page is told that its key system is not
+ * supported and none of the rest is reached. */
+static bool no_cdm(struct vita_cdm_result *out)
+{
+	memset(out, 0, sizeof(*out));
+	return false;
+}
+
+bool vita_cdm_widevine_available(void) { return false; }
+int vita_cdm_media_keys_new(void) { return 0; }
+void vita_cdm_media_keys_free(int mk) { (void)mk; }
+void vita_cdm_result_free(struct vita_cdm_result *r) { (void)r; }
+void vita_cdm_free(void *p) { free(p); }
+
+bool vita_cdm_generate(int mk, const char *init_type, const uint8_t *init,
+		       uint32_t init_len, struct vita_cdm_result *out)
+{
+	(void)mk; (void)init_type; (void)init; (void)init_len;
+	return no_cdm(out);
+}
+
+bool vita_cdm_update(int mk, const char *sid, uint32_t sid_len,
+		     const uint8_t *response, uint32_t response_len,
+		     struct vita_cdm_result *out)
+{
+	(void)mk; (void)sid; (void)sid_len; (void)response; (void)response_len;
+	return no_cdm(out);
+}
+
+bool vita_cdm_close(int mk, const char *sid, uint32_t sid_len,
+		    struct vita_cdm_result *out)
+{
+	(void)mk; (void)sid; (void)sid_len;
+	return no_cdm(out);
+}
+
+bool vita_cdm_decrypt(int mk, const struct media_crypt *crypt, uint8_t *data,
+		      uint32_t size, const uint8_t *iv, uint32_t iv_size,
+		      const uint8_t *subs, uint32_t n_subs, int64_t timestamp,
+		      uint8_t **out, uint32_t *out_len)
+{
+	(void)mk; (void)crypt; (void)data; (void)size; (void)iv; (void)iv_size;
+	(void)subs; (void)n_subs; (void)timestamp;
+	*out = NULL;
+	*out_len = 0;
+	return false;
 }

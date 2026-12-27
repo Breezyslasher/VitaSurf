@@ -34,6 +34,8 @@
 
 #include "cdm_log.h"
 #include "elf_arm.h"
+#include "glibc_shim.h"
+#include "vproc.h"
 
 /* ---- ELF32, as much of it as is read here ---- */
 #define EI_NIDENT 16
@@ -121,6 +123,7 @@ struct seg {
 
 struct elf_module {
 	char name[64];
+	char path[256];	/* as /proc/self/maps names it */
 	uint8_t *mem;		/* the block the segments are in */
 	size_t size;
 	uintptr_t base;		/* what each address in the object is added to */
@@ -711,6 +714,32 @@ static uintptr_t symbol_value(struct elf_module *m, uint32_t i,
 	return (uintptr_t)m->data_of[i];
 }
 
+/* what the module calls in place of each function it imports
+ * (elf_set_call_hook), or none */
+static elf_call_hook call_hook;
+
+void elf_set_call_hook(elf_call_hook hook)
+{
+	call_hook = hook;
+}
+
+/* an import's slot for calls: every PLT slot, and a GOT entry of a
+ * function; the module's own symbols and imported data keep theirs */
+static uintptr_t hook_import(struct elf_module *m, uint32_t i, uint32_t type,
+			     uintptr_t v)
+{
+	struct elf_sym s;
+
+	if (i == 0 || i >= m->nsyms)
+		return v;
+	sym_at(m, i, &s);
+	if (s.shndx != 0)
+		return v;
+	if (type == R_ARM_GLOB_DAT && (s.info & 15) != STT_FUNC)
+		return v;
+	return call_hook(sym_name(m, &s), v);
+}
+
 static bool relocate(struct elf_module *m, uintptr_t rel, uint32_t size,
 		     elf_resolver resolve, void *ctx, char *err, size_t errlen)
 {
@@ -751,6 +780,8 @@ static bool relocate(struct elf_module *m, uintptr_t rel, uint32_t size,
 		case R_ARM_GLOB_DAT:
 		case R_ARM_JUMP_SLOT:
 			v = symbol_value(m, sym, resolve, ctx, &ok);
+			if (call_hook != NULL && v != 0)
+				v = hook_import(m, sym, type, v);
 			wr32(p, (uint32_t)v);
 			break;
 		case R_ARM_IRELATIVE: {
@@ -904,6 +935,33 @@ static void free_module(struct elf_module *m)
 	free(m);
 }
 
+/* /proc/self/maps (vita/vproc) lists each loaded module's segments
+ * under its path, as Linux lists a mapped library; called with
+ * loaded_lock held whenever the loaded modules change. */
+static void maps_note_modules(void)
+{
+	unsigned int i;
+	int j;
+
+	vproc_clear_regions();
+	for (i = 0; i < MODULES_MAX; i++) {
+		struct elf_module *m = loaded[i];
+
+		if (m == NULL || m->phdr == NULL)
+			continue;
+		for (j = 0; j < m->phnum; j++) {
+			const struct elf_phdr *ph = &m->phdr[j];
+
+			if (ph->type != PT_LOAD || ph->memsz == 0)
+				continue;
+			vproc_add_region(m->base + ph->vaddr,
+					 m->base + ph->vaddr + ph->memsz,
+					 ph->flags & 7u, ph->offset & ~0xfffu,
+					 m->path);
+		}
+	}
+}
+
 struct elf_module *elf_load(const char *path, elf_resolver resolve,
 			    void *ctx, char *err, size_t errlen)
 {
@@ -930,6 +988,7 @@ struct elf_module *elf_load(const char *path, elf_resolver resolve,
 	}
 	base_name = strrchr(path, '/');
 	snprintf(m->name, sizeof(m->name), "%s", base_name ? base_name + 1 : path);
+	snprintf(m->path, sizeof(m->path), "%s", path);
 	if (len < sizeof(eh)) {
 		snprintf(err, errlen, "it is too short to be an ELF file");
 		goto fail;
@@ -1212,6 +1271,8 @@ struct elf_module *elf_load(const char *path, elf_resolver resolve,
 			break;
 		}
 	}
+	if (slot >= 0)
+		maps_note_modules();
 	pthread_mutex_unlock(&loaded_lock);
 	if (slot < 0) {
 		snprintf(err, errlen, "too many modules are loaded");
@@ -1246,6 +1307,17 @@ struct elf_module *elf_load(const char *path, elf_resolver resolve,
 		exec_sync(m, m->mem, need, false);
 		exec_sync(m, m->stubs, (size_t)m->nsyms * 16, true);
 	}
+#ifdef __vita__
+	/* Answer the raw Linux syscalls (svc #0) the module may issue itself,
+	   without changing its code.  Installed after its segments are laid
+	   out and before any of its code runs. */
+	if (!glibc_shim_install_syscall_bridge((uint32_t)m->lo,
+					       (uint32_t)m->hi)) {
+		snprintf(err, errlen, "its raw Linux syscalls could not be "
+			 "answered");
+		goto fail_slot;
+	}
+#endif
 	/* what the log has so far, written before any of its code runs */
 	cdm_log("cdm: running its initialisers");
 	if (!cdm_log_settle(3000))
@@ -1279,6 +1351,7 @@ struct elf_module *elf_load(const char *path, elf_resolver resolve,
 fail_slot:
 	pthread_mutex_lock(&loaded_lock);
 	loaded[slot] = NULL;
+	maps_note_modules();
 	pthread_mutex_unlock(&loaded_lock);
 fail:
 	free(file);
@@ -1319,6 +1392,7 @@ void elf_unload(struct elf_module *m)
 	for (i = 0; i < MODULES_MAX; i++)
 		if (loaded[i] == m)
 			loaded[i] = NULL;
+	maps_note_modules();
 	pthread_mutex_unlock(&loaded_lock);
 	if (m->tls_keyed)
 		pthread_key_delete(m->tls_key);

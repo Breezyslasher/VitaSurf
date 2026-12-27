@@ -18,6 +18,9 @@
 #include <psp2/kernel/threadmgr.h>
 
 #include "vita_platform.h"
+#ifdef VITASURF_VPROC
+#include "vproc.h"
+#endif
 
 #ifndef VITASURF_HEAP_MB
 #define VITASURF_HEAP_MB 176
@@ -135,6 +138,12 @@ int __wrap_main(int argc, char **argv)
 		vita_log("WARNING: the main thread stack is smaller than "
 			 "requested; deep recursion will fault");
 	}
+#ifdef VITASURF_VPROC
+	vita_log("vproc: file calls go through the virtual filesystem "
+		 "(/proc/meminfo, /proc/self/maps, net/unix, status; "
+		 "fds from %d)",
+		 VPROC_FD_BASE);
+#endif
 	for (i = 0; i < nargs; i++) {
 		vita_log("argv[%d] = %s", i, args[i]);
 	}
