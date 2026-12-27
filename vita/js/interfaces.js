@@ -598,6 +598,11 @@ var ST={win:W,done:Object.create(null),orig:ORIG,claimed:[],nodeP:NODEP,
  'Promise','Date','RegExp','String','Number','Boolean','Symbol','BigInt',
  'ArrayBuffer','DataView','Uint8Array','Proxy'].forEach(function(n){
  var c=globalThis[n];if(c&&c.prototype)ST.claimed.push(c.prototype);});
+/* a script element's alone: the element interfaces were made with one set of
+   statics, and each had it */
+if(W.HTMLScriptElement)W.HTMLScriptElement.supports=function(type){
+ type=String(type);
+ return type==='classic'||type==='module'||type==='importmap';};
 SHAPE(TABLE,ST);
 /* the interfaces of a unit that has run since (lazy.js) */
 if(Object.keys(ST.later).length)

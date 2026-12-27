@@ -441,7 +441,7 @@ static void enumerate_members(JSContext *ctx, JSValueConst o, bool statics)
 			JS_FreeValue(ctx, JS_GetException(ctx));
 			continue;
 		}
-		skip = name[0] == '_' || strcmp(name, "constructor") == 0 ||
+		skip = name[0] == '_' || name[0] == '\002' || strcmp(name, "constructor") == 0 ||
 			(statics && (strcmp(name, "length") == 0 ||
 				     strcmp(name, "name") == 0 ||
 				     strcmp(name, "prototype") == 0 ||
@@ -844,6 +844,11 @@ static void shape_row(struct shape_state *s, int ri)
 
 			if (k == s->a_length || k == s->a_name ||
 			    k == s->a_prototype || skip_static(ctx, k)) {
+				continue;
+			}
+			/* one its parent has too is the parent's: the node
+			 * interfaces are made with one set of statics */
+			if (JS_IsObject(pF) && JS_HasProperty(ctx, pF, k) > 0) {
 				continue;
 			}
 			if (get_own(ctx, &d, C, k) > 0) {
