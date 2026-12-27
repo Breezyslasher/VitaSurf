@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<!-- The names of elements, whose strings are kept from one read to the next, and
+     what is asked of an element's attributes. Each line must say PASS; every
+     answer is Chrome's. -->
+<html><head><meta charset="utf-8"><title>Element names</title></head><body><script>
+function is(n,got,want){console.log(got===want?'PASS '+n:'FAIL '+n+': '+got+', not '+want);}
+function names(e){return [e.tagName,e.localName,e.nodeName,e.prefix].join();}
+var SVG='http://www.w3.org/2000/svg',XH='http://www.w3.org/1999/xhtml',i,long='x-'+new Array(20).join('long'),
+ longer='x-'+new Array(60).join('long'),d=document.createElement('div'),e;
+for(i=0;i<3;i++){
+ is('html '+i,names(document.createElement('Div')),'DIV,div,DIV,');
+ is('svg '+i,names(document.createElementNS(SVG,'clipPath')),'clipPath,clipPath,clipPath,');
+ is('svg of an html name '+i,names(document.createElementNS(SVG,'a')),'a,a,a,');
+ is('html a '+i,names(document.createElement('a')),'A,a,A,');
+ is('prefixed '+i,names(document.createElementNS('u:x','p:Foo')),'p:Foo,Foo,p:Foo,p');
+ is('64 letters and more '+i,names(document.createElement(long)),long.toUpperCase()+','+long+','+long.toUpperCase()+',');
+ is('and many more '+i,names(document.createElement(longer)),longer.toUpperCase()+','+longer+','+longer.toUpperCase()+',');}
+is('namespaces',[document.body.namespaceURI===XH,document.createElementNS(SVG,'g').namespaceURI===SVG,document.createElementNS(null,'g').namespaceURI].join(),'true,true,');
+is('hasAttributes',[d.hasAttributes(),(d.title='x',d.hasAttributes()),(d.removeAttribute('title'),d.hasAttributes())].join(),'false,true,false');
+d.innerHTML='<p a=1 b=2 C=3></p>';e=d.firstChild;var list=e.attributes,a=e.getAttributeNode('a'),c=e.getAttributeNode('c');
+e.removeAttribute('a');is('a held attribute taken off',[a.ownerElement,a.value,list.length,list[0].name].join(),',1,2,b');
+e.removeAttribute('C');is('by another case',[c.ownerElement,c.value,list.length].join(),',3,1');
+e.setAttributeNS('u:x','n','4');var n=e.getAttributeNodeNS('u:x','n');e.removeAttribute('n');
+is('one with a namespace, by its name',[n.ownerElement,n.value,list.length].join(),',4,1');
+e.setAttribute('a','5');is('put on again it is another',e.getAttributeNode('a')!==a&&e.getAttributeNode('a').value==='5',true);
+for(i=list.length-1;i>=0;i--)e.removeAttribute(list[i].name);is('all taken off from the end',list.length+e.outerHTML,'0<p></p>');
+is('texts and fragments',String(document.createTextNode('x').localName)+String(document.createDocumentFragment().tagName),'undefinedundefined');
+</script></body></html>

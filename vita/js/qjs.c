@@ -169,8 +169,19 @@ struct heap_script {
  * until each is called */
 #define HEAP_SCRIPT_BUDGET (6u * 1024 * 1024)
 
+/** An element name as a string of script's, kept (VitaSurf): see name_result */
+struct name_kept {
+	dom_string *s;		/**< referenced */
+	JSValue v;
+	bool lower;
+};
+#define NAMES_KEPT 256		/* a power of two */
+
 struct jsheap {
 	JSRuntime *rt;
+	struct name_kept names[NAMES_KEPT];
+	JSValue html_ns;	/**< the namespace's address, once asked for */
+	bool has_html_ns;
 	struct qjs_pool *pool;  /**< the runtime's small-block allocator */
 	int timeout;          /**< script time budget, seconds */
 	bool pending_destroy;
@@ -3623,6 +3634,97 @@ static JSValue str_result(JSContext *ctx, dom_string *s)
 	return v;
 }
 
+/*
+ * An element's name, as it is or in lower case (VitaSurf). libdom holds one
+ * string for each name, so the string made for script is kept under its
+ * address, with a reference so that the address stays its own: youtube.com's
+ * page asks for tag names hundreds of thousands of times as it is put
+ * together, and each had been made anew. Frees s.
+ */
+static JSValue name_result(JSContext *ctx, dom_string *s, bool lower)
+{
+	jsthread *thread = JS_GetContextOpaque(ctx);
+	struct name_kept *k;
+	const char *p = dom_string_data(s);
+	size_t len = dom_string_byte_length(s), i;
+	char shorter[128], *low = shorter;
+	JSValue v;
+
+	if (thread == NULL || thread->heap == NULL || len >= sizeof(shorter)) {
+		if (!lower) {
+			return str_result(ctx, s);
+		}
+		if (len >= sizeof(shorter) && (low = malloc(len)) == NULL) {
+			return str_result(ctx, s);
+		}
+		k = NULL;
+	} else {
+		k = &thread->heap->names[(((uintptr_t)s >> 4) * 2 +
+					  (lower ? 1 : 0)) & (NAMES_KEPT - 1)];
+		if (k->s == s && k->lower == lower) {
+			dom_string_unref(s);
+			return JS_DupValue(ctx, k->v);
+		}
+	}
+	if (lower) {
+		for (i = 0; i < len; i++) {
+			low[i] = p[i] >= 'A' && p[i] <= 'Z' ? p[i] + 32 : p[i];
+		}
+		p = low;
+	}
+	v = JS_NewStringLen(ctx, p, len);
+	if (low != shorter) free(low);
+	if (k == NULL || JS_IsException(v)) {
+		dom_string_unref(s);
+		return v;
+	}
+	if (k->s != NULL) {
+		dom_string_unref(k->s);
+		JS_FreeValue(ctx, k->v);
+	}
+	k->s = s;
+	k->lower = lower;
+	k->v = JS_DupValue(ctx, v);
+	return v;
+}
+
+/** Let go of them, before the runtime is freed. */
+static void names_drop(jsheap *heap)
+{
+	unsigned i;
+
+	for (i = 0; i < NAMES_KEPT; i++) {
+		struct name_kept *k = &heap->names[i];
+
+		if (k->s != NULL) {
+			dom_string_unref(k->s);
+			JS_FreeValueRT(heap->rt, k->v);
+			k->s = NULL;
+		}
+	}
+	if (heap->has_html_ns) {
+		JS_FreeValueRT(heap->rt, heap->html_ns);
+		heap->has_html_ns = false;
+	}
+}
+
+static JSValue html_ns_result(JSContext *ctx)
+{
+	jsthread *thread = JS_GetContextOpaque(ctx);
+	JSValue v;
+
+	if (thread != NULL && thread->heap != NULL &&
+	    thread->heap->has_html_ns) {
+		return JS_DupValue(ctx, thread->heap->html_ns);
+	}
+	v = JS_NewString(ctx, "http://www.w3.org/1999/xhtml");
+	if (thread != NULL && thread->heap != NULL && !JS_IsException(v)) {
+		thread->heap->html_ns = JS_DupValue(ctx, v);
+		thread->heap->has_html_ns = true;
+	}
+	return v;
+}
+
 /* --- node getters --- */
 
 /** Whether script has made a document of XML yet: most pages make none. */
@@ -3698,7 +3800,7 @@ static JSValue node_get_tag_name(JSContext *ctx, JSValueConst this_val)
 	}
 	if (xml_docs && (v = xml_html_name(ctx, node, s), !JS_IsUndefined(v)))
 		return v;
-	return str_result(ctx, s);
+	return s != NULL ? name_result(ctx, s, false) : JS_NewString(ctx, "");
 }
 
 static JSValue node_get_node_type(JSContext *ctx, JSValueConst this_val)
@@ -5954,17 +6056,29 @@ static JSValue node_get_system_id(JSContext *ctx, JSValueConst this_val)
 /* A node's local name and prefix as libdom holds them, rather than
  * guessed from the tag name: an SVG clipPath keeps its capital P, and
  * an element made with a prefix keeps it. */
+/* libdom strips a prefix rightly but holds an HTML element's name in capitals;
+ * any other's is as it was written, an SVG clipPath's with its P. */
 static JSValue node_get_local_name(JSContext *ctx, JSValueConst this_val)
 {
 	C_WHERE;
 	struct dom_node *node = this_node(ctx, this_val);
-	dom_string *s = NULL;
+	dom_string *s = NULL, *ns = NULL;
+	bool html = true;
 
 	if (node == NULL) return JS_UNDEFINED;
-	if (dom_node_get_local_name(node, &s) != DOM_NO_ERR || s == NULL) {
-		return JS_NULL;
+	if (!node_is_element(node)) {
+		return JS_NewString(ctx, "");
 	}
-	return str_result(ctx, s);
+	if (dom_node_get_local_name(node, &s) != DOM_NO_ERR || s == NULL) {
+		s = NULL;
+		dom_node_get_node_name(node, &s);
+		if (s == NULL) return JS_NewString(ctx, "");
+	}
+	if (dom_node_get_namespace(node, &ns) == DOM_NO_ERR && ns != NULL) {
+		html = ser_is_html(ns);
+		dom_string_unref(ns);
+	}
+	return name_result(ctx, s, html);
 }
 
 static JSValue node_get_prefix(JSContext *ctx, JSValueConst this_val)
@@ -5997,9 +6111,13 @@ static JSValue node_get_namespace_uri(JSContext *ctx, JSValueConst this_val)
 		 * HTML's */
 		if (dom_node_get_node_type(node, &type) == DOM_NO_ERR &&
 		    type == DOM_ELEMENT_NODE) {
-			return JS_NewString(ctx, "http://www.w3.org/1999/xhtml");
+			return html_ns_result(ctx);
 		}
 		return JS_NULL;
+	}
+	if (ser_is_html(s)) {
+		dom_string_unref(s);
+		return html_ns_result(ctx);
 	}
 	/* where "" says that an element is in none */
 	if (dom_string_byte_length(s) == 0) {
@@ -21909,6 +22027,73 @@ static JSValue win_vita_ce_state(JSContext *ctx, JSValueConst this_val,
 	return JS_UNDEFINED;
 }
 
+/* hasAttributes(), which had made the whole attributes map to answer */
+static JSValue node_has_attributes(JSContext *ctx, JSValueConst this_val,
+				   int argc, JSValueConst *argv)
+{
+	C_WHERE;
+	struct dom_node *n = this_node(ctx, this_val);
+	dom_namednodemap *map = NULL;
+	dom_ulong count = 0;
+
+	(void)argc; (void)argv;
+	if (n == NULL) return JS_EXCEPTION;
+	if (dom_node_get_attributes(n, &map) == DOM_NO_ERR && map != NULL) {
+		dom_namednodemap_get_length(map, &count);
+		dom_namednodemap_unref(map);
+	}
+	return JS_NewBool(ctx, count > 0);
+}
+
+/*
+ * __vitaFilledHosts(list): those of a list of shadow hosts that are in the
+ * page and have children of their own to be slotted: elements or texts. Most
+ * have none, and each had been asked all this by the prelude before every
+ * read of a box after a change.
+ */
+static JSValue win_vita_filled_hosts(JSContext *ctx, JSValueConst this_val,
+				     int argc, JSValueConst *argv)
+{
+	C_WHERE;
+	jsthread *thread = JS_GetContextOpaque(ctx);
+	JSValue out = JS_NewArray(ctx), v;
+	uint32_t i, k = 0, n = 0;
+
+	(void)this_val;
+	if (argc < 1 || thread == NULL) return out;
+	v = JS_GetPropertyStr(ctx, argv[0], "length");
+	JS_ToUint32(ctx, &n, v);
+	JS_FreeValue(ctx, v);
+	for (i = 0; i < n; i++) {
+		struct dom_node *host, *c = NULL;
+		bool filled = false;
+
+		v = JS_GetPropertyUint32(ctx, argv[0], i);
+		host = JS_GetOpaque(v, node_class_id);
+		if (host != NULL) {
+			dom_node_get_first_child(host, &c);
+		}
+		while (c != NULL && !filled) {
+			struct dom_node *next = NULL;
+			dom_node_type type = DOM_COMMENT_NODE;
+
+			dom_node_get_node_type(c, &type);
+			filled = type == DOM_ELEMENT_NODE ||
+				type == DOM_TEXT_NODE;
+			dom_node_get_next_sibling(c, &next);
+			dom_node_unref(c);
+			c = next;
+		}
+		if (c != NULL) dom_node_unref(c);
+		if (filled && node_in_page(thread, host)) {
+			JS_SetPropertyUint32(ctx, out, k++, v);
+		} else {
+			JS_FreeValue(ctx, v);
+		}
+	}
+	return out;
+}
+
 static JSValue win_vita_is_constructor(JSContext *ctx, JSValueConst this_val,
 				       int argc, JSValueConst *argv)
 {
@@ -36100,6 +36285,12 @@ static bool setup_globals(jsthread *thread)
 	JS_SetPropertyStr(ctx, global, "__vitaCEMade",
 			  JS_NewCFunction(ctx, win_vita_ce_made,
 					  "__vitaCEMade", 1));
+	JS_SetPropertyStr(ctx, global, "__vitaHasAttributes",
+			  JS_NewCFunction(ctx, node_has_attributes,
+					  "hasAttributes", 0));
+	JS_SetPropertyStr(ctx, global, "__vitaFilledHosts",
+			  JS_NewCFunction(ctx, win_vita_filled_hosts,
+					  "__vitaFilledHosts", 1));
 	JS_SetPropertyStr(ctx, global, "__vitaCEState",
 			  JS_NewCFunction(ctx, win_vita_ce_state,
 					  "__vitaCEState", 2));
@@ -37345,6 +37536,7 @@ void js_destroyheap(jsheap *heap)
 			qjs_memory_rt = NULL;
 		qjs_miss_drop(heap->rt);
 		heap_drop_functions(heap);
+		names_drop(heap);
 		JS_FreeRuntime(heap->rt);
 		qjs_jit_detach(heap->rt);
 		qjs_pool_destroy(heap->pool);

@@ -992,21 +992,6 @@ if(typeof NV.__vitaElementStep==='function')
 function asciiLower(t){
  return String(t).replace(/[A-Z]/g,function(c){
   return String.fromCharCode(c.charCodeAt(0)+32);});}
-(function(){
- /* The local name comes from libdom, which strips a prefix correctly but
-    holds an HTML element's name upper-cased; any other's is as written,
-    an SVG clipPath's with its capital P (VitaSurf), where every one had
-    been lower-cased and d3 and React's checks of an SVG element's name
-    missed the mixed-case ones. */
- var dl=Object.getOwnPropertyDescriptor(P,'localName');
- Object.defineProperty(P,'localName',{configurable:true,get:function(){
-  var v=(dl&&dl.get)?dl.get.call(this):null;
-  if(v===undefined||v===null){
-   var t=this.tagName;
-   return t?asciiLower(t):'';}
-  if(this.nodeType!==1)return v;
-  var ns=this.namespaceURI;
-  return ns==='http://www.w3.org/1999/xhtml'?asciiLower(v):v;}});})();
 Object.defineProperty(P,'baseURI',{configurable:true,get:function(){
  var d=OTHER_DOCS?this.nodeType===9?this:this.ownerDocument:D;
  return d&&d!==D?otherBase(d):D.baseURI;}});
@@ -1060,7 +1045,7 @@ function attrList(el){
  if(!m)return a;
  for(i=0;i<m.length;i++)a.push(m[i]);
  return a;}
-P.hasAttributes=function(){return this.attributes.length>0;};
+P.hasAttributes=NV.__vitaHasAttributes;
 P.getAttributeNode=function(n){var v=OWN_GET.call(this,n);return v===null?null:{name:String(n),value:v,specified:true};};
 /* getAttributeNS and the rest of the namespaced set come from the C
    side now, which asks libdom for the namespace it was given. */
@@ -6519,8 +6504,10 @@ Object.defineProperty(P,'isConnected',{configurable:true,get:function(){
  function fix(p,n){
   /* p is where n goes: a shadow root's own <style> is scoped to its
      host's tag */
-  var c,host=shadowHost(p);
-  if(!n)return;
+  var c,host,t=n?n.nodeType:0;
+  /* a style, or a fragment that may bring one: nothing else is looked at */
+  if(t!==11&&(t!==1||!isStyle(n)))return;
+  host=shadowHost(p);
   if(host&&styleNode(n)){take(host,n);return;}
   if(nested(p,n)&&n.textContent){
    c=takeNested(owner(p),n,n.textContent);
@@ -6607,10 +6594,12 @@ Object.defineProperty(P,'isConnected',{configurable:true,get:function(){
   var g=domGen(),i,j,h,r,l,c,nodes=[],slots=[],ss,s,name,byName,live=[];
   if(g>=0&&g===last&&HOSTS.length===lastLen)return;
   last=g;
-  for(i=0;i<HOSTS.length;i++){
-   h=HOSTS[i];
-   if(HOSTS.length<4096||ceInDoc(h))live.push(h);
-   if(!ceInDoc(h))continue;
+  if(HOSTS.length>=4096){
+   for(i=0;i<HOSTS.length;i++)if(ceInDoc(HOSTS[i]))live.push(HOSTS[i]);
+   HOSTS=live;}
+  var filled=HOSTS.length?NV.__vitaFilledHosts(HOSTS):HOSTS;
+  for(i=0;i<filled.length;i++){
+   h=filled[i];
    r=SH_ROOT(h);
    if(!r)continue;
    l=[];
@@ -6632,7 +6621,7 @@ Object.defineProperty(P,'isConnected',{configurable:true,get:function(){
     nodes.push(c);slots.push(s);
     if(c.__vsSlot!==s)Object.defineProperty(c,'__vsSlot',
      {configurable:true,writable:true,enumerable:false,value:s});}}
-  HOSTS=live;lastLen=HOSTS.length;
+  lastLen=HOSTS.length;
   /* what was drawn in a slot and no longer is */
   if(prev.length){
    var now=new Set(nodes);
@@ -10307,8 +10296,13 @@ P.removeAttributeNode=function(a){
  P.removeAttribute=function(n){
   needArgs(arguments.length,1,'removeAttribute');
   n=domString(n,'removeAttribute');
-  var raw=rawByName(this,n);
-  if(raw)detachAttr(this,raw.namespace||null,raw.localName||raw.name);
+  var m=this.__vitaAttrs,raw,k;
+  /* only where the page has the attribute's node: every attribute had been
+     listed, twice, for each that Polymer takes off its templates */
+  if(m){
+   k=m['|'+n]?n:asciiLower(n);
+   if(m['|'+k]&&m['|'+k].name===k)detachAttr(this,null,k);
+   else if((raw=rawByName(this,n)))detachAttr(this,raw.namespace||null,raw.localName||raw.name);}
   origRm.call(this,n);attrGone(this);};
  P.removeAttributeNS=function(ns,n){
   detachAttr(this,(ns===''||ns===undefined)?null:ns,String(n));
@@ -13767,17 +13761,17 @@ P.assignedElements=function(o){return this.assignedNodes(o).filter(function(n){r
   var sa=P.setAttribute,ra=P.removeAttribute;
   P.setAttribute=function(n,v){
    var r=sa.apply(this,arguments);
-   if(isMedia(this)&&String(n).toLowerCase()==='src')load(this);
+   if(n.length===3&&String(n).toLowerCase()==='src'&&isMedia(this))load(this);
    return r;};
   P.removeAttribute=function(n){
    var r=ra.apply(this,arguments);
-   if(isMedia(this)&&String(n).toLowerCase()==='src'&&st(this).net!==EMPTY)
+   if(n.length===3&&String(n).toLowerCase()==='src'&&isMedia(this)&&st(this).net!==EMPTY)
     load(this);
    return r;};})();
  /* a range's kept value follows min, max and step (above) */
  (function(){
   var sa=P.setAttribute,ra=P.removeAttribute;
-  function watched(e,n){return e.tagName==='INPUT'&&typeof n==='string'&&RANGE_ATTRS[asciiLower(n)]===1;}
+  function watched(e,n){return typeof n==='string'&&n.length<6&&RANGE_ATTRS[asciiLower(n)]===1&&e.tagName==='INPUT';}
   P.setAttribute=function(n,v){
    if(!watched(this,n))return sa.apply(this,arguments);
    var was=rangeBefore(this),r=sa.apply(this,arguments);
