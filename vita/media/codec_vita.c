@@ -456,20 +456,31 @@ static bool adec_lib(uint32_t type)
 {
 	SceAudiodecInitParam p;
 	bool *done = type == SCE_AUDIODEC_TYPE_AAC ? &adec_lib_aac : &adec_lib_mp3;
+	SceUInt32 streams;
 	int ret;
 
 	if (*done) {
 		return true;
 	}
-	memset(&p, 0, sizeof(p));
-	if (type == SCE_AUDIODEC_TYPE_AAC) {
-		p.aac.size = sizeof(p.aac);
-		p.aac.totalStreams = 4;
-	} else {
-		p.mp3.size = sizeof(p.mp3);
-		p.mp3.totalStreams = 4;
+	/*
+	 * As many streams as the library has: a page may hold several sounds
+	 * ready beside what it plays. Of four, YouTube's video had one and
+	 * the sounds of its voice search the rest, the last of them refused.
+	 */
+	for (streams = 8; ; streams /= 2) {
+		memset(&p, 0, sizeof(p));
+		if (type == SCE_AUDIODEC_TYPE_AAC) {
+			p.aac.size = sizeof(p.aac);
+			p.aac.totalStreams = streams;
+		} else {
+			p.mp3.size = sizeof(p.mp3);
+			p.mp3.totalStreams = streams;
+		}
+		ret = sceAudiodecInitLibrary(type, &p);
+		if (ret >= 0 || streams <= 2) {
+			break;
+		}
 	}
-	ret = sceAudiodecInitLibrary(type, &p);
 	if (ret < 0) {
 		vita_log("media: the %s decoder library would not start "
 			 "(0x%08x)", type == SCE_AUDIODEC_TYPE_AAC ? "AAC" : "MP3",

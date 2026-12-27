@@ -1,0 +1,1145 @@
+diff --git a/src/lex/lex.c b/src/lex/lex.c
+index 2815926..9be13e8 100644
+--- a/src/lex/lex.c
++++ b/src/lex/lex.c
+@@ -328,6 +328,20 @@ css_error css__lexer_get_token(css_lexer *lexer, css_token **token)
+ 	return CSS_OK;
+ }
+ 
++/* exported interface documented in lex.h */
++bool css__lexer_between(const css_lexer *lexer, size_t *last)
++{
++	*last = lexer->bytesReadForToken;
++	return lexer->state == sSTART;
++}
++
++/* exported interface documented in lex.h */
++void css__lexer_step(css_lexer *lexer, size_t len)
++{
++	parserutils_inputstream_advance(lexer->input, len);
++	lexer->bytesReadForToken = 0;
++}
++
+ /******************************************************************************
+  * Utility routines                                                           *
+  ******************************************************************************/
+diff --git a/src/lex/lex.h b/src/lex/lex.h
+index ac21444..585e273 100644
+--- a/src/lex/lex.h
++++ b/src/lex/lex.h
+@@ -74,5 +74,12 @@ css_error css__lexer_setopt(css_lexer *lexer, css_lexer_opttype type,
+ 
+ css_error css__lexer_get_token(css_lexer *lexer, css_token **token);
+ 
++/** Whether the last token was given whole, and then how long its text was in
++ * the input stream, which it starts at the cursor of (VitaSurf). */
++bool css__lexer_between(const css_lexer *lexer, size_t *last);
++/** The caller has read \a len bytes of the stream itself, from the start of
++ * the last token on (VitaSurf). */
++void css__lexer_step(css_lexer *lexer, size_t len);
++
+ #endif
+ 
+diff --git a/src/parse/language.c b/src/parse/language.c
+index 5e5a0d5..79e39b6 100644
+--- a/src/parse/language.c
++++ b/src/parse/language.c
+@@ -37,6 +37,8 @@ typedef struct context_entry {
+ } context_entry;
+ 
+ /* Event handlers */
++static css_error plainRule(const uint8_t *text, size_t len, size_t *used,
++		void *pw);
+ static css_error language_handle_event(css_parser_event type,
+ 		const parserutils_vector *tokens, void *pw);
+ static css_error handleStartStylesheet(css_language *c,
+@@ -988,6 +990,9 @@ css_error css__language_create(css_stylesheet *sheet, css_parser *parser,
+ 		free(c);
+ 		return error;
+ 	}
++	params.plain_handler.handler = plainRule;
++	params.plain_handler.pw = c;
++	css__parser_setopt(parser, CSS_PARSER_PLAIN_HANDLER, &params);
+ 
+ 	c->sheet = sheet;
+ 	c->state = CHARSET_PERMITTED;
+@@ -3237,6 +3242,9 @@ css_error parseAttrib(css_language *c, const parserutils_vector *vector,
+ 	if (token == NULL || token->type != CSS_TOKEN_IDENT)
+ 		return CSS_INVALID;
+ 
++	if (prefix != NULL && lwc_string_length(prefix) == 1 &&
++			lwc_string_data(prefix)[0] == '*')
++		prefix = NULL;
+ 	error = lookupNamespace(c, prefix, &qname.ns);
+ 	if (error != CSS_OK)
+ 		return error;
+@@ -3942,60 +3950,62 @@ static css_error parsePseudoKnown(css_language *c,
+ 			specific);
+ }
+ 
++/* the pseudo-classes and pseudo-elements with a string of their own */
++static const struct
++{
++	int index;
++	css_selector_type type;
++} pseudo_lut[] = {
++	{ FIRST_CHILD, CSS_SELECTOR_PSEUDO_CLASS },
++	{ LINK, CSS_SELECTOR_PSEUDO_CLASS },
++	{ VISITED, CSS_SELECTOR_PSEUDO_CLASS },
++	{ HOVER, CSS_SELECTOR_PSEUDO_CLASS },
++	{ ACTIVE, CSS_SELECTOR_PSEUDO_CLASS },
++	{ FOCUS, CSS_SELECTOR_PSEUDO_CLASS },
++	{ LANG, CSS_SELECTOR_PSEUDO_CLASS },
++	{ LEFT, CSS_SELECTOR_PSEUDO_CLASS },
++	{ RIGHT, CSS_SELECTOR_PSEUDO_CLASS },
++	{ FIRST, CSS_SELECTOR_PSEUDO_CLASS },
++	{ ROOT, CSS_SELECTOR_PSEUDO_CLASS },
++	{ NTH_CHILD, CSS_SELECTOR_PSEUDO_CLASS },
++	{ NTH_LAST_CHILD, CSS_SELECTOR_PSEUDO_CLASS },
++	{ NTH_OF_TYPE, CSS_SELECTOR_PSEUDO_CLASS },
++	{ NTH_LAST_OF_TYPE, CSS_SELECTOR_PSEUDO_CLASS },
++	{ LAST_CHILD, CSS_SELECTOR_PSEUDO_CLASS },
++	{ FIRST_OF_TYPE, CSS_SELECTOR_PSEUDO_CLASS },
++	{ LAST_OF_TYPE, CSS_SELECTOR_PSEUDO_CLASS },
++	{ ONLY_CHILD, CSS_SELECTOR_PSEUDO_CLASS },
++	{ ONLY_OF_TYPE, CSS_SELECTOR_PSEUDO_CLASS },
++	{ EMPTY, CSS_SELECTOR_PSEUDO_CLASS },
++	{ TARGET, CSS_SELECTOR_PSEUDO_CLASS },
++	{ ENABLED, CSS_SELECTOR_PSEUDO_CLASS },
++	{ DISABLED, CSS_SELECTOR_PSEUDO_CLASS },
++	{ CHECKED, CSS_SELECTOR_PSEUDO_CLASS },
++	{ NOT, CSS_SELECTOR_PSEUDO_CLASS },
++	{ HAS, CSS_SELECTOR_PSEUDO_CLASS },
++
++	/*
++	 * Shadow tree selectors (VitaSurf). Nothing here has a
++	 * shadow tree, so none of them ever matches -- but an
++	 * unknown pseudo class makes the whole selector list
++	 * invalid, and Tailwind 4 writes ":root, :host { ... }"
++	 * around every custom property it defines. Not knowing
++	 * :host threw away ninety-eight of them in one stylesheet
++	 * measured here, which is its entire palette.
++	 */
++	{ HOST, CSS_SELECTOR_PSEUDO_CLASS },
++	{ HOST_CONTEXT, CSS_SELECTOR_PSEUDO_CLASS },
++
++	{ SLOTTED, CSS_SELECTOR_PSEUDO_ELEMENT },
++	{ FIRST_LINE, CSS_SELECTOR_PSEUDO_ELEMENT },
++	{ FIRST_LETTER, CSS_SELECTOR_PSEUDO_ELEMENT },
++	{ BEFORE, CSS_SELECTOR_PSEUDO_ELEMENT },
++	{ AFTER, CSS_SELECTOR_PSEUDO_ELEMENT }
++};
++
+ css_error parsePseudo(css_language *c, const parserutils_vector *vector,
+ 		int32_t *ctx, bool in_not, css_selector_detail *specific)
+ {
+-	static const struct
+-	{
+-		int index;
+-		css_selector_type type;
+-	} pseudo_lut[] = {
+-		{ FIRST_CHILD, CSS_SELECTOR_PSEUDO_CLASS },
+-		{ LINK, CSS_SELECTOR_PSEUDO_CLASS },
+-		{ VISITED, CSS_SELECTOR_PSEUDO_CLASS },
+-		{ HOVER, CSS_SELECTOR_PSEUDO_CLASS },
+-		{ ACTIVE, CSS_SELECTOR_PSEUDO_CLASS },
+-		{ FOCUS, CSS_SELECTOR_PSEUDO_CLASS },
+-		{ LANG, CSS_SELECTOR_PSEUDO_CLASS },
+-		{ LEFT, CSS_SELECTOR_PSEUDO_CLASS },
+-		{ RIGHT, CSS_SELECTOR_PSEUDO_CLASS },
+-		{ FIRST, CSS_SELECTOR_PSEUDO_CLASS },
+-		{ ROOT, CSS_SELECTOR_PSEUDO_CLASS },
+-		{ NTH_CHILD, CSS_SELECTOR_PSEUDO_CLASS },
+-		{ NTH_LAST_CHILD, CSS_SELECTOR_PSEUDO_CLASS },
+-		{ NTH_OF_TYPE, CSS_SELECTOR_PSEUDO_CLASS },
+-		{ NTH_LAST_OF_TYPE, CSS_SELECTOR_PSEUDO_CLASS },
+-		{ LAST_CHILD, CSS_SELECTOR_PSEUDO_CLASS },
+-		{ FIRST_OF_TYPE, CSS_SELECTOR_PSEUDO_CLASS },
+-		{ LAST_OF_TYPE, CSS_SELECTOR_PSEUDO_CLASS },
+-		{ ONLY_CHILD, CSS_SELECTOR_PSEUDO_CLASS },
+-		{ ONLY_OF_TYPE, CSS_SELECTOR_PSEUDO_CLASS },
+-		{ EMPTY, CSS_SELECTOR_PSEUDO_CLASS },
+-		{ TARGET, CSS_SELECTOR_PSEUDO_CLASS },
+-		{ ENABLED, CSS_SELECTOR_PSEUDO_CLASS },
+-		{ DISABLED, CSS_SELECTOR_PSEUDO_CLASS },
+-		{ CHECKED, CSS_SELECTOR_PSEUDO_CLASS },
+-		{ NOT, CSS_SELECTOR_PSEUDO_CLASS },
+-		{ HAS, CSS_SELECTOR_PSEUDO_CLASS },
+-
+-		/*
+-		 * Shadow tree selectors (VitaSurf). Nothing here has a
+-		 * shadow tree, so none of them ever matches -- but an
+-		 * unknown pseudo class makes the whole selector list
+-		 * invalid, and Tailwind 4 writes ":root, :host { ... }"
+-		 * around every custom property it defines. Not knowing
+-		 * :host threw away ninety-eight of them in one stylesheet
+-		 * measured here, which is its entire palette.
+-		 */
+-		{ HOST, CSS_SELECTOR_PSEUDO_CLASS },
+-		{ HOST_CONTEXT, CSS_SELECTOR_PSEUDO_CLASS },
+-
+-		{ SLOTTED, CSS_SELECTOR_PSEUDO_ELEMENT },
+-		{ FIRST_LINE, CSS_SELECTOR_PSEUDO_ELEMENT },
+-		{ FIRST_LETTER, CSS_SELECTOR_PSEUDO_ELEMENT },
+-		{ BEFORE, CSS_SELECTOR_PSEUDO_ELEMENT },
+-		{ AFTER, CSS_SELECTOR_PSEUDO_ELEMENT }
+-	};
+ 	css_selector_detail_value detail_value;
+ 	css_selector_detail_value_type value_type =
+ 			CSS_SELECTOR_DETAIL_VALUE_STRING;
+@@ -4038,6 +4048,8 @@ css_error parsePseudo(css_language *c, const parserutils_vector *vector,
+ 				c->strings[pseudo_lut[lut_idx].index],
+ 				&match) == lwc_error_ok) && match) {
+ 			type = pseudo_lut[lut_idx].type;
++			/* the name selection compares, in lower case */
++			qname.name = c->strings[pseudo_lut[lut_idx].index];
+ 			break;
+ 		}
+ 	}
+@@ -5092,9 +5104,15 @@ css_error parseTypeSelector(css_language *c, const parserutils_vector *vector,
+ 			return CSS_INVALID;
+ 		}
+ 
+-		error = lookupNamespace(c, prefix, &qname->ns);
+-		if (error != CSS_OK)
+-			return error;
++		/* "*|" is any, as none is where no default is declared */
++		if (prefix != NULL && lwc_string_length(prefix) == 1 &&
++				lwc_string_data(prefix)[0] == '*') {
++			qname->ns = c->strings[UNIVERSAL];
++		} else {
++			error = lookupNamespace(c, prefix, &qname->ns);
++			if (error != CSS_OK)
++				return error;
++		}
+ 
+ 		qname->name = token->idata;
+ 	} else {
+@@ -5615,6 +5633,459 @@ css_error parseSelectorList(css_language *c, const parserutils_vector *vector,
+ 	return CSS_OK;
+ }
+ 
++/******************************************************************************
++ * Plain rules, read from their text (VitaSurf)                               *
++ ******************************************************************************/
++
++/* what a character may be in a plain selector: 1 starts a name, 2 goes on
++ * with one, 4 white space */
++static const uint8_t plain_char[256] = {
++	['-'] = 2, ['_'] = 3,
++	['0'] = 2, ['1'] = 2, ['2'] = 2, ['3'] = 2, ['4'] = 2,
++	['5'] = 2, ['6'] = 2, ['7'] = 2, ['8'] = 2, ['9'] = 2,
++	['A'] = 3, ['B'] = 3, ['C'] = 3, ['D'] = 3, ['E'] = 3, ['F'] = 3,
++	['G'] = 3, ['H'] = 3, ['I'] = 3, ['J'] = 3, ['K'] = 3, ['L'] = 3,
++	['M'] = 3, ['N'] = 3, ['O'] = 3, ['P'] = 3, ['Q'] = 3, ['R'] = 3,
++	['S'] = 3, ['T'] = 3, ['U'] = 3, ['V'] = 3, ['W'] = 3, ['X'] = 3,
++	['Y'] = 3, ['Z'] = 3,
++	['a'] = 3, ['b'] = 3, ['c'] = 3, ['d'] = 3, ['e'] = 3, ['f'] = 3,
++	['g'] = 3, ['h'] = 3, ['i'] = 3, ['j'] = 3, ['k'] = 3, ['l'] = 3,
++	['m'] = 3, ['n'] = 3, ['o'] = 3, ['p'] = 3, ['q'] = 3, ['r'] = 3,
++	['s'] = 3, ['t'] = 3, ['u'] = 3, ['v'] = 3, ['w'] = 3, ['x'] = 3,
++	['y'] = 3, ['z'] = 3,
++	[' '] = 4, ['\t'] = 4, ['\r'] = 4, ['\n'] = 4, ['\f'] = 4,
++};
++
++/* the most selectors, and simple selectors of one compound, read so */
++#define PLAIN_SELECTORS 64
++#define PLAIN_DETAILS 12
++
++static inline const char *plainWS(const char *s, const char *end)
++{
++	while (s < end && plain_char[(uint8_t) *s] == 4)
++		s++;
++	return s;
++}
++
++/** The end of the name at \a s, or \a s if there is none, or it is one with
++ * anything but these characters in it, or begins "--". */
++static inline const char *plainName(const char *s, const char *end)
++{
++	const char *p = s;
++
++	if (p < end && *p == '-')
++		p++;
++	if (p >= end || (plain_char[(uint8_t) *p] & 1) == 0)
++		return s;
++	while (p < end && (plain_char[(uint8_t) *p] & 2) != 0)
++		p++;
++	if (p < end && (*p == '\\' || (uint8_t) *p >= 0x80))
++		return s;
++	return p;
++}
++
++/** Intern a name, with the form its case does not matter in if asked. */
++static css_error plainString(const char *s, const char *end, bool caseless,
++		lwc_string **string)
++{
++	if (lwc_intern_string(s, (size_t) (end - s), string) != lwc_error_ok)
++		return CSS_NOMEM;
++	if (caseless && (*string)->insensitive == NULL &&
++			lwc__intern_caseless_string(*string) != lwc_error_ok) {
++		lwc_string_unref(*string);
++		return CSS_NOMEM;
++	}
++	return CSS_OK;
++}
++
++/** A pseudo-class or pseudo-element without brackets, as parsePseudo and
++ * parsePseudoKnown have it. */
++static css_error plainPseudo(css_language *c, lwc_string *name,
++		bool require_element, css_selector_detail *detail)
++{
++	css_selector_detail_value value;
++	css_qname qname;
++	uint32_t i;
++	bool match;
++
++	for (i = 0; i < N_ELEMENTS(pseudo_lut); i++) {
++		if (lwc_string_caseless_isequal(name,
++				c->strings[pseudo_lut[i].index],
++				&match) == lwc_error_ok && match)
++			break;
++	}
++	if (i == N_ELEMENTS(pseudo_lut)) {
++		css_token token;
++
++		memset(&token, 0, sizeof(token));
++		token.type = CSS_TOKEN_IDENT;
++		token.idata = name;
++		return parsePseudoKnown(c, NULL, NULL, &token,
++				require_element, false, detail);
++	}
++	if (require_element && pseudo_lut[i].type !=
++			CSS_SELECTOR_PSEUDO_ELEMENT)
++		return CSS_INVALID;
++	value.string = NULL;
++	qname.ns = NULL;
++	qname.name = c->strings[pseudo_lut[i].index];
++	return css__stylesheet_selector_detail_init(c->sheet,
++			pseudo_lut[i].type, &qname, value,
++			CSS_SELECTOR_DETAIL_VALUE_STRING, false, detail);
++}
++
++/**
++ * One simple selector other than a type, from its text.
++ *
++ * \param s       Where it starts, updated to its end
++ * \param detail  Filled in; its strings are the caller's to let go of
++ * \return CSS_OK, CSS_INVALID for anything not plain, or CSS_NOMEM
++ */
++static css_error plainDetail(css_language *c, const char **s, const char *end,
++		css_selector_detail *detail)
++{
++	css_selector_type type = CSS_SELECTOR_CLASS;
++	css_selector_detail_value value;
++	css_qname qname;
++	const char *p = *s, *e;
++	css_error error;
++
++	value.string = NULL;
++	qname.ns = NULL;
++
++	switch (*p++) {
++	case '#':
++		type = CSS_SELECTOR_ID;
++		/* Fall through */
++	case '.':
++		e = plainName(p, end);
++		if (e == p)
++			return CSS_INVALID;
++		error = plainString(p, e, true, &qname.name);
++		if (error != CSS_OK)
++			return error;
++		break;
++
++	case ':':
++	{
++		bool element = p < end && *p == ':';
++
++		if (element)
++			p++;
++		e = plainName(p, end);
++		/* not the names the rewrites make, which mean more */
++		if (e == p || (e < end && *e == '(') || (e - p > 5 &&
++				strncasecmp(p, "-vita", 5) == 0))
++			return CSS_INVALID;
++		error = plainString(p, e, false, &qname.name);
++		if (error != CSS_OK)
++			return error;
++		error = plainPseudo(c, qname.name, element, detail);
++		if (error == CSS_OK)
++			lwc_string_ref(detail->qname.name);
++		lwc_string_unref(qname.name);
++		*s = e;
++		return error;
++	}
++
++	case '[':
++	{
++		const char *name, *name_end, *val = NULL, *val_end = NULL;
++
++		name = plainWS(p, end);
++		name_end = plainName(name, end);
++		if (name_end == name)
++			return CSS_INVALID;
++		e = plainWS(name_end, end);
++		if (e >= end)
++			return CSS_INVALID;
++		type = CSS_SELECTOR_ATTRIBUTE;
++		if (*e != ']') {
++			switch (*e) {
++			case '=': type = CSS_SELECTOR_ATTRIBUTE_EQUAL; break;
++			case '~': type = CSS_SELECTOR_ATTRIBUTE_INCLUDES; break;
++			case '|': type = CSS_SELECTOR_ATTRIBUTE_DASHMATCH; break;
++			case '^': type = CSS_SELECTOR_ATTRIBUTE_PREFIX; break;
++			case '$': type = CSS_SELECTOR_ATTRIBUTE_SUFFIX; break;
++			case '*': type = CSS_SELECTOR_ATTRIBUTE_SUBSTRING; break;
++			default: return CSS_INVALID;
++			}
++			if (*e++ != '=' && (e >= end || *e++ != '='))
++				return CSS_INVALID;
++			val = plainWS(e, end);
++			if (val < end && (*val == '"' || *val == '\'')) {
++				char q = *val++;
++
++				for (e = val; e < end && *e != q; e++) {
++					if (*e == '\\' || *e == '\n' ||
++							*e == '\r' ||
++							*e == '\f')
++						return CSS_INVALID;
++				}
++				val_end = e++;
++			} else {
++				val_end = e = plainName(val, end);
++			}
++			if (val_end == val || e >= end)
++				return CSS_INVALID;
++			e = plainWS(e, end);
++			if (e >= end || *e != ']')
++				return CSS_INVALID;
++		}
++		e++;
++		error = plainString(name, name_end, false, &qname.name);
++		if (error != CSS_OK)
++			return error;
++		if (val != NULL) {
++			error = plainString(val, val_end, false,
++					&value.string);
++			if (error != CSS_OK) {
++				lwc_string_unref(qname.name);
++				return error;
++			}
++		}
++		css__attribute_note(qname.name);
++		break;
++	}
++
++	default:
++		return CSS_INVALID;
++	}
++
++	*s = e;
++	return css__stylesheet_selector_detail_init(c->sheet, type, &qname,
++			value, CSS_SELECTOR_DETAIL_VALUE_STRING, false, detail);
++}
++
++/** One compound: a type, simple selectors, or both. */
++static css_error plainCompound(css_language *c, const char **s,
++		const char *end, css_selector **result)
++{
++	css_selector *selector = NULL;
++	css_qname qname;
++	const char *p = *s, *e;
++	css_error error;
++	lwc_string *name = NULL;
++	css_selector_detail details[PLAIN_DETAILS];
++	int d = 0;
++	bool type = false;
++
++	qname.ns = c->default_namespace != NULL ? c->default_namespace :
++			c->strings[UNIVERSAL];
++	qname.name = c->strings[UNIVERSAL];
++
++	if (*p == '*') {
++		p++;
++		type = true;
++		/* a namespace */
++		if (p < end && *p == '|')
++			return CSS_INVALID;
++	} else if (plain_char[(uint8_t) *p] != 0) {
++		e = plainName(p, end);
++		if (e == p || (e < end && (*e == '|' || *e == '(')))
++			return CSS_INVALID;
++		error = plainString(p, e, true, &name);
++		if (error != CSS_OK)
++			return error;
++		qname.name = name;
++		p = e;
++		type = true;
++	}
++	error = css__stylesheet_selector_create(c->sheet, &qname, &selector);
++	if (name != NULL)
++		lwc_string_unref(name);
++	if (error != CSS_OK)
++		return error;
++
++	while (p < end && (*p == '.' || *p == '#' || *p == '[' ||
++			*p == ':')) {
++		error = d < PLAIN_DETAILS ?
++				plainDetail(c, &p, end, &details[d]) :
++				CSS_INVALID;
++		if (error != CSS_OK)
++			break;
++		d++;
++	}
++	if (error == CSS_OK) {
++		if (d > 0)
++			error = css__stylesheet_selector_append_specifics(
++					c->sheet, &selector, details,
++					(size_t) d);
++		else if (!type)
++			error = CSS_INVALID;
++	}
++	while (d-- > 0) {
++		lwc_string_unref(details[d].qname.name);
++		if (details[d].value.string != NULL)
++			lwc_string_unref(details[d].value.string);
++	}
++	if (error != CSS_OK) {
++		css__stylesheet_selector_destroy(c->sheet, selector);
++		return error;
++	}
++	*s = p;
++	*result = selector;
++	return CSS_OK;
++}
++
++/** One selector, up to a comma or the end. */
++static css_error plainSelector(css_language *c, const char **s,
++		const char *end, css_selector **result)
++{
++	css_selector *selector = NULL;
++	css_combinator comb = CSS_COMBINATOR_NONE;
++	const char *p = *s;
++	css_error error;
++
++	for (;;) {
++		css_selector *next = NULL;
++		const char *e;
++
++		if (p >= end) {
++			error = CSS_INVALID;
++			break;
++		}
++		error = plainCompound(c, &p, end, &next);
++		if (error != CSS_OK)
++			break;
++		if (selector != NULL) {
++			error = css__stylesheet_selector_combine(c->sheet,
++					comb, selector, next);
++			if (error != CSS_OK) {
++				css__stylesheet_selector_destroy(c->sheet,
++						next);
++				break;
++			}
++		}
++		selector = next;
++
++		e = plainWS(p, end);
++		if (e >= end || *e == ',') {
++			*s = e;
++			*result = selector;
++			return CSS_OK;
++		}
++		if (*e == '>')
++			comb = CSS_COMBINATOR_PARENT;
++		else if (*e == '+')
++			comb = CSS_COMBINATOR_SIBLING;
++		else if (*e == '~')
++			comb = CSS_COMBINATOR_GENERIC_SIBLING;
++		else if (e > p)
++			comb = CSS_COMBINATOR_ANCESTOR;
++		else {
++			error = CSS_INVALID;
++			break;
++		}
++		p = comb == CSS_COMBINATOR_ANCESTOR ? e : plainWS(e + 1, end);
++	}
++
++	if (selector != NULL)
++		css__stylesheet_selector_destroy(c->sheet, selector);
++	return error;
++}
++
++/**
++ * Read a rule whose selectors are types, classes, ids, attributes and names
++ * of pseudo-classes, and whose block is held as text (css__hold_blocks), from
++ * the text itself (VitaSurf): what handleStartRuleset, handleDeclaration and
++ * handleEndRuleset make of its tokens. Nothing is kept of a rule that turns
++ * out to be any other, which the parser then reads.
++ *
++ * These are nine in ten of the rules of most sheets, and YouTube's 3.8 MB
++ * took the Vita 2.5 s.
++ */
++css_error plainRule(const uint8_t *text, size_t len, size_t *used, void *pw)
++{
++	css_language *c = pw;
++	const char *s = (const char *) text, *all = s + len, *end, *p;
++	context_entry *cur = parserutils_stack_get_current(c->context);
++	css_selector *selectors[PLAIN_SELECTORS];
++	css_rule *parent = NULL, *rule = NULL;
++	uint32_t held = 0;
++	int n = 0, i;
++	css_error error;
++
++	*used = 0;
++	/* at the top, or in an at-rule's block of rules */
++	if (cur == NULL)
++		return CSS_OK;
++	if (cur->type != CSS_PARSER_START_STYLESHEET) {
++		parent = cur->data;
++		if (cur->type != CSS_PARSER_START_BLOCK || parent == NULL ||
++				parent->type != CSS_RULE_MEDIA ||
++				parent == c->prop_rule)
++			return CSS_OK;
++	}
++
++	s = plainWS(s, all);
++	if (s == all)
++		return CSS_NEEDDATA;
++	if (*s == '@' || *s == '}' || *s == '<' || *s == '/')
++		return CSS_OK;
++
++	/* the block first, since most of what is not plain shows there */
++	end = memchr(s, '{', (size_t) (all - s));
++	if (end == NULL)
++		return CSS_NEEDDATA;
++	p = end + 1;
++	if (all - p < CSS_HELD_PROPERTY_LEN + 1)
++		return memchr(p, '}', (size_t) (all - p)) == NULL ?
++				CSS_NEEDDATA : CSS_OK;
++	if (memcmp(p, css__held_property(), CSS_HELD_PROPERTY_LEN) != 0 ||
++			p[CSS_HELD_PROPERTY_LEN] != ':')
++		return CSS_OK;
++	p += CSS_HELD_PROPERTY_LEN + 1;
++	for (i = 0; p < all && i < 9 && *p >= '0' && *p <= '9'; i++)
++		held = held * 10 + (uint32_t) (*p++ - '0');
++	if (p == all)
++		return CSS_NEEDDATA;
++	if (*p != '}' || held == 0 || held > c->sheet->n_held)
++		return CSS_OK;
++	p = plainWS(p + 1, all);
++
++	for (;;) {
++		error = n < PLAIN_SELECTORS ?
++			plainSelector(c, &s, end, &selectors[n]) : CSS_INVALID;
++		if (error != CSS_OK)
++			goto fail;
++		n++;
++		if (s == end)
++			break;
++		/* past the comma */
++		s = plainWS(s + 1, end);
++	}
++
++	error = css__stylesheet_rule_create(c->sheet, CSS_RULE_SELECTOR, &rule);
++	if (error != CSS_OK)
++		goto fail;
++	for (i = 0; i < n; i++) {
++		error = css__stylesheet_rule_add_selector(c->sheet, rule,
++				selectors[i]);
++		if (error != CSS_OK)
++			goto fail;
++		selectors[i] = NULL;
++	}
++	((css_rule_selector *) rule)->held = held;
++	error = css__stylesheet_add_rule(c->sheet, rule, parent);
++	if (error != CSS_OK)
++		goto fail;
++	c->state = HAD_RULE;
++	*used = (size_t) (p - (const char *) text);
++	return CSS_OK;
++
++fail:
++	for (i = 0; i < n; i++) {
++		if (selectors[i] != NULL)
++			css__stylesheet_selector_destroy(c->sheet,
++					selectors[i]);
++	}
++	if (rule != NULL)
++		css__stylesheet_rule_destroy(c->sheet, rule);
++	/* the parser is to say what is wrong with it, if anything is */
++	return error == CSS_INVALID ? CSS_OK : error;
++}
++
+ /******************************************************************************
+  * Property parsing functions						      *
+  ******************************************************************************/
+diff --git a/src/parse/nesting.c b/src/parse/nesting.c
+index 1fcce47..2a03df5 100644
+--- a/src/parse/nesting.c
++++ b/src/parse/nesting.c
+@@ -472,6 +472,13 @@ static void combine(nbuf *out, const char *par, size_t parn,
+ 	size_t i = 0, start = 0, depth = 0;
+ 	bool first = true;
+ 
++	/* at the top it is as it was written, which it must be for a list with
++	 * nothing between two commas to be refused */
++	if (par == NULL) {
++		nbuf_append(out, sel, seln);
++		return;
++	}
++
+ 	while (i <= seln) {
+ 		bool end = (i == seln);
+ 		char c = end ? ',' : sel[i];
+@@ -499,13 +506,13 @@ static void combine(nbuf *out, const char *par, size_t parn,
+ 					    p[plen - 1] == '\r')) {
+ 				plen--;
+ 			}
++			if (!first) {
++				nbuf_lit(out, ",");
++			}
+ 			if (plen > 0) {
+-				if (!first) {
+-					nbuf_lit(out, ",");
+-				}
+ 				combine_one(out, par, parn, p, plen);
+-				first = false;
+ 			}
++			first = false;
+ 			start = i + 1;
+ 			i++;
+ 			continue;
+@@ -1904,8 +1911,9 @@ const char *css_position_try_rule(const char *name, size_t len)
+  * Declarations held till their rule matches (VitaSurf)                       *
+  ******************************************************************************/
+ 
+-/* the shortest block worth holding: one shorter costs less than its name */
+-#define HOLD_BLOCK_MIN 24
++/* the shortest block worth holding: one that says anything. One shorter than
++ * its name was read with its rule, until rules were read from their text */
++#define HOLD_BLOCK_MIN 4
+ 
+ /* what the scan of a block stops at */
+ static const uint8_t hold_special[256] = {
+@@ -2035,16 +2043,19 @@ const char *css__held_property(void)
+ }
+ 
+ css_error css__hold_blocks(css_stylesheet *sheet, const char *src, size_t len,
+-		char **out, size_t *outlen)
++		char **out, size_t *outlen, bool *nested)
+ {
+ 	struct sbuf b = { NULL, 0, 0, false };
+ 	size_t i = 0, start = 0, from = 0, kept = 0;
+ 	uint32_t first = sheet->n_held, k;
+ 	/* for each block open, whether the rules in it are style rules */
+ 	bool plain[32];
++	/* and whether it is a style rule's own */
++	bool style[32];
+ 	int depth = 0;
+ 	char **texts, *text;
+ 
++	*nested = false;
+ 	*out = NULL;
+ 	*outlen = 0;
+ 	while (i < len) {
+@@ -2107,8 +2118,19 @@ css_error css__hold_blocks(css_stylesheet *sheet, const char *src, size_t len,
+ 				break;
+ 			}
+ 		}
+-		if (depth == (int) (sizeof(plain) / sizeof(plain[0])))
++		if (depth == (int) (sizeof(plain) / sizeof(plain[0]))) {
++			/* not known, so to be looked for */
++			*nested = true;
+ 			break;
++		}
++		/* a block in a style rule's, other than in a custom property's
++		 * value, as css__source_has_nesting has it: to be flattened
++		 * first, and held then */
++		if (depth > 0 && style[depth - 1] &&
++				!nest_custom_decl(src + at, i - at)) {
++			*nested = true;
++			break;
++		}
+ 		if (at < i && src[at] != '@' &&
+ 				(depth == 0 || plain[depth - 1]) &&
+ 				(end = hold_block_end(src, len, i + 1)) != 0) {
+@@ -2130,9 +2152,15 @@ css_error css__hold_blocks(css_stylesheet *sheet, const char *src, size_t len,
+ 		plain[depth] = (depth == 0 || plain[depth - 1]) && at < i &&
+ 				src[at] == '@' &&
+ 				hold_in_at_rule(src + at, i - at);
++		style[depth] = !(at < i && src[at] == '@');
+ 		depth++;
+ 		start = ++i;
+ 	}
++	if (*nested) {
++		free(b.p);
++		sheet->n_held = first;
++		return CSS_OK;
++	}
+ 	if (sheet->n_held == first)
+ 		return CSS_OK;
+ 	if (from < len)
+diff --git a/src/parse/nesting.h b/src/parse/nesting.h
+index 4bc21a4..4291c64 100644
+--- a/src/parse/nesting.h
++++ b/src/parse/nesting.h
+@@ -64,9 +64,11 @@ css_error css__flatten_nesting(const char *src, size_t len,
+  * \param out    Pointer to location to receive the rewritten source, or
+  *               NULL if nothing was held; the caller frees it
+  * \param outlen Pointer to location to receive its length
++ * \param nested Updated to whether there may be a rule in another's block,
++ *               and then nothing was held
+  */
+ css_error css__hold_blocks(struct css_stylesheet *sheet, const char *src,
+-		size_t len, char **out, size_t *outlen);
++		size_t len, char **out, size_t *outlen, bool *nested);
+ 
+ /** The property a held block is named by, one no page can know, and its
+  * length. */
+diff --git a/src/parse/parse.c b/src/parse/parse.c
+index 0c3869c..8618e50 100644
+--- a/src/parse/parse.c
++++ b/src/parse/parse.c
+@@ -105,6 +105,9 @@ struct css_parser
+ 
+ 	css_parser_event_handler event;	/**< Client's event handler */
+ 	void *event_pw;			/**< Client data for event handler */
++
++	css_parser_plain_handler plain;	/**< Reader of plain rules, or NULL */
++	void *plain_pw;			/**< Client data for it */
+ };
+ 
+ static css_error css__parser_create_internal(const char *charset,
+@@ -149,6 +152,7 @@ static css_error parseISBody(css_parser *parser);
+ static css_error parseMediaQuery(css_parser *parser);
+ 
+ static void discard_tokens(css_parser *parser);
++static css_error plain_rules(css_parser *parser);
+ 
+ /**
+  * Dispatch table for parsing, indexed by major state number
+@@ -288,6 +292,10 @@ css_error css__parser_setopt(css_parser *parser, css_parser_opttype type,
+ 		parser->event = params->event_handler.handler;
+ 		parser->event_pw = params->event_handler.pw;
+ 		break;
++	case CSS_PARSER_PLAIN_HANDLER:
++		parser->plain = params->plain_handler.handler;
++		parser->plain_pw = params->plain_handler.pw;
++		break;
+ 	}
+ 
+ 	return CSS_OK;
+@@ -322,6 +330,68 @@ static inline void parse_tick(void)
+ 	}
+ }
+ 
++/**
++ * Where a rule may start, let the client read those it can from their text
++ * (VitaSurf). Most of a sheet's rules are a few classes and a block, and each
++ * went through the lexer, a dozen parser states and a vector of tokens.
++ */
++static css_error plain_rules(css_parser *parser)
++{
++	parserutils_inputstream *stream = parser->stream;
++	size_t from;
++	unsigned int read = 0;
++
++	if (parser->plain == NULL || !css__lexer_between(parser->lexer, &from))
++		return CSS_OK;
++	/* the token pushed back is the stream's next */
++	if (parser->pushback != NULL) {
++		if (parser->pushback->type == CSS_TOKEN_EOF ||
++				parser->pushback->type == CSS_TOKEN_ATKEYWORD)
++			return CSS_OK;
++		from = 0;
++	}
++
++	for (;;) {
++		size_t have, used = 0;
++		css_error error;
++
++		have = stream->utf8->length > stream->cursor + from ?
++			stream->utf8->length - stream->cursor - from : 0;
++		error = have == 0 ? CSS_NEEDDATA :
++			parser->plain(stream->utf8->data + stream->cursor +
++					from, have, &used, parser->plain_pw);
++		if (error == CSS_NEEDDATA) {
++			const uint8_t *ptr;
++			size_t len;
++
++			/* what the stream has yet to convert */
++			if (parserutils_inputstream_peek(stream, from + have,
++					&ptr, &len) != PARSERUTILS_OK ||
++					stream->utf8->length <=
++					stream->cursor + from + have)
++				return CSS_OK;
++			continue;
++		}
++		if (error != CSS_OK)
++			return error;
++		if (used == 0)
++			return CSS_OK;
++
++		if (parser->pushback != NULL) {
++			if (parser->pushback->idata != NULL)
++				lwc_string_unref(parser->pushback->idata);
++			parser->pushback = NULL;
++		}
++		css__lexer_step(parser->lexer, from + used);
++		/* it took what white space there was, so any after a comment
++		 * is passed over */
++		parser->last_was_ws = true;
++		from = 0;
++		if (css_parse_tick != NULL && (++read & 15) == 0)
++			css_parse_tick();
++	}
++}
++
+ css_error css__parser_parse_chunk(css_parser *parser, const uint8_t *data,
+ 		size_t len)
+ {
+@@ -504,6 +574,8 @@ css_error css__parser_create_internal(const char *charset,
+ 	p->pushback = NULL;
+ 	p->parseError = false;
+ 	p->event = NULL;
++	p->plain = NULL;
++	p->plain_pw = NULL;
+ 	p->last_was_ws = false;
+ 	p->event_pw = NULL;
+ 
+@@ -888,6 +960,10 @@ css_error parseStylesheet(css_parser *parser)
+ 	while (1) {
+ 		switch (state->substate) {
+ 		case Initial:
++			error = plain_rules(parser);
++			if (error != CSS_OK)
++				return error;
++
+ 			error = getToken(parser, &token);
+ 			if (error != CSS_OK)
+ 				return error;
+@@ -1420,6 +1496,17 @@ css_error parseBlockContent(css_parser *parser)
+ 	while (1) {
+ 		switch (state->substate) {
+ 		case Initial:
++			/* no more than white space read of what is next */
++			if (parser->tokens->current_item < 0 ||
++					(parser->tokens->current_item == 0 &&
++					((const css_token *)
++					parser->tokens->items)->type ==
++						CSS_TOKEN_S)) {
++				error = plain_rules(parser);
++				if (error != CSS_OK)
++					return error;
++			}
++
+ 			error = getToken(parser, &token);
+ 			if (error != CSS_OK)
+ 				return error;
+diff --git a/src/parse/parse.h b/src/parse/parse.h
+index 1e040de..4014ee8 100644
+--- a/src/parse/parse.h
++++ b/src/parse/parse.h
+@@ -38,12 +38,27 @@ typedef enum css_parser_event {
+ typedef css_error (*css_parser_event_handler)(css_parser_event type,
+ 		const parserutils_vector *tokens, void *pw);
+ 
++/**
++ * Read one plain rule from text where a rule may start (VitaSurf)
++ *
++ * \param text  The text
++ * \param len   Its length, which may be less than a rule's
++ * \param used  Updated to what the rule and the white space around it took,
++ *              0 if the text is anything else, which is then for the parser
++ * \param pw    The handler's context
++ * \return CSS_OK, CSS_NEEDDATA if the rule may go on past the text, or
++ *         appropriate error otherwise
++ */
++typedef css_error (*css_parser_plain_handler)(const uint8_t *text, size_t len,
++		size_t *used, void *pw);
++
+ /**
+  * Parser option types
+  */
+ typedef enum css_parser_opttype {
+ 	CSS_PARSER_QUIRKS,
+-	CSS_PARSER_EVENT_HANDLER
++	CSS_PARSER_EVENT_HANDLER,
++	CSS_PARSER_PLAIN_HANDLER
+ } css_parser_opttype;
+ 
+ /**
+@@ -56,6 +71,11 @@ typedef union css_parser_optparams {
+ 		css_parser_event_handler handler;
+ 		void *pw;
+ 	} event_handler;
++
++	struct {
++		css_parser_plain_handler handler;
++		void *pw;
++	} plain_handler;
+ } css_parser_optparams;
+ 
+ css_error css__parser_create(const char *charset, css_charset_source cs_source,
+diff --git a/src/stylesheet.c b/src/stylesheet.c
+index 6d9d366..de6f566 100644
+--- a/src/stylesheet.c
++++ b/src/stylesheet.c
+@@ -403,6 +403,7 @@ static css_error stylesheet_feed(css_stylesheet *sheet, const char *src,
+ 	size_t sel_len = 0;
+ 	char *held = NULL;
+ 	size_t held_len = 0;
++	bool hold, nested = true;
+ 
+ 	/* the @position-try rules, which the client reads */
+ 	css__note_position_try(src, len);
+@@ -416,32 +417,44 @@ static css_error stylesheet_feed(css_stylesheet *sheet, const char *src,
+ 		len = scoped_len;
+ 	}
+ 
+-	error = css__flatten_nesting(src, len, &flat, &flat_len);
+-	if (error != CSS_OK) {
+-		free(scoped);
+-		return error;
+-	}
+-	if (flat != NULL) {
+-		src = flat;
+-		len = flat_len;
+-	}
+-
+ 	/* what a page's sheet of any size declares is read as its rules
+ 	 * match; a sheet made to read one value from has its rule looked at,
+-	 * and is not asked to be parsed as it comes */
+-	if (len >= HOLD_MIN && sheet->progressive &&
+-			!sheet->quirks_allowed) {
+-		error = css__hold_blocks(sheet, src, len, &held, &held_len);
++	 * and is not asked to be parsed as it comes. Holding the blocks finds
++	 * whether any rule is in another's, which most sheets have none of,
++	 * and those are flattened first */
++	hold = len >= HOLD_MIN && sheet->progressive && !sheet->quirks_allowed;
++	if (hold) {
++		error = css__hold_blocks(sheet, src, len, &held, &held_len,
++				&nested);
+ 		if (error != CSS_OK) {
+-			free(flat);
+ 			free(scoped);
+ 			return error;
+ 		}
+-		if (held != NULL) {
+-			src = held;
+-			len = held_len;
++	}
++	if (nested) {
++		error = css__flatten_nesting(src, len, &flat, &flat_len);
++		if (error != CSS_OK) {
++			free(scoped);
++			return error;
++		}
++		if (flat != NULL) {
++			src = flat;
++			len = flat_len;
++		}
++		if (hold) {
++			error = css__hold_blocks(sheet, src, len, &held,
++					&held_len, &nested);
++			if (error != CSS_OK) {
++				free(flat);
++				free(scoped);
++				return error;
++			}
+ 		}
+ 	}
++	if (held != NULL) {
++		src = held;
++		len = held_len;
++	}
+ 
+ 	/* and the selector forms the parser does not take */
+ 	error = css__rewrite_selectors(src, len, &sel, &sel_len);
+@@ -1849,15 +1862,16 @@ css_error css__stylesheet_selector_detail_init(css_stylesheet *sheet,
+  * \param specific  The selector to append (copied)
+  * \return CSS_OK on success, appropriate error otherwise.
+  */
+-css_error css__stylesheet_selector_append_specific(css_stylesheet *sheet,
+-		css_selector **parent, const css_selector_detail *detail)
++css_error css__stylesheet_selector_append_specifics(css_stylesheet *sheet,
++		css_selector **parent, const css_selector_detail *detail,
++		size_t n)
+ {
+ 	css_selector *temp;
+ 	css_selector_detail *d;
+ 	size_t num_details = 0;
+ 
+ 	if (sheet == NULL || parent == NULL ||
+-			*parent == NULL || detail == NULL)
++			*parent == NULL || detail == NULL || n == 0)
+ 		return CSS_BADPARM;
+ 
+ 	/** \todo this may want optimising -- counting blocks is O(n)
+@@ -1868,11 +1882,14 @@ css_error css__stylesheet_selector_append_specific(css_stylesheet *sheet,
+ 	for (d = &(*parent)->data; d->next != 0; d++)
+ 		num_details++;
+ 
+-	/* Grow selector by one detail block */
++	/* Grow selector by the detail blocks */
+ 	temp = realloc((*parent), sizeof(css_selector) +
+-			(num_details + 1) * sizeof(css_selector_detail));
++			(num_details + n) * sizeof(css_selector_detail));
+ 	if (temp == NULL)
+ 		return CSS_NOMEM;
++	(*parent) = temp;
++
++next:
+ 
+ 	/* Copy detail into empty block */
+ 	*(d = &(&temp->data)[num_details + 1]) = *detail;
+@@ -1887,8 +1904,6 @@ css_error css__stylesheet_selector_append_specific(css_stylesheet *sheet,
+ 			detail->value.string != NULL)
+ 		d->value.string = lwc_string_ref(detail->value.string);
+ 
+-	(*parent) = temp;
+-
+ 	/* Update parent's specificity */
+ 	switch (detail->type) {
+ 	case CSS_SELECTOR_PSEUDO_CLASS:
+@@ -1942,9 +1957,23 @@ css_error css__stylesheet_selector_append_specific(css_stylesheet *sheet,
+ 		break;
+ 	}
+ 
++	if (--n > 0) {
++		detail++;
++		num_details++;
++		goto next;
++	}
++
+ 	return CSS_OK;
+ }
+ 
++/** Append one of them. */
++css_error css__stylesheet_selector_append_specific(css_stylesheet *sheet,
++		css_selector **parent, const css_selector_detail *detail)
++{
++	return css__stylesheet_selector_append_specifics(sheet, parent, detail,
++			1);
++}
++
+ /**
+  * Combine a pair of selectors
+  *
+diff --git a/src/stylesheet.h b/src/stylesheet.h
+index f1bc7f2..03ff3b0 100644
+--- a/src/stylesheet.h
++++ b/src/stylesheet.h
+@@ -568,6 +568,10 @@ css_error css__stylesheet_selector_detail_init(css_stylesheet *sheet,
+ 
+ css_error css__stylesheet_selector_append_specific(css_stylesheet *sheet,
+ 		css_selector **parent, const css_selector_detail *specific);
++/** \a n details at once, for one allocation (VitaSurf) */
++css_error css__stylesheet_selector_append_specifics(css_stylesheet *sheet,
++		css_selector **parent, const css_selector_detail *details,
++		size_t n);
+ 
+ css_error css__stylesheet_selector_combine(css_stylesheet *sheet,
+ 		css_combinator type, css_selector *a, css_selector *b);
