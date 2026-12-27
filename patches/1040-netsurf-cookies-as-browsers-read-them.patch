@@ -1,0 +1,322 @@
+diff --git a/content/urldb.c b/content/urldb.c
+index 7e73384..3824dce 100644
+--- a/content/urldb.c
++++ b/content/urldb.c
+@@ -1806,20 +1806,32 @@ static bool urldb_cookie_secure_origin(lwc_string *scheme, lwc_string *host)
+ }
+ 
+ 
++/** Whether a cookie's name or value has a control character (VitaSurf). */
++static bool urldb_has_control(const char *s)
++{
++	for (; *s != '\0'; s++) {
++		if ((unsigned char)*s < 0x20 || *s == 0x7f) {
++			return true;
++		}
++	}
++	return false;
++}
++
++
+ /**
+  * Parse a cookie avpair
+  *
+  * \param c Cookie struct to populate
+  * \param n Name component
+  * \param v Value component
+- * \param was_quoted Whether \a v was quoted in the input
++ * \param has_equals Whether there was an '=' between them
+  * \return true on success, false on memory exhaustion
+  */
+ static bool
+ urldb_parse_avpair(struct cookie_internal_data *c,
+ 		   char *n,
+ 		   char *v,
+-		   bool was_quoted)
++		   bool has_equals)
+ {
+ 	int vlen;
+ 
+@@ -1833,8 +1845,8 @@ urldb_parse_avpair(struct cookie_internal_data *c,
+ 
+ 	/* Strip whitespace from end of name */
+ 	for (vlen = strlen(n); vlen; vlen--) {
+-		if (n[vlen] == ' ' || n[vlen] == '\t')
+-			n[vlen] = '\0';
++		if (n[vlen - 1] == ' ' || n[vlen - 1] == '\t')
++			n[vlen - 1] = '\0';
+ 		else
+ 			break;
+ 	}
+@@ -1847,13 +1859,23 @@ urldb_parse_avpair(struct cookie_internal_data *c,
+ 
+ 	/* Strip whitespace from end of value */
+ 	for (vlen = strlen(v); vlen; vlen--) {
+-		if (v[vlen] == ' ' || v[vlen] == '\t')
+-			v[vlen] = '\0';
++		if (v[vlen - 1] == ' ' || v[vlen - 1] == '\t')
++			v[vlen - 1] = '\0';
+ 		else
+ 			break;
+ 	}
+ 
+-	if (!c->comment && strcasecmp(n, "Comment") == 0) {
++	if (c->name == NULL) {
++		/* The first is the cookie, whatever it is called (VitaSurf):
++		 * one named version or path had been taken for the attribute.
++		 * With no '=' it is a value without a name, as browsers and
++		 * RFC 6265bis 5.6 have it. */
++		c->name = strdup(has_equals ? n : "");
++		c->value = strdup(has_equals ? v : n);
++		if (!c->name || !c->value) {
++			return false;
++		}
++	} else if (!c->comment && strcasecmp(n, "Comment") == 0) {
+ 		c->comment = strdup(v);
+ 		if (!c->comment)
+ 			return false;
+@@ -1914,7 +1936,9 @@ urldb_parse_avpair(struct cookie_internal_data *c,
+ 		if (!c->path)
+ 			return false;
+ 	} else if (strcasecmp(n, "Version") == 0) {
+-		c->version = atoi(v);
++		/* of no meaning to a browser (VitaSurf): Version=1, as Java
++		 * servers say, had the cookies sent back as RFC 2965 has it,
++		 * "$Version=1; a=b; $Path=/", to script as well */
+ 	} else if (strcasecmp(n, "Expires") == 0) {
+ 		char *datenoday;
+ 		time_t expires;
+@@ -1943,13 +1967,6 @@ urldb_parse_avpair(struct cookie_internal_data *c,
+ 		c->secure = true;
+ 	} else if (strcasecmp(n, "HttpOnly") == 0) {
+ 		c->http_only = true;
+-	} else if (!c->name) {
+-		c->name = strdup(n);
+-		c->value = strdup(v);
+-		c->value_was_quoted = was_quoted;
+-		if (!c->name || !c->value) {
+-			return false;
+-		}
+ 	}
+ 
+ 	return true;
+@@ -1986,13 +2003,9 @@ urldb_parse_cookie(nsurl *url, const char **cookie)
+ {
+ 	struct cookie_internal_data *c;
+ 	const char *cur;
+-	char name[1024], value[4096];
++	char name[4096], value[4096];
+ 	char *n = name, *v = value;
+ 	bool in_value = false;
+-	bool had_value_data = false;
+-	bool value_verbatim = false;
+-	bool quoted = false;
+-	bool was_quoted = false;
+ 	size_t pair_len = 0;
+ 
+ 	assert(url && cookie && *cookie);
+@@ -2012,14 +2025,6 @@ urldb_parse_cookie(nsurl *url, const char **cookie)
+ 	for (cur = *cookie; *cur; cur++) {
+ 		if (*cur == '\r' && *(cur + 1) == '\n') {
+ 			/* End of header */
+-			if (quoted) {
+-				/* Unmatched quote encountered */
+-
+-				/* Match Firefox 2.0.0.11 */
+-				value[0] = '\0';
+-
+-			}
+-
+ 			break;
+ 		} else if (*cur == '\r') {
+ 			/* Spurious linefeed */
+@@ -2029,41 +2034,16 @@ urldb_parse_cookie(nsurl *url, const char **cookie)
+ 			continue;
+ 		}
+ 
+-		if (in_value && !had_value_data) {
+-			if (*cur == ' ' || *cur == '\t') {
+-				/* Strip leading whitespace from value */
+-				continue;
+-			} else {
+-				had_value_data = true;
+-
+-				/* Value is taken verbatim if first non-space
+-				 * character is not a " */
+-				if (*cur != '"') {
+-					value_verbatim = true;
+-				}
+-			}
+-		}
+-
+-		if (in_value && !value_verbatim && (*cur == '"')) {
+-			/* Only non-verbatim values may be quoted */
+-			if (cur == *cookie || *(cur - 1) != '\\') {
+-				/* Only unescaped quotes count */
+-				was_quoted = quoted;
+-				quoted = !quoted;
+-
+-				continue;
+-			}
+-		}
+-
+-		if (!quoted && !in_value && *cur == '=') {
++		if (!in_value && *cur == '=') {
+ 			/* First equals => attr-value separator */
+ 			in_value = true;
+ 			continue;
+ 		}
+ 
+-		if (!quoted && (was_quoted || *cur == ';')) {
+-			/* Semicolon or after quoted value
+-			 * => end of current avpair */
++		if (*cur == ';') {
++			/* Semicolon => end of current avpair, in quotes or
++			 * not, and quotes are of the value, as RFC 6265 has
++			 * it (VitaSurf) */
+ 
+ 			/* NUL-terminate tokens */
+ 			*n = '\0';
+@@ -2073,7 +2053,7 @@ urldb_parse_cookie(nsurl *url, const char **cookie)
+ 				urldb_cookie_too_long = true;
+ 			pair_len = 0;
+ 
+-			if (!urldb_parse_avpair(c, name, value, was_quoted)) {
++			if (!urldb_parse_avpair(c, name, value, in_value)) {
+ 				/* Memory exhausted */
+ 				urldb_free_cookie(c);
+ 				return NULL;
+@@ -2083,15 +2063,6 @@ urldb_parse_cookie(nsurl *url, const char **cookie)
+ 			n = name;
+ 			v = value;
+ 			in_value = false;
+-			had_value_data = false;
+-			value_verbatim = false;
+-			was_quoted = false;
+-
+-			/* Now, if the current input is anything other than a
+-			 * semicolon, we must be sure to reprocess it */
+-			if (*cur != ';') {
+-				cur--;
+-			}
+ 
+ 			continue;
+ 		}
+@@ -2122,7 +2093,7 @@ urldb_parse_cookie(nsurl *url, const char **cookie)
+ 	if (c->name == NULL && pair_len > 4096)
+ 		urldb_cookie_too_long = true;
+ 
+-	if (!urldb_parse_avpair(c, name, value, was_quoted)) {
++	if (!urldb_parse_avpair(c, name, value, in_value)) {
+ 		/* Memory exhausted */
+ 		urldb_free_cookie(c);
+ 		return NULL;
+@@ -2578,7 +2549,8 @@ concat_netscape_cookie(struct cookie_internal_data *c,
+ 	}
+ 
+ 	/* Original Netscape cookie */
+-	outl = snprintf(*buf + *used - 1, *alloc - *used, "; %s=", c->name);
++	outl = snprintf(*buf + *used - 1, *alloc - *used, "; %s%s", c->name,
++			c->name[0] != '\0' ? "=" : "");
+ 	if (outl >= (*alloc - *used)) {
+ 		/* output truncated */
+ 		return false;
+@@ -2673,7 +2645,7 @@ concat_rfc2965_cookie(struct cookie_internal_data *c,
+ 	/* RFC2109 or RFC2965 cookie */
+ 	outl = snprintf(*buf + *used - 1,
+ 			*alloc - *used,
+-			"; %s=", c->name);
++			"; %s%s", c->name, c->name[0] != '\0' ? "=" : "");
+ 	if (outl >= (*alloc - *used)) {
+ 		/* output truncated */
+ 		return false;
+@@ -4260,7 +4232,8 @@ bool urldb_set_cookie(const char *header, nsurl *url, nsurl *referer)
+ 		/* validate cookie */
+ 
+ 		/* 4.2.2:i Cookie must have NAME and VALUE */
+-		if (!c->name || !c->value) {
++		if (!c->name || !c->value ||
++		    (c->name[0] == '\0' && c->value[0] == '\0')) {
+ 			urldb_cookie_note("refused, no name or value,", c, host);
+ 			urldb_free_cookie(c);
+ 			goto error;
+@@ -4300,6 +4273,22 @@ bool urldb_set_cookie(const char *header, nsurl *url, nsurl *referer)
+ 			urldb_free_cookie(c);
+ 			goto error;
+ 		}
++		/* RFC 6265bis 5.6: no control characters */
++		if (urldb_has_control(c->name) || urldb_has_control(c->value)) {
++			urldb_cookie_note("refused, a control character in it,",
++					  c, host);
++			urldb_free_cookie(c);
++			goto error;
++		}
++		/* nor a value without a name that would be read as one such */
++		if (c->name[0] == '\0' &&
++		    (strncasecmp(c->value, "__Secure-", 9) == 0 ||
++		     strncasecmp(c->value, "__Host-", 7) == 0)) {
++			urldb_cookie_note("refused, a prefix without a name,",
++					  c, host);
++			urldb_free_cookie(c);
++			goto error;
++		}
+ 		if (strncasecmp(c->name, "__Secure-", 9) == 0 && !c->secure) {
+ 			urldb_cookie_note("refused, __Secure- without Secure,",
+ 					  c, host);
+@@ -4898,9 +4887,10 @@ nserror urldb_load_cookies(const char *filename)
+ 		*p++ = '\0';			\
+ 	}
+ 
++	/* one tab ends one field (VitaSurf): every tab in a row had been
++	 * passed, so a cookie with an empty value had each field after it
++	 * taken for the one before, and was lost */
+ #define SKIP_T {				\
+-		for (; *p && *p == '\t'; p++)	\
+-			; /* do nothing */	\
+ 		if (p >= end) {			\
+ 			NSLOG(netsurf, INFO, "Overran input");	\
+ 			continue;		\
+@@ -5004,7 +4994,7 @@ nserror urldb_load_cookies(const char *filename)
+ 		c->last_used = last_used;
+ 		c->secure = secure;
+ 		c->http_only = http_only;
+-		c->version = version;
++		c->version = COOKIE_NETSCAPE;
+ 		c->no_destroy = no_destroy;
+ 
+ 		if (!(c->name && c->value && c->comment &&
+@@ -5017,11 +5007,12 @@ nserror urldb_load_cookies(const char *filename)
+ 			lwc_string *scheme_lwc = NULL;
+ 			nsurl *url_nsurl = NULL;
+ 
+-			assert(scheme[0] != 'u');
+-
+-			if (nsurl_create(url, &url_nsurl) != NSERROR_OK) {
++			/* a damaged line costs its own cookie alone, not
++			 * those after it, nor the browser (VitaSurf) */
++			if (scheme[0] == 'u' ||
++			    nsurl_create(url, &url_nsurl) != NSERROR_OK) {
+ 				urldb_free_cookie(c);
+-				break;
++				continue;
+ 			}
+ 			scheme_lwc = nsurl_get_component(url_nsurl,
+ 							 NSURL_SCHEME);
+@@ -5031,7 +5022,7 @@ nserror urldb_load_cookies(const char *filename)
+ 				/* Cookie freed for us */
+ 				nsurl_unref(url_nsurl);
+ 				lwc_string_unref(scheme_lwc);
+-				break;
++				continue;
+ 			}
+ 			nsurl_unref(url_nsurl);
+ 			lwc_string_unref(scheme_lwc);
+@@ -5039,7 +5030,7 @@ nserror urldb_load_cookies(const char *filename)
+ 		} else {
+ 			if (!urldb_insert_cookie(c, NULL, NULL)) {
+ 				/* Cookie freed for us */
+-				break;
++				continue;
+ 			}
+ 		}
+ 	}
