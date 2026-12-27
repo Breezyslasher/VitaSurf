@@ -12994,6 +12994,18 @@ static JSValue win_vita_slot(JSContext *ctx, JSValueConst this_val,
 	return r;
 }
 
+/* __vitaOwnSetter(f): f, and each closure of its code here, writes a
+ * read-only attribute, which a page finds has no setter; gives f back */
+static JSValue win_vita_own_setter(JSContext *ctx, JSValueConst this_val,
+				   int argc, JSValueConst *argv)
+{
+	(void)this_val;
+	if (argc < 1)
+		return JS_UNDEFINED;
+	JS_SetOwnSetter(ctx, argv[0]);
+	return JS_DupValue(ctx, argv[0]);
+}
+
 /* __vitaLiveCollection(proto, items, shapeOnly) */
 static JSValue win_vita_live_collection(JSContext *ctx, JSValueConst this_val,
 					int argc, JSValueConst *argv)
@@ -35682,6 +35694,9 @@ static bool setup_globals(jsthread *thread)
 	JS_SetPropertyStr(ctx, global, "__vitaScriptURL",
 			  JS_NewCFunction(ctx, win_vita_script_url,
 					  "__vitaScriptURL", 2));
+	JS_SetPropertyStr(ctx, global, "__vitaOwnSetter",
+			  JS_NewCFunction(ctx, win_vita_own_setter,
+					  "__vitaOwnSetter", 1));
 	JS_SetPropertyStr(ctx, global, "__vitaSlots",
 			  JS_NewCFunction(ctx, win_vita_slots,
 					  "__vitaSlots", 2));

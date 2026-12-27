@@ -1,0 +1,36 @@
+<!doctype html>
+<title>What a page cannot write</title>
+<body><p id=p></p><script>
+/* An event's attributes, and other read-only ones, are read only: a write in
+   sloppy script does nothing, one in strict script throws, and there is no
+   setter to find. Every answer Chrome's. */
+function t(name, got, want) {
+  console.log((got === want ? 'PASS ' : 'FAIL ') + name + (got === want ? '' : ': ' + got + ', not ' + want));
+}
+function sloppy(o, k, v) { var was = o[k]; try { Function('o', 'k', 'v', 'o[k]=v')(o, k, v); } catch (e) { return 'threw ' + e.name; } return Object.is(o[k], was) ? 'kept' : 'changed'; }
+function strict(o, k, v) { 'use strict'; try { o[k] = v; return 'no error'; } catch (e) { return e.name; } }
+function setter(I, k) { return typeof Object.getOwnPropertyDescriptor(I.prototype, k).set; }
+[[new Event('a'), Event, 'type'], [new Event('a'), Event, 'target'], [new Event('a'), Event, 'bubbles'],
+ [new Event('a'), Event, 'defaultPrevented'], [new Event('a'), Event, 'timeStamp'],
+ [new CustomEvent('a', {detail: 1}), CustomEvent, 'detail'], [new MouseEvent('a', {clientX: 3}), MouseEvent, 'clientX'],
+ [new KeyboardEvent('a', {key: 'q'}), KeyboardEvent, 'key'], [new MessageEvent('a', {data: 5}), MessageEvent, 'data'],
+ [new AbortController(), AbortController, 'signal'], [new AbortController().signal, AbortSignal, 'aborted'],
+ [new XMLHttpRequest(), XMLHttpRequest, 'readyState'], [new Blob(['x'], {type: 'a/b'}), Blob, 'type'],
+ [new File([], 'n'), File, 'name'], [new TextDecoder(), TextDecoder, 'encoding'],
+ [new MessageChannel(), MessageChannel, 'port1']].forEach(function (c) {
+  var n = c[1].name + ' ' + c[2];
+  t(n + ' has no setter', setter(c[1], c[2]), 'undefined');
+  t(n + ' written in sloppy script', sloppy(c[0], c[2], 'zz'), 'kept');
+  t(n + ' written in strict script', strict(c[0], c[2], 'zz'), 'TypeError');
+});
+/* and what the browser itself writes still arrives */
+var seen = [];
+p.addEventListener('q', function (e) { seen.push(e.target === p, e.currentTarget === p, e.eventPhase); e.preventDefault(); seen.push(e.defaultPrevented); });
+var e = new Event('q', {cancelable: true, bubbles: true});
+seen.push(p.dispatchEvent(e), e.target === p, e.currentTarget);
+t('a dispatch', seen.join(), 'true,true,2,true,false,true,');
+var a = new AbortController(); a.abort('r');
+t('an abort', a.signal.aborted + a.signal.reason, 'truer');
+var ce = document.createEvent('CustomEvent'); ce.initCustomEvent('z', true, false, 7);
+t('initCustomEvent', ce.type + ce.detail + ce.bubbles, 'z7true');
+</script></body>

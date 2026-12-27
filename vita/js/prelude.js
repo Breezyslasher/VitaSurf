@@ -12239,8 +12239,11 @@ function eventSlots(proto,names,shown){
   if(!seen)SLOTTED.set(n,seen=[]);
   seen.push(proto);
   var k=NV.__vitaSlot(n);
+  /* a page may write three of them; the rest have no setter it can find */
   Object.defineProperty(proto,n,{configurable:true,enumerable:shown,
-   get:function(){return this[k];},set:function(v){this[k]=v;}});});}
+   get:function(){return this[k];},
+   set:n==='responseType'||n==='timeout'||n==='withCredentials'?
+    function(v){this[k]=v;}:NV.__vitaOwnSetter(function(v){this[k]=v;})});});}
 Object.defineProperty(NV,'__vitaEventSlots',{value:eventSlots});
 eventSlots(Event.prototype,['type','bubbles','cancelable','defaultPrevented',
  'target','currentTarget'],true);
@@ -12248,7 +12251,7 @@ eventSlots(Event.prototype,['type','bubbles','cancelable','defaultPrevented',
 (function(){var TS=NV.__vitaSlot('timeStamp');
  Object.defineProperty(Event.prototype,'timeStamp',{configurable:true,enumerable:true,
   get:function(){var v=this[TS];if(v===undefined){v=evNow();try{this[TS]=v;}catch(e){}}return v;},
-  set:function(v){this[TS]=v;}});})();
+  set:NV.__vitaOwnSetter(function(v){this[TS]=v;})});})();
 eventSlots(Event.prototype,['_phase','__vsOrigin','__vitaPassive','__stopNow','__vitaActivated',
  '__cancelBubble','__vitaRaw'],false);
 eventSlots(CustomEvent.prototype,['detail'],true);

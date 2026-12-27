@@ -718,6 +718,11 @@ static void shape_row(struct shape_state *s, int ri)
 		/* the interface object alone */
 		F = JS_DupValue(ctx, C);
 		define_value_conf(ctx, F, s->a_length, JS_NewInt32(ctx, len));
+		/* and its prototype is the one it has, as WebIDL's are */
+		swallow(ctx, JS_DefineProperty(ctx, F, s->a_prototype,
+					       JS_UNDEFINED, JS_UNDEFINED,
+					       JS_UNDEFINED,
+					       JS_PROP_HAS_WRITABLE));
 	} else {
 		JSValue args[4];
 		JSPropertyEnum *tab = NULL;
