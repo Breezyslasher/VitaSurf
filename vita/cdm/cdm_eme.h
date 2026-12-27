@@ -15,6 +15,7 @@
 #define VITASURF_CDM_EME_H
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #include "media.h"
@@ -42,8 +43,17 @@ struct vita_cdm_key {
 	uint32_t status;	/* cdm::KeyStatus */
 };
 
+enum vita_cdm_event {
+	VITA_CDM_EVENT_NONE = 0,
+	VITA_CDM_EVENT_MESSAGE,
+	VITA_CDM_EVENT_KEYS,
+	VITA_CDM_EVENT_EXPIRATION,
+	VITA_CDM_EVENT_CLOSED
+};
+
 struct vita_cdm_result {
 	bool ok;
+	uint32_t event;		/* enum vita_cdm_event from poll */
 	uint32_t exception;	/* cdm::Exception when rejected */
 	uint32_t system_code;
 	char error[160];
@@ -53,23 +63,42 @@ struct vita_cdm_result {
 	uint32_t n_messages;
 	struct vita_cdm_key *keys;
 	uint32_t n_keys;
+	bool has_expiration;
+	double expiration;	/* cdm::Time, seconds; 0 when none */
+	bool not_found;		/* load: the CDM has no such session */
 };
 
 void vita_cdm_result_free(struct vita_cdm_result *r);
 
 /** Create a session and generate its first message (licence request). */
-bool vita_cdm_generate(int mk, const char *init_type,
-		       const uint8_t *init, uint32_t init_len,
-		       struct vita_cdm_result *out);
+bool vita_cdm_generate(int mk, bool persistent_license,
+		       const char *init_type, const uint8_t *init,
+		       uint32_t init_len, struct vita_cdm_result *out);
 
 /** Update a session with a licence (or other response). */
 bool vita_cdm_update(int mk, const char *sid, uint32_t sid_len,
 		     const uint8_t *response, uint32_t response_len,
 		     struct vita_cdm_result *out);
 
+/** Load a persistent-licence session. */
+bool vita_cdm_load(int mk, const char *sid, uint32_t sid_len,
+		   struct vita_cdm_result *out);
+
 /** Close a session. */
 bool vita_cdm_close(int mk, const char *sid, uint32_t sid_len,
 		    struct vita_cdm_result *out);
+
+/** Remove a session's stored licence data. */
+bool vita_cdm_remove(int mk, const char *sid, uint32_t sid_len,
+		     struct vita_cdm_result *out);
+
+/** Give the CDM a certificate for messages to its licence server. */
+bool vita_cdm_set_server_certificate(int mk, const uint8_t *cert,
+				     uint32_t cert_len,
+				     struct vita_cdm_result *out);
+
+/** Take one asynchronous session event, false when there is none. */
+bool vita_cdm_poll(int mk, struct vita_cdm_result *out);
 
 /**
  * Decrypt one sample with the instance's CDM, in place into a new buffer.
@@ -83,6 +112,32 @@ bool vita_cdm_decrypt(int mk, const struct media_crypt *crypt,
 		      const uint8_t *subs, uint32_t n_subs,
 		      int64_t timestamp, uint8_t **out, uint32_t *out_len);
 void vita_cdm_free(void *p);
+
+/* ---- video decoding inside the module --------------------------------- */
+struct vita_cdm_frame {
+	uint8_t *data;		/* canonical I420: Y, then U, then V */
+	uint32_t size;
+	int width, height;
+	uint32_t stride[3];
+	uint32_t offset[3];
+	int64_t timestamp;
+};
+
+bool vita_cdm_video_open(int mk, const struct media_track_info *info,
+			 char *why, size_t why_len);
+/**
+ * Decrypt and decode one video sample. Returns 1 with out filled, 0 when
+ * the decoder needs more data (out untouched), -1 on failure.
+ * data == NULL with size == 0 drains the decoder.
+ */
+int vita_cdm_video_decode(int mk, const struct media_crypt *crypt,
+			  const uint8_t *data, uint32_t size,
+			  const uint8_t *iv, uint32_t iv_size,
+			  const uint8_t *subs, uint32_t n_subs,
+			  int64_t timestamp, struct vita_cdm_frame *out);
+void vita_cdm_video_reset(int mk);
+void vita_cdm_video_close(int mk);
+void vita_cdm_frame_free(struct vita_cdm_frame *f);
 
 #ifdef __cplusplus
 }

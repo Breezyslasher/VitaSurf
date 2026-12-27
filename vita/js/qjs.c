@@ -30850,17 +30850,22 @@ static JSValue win_vita_mse_cdm(JSContext *ctx, JSValueConst this_val,
 {
 	struct js_media *m = media_arg(ctx, argc, argv);
 	int32_t h = 0;
+	bool decode = false;
 
 	(void)this_val;
 	if (m == NULL || m->mse == NULL || argc < 2 ||
 	    JS_ToInt32(ctx, &h, argv[1]) != 0) {
 		return JS_UNDEFINED;
 	}
+	if (argc >= 3)
+		decode = JS_ToBool(ctx, argv[2]) > 0;
 	if (h > 0) {
 		mse_set_decryptor(m->mse, qjs_cdm_decrypt,
 				  (void *)(uintptr_t)h);
+		mse_set_cdm_decoder(m->mse, decode ? h : 0);
 	} else {
 		mse_set_decryptor(m->mse, NULL, NULL);
+		mse_set_cdm_decoder(m->mse, 0);
 	}
 	return JS_UNDEFINED;
 }
@@ -30898,38 +30903,97 @@ static void cdm_result_error(JSContext *ctx, JSValue obj,
 			  JS_NewString(ctx, r->error[0] ? r->error : "rejected"));
 }
 
+static JSValue cdm_messages_array(JSContext *ctx,
+				  const struct vita_cdm_result *r)
+{
+	JSValue arr = JS_NewArray(ctx);
+	uint32_t i;
+
+	for (i = 0; i < r->n_messages; i++) {
+		JSValue m = JS_NewArray(ctx);
+
+		JS_SetPropertyUint32(ctx, m, 0,
+				     JS_NewInt32(ctx, (int)r->messages[i].type));
+		JS_SetPropertyUint32(ctx, m, 1,
+				     JS_NewArrayBufferCopy(ctx,
+							  r->messages[i].data,
+							  r->messages[i].len));
+		JS_SetPropertyUint32(ctx, arr, i, m);
+	}
+	return arr;
+}
+
+static JSValue cdm_keys_array(JSContext *ctx, const struct vita_cdm_result *r)
+{
+	JSValue arr = JS_NewArray(ctx);
+	uint32_t i;
+
+	for (i = 0; i < r->n_keys; i++) {
+		JSValue k = JS_NewArray(ctx);
+
+		JS_SetPropertyUint32(ctx, k, 0,
+				     JS_NewArrayBufferCopy(ctx, r->keys[i].kid,
+							   r->keys[i].kid_len));
+		JS_SetPropertyUint32(ctx, k, 1,
+				     JS_NewInt32(ctx, (int)r->keys[i].status));
+		JS_SetPropertyUint32(ctx, arr, i, k);
+	}
+	return arr;
+}
+
+static void cdm_result_expiration(JSContext *ctx, JSValue obj,
+				  const struct vita_cdm_result *r)
+{
+	JS_SetPropertyStr(ctx, obj, "hasExpiration",
+			  JS_NewBool(ctx, r->has_expiration));
+	JS_SetPropertyStr(ctx, obj, "expiration",
+			  JS_NewFloat64(ctx, r->expiration));
+}
+
 static JSValue win_vita_cdm_generate(JSContext *ctx, JSValueConst this_val,
 				     int argc, JSValueConst *argv)
 {
 	struct vita_cdm_result r;
-	const char *type;
+	const char *stype, *type;
 	uint8_t *data;
 	size_t len = 0;
 	int32_t mk = 0;
-	uint32_t i;
-	JSValue o, arr;
-	bool ok;
+	bool ok, persistent;
 
 	(void)this_val;
-	if (argc < 3 || JS_ToInt32(ctx, &mk, argv[0]) != 0) {
+	if (argc < 4 || JS_ToInt32(ctx, &mk, argv[0]) != 0) {
 		return JS_ThrowTypeError(ctx, "bad arguments");
 	}
-	type = JS_ToCString(ctx, argv[1]);
+	stype = JS_ToCString(ctx, argv[1]);
+	if (stype == NULL) {
+		return JS_EXCEPTION;
+	}
+	if (strcmp(stype, "persistent-license") == 0) {
+		persistent = true;
+	} else if (strcmp(stype, "temporary") == 0) {
+		persistent = false;
+	} else {
+		JS_FreeCString(ctx, stype);
+		return JS_ThrowTypeError(ctx, "unknown session type");
+	}
+	JS_FreeCString(ctx, stype);
+	type = JS_ToCString(ctx, argv[2]);
 	if (type == NULL) {
 		return JS_EXCEPTION;
 	}
-	if (!JS_IsArrayBuffer(argv[2])) {
+	if (!JS_IsArrayBuffer(argv[3])) {
 		JS_FreeCString(ctx, type);
 		return JS_ThrowTypeError(ctx, "initData is not an ArrayBuffer");
 	}
-	data = JS_GetArrayBuffer(ctx, &len, argv[2]);
+	data = JS_GetArrayBuffer(ctx, &len, argv[3]);
 	if (data == NULL) {
 		JS_FreeCString(ctx, type);
 		return JS_EXCEPTION;
 	}
-	ok = vita_cdm_generate(mk, type, data, (uint32_t)len, &r);
+	ok = vita_cdm_generate(mk, persistent, type, data, (uint32_t)len, &r);
 	JS_FreeCString(ctx, type);
-	o = JS_NewObject(ctx);
+	JSValue o = JS_NewObject(ctx);
+
 	if (!ok) {
 		cdm_result_error(ctx, o, &r);
 		vita_cdm_result_free(&r);
@@ -30939,19 +31003,8 @@ static JSValue win_vita_cdm_generate(JSContext *ctx, JSValueConst this_val,
 	JS_SetPropertyStr(ctx, o, "sessionId",
 			  JS_NewStringLen(ctx, r.session_id ? r.session_id : "",
 					  r.session_id_len));
-	arr = JS_NewArray(ctx);
-	for (i = 0; i < r.n_messages; i++) {
-		JSValue m = JS_NewArray(ctx);
-
-		JS_SetPropertyUint32(ctx, m, 0,
-				     JS_NewInt32(ctx, (int)r.messages[i].type));
-		JS_SetPropertyUint32(ctx, m, 1,
-				     JS_NewArrayBufferCopy(ctx,
-							   r.messages[i].data,
-							   r.messages[i].len));
-		JS_SetPropertyUint32(ctx, arr, i, m);
-	}
-	JS_SetPropertyStr(ctx, o, "messages", arr);
+	JS_SetPropertyStr(ctx, o, "messages", cdm_messages_array(ctx, &r));
+	cdm_result_expiration(ctx, o, &r);
 	vita_cdm_result_free(&r);
 	return o;
 }
@@ -30964,8 +31017,7 @@ static JSValue win_vita_cdm_update(JSContext *ctx, JSValueConst this_val,
 	size_t sid_len = 0, len = 0;
 	uint8_t *data;
 	int32_t mk = 0;
-	uint32_t i;
-	JSValue o, arr;
+	JSValue o;
 	bool ok;
 
 	(void)this_val;
@@ -30994,18 +31046,8 @@ static JSValue win_vita_cdm_update(JSContext *ctx, JSValueConst this_val,
 		return o;
 	}
 	JS_SetPropertyStr(ctx, o, "ok", JS_NewBool(ctx, 1));
-	arr = JS_NewArray(ctx);
-	for (i = 0; i < r.n_keys; i++) {
-		JSValue k = JS_NewArray(ctx);
-
-		JS_SetPropertyUint32(ctx, k, 0,
-				     JS_NewArrayBufferCopy(ctx, r.keys[i].kid,
-							   r.keys[i].kid_len));
-		JS_SetPropertyUint32(ctx, k, 1,
-				     JS_NewInt32(ctx, (int)r.keys[i].status));
-		JS_SetPropertyUint32(ctx, arr, i, k);
-	}
-	JS_SetPropertyStr(ctx, o, "keys", arr);
+	JS_SetPropertyStr(ctx, o, "keys", cdm_keys_array(ctx, &r));
+	cdm_result_expiration(ctx, o, &r);
 	vita_cdm_result_free(&r);
 	return o;
 }
@@ -31036,6 +31078,138 @@ static JSValue win_vita_cdm_close(JSContext *ctx, JSValueConst this_val,
 	} else {
 		JS_SetPropertyStr(ctx, o, "ok", JS_NewBool(ctx, 1));
 	}
+	vita_cdm_result_free(&r);
+	return o;
+}
+
+static JSValue win_vita_cdm_load(JSContext *ctx, JSValueConst this_val,
+				 int argc, JSValueConst *argv)
+{
+	struct vita_cdm_result r;
+	const char *sid;
+	size_t sid_len = 0;
+	int32_t mk = 0;
+	JSValue o;
+	bool ok;
+
+	(void)this_val;
+	if (argc < 2 || JS_ToInt32(ctx, &mk, argv[0]) != 0) {
+		return JS_ThrowTypeError(ctx, "bad arguments");
+	}
+	sid = JS_ToCStringLen(ctx, &sid_len, argv[1]);
+	if (sid == NULL)
+		return JS_EXCEPTION;
+	ok = vita_cdm_load(mk, sid, (uint32_t)sid_len, &r);
+	JS_FreeCString(ctx, sid);
+	o = JS_NewObject(ctx);
+	if (!ok) {
+		cdm_result_error(ctx, o, &r);
+		vita_cdm_result_free(&r);
+		return o;
+	}
+	JS_SetPropertyStr(ctx, o, "ok", JS_NewBool(ctx, 1));
+	JS_SetPropertyStr(ctx, o, "notFound", JS_NewBool(ctx, r.not_found));
+	if (!r.not_found) {
+		JS_SetPropertyStr(ctx, o, "sessionId",
+				  JS_NewStringLen(ctx,
+						  r.session_id ? r.session_id : "",
+						  r.session_id_len));
+		JS_SetPropertyStr(ctx, o, "keys", cdm_keys_array(ctx, &r));
+		cdm_result_expiration(ctx, o, &r);
+	}
+	vita_cdm_result_free(&r);
+	return o;
+}
+
+static JSValue win_vita_cdm_remove(JSContext *ctx, JSValueConst this_val,
+				   int argc, JSValueConst *argv)
+{
+	struct vita_cdm_result r;
+	const char *sid;
+	size_t sid_len = 0;
+	int32_t mk = 0;
+	JSValue o;
+	bool ok;
+
+	(void)this_val;
+	if (argc < 2 || JS_ToInt32(ctx, &mk, argv[0]) != 0) {
+		return JS_ThrowTypeError(ctx, "bad arguments");
+	}
+	sid = JS_ToCStringLen(ctx, &sid_len, argv[1]);
+	if (sid == NULL)
+		return JS_EXCEPTION;
+	ok = vita_cdm_remove(mk, sid, (uint32_t)sid_len, &r);
+	JS_FreeCString(ctx, sid);
+	o = JS_NewObject(ctx);
+	if (!ok) {
+		cdm_result_error(ctx, o, &r);
+	} else {
+		JS_SetPropertyStr(ctx, o, "ok", JS_NewBool(ctx, 1));
+	}
+	vita_cdm_result_free(&r);
+	return o;
+}
+
+static JSValue win_vita_cdm_set_server_certificate(JSContext *ctx,
+						    JSValueConst this_val,
+						    int argc,
+						    JSValueConst *argv)
+{
+	struct vita_cdm_result r;
+	uint8_t *data;
+	size_t len = 0;
+	int32_t mk = 0;
+	JSValue o;
+	bool ok;
+
+	(void)this_val;
+	if (argc < 2 || JS_ToInt32(ctx, &mk, argv[0]) != 0)
+		return JS_ThrowTypeError(ctx, "bad arguments");
+	if (!JS_IsArrayBuffer(argv[1]))
+		return JS_ThrowTypeError(ctx, "certificate is not an ArrayBuffer");
+	data = JS_GetArrayBuffer(ctx, &len, argv[1]);
+	if (data == NULL)
+		return JS_EXCEPTION;
+	ok = vita_cdm_set_server_certificate(mk, data, (uint32_t)len, &r);
+	o = JS_NewObject(ctx);
+	if (!ok) {
+		cdm_result_error(ctx, o, &r);
+	} else {
+		JS_SetPropertyStr(ctx, o, "ok", JS_NewBool(ctx, 1));
+	}
+	vita_cdm_result_free(&r);
+	return o;
+}
+
+static JSValue win_vita_cdm_poll(JSContext *ctx, JSValueConst this_val,
+				  int argc, JSValueConst *argv)
+{
+	struct vita_cdm_result r;
+	int32_t mk = 0;
+	JSValue o;
+	bool got;
+
+	(void)this_val;
+	if (argc < 1 || JS_ToInt32(ctx, &mk, argv[0]) != 0)
+		return JS_ThrowTypeError(ctx, "bad arguments");
+	got = vita_cdm_poll(mk, &r);
+	o = JS_NewObject(ctx);
+	if (!got) {
+		JS_SetPropertyStr(ctx, o, "ok", JS_NewBool(ctx, 0));
+		return o;
+	}
+	JS_SetPropertyStr(ctx, o, "ok", JS_NewBool(ctx, 1));
+	JS_SetPropertyStr(ctx, o, "event", JS_NewInt32(ctx, (int)r.event));
+	JS_SetPropertyStr(ctx, o, "sessionId",
+			  JS_NewStringLen(ctx, r.session_id ? r.session_id : "",
+					  r.session_id_len));
+	if (r.event == VITA_CDM_EVENT_MESSAGE)
+		JS_SetPropertyStr(ctx, o, "messages",
+				  cdm_messages_array(ctx, &r));
+	else if (r.event == VITA_CDM_EVENT_KEYS)
+		JS_SetPropertyStr(ctx, o, "keys", cdm_keys_array(ctx, &r));
+	else if (r.event == VITA_CDM_EVENT_EXPIRATION)
+		cdm_result_expiration(ctx, o, &r);
 	vita_cdm_result_free(&r);
 	return o;
 }
@@ -35809,7 +35983,7 @@ static bool setup_globals(jsthread *thread)
 					  "__vitaMseKey", 3));
 	JS_SetPropertyStr(ctx, global, "__vitaMseCdm",
 			  JS_NewCFunction(ctx, win_vita_mse_cdm,
-					  "__vitaMseCdm", 2));
+					  "__vitaMseCdm", 3));
 	JS_SetPropertyStr(ctx, global, "__vitaCdmAvailable",
 			  JS_NewCFunction(ctx, win_vita_cdm_available,
 					  "__vitaCdmAvailable", 0));
@@ -35818,13 +35992,26 @@ static bool setup_globals(jsthread *thread)
 					  "__vitaCdmCreate", 0));
 	JS_SetPropertyStr(ctx, global, "__vitaCdmGenerate",
 			  JS_NewCFunction(ctx, win_vita_cdm_generate,
-					  "__vitaCdmGenerate", 3));
+					  "__vitaCdmGenerate", 4));
 	JS_SetPropertyStr(ctx, global, "__vitaCdmUpdate",
 			  JS_NewCFunction(ctx, win_vita_cdm_update,
 					  "__vitaCdmUpdate", 3));
 	JS_SetPropertyStr(ctx, global, "__vitaCdmClose",
 			  JS_NewCFunction(ctx, win_vita_cdm_close,
 					  "__vitaCdmClose", 2));
+	JS_SetPropertyStr(ctx, global, "__vitaCdmLoad",
+			  JS_NewCFunction(ctx, win_vita_cdm_load,
+					  "__vitaCdmLoad", 2));
+	JS_SetPropertyStr(ctx, global, "__vitaCdmRemove",
+			  JS_NewCFunction(ctx, win_vita_cdm_remove,
+					  "__vitaCdmRemove", 2));
+	JS_SetPropertyStr(ctx, global, "__vitaCdmSetServerCertificate",
+			  JS_NewCFunction(ctx,
+					  win_vita_cdm_set_server_certificate,
+					  "__vitaCdmSetServerCertificate", 2));
+	JS_SetPropertyStr(ctx, global, "__vitaCdmPoll",
+			  JS_NewCFunction(ctx, win_vita_cdm_poll,
+					  "__vitaCdmPoll", 1));
 	JS_SetPropertyStr(ctx, global, "__vitaMseGet",
 			  JS_NewCFunction(ctx, win_vita_mse_get,
 					  "__vitaMseGet", 3));

@@ -116,6 +116,7 @@ struct mplayer {
 	int64_t drop_before;	/* pictures and sound before this go */
 	bool need_key;
 	bool v_eof, a_eof;
+	bool vdec_cdm;		/* the video decoder is the CDM's */
 	struct pend vp, ap;
 	uint8_t *pkt_buf;
 	uint32_t pkt_cap;
@@ -470,6 +471,32 @@ static void set_shape(struct mplayer *p, const struct media_track_info *t)
 	p->shape_h = said ? t->display_height : t->height;
 }
 
+static struct vdec *open_video_decoder(struct mplayer *p,
+				      const struct media_track_info *t,
+				      char *why, size_t why_len)
+{
+	if (p->mse != NULL) {
+		int mk = mse_cdm_handle(p->mse);
+
+		if (mk > 0) {
+			struct vdec *v = vdec_open_cdm(t, mk, why, why_len);
+
+			if (v != NULL) {
+				p->vdec_cdm = true;
+				vita_log("media: video is decrypted and "
+					 "decoded inside Widevine");
+				return v;
+			}
+			p->vdec_cdm = false;
+			vita_log("media: Widevine's video decoder could not "
+				 "open (%s); decoding outside it", why);
+			mse_set_cdm_decoder(p->mse, 0);
+		}
+	}
+	p->vdec_cdm = false;
+	return vdec_open(t, why, why_len);
+}
+
 static bool open_with(struct mplayer *p, const struct media_track_info **list,
 		      int n)
 {
@@ -496,7 +523,8 @@ static bool open_with(struct mplayer *p, const struct media_track_info **list,
 			continue;
 		}
 		if (t->kind == MK_VIDEO && p->vtrack < 0) {
-			p->vdec = vdec_open(t, why, sizeof(why));
+			p->vdec = open_video_decoder(p, t, why,
+						     sizeof(why));
 			if (p->vdec != NULL) {
 				p->vtrack = i;
 				vt = t;
@@ -615,7 +643,7 @@ static void reconfigure(struct mplayer *p, bool video,
 			vdec_drain(p->vdec, frame_out, p);
 			vdec_close(p->vdec);
 		}
-		p->vdec = vdec_open(cfg, why, sizeof(why));
+		p->vdec = open_video_decoder(p, cfg, why, sizeof(why));
 		media_lock(&p->lock);
 		set_shape(p, cfg);
 		media_unlock(&p->lock);
@@ -884,9 +912,15 @@ static bool work_video(struct mplayer *p)
 		if (p->vp.pkt.dur_us > 0) {
 			p->frame_dur = p->vp.pkt.dur_us;
 		}
-		if (vdec_decode(p->vdec, p->pkt_buf, p->vp.pkt.size,
-				p->vp.pkt.pts_us, p->vp.pkt.key, frame_out,
-				p) < 0) {
+		if ((p->vdec_cdm ?
+		     vdec_decode_cdm(p->vdec, p->pkt_buf, p->vp.pkt.size,
+				     p->vp.pkt.pts_us, p->vp.pkt.key,
+				     frame_out, p, &p->vcur.cdm_crypt,
+				     p->vcur.cdm_iv, p->vcur.cdm_iv_size,
+				     p->vcur.cdm_subs, p->vcur.cdm_n_subs) :
+		     vdec_decode(p->vdec, p->pkt_buf, p->vp.pkt.size,
+				 p->vp.pkt.pts_us, p->vp.pkt.key, frame_out,
+				 p)) < 0) {
 			/* one broken picture: the next key frame mends it */
 			p->need_key = true;
 		}
@@ -1198,6 +1232,8 @@ static void player_destroy(struct mplayer *p)
 	demux_close(p->dmx);
 	mse_cfg_unref(p->vcur.cfg);
 	mse_cfg_unref(p->acur.cfg);
+	mse_cursor_clear(&p->vcur);
+	mse_cursor_clear(&p->acur);
 	mse_source_unref(p->mse);
 	for (i = 0; i < FRAME_SLOTS; i++) {
 		free(p->slots[i].rgba);

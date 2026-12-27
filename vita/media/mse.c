@@ -133,6 +133,7 @@ struct mse_source {
 	unsigned int decrypted, decrypt_us;	/* for the log */
 	mse_decrypt_fn decrypt;	/* Widevine, or NULL for Clear Key */
 	void *decrypt_ctx;
+	int cdm_mk;		/* video decoded inside this Widevine instance */
 };
 
 /* --- the source --------------------------------------------------------- */
@@ -1428,7 +1429,8 @@ int mse_next(struct mse_source *s, enum media_kind kind,
 		return ended ? MR_END : MR_WAIT;
 	}
 	f = &t->f[i];
-	if (f->locked != NULL && s->decrypt != NULL) {
+	if (f->locked != NULL && s->decrypt != NULL &&
+	    !(kind == MK_VIDEO && s->cdm_mk > 0)) {
 		/* Widevine decrypts on demand once its licence has the key */
 		uint64_t t0 = media_now_us();
 
@@ -1446,12 +1448,40 @@ int mse_next(struct mse_source *s, enum media_kind kind,
 			return MR_WAIT;
 		}
 	}
-	if (f->locked != NULL) {
+	if (f->locked != NULL && !(kind == MK_VIDEO && s->cdm_mk > 0)) {
 		/* its key has not come: the player waits, and the
 		 * element says so (waitingforkey) */
 		s->key_wait = true;
 		media_unlock(&s->lock);
 		return MR_WAIT;
+	}
+	if (kind == MK_VIDEO && s->cdm_mk > 0) {
+		cur->cdm_encrypted = f->locked != NULL;
+		cur->cdm_crypt = f->cfg->crypt;
+		cur->cdm_n_subs = 0;
+		if (f->locked != NULL) {
+			uint32_t need = (uint32_t)f->locked->n_subs * 6;
+
+			cur->cdm_iv_size = f->locked->iv_size;
+			memset(cur->cdm_iv, 0, sizeof(cur->cdm_iv));
+			memcpy(cur->cdm_iv, f->locked->iv,
+			       f->locked->iv_size <= 16 ?
+			       f->locked->iv_size : 16);
+			cur->cdm_n_subs = f->locked->n_subs;
+			if (need > cur->cdm_subs_cap) {
+				uint8_t *ns = realloc(cur->cdm_subs,
+						      need ? need : 1);
+
+				if (ns == NULL) {
+					media_unlock(&s->lock);
+					return MR_ERROR;
+				}
+				cur->cdm_subs = ns;
+				cur->cdm_subs_cap = need;
+			}
+			if (need != 0)
+				memcpy(cur->cdm_subs, f->locked->subs, need);
+		}
 	}
 	s->key_wait = false;
 	if (begun) {
@@ -1621,4 +1651,31 @@ void mse_set_decryptor(struct mse_source *s, mse_decrypt_fn fn, void *ctx)
 	s->decrypt = fn;
 	s->decrypt_ctx = ctx;
 	media_unlock(&s->lock);
+}
+
+void mse_set_cdm_decoder(struct mse_source *s, int mk)
+{
+	media_lock(&s->lock);
+	s->cdm_mk = mk;
+	media_unlock(&s->lock);
+}
+
+int mse_cdm_handle(struct mse_source *s)
+{
+	int mk;
+
+	media_lock(&s->lock);
+	mk = s->cdm_mk;
+	media_unlock(&s->lock);
+	return mk;
+}
+
+void mse_cursor_clear(struct mse_cursor *cur)
+{
+	if (cur == NULL)
+		return;
+	free(cur->cdm_subs);
+	cur->cdm_subs = NULL;
+	cur->cdm_subs_cap = 0;
+	cur->cdm_n_subs = 0;
 }

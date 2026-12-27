@@ -2,8 +2,11 @@
  * that need no pictures or compressed sound, on machines with no
  * libavcodec (run.sh builds them for 32-bit ARM with it). */
 #include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 #include "cenc.h"
 #include "codec_soft.h"
+#include "../../vita/cdm/cdm_eme.h"
 
 struct backend_vdec { int x; };
 struct backend_adec { int x; };
@@ -126,4 +129,36 @@ bool cenc_decrypt(uint32_t scheme, const uint8_t key[16], const uint8_t *iv,
 	(void)scheme; (void)key; (void)iv; (void)iv_size; (void)crypt;
 	(void)skip; (void)data; (void)len; (void)subs; (void)n_subs;
 	return false;
+}
+
+bool vita_cdm_video_open(int mk, const struct media_track_info *info,
+			 char *why, size_t why_len)
+{
+	(void)mk; (void)info;
+	if (why != NULL && why_len > 0)
+		snprintf(why, why_len, "no Widevine module");
+	return false;
+}
+
+int vita_cdm_video_decode(int mk, const struct media_crypt *crypt,
+			  const uint8_t *data, uint32_t size,
+			  const uint8_t *iv, uint32_t iv_size,
+			  const uint8_t *subs, uint32_t n_subs,
+			  int64_t timestamp, struct vita_cdm_frame *out)
+{
+	(void)mk; (void)crypt; (void)data; (void)size; (void)iv;
+	(void)iv_size; (void)subs; (void)n_subs; (void)timestamp;
+	if (out != NULL)
+		memset(out, 0, sizeof(*out));
+	return -1;
+}
+
+void vita_cdm_video_reset(int mk) { (void)mk; }
+void vita_cdm_video_close(int mk) { (void)mk; }
+void vita_cdm_frame_free(struct vita_cdm_frame *f)
+{
+	if (f != NULL) {
+		free(f->data);
+		memset(f, 0, sizeof(*f));
+	}
 }
