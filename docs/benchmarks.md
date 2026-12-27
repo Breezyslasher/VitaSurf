@@ -847,6 +847,20 @@ off:
   pair says what the first two did: no gain that shows over what the sites
   send. Twitch ran its check for half a minute in one run of the two.
 
+## YouTube's desktop watch page, d207df6 against 2520944
+
+One load of each on the Vita, 27 December 2026, the same video, from the
+address being opened. Single runs: a second or two either way is noise.
+
+| | d207df6 | 2520944 |
+|---|---:|---:|
+| Load event (s) | 22.6 | 20.7 |
+| Longest freeze (s) | 16.1 | 15.4 |
+| Uncaught page errors | 0 | 0 |
+
+The freeze is YouTube's framework setting up the page's components in one
+task. The builds before d207df6 threw one uncaught error on this page.
+
 ## What a load reports
 
 A finished page logs its total, then where the time went:
