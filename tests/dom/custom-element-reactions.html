@@ -1,0 +1,122 @@
+<!DOCTYPE html>
+<!-- Custom elements as the HTML standard has them: which callbacks run, in what
+     order, whatever method caused it; what a constructor is handed; who hears
+     of an error in one; what stays inert; :defined, :state() and the form
+     callbacks. Each line must say PASS; every expected answer is Chrome's. -->
+<html><head><meta charset="utf-8"><title>Custom element reactions</title>
+<style>x-u:not(:defined){color:rgb(1,1,1)}x-u:defined{color:rgb(2,2,2)}
+button:defined{color:rgb(3,3,3)}x-s:state(on){color:rgb(4,4,4)}x-s:not(:state(on)){color:rgb(5,5,5)}</style></head>
+<body><div id="host"></div><script>
+var L=[],errors=[];
+function is(n,got,want){console.log(got===want?'PASS '+n:'FAIL '+n+': '+got+', not '+want);}
+function log(f){L=[];var r;try{r=f();}catch(e){L.push('threw '+e.name);}return L.join(' ')+(typeof r==='boolean'||typeof r==='string'?' ='+r:'');}
+window.onerror=function(m){errors.push(String(m).replace('Uncaught ',''));return true;};
+class XA extends HTMLElement{
+ static get observedAttributes(){return ['q','class','id','title','style','data-k'];}
+ constructor(){super();L.push('new');}
+ connectedCallback(){L.push('in');} disconnectedCallback(){L.push('out');}
+ adoptedCallback(){L.push('adopted');}
+ attributeChangedCallback(n,o,v){L.push(n+':'+o+'>'+v);}}
+customElements.define('x-a',XA);
+var host=document.getElementById('host'),a,t,f;
+is('createElement',log(function(){a=document.createElement('x-a');}),'new');
+is('appended',log(function(){host.appendChild(a);}),'in');
+is('moved',log(function(){host.appendChild(a);}),'out in');
+is('moved with its parent',log(function(){var p=document.createElement('p');p.appendChild(a);host.appendChild(p);host.insertBefore(p,host.firstChild);}),'out in out in');
+is('textContent takes it out',log(function(){host.textContent='';}),'out');
+is('innerHTML',log(function(){host.innerHTML='<x-a q=1></x-a>';}),'new q:null>1 in');
+is('innerHTML again: the new one first',log(function(){host.innerHTML='<x-a></x-a>';}),'new in out');
+is('replaceChildren',log(function(){host.replaceChildren(document.createElement('x-a'));}),'new out in');
+a=host.firstChild;
+is('id, className, title',log(function(){a.id='i';a.className='c';a.title='t';}),'id:null>i class:null>c title:null>t');
+is('classList, dataset',log(function(){a.classList.add('d');a.dataset.k='1';}),'class:c>c d data-k:null>1');
+is('style',log(function(){a.style.color='red';}),'style:null>color: red;');
+is('setAttributeNS, the same value again',log(function(){a.setAttributeNS(null,'q','1');a.setAttribute('q','1');a.removeAttribute('q');a.removeAttribute('q');}),'q:null>1 q:1>1 q:1>null');
+is('one not observed',log(function(){a.setAttribute('z','1');}),'');
+is('Range',log(function(){var r=document.createRange();r.selectNodeContents(host);r.deleteContents();}),'out');
+is('createContextualFragment',log(function(){return document.createRange().createContextualFragment('<x-a></x-a>').firstChild instanceof XA;}),'new =true');
+is('into another document',log(function(){a=new XA();document.implementation.createHTMLDocument('').body.appendChild(a);}),'new adopted in');
+
+/* what a constructor makes is its own */
+class XC extends HTMLElement{}
+class XB extends HTMLElement{constructor(){super();this.made=new XC();}}
+customElements.define('x-c',XC);customElements.define('x-b',XB);
+host.innerHTML='<x-b></x-b>';
+is('an element made in a constructor',host.firstChild.made.localName+(host.firstChild.made instanceof XC)+(host.firstChild.made!==host.firstChild),'x-ctruetrue');
+
+/* template contents are inert, those of a template in a template too */
+t=document.createElement('template');
+is('template.innerHTML',log(function(){t.innerHTML='<x-a q=1></x-a><template><x-a q=2></x-a></template>';return t.content.firstChild instanceof XA;}),' =false');
+void t.content.lastChild.content;
+is('importNode makes the first alone',log(function(){f=document.importNode(t.content,true);return f.lastChild.content.firstChild instanceof XA;}),'new q:null>1 =false');
+is('cloneNode of a content makes none',log(function(){f=t.content.cloneNode(true);return f.firstChild instanceof XA;}),' =false');
+is('in another document none',log(function(){var d=document.implementation.createHTMLDocument('');d.body.innerHTML='<x-a></x-a>';return d.body.firstChild instanceof XA;}),' =false');
+
+/* one taken out by a constructor before it is still made */
+class XM extends HTMLElement{constructor(){super();this.textContent='';}}
+customElements.define('x-m',XM);t.innerHTML='<x-m><x-a></x-a></x-m>';
+is('taken out while copied',log(function(){document.importNode(t.content,true);}),'new');
+
+/* errors are the window's to hear, and what follows runs */
+class XE extends HTMLElement{constructor(){super();if(XE.bad)throw new Error('made');}
+ connectedCallback(){throw new Error('in');}disconnectedCallback(){throw new Error('out');}
+ static get observedAttributes(){return ['q'];}attributeChangedCallback(){throw new Error('q');}}
+customElements.define('x-e',XE);
+host.innerHTML='<x-e q=1></x-e>';host.innerHTML='';
+is('errors in callbacks',errors.join(),'Error: q,Error: in,Error: out');
+errors=[];XE.bad=true;f=document.createElement('x-e');
+is('an error in a constructor',errors.join()+(f instanceof HTMLUnknownElement)+f.localName,'Error: madetruex-e');
+is('and later uses go on',log(function(){host.appendChild(document.createElement('x-a'));}),'new in');
+
+/* the registry */
+function threw(g){try{g();return 'nothing';}catch(e){return e.name;}}
+is('define refuses',[threw(function(){customElements.define('nohyphen',class extends HTMLElement{});}),
+ threw(function(){customElements.define('X-Y',class extends HTMLElement{});}),
+ threw(function(){customElements.define('x-a',class extends HTMLElement{});}),
+ threw(function(){customElements.define('x-again',XA);}),
+ threw(function(){customElements.define('x-y',function(){}.bind);}),
+ threw(function(){new HTMLElement();}),threw(function(){HTMLElement();}),
+ threw(function(){new (class extends HTMLElement{})();})].join(),
+ 'SyntaxError,SyntaxError,NotSupportedError,NotSupportedError,TypeError,TypeError,TypeError,TypeError');
+is('getName',customElements.getName(XA)+customElements.getName(class{}),'x-anull');
+class XK extends HTMLButtonElement{}
+customElements.define('x-k',XK,{extends:'button'});
+is('a built-in extended',new XK().localName+(document.createElement('button',{is:'x-k'}) instanceof XK)+(new XK() instanceof HTMLButtonElement),'buttontruetrue');
+var d=Object.getOwnPropertyDescriptor(window,'customElements');
+delete window.customElements;is('with customElements deleted',log(function(){return document.createElement('x-a') instanceof XA;}),'new =true');
+Object.defineProperty(window,'customElements',d);is('and put back',typeof customElements.define,'function');
+is('element names',['a$','a<b','A$b','\u00e9-.:','_a','a b','a>','a/b','$','1a'].map(function(n){return threw(function(){document.createElement(n);})==='nothing'?1:0;}).join(''),'1111100000');
+is('attribute names',['a b','a=b','a>','a/b','@click','"x"','1'].map(function(n){return threw(function(){host.setAttribute(n,'');})==='nothing'?1:0;}).join(''),'0000111');
+
+/* selectors */
+function colour(e){return getComputedStyle(e).color;}
+host.innerHTML='<x-u></x-u><button>b</button><button is="x-none">b</button><x-s></x-s><font-face></font-face>';
+var u=host.querySelector('x-u'),b=host.querySelectorAll('button'),s=host.querySelector('x-s');
+is(':not(:defined)',colour(u)+u.matches(':defined'),'rgb(1, 1, 1)false');
+customElements.define('x-u',class extends HTMLElement{});
+is(':defined',colour(u)+u.matches(':defined'),'rgb(2, 2, 2)true');
+is(':defined of built-in elements',colour(b[0])+b[0].matches(':defined')+b[1].matches(':defined')+host.querySelector('font-face').matches(':defined'),'rgb(3, 3, 3)truefalsetrue');
+customElements.define('x-s',class extends HTMLElement{constructor(){super();this.i=this.attachInternals();}});
+var c0=colour(s);s.i.states.add('on');var c1=colour(s)+s.matches(':state(on)');s.i.states.delete('on');
+is(':state()',c0+c1+colour(s),'rgb(5, 5, 5)rgb(4, 4, 4)truergb(5, 5, 5)');
+
+/* form callbacks */
+customElements.define('x-f',class extends HTMLElement{
+ static formAssociated=true;
+ formAssociatedCallback(x){L.push('form '+(x&&x.id));}formDisabledCallback(x){L.push('disabled '+x);}
+ formResetCallback(){L.push('reset');}connectedCallback(){L.push('in');}disconnectedCallback(){L.push('out');}});
+host.innerHTML='<form id=f1><fieldset id=fs></fieldset></form><form id=f2></form>';
+var f1=document.getElementById('f1'),f2=document.getElementById('f2'),fs=document.getElementById('fs');
+is('into a form',log(function(){f=document.createElement('x-f');fs.appendChild(f);}),'in form f1');
+is('disabled',log(function(){f.setAttribute('disabled','');f.removeAttribute('disabled');}),'disabled true disabled false');
+is('its fieldset disabled',log(function(){fs.disabled=true;fs.disabled=false;}),'disabled true disabled false');
+is('reset',log(function(){f1.reset();}),'reset');
+is('the form attribute',log(function(){f.setAttribute('form','f2');f.removeAttribute('form');}),'form f2 form f1');
+is('out of the form',log(function(){f.remove();}),'out form null');
+is('parsed into one',log(function(){f2.innerHTML='<x-f disabled></x-f>';}),'in disabled true form f2');
+
+/* the parser's own, made before the script after them runs */
+</script><x-a id="parsed"></x-a><script>
+is('one the parser made',String(document.getElementById('parsed') instanceof XA),'true');
+is('done','','');
+</script></body></html>

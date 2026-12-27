@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<!-- An element's id as a global's name, answered from the index of ids where only
+     one element has it. Each line must say PASS; every answer is Chrome's. -->
+<html><head><meta charset="utf-8"><title>Ids as globals</title></head><body>
+<div id="box"></div><p id="twin"></p><img name="pic" id="pid" alt="">
+<script>
+function is(n,got,want){console.log(got===want?'PASS '+n:'FAIL '+n+': '+got+', not '+want);}
+var div=document.getElementById('box'),two;
+is('one element',box===div&&window.box===div,true);
+for(var i=0;i<50;i++)box.appendChild(document.createElement('i'));
+is('while its children change',box.childNodes.length,50);
+two=document.createElement('b');two.id='box';box.appendChild(two);
+is('a second with the id is a collection',box instanceof HTMLCollection&&box.length===2,true);
+two.id='other';is('one again',box===div,true);is('and the other',other===two,true);
+two.remove();is('taken out',typeof other,'undefined');
+div.id='renamed';is('renamed',typeof box+(renamed===div),'undefinedtrue');
+two=document.getElementById('twin').cloneNode();document.body.appendChild(two);
+is('a copy',twin.length,2);two.remove();is('and without it',twin.tagName,'P');
+is('a name and an id',pic===pid&&pic.tagName==='IMG',true);
+var f=document.createElement('form');f.setAttribute('name','twin');document.body.appendChild(f);
+is('a name beside an id',twin.length,2);
+document.body.innerHTML='<u id="twin"></u>';is('after innerHTML',twin.tagName,'U');
+document.body.innerHTML='<u id="list"></u>'+new Array(1000).join('<s></s>');
+var t=performance.now();for(i=0;i<8000;i++)list.appendChild(document.createElement('i'));t=performance.now()-t;
+is('8000 appended through it, each without a search',t<1500,true);
+</script></body></html>

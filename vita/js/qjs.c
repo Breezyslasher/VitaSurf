@@ -518,6 +518,11 @@ struct jsthread {
 	 * nothing at all.
 	 */
 	bool watch_mutations;
+	bool ce_on;		/**< a custom element is defined: moves and
+				     attribute changes are looked at for
+				     them (ce_tell, VitaSurf) */
+	uint32_t ce_observed[8];	/**< a bit per hash of an attribute
+					     name some definition observes */
 	bool live_ranges;	/**< a page holds a Range (VitaSurf) */
 	bool is_private;	/**< a private session's: see urldb_set_private */
 	/*
@@ -4578,6 +4583,325 @@ static JSValue win_vita_watch_mutations(JSContext *ctx, JSValueConst this_val,
 	return JS_UNDEFINED;
 }
 
+/*
+ * Custom element reactions (VitaSurf). The bindings see every move and every
+ * attribute change, whichever method made it, so they tell the prelude which
+ * elements that may be custom ones a change concerns, and it queues what the
+ * HTML standard has it queue and runs that before the method returns
+ * (NV.__vitaCE, vita/js/prelude.js). The prelude had wrapped five methods to
+ * look for them itself: textContent, className, setAttributeNS, an element
+ * moved from one place to another and more went unheard. Nothing is looked at
+ * before a page defines its first custom element.
+ */
+/** A document's object: the page's own is the plain one bound as the global */
+static JSValue wrap_document(JSContext *ctx, struct dom_document *doc)
+{
+	jsthread *thread = JS_GetContextOpaque(ctx);
+	JSValue global, r;
+
+	if (thread == NULL || doc != thread_document(thread)) {
+		return wrap_node(ctx, (struct dom_node *)doc);
+	}
+	global = JS_GetGlobalObject(ctx);
+	r = JS_GetPropertyStr(ctx, global, "document");
+	JS_FreeValue(ctx, global);
+	return r;
+}
+
+static bool node_named(struct dom_node *n, const char *want)
+{
+	size_t len = strlen(want);
+	dom_string *name = NULL;
+	bool yes;
+
+	if (dom_node_get_local_name(n, &name) != DOM_NO_ERR || name == NULL) {
+		dom_node_get_node_name(n, &name);
+	}
+	yes = name != NULL && dom_string_byte_length(name) == len &&
+		strncasecmp(dom_string_data(name), want, len) == 0;
+	if (name != NULL) dom_string_unref(name);
+	return yes;
+}
+
+/** Whether an element is an HTML <template> */
+static bool node_is_template(struct dom_node *n)
+{
+	return node_named(n, "template");
+}
+
+#define CE_LEFT 1	/* they were connected, and are out of there */
+#define CE_CAME 2	/* they are in the page now */
+#define CE_CAME_OTHER 4	/* or in a document no window shows */
+#define CE_PARSED 8	/* made by parsing, connected or not */
+#define CE_MORE 16	/* another call follows: run nothing yet */
+
+struct ce_move {
+	JSValue list;		/**< elements that may be custom, or undefined */
+	bool left;
+	struct dom_document *from;	/**< referenced; NULL if nothing to say */
+};
+
+static void ce_collect(JSContext *ctx, JSValue out, uint32_t *k,
+		       struct dom_node *root, unsigned depth);
+static bool ce_candidate(struct dom_node *n);
+static struct dom_node *shadow_root_of(struct dom_node *n);
+static struct dom_node *tree_up(struct dom_node *n);
+
+/** Whether a node is in a document: CE_CAME for the page's, CE_CAME_OTHER for
+ * any other, 0 for one in none or in a template not looked into yet, whose
+ * children libdom keeps in the element. */
+static int ce_where(jsthread *thread, struct dom_node *node)
+{
+	struct dom_node *doc = (struct dom_node *)thread_document(thread);
+	struct dom_node *cur = dom_node_ref(node), *up;
+	unsigned depth = 0;
+	int r = 0;
+
+	while (cur != NULL && depth++ < 4096) {
+		dom_node_type type = DOM_ELEMENT_NODE;
+
+		if (cur == doc) {
+			r = CE_CAME;
+			break;
+		}
+		if (dom_node_get_node_type(cur, &type) == DOM_NO_ERR &&
+		    type == DOM_DOCUMENT_NODE) {
+			r = CE_CAME_OTHER;
+			break;
+		}
+		if (type == DOM_ELEMENT_NODE && node_is_template(cur)) {
+			break;
+		}
+		up = tree_up(cur);
+		dom_node_unref(cur);
+		cur = up;
+	}
+	if (cur != NULL) dom_node_unref(cur);
+	return r;
+}
+
+/** The elements of a subtree that may be custom ones, or of what is under a
+ * node only; undefined if there are none. */
+static JSValue ce_list(JSContext *ctx, struct dom_node *root, bool with_root)
+{
+	JSValue out;
+	uint32_t k = 0;
+	bool element = node_is_element(root);
+	struct dom_node *first = NULL;
+
+	if (!element) {
+		/* a text: the most of what is moved */
+		if (dom_node_get_first_child(root, &first) != DOM_NO_ERR ||
+		    first == NULL) {
+			return JS_UNDEFINED;
+		}
+		dom_node_unref(first);
+	}
+	out = JS_NewArray(ctx);
+	if (with_root && element) {
+		struct dom_node *sr;
+
+		if (ce_candidate(root)) {
+			JS_SetPropertyUint32(ctx, out, k++,
+					     wrap_node(ctx, root));
+		}
+		sr = shadow_root_of(root);
+		if (sr != NULL) {
+			ce_collect(ctx, out, &k, sr, 1);
+			dom_node_unref(sr);
+		}
+	}
+	if (!element || !node_is_template(root)) {
+		ce_collect(ctx, out, &k, root, 0);
+	}
+	if (k == 0) {
+		JS_FreeValue(ctx, out);
+		return JS_UNDEFINED;
+	}
+	return out;
+}
+
+/** Tell the prelude: what it queues runs before this returns, unless a method
+ * of its own is still at work. The list is the caller's. */
+static void ce_tell(JSContext *ctx, JSValueConst list, int flags,
+		    struct dom_document *from, struct dom_document *to)
+{
+	JSValue fn, args[4], r;
+
+	if (!JS_IsObject(list)) {
+		return;
+	}
+	fn = natives_get(ctx, "__vitaCE");
+	if (JS_IsFunction(ctx, fn)) {
+		args[0] = JS_DupValue(ctx, list);
+		args[1] = JS_NewInt32(ctx, flags);
+		args[2] = from != NULL ? wrap_document(ctx, from) : JS_NULL;
+		args[3] = to != NULL ? wrap_document(ctx, to) : JS_NULL;
+		r = JS_Call(ctx, fn, JS_UNDEFINED, 4, (JSValueConst *)args);
+		if (JS_IsException(r)) {
+			qjs_absorb_or_rethrow(ctx);
+		}
+		JS_FreeValue(ctx, r);
+		JS_FreeValue(ctx, args[0]);
+		JS_FreeValue(ctx, args[2]);
+		JS_FreeValue(ctx, args[3]);
+	}
+	JS_FreeValue(ctx, fn);
+}
+
+/** Before a node, or a fragment's children, go into parent (NULL: nowhere) */
+static struct ce_move ce_leaving(JSContext *ctx, struct dom_node *node,
+				 struct dom_node *parent)
+{
+	jsthread *thread = JS_GetContextOpaque(ctx);
+	struct ce_move m = { JS_UNDEFINED, false, NULL };
+
+	if (thread == NULL || !thread->ce_on || node == NULL) {
+		return m;
+	}
+	m.list = ce_list(ctx, node, true);
+	if (!JS_IsObject(m.list)) {
+		return m;
+	}
+	m.left = node_is_element(node) && ce_where(thread, node) != 0;
+	if (parent != NULL) {
+		struct dom_document *to = doc_of_node(parent);
+
+		m.from = doc_of_node(node);
+		if (m.from != NULL && m.from == to) {
+			dom_node_unref(m.from);
+			m.from = NULL;
+		}
+		if (to != NULL) dom_node_unref(to);
+	}
+	return m;
+}
+
+/** After they are in parent, or in none */
+static void ce_moved(JSContext *ctx, struct ce_move *m,
+		     struct dom_node *parent)
+{
+	jsthread *thread = JS_GetContextOpaque(ctx);
+	struct dom_document *to = NULL;
+	int flags;
+
+	if (JS_IsObject(m->list)) {
+		flags = m->left ? CE_LEFT : 0;
+		if (parent != NULL) {
+			flags |= ce_where(thread, parent);
+			if (m->from != NULL) {
+				to = doc_of_node(parent);
+			}
+		}
+		if (flags != 0 || m->from != NULL) {
+			ce_tell(ctx, m->list, flags, m->from, to);
+		}
+		if (to != NULL) dom_node_unref(to);
+		JS_FreeValue(ctx, m->list);
+	}
+	if (m->from != NULL) dom_node_unref(m->from);
+}
+
+/** What is under a node, about to be replaced by a markup or a text */
+static JSValue ce_kids_leaving(JSContext *ctx, struct dom_node *node)
+{
+	jsthread *thread = JS_GetContextOpaque(ctx);
+
+	if (thread == NULL || !thread->ce_on || !node_is_element(node)) {
+		struct dom_node *host = thread != NULL && thread->ce_on ?
+			shadow_host_of(node) : NULL;
+
+		if (host == NULL) {
+			return JS_UNDEFINED;
+		}
+		dom_node_unref(host);
+	}
+	return ce_where(thread, node) != 0 ? ce_list(ctx, node, false) :
+		JS_UNDEFINED;
+}
+
+/** And once it has been. A browser queues what the markup made as it parses
+ * it, before the old children go. */
+static void ce_kids_moved(JSContext *ctx, JSValue gone, struct dom_node *node,
+			  bool parsed)
+{
+	jsthread *thread = JS_GetContextOpaque(ctx);
+
+	if (parsed && thread != NULL && thread->ce_on) {
+		struct dom_document *doc = doc_of_node(node);
+		JSValue came = JS_UNDEFINED;
+
+		if (doc != NULL && doc == thread_document(thread)) {
+			came = ce_list(ctx, node, false);
+		}
+		if (doc != NULL) dom_node_unref(doc);
+		ce_tell(ctx, came, CE_PARSED | ce_where(thread, node) |
+			(JS_IsObject(gone) ? CE_MORE : 0), NULL, NULL);
+		JS_FreeValue(ctx, came);
+	}
+	ce_tell(ctx, gone, CE_LEFT, NULL, NULL);
+	JS_FreeValue(ctx, gone);
+}
+
+static unsigned ce_name_hash(const char *name, size_t len)
+{
+	uint32_t h = 2166136261u;
+
+	while (len-- > 0) {
+		h = (h ^ (uint8_t)*name++) * 16777619u;
+	}
+	return (h ^ (h >> 16)) & 255;
+}
+
+/** Whether a change of an attribute may be one a custom element observes */
+static bool ce_hears(jsthread *thread, struct dom_node *node,
+		     const char *local)
+{
+	unsigned h;
+
+	if (thread == NULL || !thread->ce_on || local == NULL) {
+		return false;
+	}
+	h = ce_name_hash(local, strlen(local));
+	/* a fieldset's disabled is its form-associated elements' too */
+	if (local[0] == 'd' && strcmp(local, "disabled") == 0 &&
+	    (thread->ce_observed[h >> 5] >> (h & 31) & 1) != 0 &&
+	    node_named(node, "fieldset")) {
+		return true;
+	}
+	return (thread->ce_observed[h >> 5] >> (h & 31) & 1) != 0 &&
+		ce_candidate(node);
+}
+
+/** An attribute changed: old and new values, NULL for none */
+static void ce_attribute(JSContext *ctx, JSValueConst obj, const char *local,
+			 dom_string *old, dom_string *now, const char *ns)
+{
+	JSValue fn = natives_get(ctx, "__vitaCEAttr"), args[5], r;
+	int i;
+
+	if (JS_IsFunction(ctx, fn)) {
+		args[0] = JS_DupValue(ctx, obj);
+		args[1] = JS_NewString(ctx, local);
+		args[2] = old == NULL ? JS_NULL :
+			JS_NewStringLen(ctx, dom_string_data(old),
+					dom_string_byte_length(old));
+		args[3] = now == NULL ? JS_NULL :
+			JS_NewStringLen(ctx, dom_string_data(now),
+					dom_string_byte_length(now));
+		args[4] = ns == NULL ? JS_NULL : JS_NewString(ctx, ns);
+		r = JS_Call(ctx, fn, JS_UNDEFINED, 5, (JSValueConst *)args);
+		if (JS_IsException(r)) {
+			qjs_absorb_or_rethrow(ctx);
+		}
+		JS_FreeValue(ctx, r);
+		for (i = 0; i < 5; i++) {
+			JS_FreeValue(ctx, args[i]);
+		}
+	}
+	JS_FreeValue(ctx, fn);
+}
+
 static JSValue node_set_text_content(JSContext *ctx, JSValueConst this_val,
 				     JSValueConst val)
 {
@@ -4598,6 +4922,7 @@ static JSValue node_set_text_content(JSContext *ctx, JSValueConst this_val,
 		JSValue olddata = JS_NULL;
 
 		JSValue before = target_snapshot(ctx, node);
+		JSValue gone = ce_kids_leaving(ctx, node);
 		bool was_blank = true;
 
 		dom_node_get_node_type(node, &type);
@@ -4699,6 +5024,7 @@ static JSValue node_set_text_content(JSContext *ctx, JSValueConst this_val,
 					target_snapshot(ctx, node), before);
 		}
 		if (!JS_IsNull(olddata)) JS_FreeValue(ctx, olddata);
+		ce_kids_moved(ctx, gone, node, false);
 	}
 	if (s != NULL) JS_FreeCString(ctx, s);
 	return ret_or_abort(ctx, JS_UNDEFINED);
@@ -4746,7 +5072,7 @@ static JSValue node_set_attr_prop(JSContext *ctx, JSValueConst this_val,
 	if (node != NULL && key != NULL && dv != NULL) {
 		dom_string *old = NULL;
 		jsthread *th = JS_GetContextOpaque(ctx);
-		bool same;
+		bool same, heard;
 
 		dom_element_get_attribute(node, key, &old);
 		same = old != NULL && dom_string_isequal(old, dv);
@@ -4755,7 +5081,8 @@ static JSValue node_set_attr_prop(JSContext *ctx, JSValueConst this_val,
 			attr_stamp_touch(node);
 			mark_attr_dirty(ctx, node, key, old);
 		}
-		if (th == NULL || !th->watch_mutations) {
+		heard = ce_hears(th, node, name);
+		if (!heard && (th == NULL || !th->watch_mutations)) {
 			if (old != NULL) dom_string_unref(old);
 			old = NULL;
 		}
@@ -4769,6 +5096,9 @@ static JSValue node_set_attr_prop(JSContext *ctx, JSValueConst this_val,
 				JS_NewStringLen(ctx, dom_string_data(old),
 						dom_string_byte_length(old)) :
 				JS_NULL);
+		if (heard) {
+			ce_attribute(ctx, this_val, name, old, dv, NULL);
+		}
 		if (old != NULL) dom_string_unref(old);
 	}
 	if (key != NULL) dom_string_unref(key);
@@ -5261,7 +5591,7 @@ static JSValue node_set_attribute(JSContext *ctx, JSValueConst this_val,
 	if (node != NULL && key != NULL && val != NULL) {
 		dom_string *old = NULL;
 		jsthread *th = JS_GetContextOpaque(ctx);
-		bool same, had;
+		bool same, had, heard;
 
 		/*
 		 * Writing the value an attribute already has changes
@@ -5283,7 +5613,8 @@ static JSValue node_set_attribute(JSContext *ctx, JSValueConst this_val,
 			mark_attr_dirty(ctx, node, key, old);
 		}
 		style_memo_keep(th, key, gen);
-		if (th == NULL || !th->watch_mutations) {
+		heard = ce_hears(th, node, name);
+		if (!heard && (th == NULL || !th->watch_mutations)) {
 			if (old != NULL) dom_string_unref(old);
 			old = NULL;
 		}
@@ -5302,10 +5633,13 @@ static JSValue node_set_attribute(JSContext *ctx, JSValueConst this_val,
 				JS_NewStringLen(ctx, dom_string_data(old),
 						dom_string_byte_length(old)) :
 				JS_NULL);
-		if (old != NULL) dom_string_unref(old);
 		if (!had) {
 			details_open_told(ctx, this_val, node, key, true);
 		}
+		if (heard) {
+			ce_attribute(ctx, this_val, name, old, val, NULL);
+		}
+		if (old != NULL) dom_string_unref(old);
 	}
 	if (key) dom_string_unref(key);
 	if (val) dom_string_unref(val);
@@ -5374,6 +5708,10 @@ static JSValue node_remove_attribute(JSContext *ctx, JSValueConst this_val,
 							dom_string_byte_length(old)) :
 					JS_NULL);
 			details_open_told(ctx, this_val, node, key, false);
+			if (ce_hears(JS_GetContextOpaque(ctx), node, name)) {
+				ce_attribute(ctx, this_val, name, old, NULL,
+					     NULL);
+			}
 		}
 		if (old != NULL) dom_string_unref(old);
 		dom_string_unref(key);
@@ -5475,6 +5813,9 @@ static JSValue node_set_attribute_ns(JSContext *ctx, JSValueConst this_val,
 				   JS_NULL,
 				   nsheld != NULL ? JS_NewString(ctx, nsheld)
 						  : JS_NULL);
+		if (ce_hears(JS_GetContextOpaque(ctx), node, local)) {
+			ce_attribute(ctx, this_val, local, old, val, nsheld);
+		}
 		if (old != NULL) dom_string_unref(old);
 	}
 	if (key) dom_string_unref(key);
@@ -5540,6 +5881,9 @@ static JSValue node_remove_attribute_ns(JSContext *ctx, JSValueConst this_val,
 					   JS_NULL,
 					   nsheld != NULL ? JS_NewString(ctx, nsheld)
 							  : JS_NULL);
+		}
+		if (had && ce_hears(JS_GetContextOpaque(ctx), node, local)) {
+			ce_attribute(ctx, this_val, local, old, NULL, nsheld);
 		}
 		if (old != NULL) dom_string_unref(old);
 		dom_string_unref(key);
@@ -5900,11 +6244,13 @@ static JSValue node_insert_before(JSContext *ctx, JSValueConst this_val,
 	struct dom_node *child, *before = NULL, *ref = NULL, *coming;
 	int n_coming;
 	JSValue added;
+	struct ce_move moved;
 
 	if (node == NULL || argc < 1) return JS_UNDEFINED;
 	child = JS_GetOpaque(argv[0], node_class_id);
 	if (child == NULL) return JS_UNDEFINED;
 	mark_tree_dirty(ctx, "insertBefore", node, child, false);
+	moved = ce_leaving(ctx, child, node);
 	notify_left_parent(ctx, child, node);
 	added = inserted_nodes(ctx, child, argv[0]);
 	coming = ranges_coming(ctx, child, &n_coming);
@@ -5922,6 +6268,7 @@ static JSValue node_insert_before(JSContext *ctx, JSValueConst this_val,
 	}
 	ranges_came(ctx, coming, n_coming);
 	notify_mutation(ctx, "childList", node, added, JS_NULL);
+	ce_moved(ctx, &moved, node);
 	vitasurf_ms_js_edit_time += (unsigned)(now_ms() - t0);
 	return ret_or_abort(ctx, JS_DupValue(ctx, argv[0]));
 	}
@@ -5936,6 +6283,7 @@ static JSValue node_replace_child(JSContext *ctx, JSValueConst this_val,
 	struct dom_node *child, *old, *ref = NULL, *coming;
 	int n_coming;
 	JSValue added;
+	struct ce_move moved, gone;
 
 	if (node == NULL || argc < 2) return JS_UNDEFINED;
 	child = JS_GetOpaque(argv[0], node_class_id);
@@ -5947,6 +6295,9 @@ static JSValue node_replace_child(JSContext *ctx, JSValueConst this_val,
 			subtree_has_slot(old));
 	mark_tree_dirty(ctx, "replaceChild", node, child,
 			subtree_has_slot(old));
+	gone = child != old ? ce_leaving(ctx, old, NULL) :
+		(struct ce_move){ JS_UNDEFINED, false, NULL };
+	moved = ce_leaving(ctx, child, node);
 	notify_left_parent(ctx, child, node);
 	added = inserted_nodes(ctx, child, argv[0]);
 	coming = ranges_coming(ctx, child, &n_coming);
@@ -5960,6 +6311,10 @@ static JSValue node_replace_child(JSContext *ctx, JSValueConst this_val,
 	ranges_came(ctx, coming, n_coming);
 	notify_mutation(ctx, "childList", node, added,
 			JS_DupValue(ctx, argv[1]));
+	/* the new one may have been inside the old one's place already: each
+	 * is told of apart, the one that went first */
+	ce_moved(ctx, &gone, NULL);
+	ce_moved(ctx, &moved, node);
 	return ret_or_abort(ctx, JS_DupValue(ctx, argv[1]));
 }
 
@@ -6527,7 +6882,6 @@ static JSValue node_get_owner_document(JSContext *ctx, JSValueConst this_val)
 {
 	C_WHERE;
 	struct dom_node *node = this_node(ctx, this_val);
-	jsthread *thread = JS_GetContextOpaque(ctx);
 	struct dom_document *doc = NULL;
 	JSValue r;
 
@@ -6539,14 +6893,7 @@ static JSValue node_get_owner_document(JSContext *ctx, JSValueConst this_val)
 		/* a document node's own ownerDocument is null */
 		return JS_NULL;
 	}
-	if (thread != NULL && doc == thread_document(thread)) {
-		JSValue global = JS_GetGlobalObject(ctx);
-
-		r = JS_GetPropertyStr(ctx, global, "document");
-		JS_FreeValue(ctx, global);
-	} else {
-		r = wrap_node(ctx, (struct dom_node *)doc);
-	}
+	r = wrap_document(ctx, doc);
 	dom_node_unref(doc);
 	return r;
 }
@@ -6561,11 +6908,13 @@ static JSValue node_append_child(JSContext *ctx, JSValueConst this_val,
 	struct dom_node *child, *ref = NULL, *coming;
 	int n_coming;
 	JSValue added;
+	struct ce_move moved;
 
 	if (node == NULL || argc < 1) return JS_UNDEFINED;
 	child = JS_GetOpaque(argv[0], node_class_id);
 	if (child == NULL) return JS_UNDEFINED;
 	mark_tree_dirty(ctx, "appendChild", node, child, false);
+	moved = ce_leaving(ctx, child, node);
 	notify_left_parent(ctx, child, node);
 	added = inserted_nodes(ctx, child, argv[0]);
 	coming = ranges_coming(ctx, child, &n_coming);
@@ -6574,6 +6923,7 @@ static JSValue node_append_child(JSContext *ctx, JSValueConst this_val,
 	}
 	ranges_came(ctx, coming, n_coming);
 	notify_mutation(ctx, "childList", node, added, JS_NULL);
+	ce_moved(ctx, &moved, node);
 	vitasurf_ms_js_edit_time += (unsigned)(now_ms() - t0);
 	return ret_or_abort(ctx, JS_DupValue(ctx, argv[0]));
 	}
@@ -6588,6 +6938,7 @@ static JSValue node_remove_child(JSContext *ctx, JSValueConst this_val,
 	{ uint64_t t0 = now_ms();
 	struct dom_node *node = this_node(ctx, this_val);
 	struct dom_node *child, *ref = NULL;
+	struct ce_move moved;
 
 	if (node == NULL || argc < 1) return JS_UNDEFINED;
 	child = JS_GetOpaque(argv[0], node_class_id);
@@ -6609,12 +6960,14 @@ static JSValue node_remove_child(JSContext *ctx, JSValueConst this_val,
 		}
 	}
 	mark_tree_dirty(ctx, "removeChild", node, child, false);
+	moved = ce_leaving(ctx, child, NULL);
 	ranges_tell(ctx, "__vitaRangeGone", child, 0, 0);
 	if (dom_node_remove_child(node, child, &ref) == DOM_NO_ERR && ref != NULL) {
 		dom_node_unref(ref);
 	}
 	notify_mutation(ctx, "childList", node,
 			JS_NULL, JS_DupValue(ctx, argv[0]));
+	ce_moved(ctx, &moved, NULL);
 	vitasurf_ms_js_edit_time += (unsigned)(now_ms() - t0);
 	return ret_or_abort(ctx, JS_DupValue(ctx, argv[0]));
 	}
@@ -6915,6 +7268,8 @@ static JSValue node_set_inner_html(JSContext *ctx, JSValueConst this_val,
 		s = JS_ToCStringLen(ctx, &len, val);
 	}
 	if (s != NULL) {
+		JSValue gone = ce_kids_leaving(ctx, node);
+
 		vitasurf_js_html_bytes += (unsigned) len;
 		mark_tree_dirty(ctx, "innerHTML", node, NULL,
 				markup_has_slot(s, len));
@@ -6931,6 +7286,7 @@ static JSValue node_set_inner_html(JSContext *ctx, JSValueConst this_val,
 		notify_mutation(ctx, "childList", node,
 				target_snapshot(ctx, node), before);
 		before = JS_UNDEFINED;
+		ce_kids_moved(ctx, gone, node, true);
 	}
 	JS_FreeValue(ctx, before);
 	return ret_or_abort(ctx, JS_UNDEFINED);
@@ -9696,6 +10052,7 @@ struct id_entry {
 	dom_string *id;
 	struct dom_node *el;
 	uint32_t hash;
+	bool many;	/**< a later element has it as well (VitaSurf) */
 };
 
 static void id_index_free(jsthread *thread)
@@ -9765,7 +10122,9 @@ static void id_index_add(jsthread *thread, dom_string *id, struct dom_node *el)
 	uint32_t h = dom_string_hash(id);
 	struct id_entry *e;
 
-	if (id_index_find(thread, id, h) != NULL) {
+	e = id_index_find(thread, id, h);
+	if (e != NULL) {
+		e->many = true;
 		return;
 	}
 	if (thread->id_idx_n >= thread->id_idx_nb) {
@@ -9781,6 +10140,7 @@ static void id_index_add(jsthread *thread, dom_string *id, struct dom_node *el)
 	e->id = dom_string_ref(id);
 	e->el = dom_node_ref(el);
 	e->hash = h;
+	e->many = false;
 	e->next = thread->id_idx[h & (thread->id_idx_nb - 1)];
 	thread->id_idx[h & (thread->id_idx_nb - 1)] = e;
 	thread->id_idx_n++;
@@ -12738,6 +13098,7 @@ static int winprops_get_own_property(JSContext *ctx,
 	jsthread *thread = named_owner(ctx, obj, true);
 	struct win_miss *m;
 	struct name_set *s;
+	struct dom_node *only = NULL;
 	uint32_t index;
 	JSValue r;
 
@@ -12760,8 +13121,27 @@ static int winprops_get_own_property(JSContext *ctx,
 
 			JS_FreeCString(ctx, c);
 			if (key != NULL) {
-				has = dom_string_byte_length(key) > 0 &&
-					id_lookup(thread, key) != NULL;
+				struct id_entry *e =
+					dom_string_byte_length(key) > 0 ?
+					id_lookup(thread, key) : NULL;
+
+				/* one may have come since the ids were
+				 * gathered: again, which is no more than a
+				 * search */
+				if (e != NULL && s != NULL &&
+				    thread->id_idx_gain != vita_id_gain) {
+					id_index_build(thread, (struct dom_node *)
+						thread_document(thread));
+					e = id_lookup(thread, key);
+				}
+				has = e != NULL;
+				/* the only element of that id, which nothing
+				 * goes by as a name: a page that says box.x
+				 * for the element it calls box had searched
+				 * the document at each (VitaSurf) */
+				if (has && s != NULL && !e->many) {
+					only = e->el;
+				}
 				dom_string_unref(key);
 			}
 		}
@@ -12777,7 +13157,8 @@ static int winprops_get_own_property(JSContext *ctx,
 	if (caller_is_prelude(ctx)) {
 		return 0;
 	}
-	r = named_ask(thread->ctx, "__vitaWindowNamed", obj, atom);
+	r = only != NULL ? wrap_node(thread->ctx, only) :
+		named_ask(thread->ctx, "__vitaWindowNamed", obj, atom);
 	return named_answer(ctx, desc, r,
 			    JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE);
 }
@@ -21211,7 +21592,10 @@ static void ce_collect(JSContext *ctx, JSValue out, uint32_t *k,
 				ce_collect(ctx, out, k, sr, depth + 1);
 				dom_node_unref(sr);
 			}
-			dom_node_get_first_child(n, &next);
+			/* what a template holds is in no document */
+			if (!node_is_template(n)) {
+				dom_node_get_first_child(n, &next);
+			}
 		}
 		if (next == NULL) {
 			struct dom_node *cur = dom_node_ref(n);
@@ -21246,30 +21630,299 @@ static JSValue win_vita_ce_candidates(JSContext *ctx, JSValueConst this_val,
 				      int argc, JSValueConst *argv)
 {
 	C_WHERE;
-	struct dom_node *root, *sr;
-	JSValue out = JS_NewArray(ctx);
-	uint32_t k = 0;
+	struct dom_node *root;
+	JSValue out;
 
 	(void)this_val;
-	if (argc < 1 || !JS_IsObject(argv[0])) {
-		return out;
-	}
-	root = JS_GetOpaque(argv[0], node_class_id);
+	root = argc > 0 ? JS_GetOpaque(argv[0], node_class_id) : NULL;
 	if (root == NULL) {
+		return JS_NewArray(ctx);
+	}
+	out = ce_list(ctx, root, argc > 1 && JS_ToBool(ctx, argv[1]));
+	return JS_IsObject(out) ? out : JS_NewArray(ctx);
+}
+
+/* __vitaCEOn(): from now on custom elements are looked for in what moves */
+static JSValue win_vita_ce_on(JSContext *ctx, JSValueConst this_val,
+			      int argc, JSValueConst *argv)
+{
+	jsthread *thread = JS_GetContextOpaque(ctx);
+
+	(void)this_val; (void)argc; (void)argv;
+	if (thread != NULL) thread->ce_on = true;
+	return JS_UNDEFINED;
+}
+
+/* __vitaCEObserve(name): a definition observes this attribute */
+static JSValue win_vita_ce_observe(JSContext *ctx, JSValueConst this_val,
+				   int argc, JSValueConst *argv)
+{
+	jsthread *thread = JS_GetContextOpaque(ctx);
+	const char *s;
+
+	(void)this_val;
+	if (thread == NULL || argc < 1) return JS_UNDEFINED;
+	s = JS_ToCString(ctx, argv[0]);
+	if (s != NULL) {
+		unsigned h = ce_name_hash(s, strlen(s));
+
+		thread->ce_observed[h >> 5] |= 1u << (h & 31);
+		JS_FreeCString(ctx, s);
+	}
+	return JS_UNDEFINED;
+}
+
+/*
+ * __vitaCEKey(el): the name a definition for an element goes by: its local
+ * name where that has a hyphen, or for an element of HTML's own its is
+ * attribute, a space and its local name; null for what no definition is for.
+ */
+static JSValue win_vita_ce_key(JSContext *ctx, JSValueConst this_val,
+			       int argc, JSValueConst *argv)
+{
+	C_WHERE;
+	struct dom_node *n;
+	dom_string *ns = NULL, *name = NULL, *is = NULL, *key;
+	JSValue r = JS_NULL;
+	const char *p;
+	size_t len, i;
+	char low[128];
+
+	(void)this_val;
+	n = argc > 0 ? JS_GetOpaque(argv[0], node_class_id) : NULL;
+	if (n == NULL || !node_is_element(n)) return JS_NULL;
+	dom_node_get_namespace(n, &ns);
+	if (ns != NULL && !ser_is_html(ns)) {
+		dom_string_unref(ns);
+		return JS_NULL;
+	}
+	if (ns != NULL) dom_string_unref(ns);
+	dom_node_get_local_name(n, &name);
+	if (name == NULL) dom_node_get_node_name(n, &name);
+	if (name == NULL) return JS_NULL;
+	p = dom_string_data(name);
+	len = dom_string_byte_length(name);
+	if (len < sizeof(low)) {
+		for (i = 0; i < len; i++) {
+			low[i] = p[i] >= 'A' && p[i] <= 'Z' ? p[i] + 32 : p[i];
+		}
+		p = low;
+	}
+	if (memchr(p, '-', len) != NULL) {
+		r = JS_NewStringLen(ctx, p, len);
+	} else if (len < sizeof(low)) {
+		key = to_dom_string("is");
+		if (key != NULL) {
+			dom_element_get_attribute(n, key, &is);
+			dom_string_unref(key);
+		}
+		if (is != NULL) {
+			size_t il = dom_string_byte_length(is);
+			char *b = il < 4096 ? malloc(il + len + 1) : NULL;
+
+			if (b != NULL) {
+				memcpy(b, dom_string_data(is), il);
+				b[il] = ' ';
+				memcpy(b + il + 1, p, len);
+				r = JS_NewStringLen(ctx, b, il + len + 1);
+				free(b);
+			}
+			dom_string_unref(is);
+		}
+	}
+	dom_string_unref(name);
+	return r;
+}
+
+/*
+ * __vitaCEInert(node): true if a node is in a template not looked into yet;
+ * else the fragment at the top of its tree, which may be a template's
+ * content, or false.
+ */
+static JSValue win_vita_ce_inert(JSContext *ctx, JSValueConst this_val,
+				 int argc, JSValueConst *argv)
+{
+	C_WHERE;
+	struct dom_node *cur, *up;
+	JSValue r = JS_FALSE;
+	bool first = true;
+
+	(void)this_val;
+	cur = argc > 0 ? JS_GetOpaque(argv[0], node_class_id) : NULL;
+	if (cur == NULL) return JS_FALSE;
+	dom_node_ref(cur);
+	for (;;) {
+		dom_node_type type = DOM_ELEMENT_NODE;
+
+		dom_node_get_node_type(cur, &type);
+		if (!first && type == DOM_ELEMENT_NODE &&
+		    node_is_template(cur)) {
+			r = JS_TRUE;
+			break;
+		}
+		first = false;
+		up = tree_up(cur);
+		if (up == NULL) {
+			if (type == DOM_DOCUMENT_FRAGMENT_NODE) {
+				r = wrap_node(ctx, cur);
+			}
+			break;
+		}
+		dom_node_unref(cur);
+		cur = up;
+	}
+	dom_node_unref(cur);
+	return r;
+}
+
+/*
+ * __vitaCEAttrs(el): the attributes of an element that some definition may
+ * observe, in order: local name, value and namespace of each.
+ */
+static JSValue win_vita_ce_attrs(JSContext *ctx, JSValueConst this_val,
+				 int argc, JSValueConst *argv)
+{
+	C_WHERE;
+	jsthread *thread = JS_GetContextOpaque(ctx);
+	struct dom_node *n;
+	dom_namednodemap *map = NULL;
+	JSValue out = JS_NewArray(ctx);
+	uint32_t i, k = 0;
+	dom_ulong count = 0;
+
+	(void)this_val;
+	n = argc > 0 ? JS_GetOpaque(argv[0], node_class_id) : NULL;
+	if (n == NULL || thread == NULL || !node_is_element(n) ||
+	    dom_node_get_attributes(n, &map) != DOM_NO_ERR || map == NULL) {
 		return out;
 	}
-	if (argc > 1 && JS_ToBool(ctx, argv[1]) && node_is_element(root) &&
-	    ce_candidate(root)) {
-		JS_SetPropertyUint32(ctx, out, k++, wrap_node(ctx, root));
+	dom_namednodemap_get_length(map, &count);
+	for (i = 0; i < count; i++) {
+		dom_attr *a = NULL;
+		dom_string *name = NULL, *val = NULL, *ns = NULL;
+
+		if (dom_namednodemap_item(map, i, (void *)&a) != DOM_NO_ERR ||
+		    a == NULL) {
+			continue;
+		}
+		dom_node_get_local_name(a, &name);
+		if (name == NULL) dom_attr_get_name(a, &name);
+		if (name != NULL) {
+			unsigned h = ce_name_hash(dom_string_data(name),
+						  dom_string_byte_length(name));
+
+			if (thread->ce_observed[h >> 5] >> (h & 31) & 1) {
+				dom_attr_get_value(a, &val);
+				dom_node_get_namespace(a, &ns);
+				JS_SetPropertyUint32(ctx, out, k++,
+					JS_NewStringLen(ctx,
+						dom_string_data(name),
+						dom_string_byte_length(name)));
+				JS_SetPropertyUint32(ctx, out, k++,
+					val == NULL ? JS_NewString(ctx, "") :
+					JS_NewStringLen(ctx,
+						dom_string_data(val),
+						dom_string_byte_length(val)));
+				JS_SetPropertyUint32(ctx, out, k++,
+					ns == NULL ? JS_NULL :
+					JS_NewStringLen(ctx,
+						dom_string_data(ns),
+						dom_string_byte_length(ns)));
+				if (val != NULL) dom_string_unref(val);
+				if (ns != NULL) dom_string_unref(ns);
+			}
+			dom_string_unref(name);
+		}
+		dom_node_unref(a);
 	}
-	/* a host's own shadow tree first, as for one found inside */
-	sr = shadow_root_of(root);
-	if (sr != NULL) {
-		ce_collect(ctx, out, &k, sr, 1);
-		dom_node_unref(sr);
-	}
-	ce_collect(ctx, out, &k, root, 0);
+	dom_namednodemap_unref(map);
 	return out;
+}
+
+/*
+ * __vitaCEMade(el): what is wrong with an element a constructor made for
+ * createElement: 1 it has an attribute, 2 a child, 3 a parent, 4 it is
+ * another document's; 0 for nothing.
+ */
+static JSValue win_vita_ce_made(JSContext *ctx, JSValueConst this_val,
+				int argc, JSValueConst *argv)
+{
+	C_WHERE;
+	jsthread *thread = JS_GetContextOpaque(ctx);
+	struct dom_node *n, *x = NULL;
+	struct dom_document *doc;
+	dom_namednodemap *map = NULL;
+	dom_ulong count = 0;
+	bool has = false;
+	int r = 0;
+
+	(void)this_val;
+	n = argc > 0 ? JS_GetOpaque(argv[0], node_class_id) : NULL;
+	if (n == NULL) return JS_NewInt32(ctx, 0);
+	doc = doc_of_node(n);
+	if (dom_node_get_attributes(n, &map) == DOM_NO_ERR && map != NULL) {
+		dom_namednodemap_get_length(map, &count);
+		dom_namednodemap_unref(map);
+	}
+	has = count > 0;
+	if (has) {
+		r = 1;
+	} else if (dom_node_get_first_child(n, &x) == DOM_NO_ERR && x != NULL) {
+		r = 2;
+	} else if (dom_node_get_parent_node(n, &x) == DOM_NO_ERR && x != NULL) {
+		r = 3;
+	} else if (thread != NULL && doc != thread_document(thread)) {
+		r = 4;
+	}
+	if (x != NULL) dom_node_unref(x);
+	if (doc != NULL) dom_node_unref(doc);
+	return JS_NewInt32(ctx, r);
+}
+
+/*
+ * __vitaCEState(el, states): el is a custom element now, or the states it
+ * gives itself are others: each between bytes of 1, one such byte for none.
+ */
+static void top_layer_journal(jsthread *thread, struct dom_node *node);
+
+static JSValue win_vita_ce_state(JSContext *ctx, JSValueConst this_val,
+				 int argc, JSValueConst *argv)
+{
+	C_WHERE;
+	jsthread *thread = JS_GetContextOpaque(ctx);
+	struct dom_node *n;
+	const char *s;
+	size_t len = 0;
+
+	(void)this_val;
+	n = argc > 1 ? JS_GetOpaque(argv[0], node_class_id) : NULL;
+	if (n == NULL || (s = JS_ToCStringLen(ctx, &len, argv[1])) == NULL) {
+		return JS_UNDEFINED;
+	}
+	nscss_custom_state_set(n, s, len);
+	/* states a rule names are looked at again only if one asked */
+	if (thread != NULL && (nscss_custom_asked &
+	    (len > 1 || argc > 2 ? NSCSS_ASKED_STATE : NSCSS_ASKED_DEFINED))) {
+		top_layer_journal(thread, n);
+	}
+	JS_FreeCString(ctx, s);
+	return JS_UNDEFINED;
+}
+
+static JSValue win_vita_is_constructor(JSContext *ctx, JSValueConst this_val,
+				       int argc, JSValueConst *argv)
+{
+	(void)this_val;
+	return JS_NewBool(ctx, argc > 0 && JS_IsConstructor(ctx, argv[0]));
+}
+
+/* __vitaParsedCustom(): how many elements that may be custom ones the
+ * parsers of whole documents have made; see dom_hubbub_custom */
+static JSValue win_vita_parsed_custom(JSContext *ctx, JSValueConst this_val,
+				      int argc, JSValueConst *argv)
+{
+	(void)this_val; (void)argc; (void)argv;
+	return JS_NewUint32(ctx, dom_hubbub_custom);
 }
 
 /*
@@ -35429,6 +36082,33 @@ static bool setup_globals(jsthread *thread)
 	JS_SetPropertyStr(ctx, global, "__vitaCECandidates",
 			  JS_NewCFunction(ctx, win_vita_ce_candidates,
 					  "__vitaCECandidates", 2));
+	JS_SetPropertyStr(ctx, global, "__vitaCEOn",
+			  JS_NewCFunction(ctx, win_vita_ce_on,
+					  "__vitaCEOn", 0));
+	JS_SetPropertyStr(ctx, global, "__vitaCEObserve",
+			  JS_NewCFunction(ctx, win_vita_ce_observe,
+					  "__vitaCEObserve", 1));
+	JS_SetPropertyStr(ctx, global, "__vitaCEKey",
+			  JS_NewCFunction(ctx, win_vita_ce_key,
+					  "__vitaCEKey", 1));
+	JS_SetPropertyStr(ctx, global, "__vitaCEInert",
+			  JS_NewCFunction(ctx, win_vita_ce_inert,
+					  "__vitaCEInert", 1));
+	JS_SetPropertyStr(ctx, global, "__vitaCEAttrs",
+			  JS_NewCFunction(ctx, win_vita_ce_attrs,
+					  "__vitaCEAttrs", 1));
+	JS_SetPropertyStr(ctx, global, "__vitaCEMade",
+			  JS_NewCFunction(ctx, win_vita_ce_made,
+					  "__vitaCEMade", 1));
+	JS_SetPropertyStr(ctx, global, "__vitaCEState",
+			  JS_NewCFunction(ctx, win_vita_ce_state,
+					  "__vitaCEState", 2));
+	JS_SetPropertyStr(ctx, global, "__vitaIsConstructor",
+			  JS_NewCFunction(ctx, win_vita_is_constructor,
+					  "__vitaIsConstructor", 1));
+	JS_SetPropertyStr(ctx, global, "__vitaParsedCustom",
+			  JS_NewCFunction(ctx, win_vita_parsed_custom,
+					  "__vitaParsedCustom", 0));
 	/* the tree generation itself, for the prelude to read without a
 	 * call: an ArrayBuffer over the static counter, never freed */
 	JS_SetPropertyStr(ctx, global, "__vitaGenBuf",

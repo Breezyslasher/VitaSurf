@@ -285,3 +285,5 @@ An argument of `:is()` or `:where()` may hold another (patch 1014): the parts of
 ### The halves of white-space unset (patch 1021)
 
 `inherit` and `unset` of `text-wrap`, `text-wrap-mode` or `white-space-collapse` take that half from the parent whatever the element was given before (`WHITE_SPACE_PARENT_WRAP` and `_COLLAPSE`), and so does a `var()` that comes to no value: it had been `wrap` or `collapse`. framer.com sets `text-wrap: var(--x)`, `none` there, on every text, and its buttons' text could wrap and was cut (`tests/css/text-wrap-unset.html`). `break-spaces` is still read back as `pre-wrap`.
+
+A `<style>` with nothing in it has an empty sheet (`html_stylesheet_from_domnode`, patch 1053). It had none, and when a script put one in as the page was parsed, after a script from a file, nothing told the page it could go on: no DOMContentLoaded and no load. One emptied by script kept its old rules. `tests/css/empty-style-load.html`.

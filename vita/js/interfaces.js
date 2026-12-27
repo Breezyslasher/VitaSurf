@@ -697,7 +697,7 @@ ownMethods();
   indexedDB:0,clientInformation:1,crossOriginIsolated:0,originAgentCluster:0,
   self:1,frames:1,screen:1,external:1,screenX:1,screenY:1,screenLeft:1,screenTop:1,
   locationbar:1,menubar:1,personalbar:1,scrollbars:1,statusbar:1,toolbar:1};
- var WAS={__proto__:null},made={__proto__:null},k;
+ var WAS={__proto__:null},made={__proto__:null},within=false,k;
  for(k in HOW)if(HOW[k]!==2&&k!=='indexedDB')WAS[k]=W[k];
  ['document','window','navigator','history','customElements','crypto',
   'crossOriginIsolated','originAgentCluster'].forEach(function(k){
@@ -724,9 +724,19 @@ ownMethods();
    if(how===2)d.configurable=false;
    return undefined;}
   if(how===undefined||name in WAS&&d.value!==WAS[name])return undefined;
+  /* a script that puts back the descriptor it was given (a test, or one
+     that hides a global for a while) makes it the property there is, which
+     asked itself for ever */
   p=made[name]||(made[name]={
-   get:{get(){return whose(this)[name];}}.get,
-   set:how===1?{set(v){whose(this)[name]=v;}}.set:undefined});
+   get:{get(){var w=whose(this),v;
+    if(w!==W)return w[name];
+    if(within)return WAS[name];
+    within=true;
+    try{v=w[name];}finally{within=false;}
+    return v;}}.get,
+   set:how===1?{set(v){var w=whose(this);
+    if(w!==W)w[name]=v;
+    else define(W,name,{value:v,writable:true,enumerable:d.enumerable,configurable:true});}}.set:undefined});
   called(p.get,'get '+name);called(p.set,'set '+name);
   return {get:p.get,set:p.set,enumerable:d.enumerable,configurable:how===2?false:d.configurable};});
  /*
