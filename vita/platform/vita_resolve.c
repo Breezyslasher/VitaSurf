@@ -496,7 +496,6 @@ static void slot_report(struct slot *s, int state)
 	}
 }
 
-static int adblock_on = -1;
 static unsigned int blocked_said;
 
 int vita_resolve(const char *host, char *addrs, size_t len,
@@ -506,16 +505,13 @@ int vita_resolve(const char *host, char *addrs, size_t len,
 	struct slot *s;
 	int state;
 
-	if (adblock_on < 0)
-		adblock_on = vita_adblock_wanted() ? 1 : 0;
-
 	if (host == NULL || host[0] == '\0' || strlen(host) >= 256) {
 		snprintf(why, why_len, "bad host name");
 		return VITA_RESOLVE_FAILED;
 	}
 	/* ads, tracking and bot-defence hosts are failed at once, so their
 	   heavy scripts never download or run (Settings, default on) */
-	if (adblock_on && vita_host_blocked(host)) {
+	if (vita_adblock_wanted() && vita_host_blocked(host)) {
 		snprintf(why, why_len, "blocked (ads and tracking)");
 		if (blocked_said < 40) {
 			blocked_said++;

@@ -123,8 +123,8 @@ bool mplayer_take_frame(struct mplayer *p, uint8_t *dst, int dst_stride,
 
 /**
  * Memory for decoded pictures that the GPU can draw from (VitaSurf): set
- * once, before any player is made, by a frontend that composites video
- * on the GPU. alloc gives a picture w by h, its first byte and its row
+ * before a player is made, by a frontend that composites video on the
+ * GPU, and kept by that player. alloc gives a picture w by h, its first byte and its row
  * stride, and a handle the frontend knows it by, or NULL, when the
  * picture goes to ordinary memory; release lets a handle go, from any
  * thread, the frontend freeing it once the GPU no longer reads it.

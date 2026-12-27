@@ -95,10 +95,11 @@ void vita_surface_gamepad(unsigned int *buttons, int axes[4]);
 void vita_surface_inject_touch(int x0, int y0, int x1, int y1, int ms);
 
 /**
- * From now on, crash when the main thread has been away from the input
- * loop for a minute and a half, for the dump that leaves (VitaSurf).
+ * Whether to crash, from now on, when the main thread has been away from
+ * the input loop for a minute and a half, for the dump that leaves
+ * (VitaSurf).
  */
-void vita_surface_crash_on_hang(void);
+void vita_surface_crash_on_hang(bool on);
 
 /**
  * How long the main thread has been away from the input loop, in ms, while
@@ -250,7 +251,7 @@ void vita_surface_take_moves(unsigned int *moves, unsigned int *kpixels,
  * time. A video is known by an id above 0 its element chooses.
  */
 
-/** Whether video is drawn so: the surface is up and nogpuvideo absent. */
+/** Whether video can be drawn so: the surface is up. */
 bool vita_surface_video_on(void);
 
 /**

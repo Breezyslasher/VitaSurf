@@ -28839,16 +28839,19 @@ static const struct mplayer_frame_mem media_gpu_mem = {
 	vita_surface_video_alloc, vita_surface_video_release
 };
 
-/* the players' pictures in memory the GPU draws from, once the surface
- * is up and the nogpuvideo flag is not there (VitaSurf) */
+/* the next player's pictures in memory the GPU draws from, where the surface
+ * is up and Settings has it so then (VitaSurf): one playing as it is changed
+ * goes on as it was */
 static void media_gpu_setup(void)
 {
-	static bool done;
+#ifdef __vita__
+	bool wanted = vita_gpu_video_wanted();
+#else
+	bool wanted = true;
+#endif
 
-	if (!done && vita_surface_video_on()) {
-		mplayer_set_frame_mem(&media_gpu_mem);
-		done = true;
-	}
+	mplayer_set_frame_mem(wanted && vita_surface_video_on() ?
+			      &media_gpu_mem : NULL);
 }
 
 /* the picture due now, for the surface's video thread; the GPU lock is

@@ -90,7 +90,7 @@ bool qjs_jit_attach(JSRuntime *rt)
 #ifdef __vita__
 	int i;
 
-	if (rt == NULL || !vita_flag_at_start(VITA_FLAG_JIT) ||
+	if (rt == NULL || !vita_flag_saved(VITA_FLAG_JIT) ||
 	    !jit_memory()) {
 		return false;
 	}

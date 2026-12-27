@@ -362,17 +362,18 @@ bool vita_curl_pump_wanted(void);
 
 /**
  * Whether curl runs on a thread of its own (VitaSurf; see
- * fetch_curl_net_main): yes unless the nonetthread flag file is there,
- * read once, so a page can be timed both ways on the device.
+ * fetch_curl_net_main): yes unless the nonetthread flag file is there.
+ * Asked as a fetch begins with no other in progress, so a page can be timed
+ * both ways on the device.
  */
 bool vita_net_thread_wanted(void);
 
 /**
  * The switches kept as flag files in the data directory (VitaSurf), which
- * the Start menu's Settings turns on and off. Each is read once, at its
- * first use, which for those that take effect at a restart is startup:
- * what this run uses is vita_flag_at_start(), what is saved for the next
- * vita_flag_saved(). The rest follow vita_flag_saved() at once.
+ * the Start menu's Settings turns on and off. The files are read once, at
+ * startup, and all but one of the switches follow vita_flag_saved() from
+ * then on. The module test runs as the browser starts, in memory set aside
+ * before the heap is taken: this run's is vita_flag_at_start().
  */
 enum vita_flag {
 	VITA_FLAG_VERBOSE,		/**< verbose: a detailed log */

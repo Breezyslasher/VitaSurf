@@ -8,9 +8,9 @@
  * user made or deleted in ux0:data/VitaSurf from a PC; they are still
  * those files, so a file dropped there still counts, and the screen makes
  * and removes them (vita_flag_save). Each setting says when it takes
- * effect: now, on new pages, or at the next start, for those read once
- * as the browser starts (a thread made or not, the log's level), and a
- * setting changed for the next start shows what this run still uses.
+ * effect: now, on new pages or requests, or at the next start for the one
+ * that runs as the browser starts, in memory set aside before the heap is
+ * taken; a setting changed for the next start shows what this run uses.
  *
  * The screen is fbtk widgets like the menu's, made once and only mapped
  * and unmapped: no web page can reach it, as one could an about: page
@@ -30,7 +30,9 @@
 #include <libnsfb_event.h>
 
 #include "utils/errors.h"
+#include "utils/log.h"
 #include "utils/nsoption.h"
+#include "image/image_cache.h"
 #include "netsurf/types.h"
 #include "framebuffer/gui.h"
 #include "framebuffer/fbtk.h"
@@ -94,6 +96,7 @@ enum when {
 	WHEN_NEW_PAGES,		/* pages opened from now on */
 	WHEN_RELOAD,		/* requests from now on: reload to see it */
 	WHEN_CONNECTIONS,	/* connections made from now on */
+	WHEN_NET_IDLE,		/* the first request with none in progress */
 	WHEN_NEXT_LOAD,		/* the next page that finishes loading */
 	WHEN_RESTART,		/* the next time the browser starts */
 };
@@ -103,6 +106,7 @@ static const char *const when_text[] = {
 	"Takes effect on pages opened from now on.",
 	"Takes effect on requests from now on; reload a page to see it.",
 	"Takes effect on connections made from now on.",
+	"Takes effect once nothing is being fetched.",
 	"Takes effect on the next page that finishes loading.",
 	"Takes effect the next time VitaSurf starts.",
 };
@@ -148,7 +152,7 @@ static const struct setting_info settings[SET_COUNT] = {
 		VITA_FLAG_COUNT, false,
 		"Run the scripts pages carry. Most sites need them to work: "
 		"menus, logins, video and every web app." },
-	[SET_JIT] = { CAT_PAGES, "Machine code for scripts", WHEN_RESTART,
+	[SET_JIT] = { CAT_PAGES, "Machine code for scripts", WHEN_NEW_PAGES,
 		VITA_FLAG_JIT, false,
 		"An experiment: make a script's busiest loops ARM code. It "
 		"helps scripts that work mostly on numbers and few others. "
@@ -184,7 +188,7 @@ static const struct setting_info settings[SET_COUNT] = {
 		"addresses you type, for the next form. They are kept on the "
 		"card, encrypted for this console. The Start menu's Tools has "
 		"the list." },
-	[SET_ADBLOCK] = { CAT_NETWORK, "Block ads and trackers", WHEN_RESTART,
+	[SET_ADBLOCK] = { CAT_NETWORK, "Block ads and trackers", WHEN_RELOAD,
 		VITA_FLAG_NO_ADBLOCK, false,
 		"Refuse connections to known advertising, analytics and "
 		"bot-detection hosts, whose heavy scripts hold the Vita's one "
@@ -205,16 +209,16 @@ static const struct setting_info settings[SET_COUNT] = {
 		"downloads where the server is far away. Off leaves the "
 		"system's own size." },
 	[SET_NET_THREAD] = { CAT_NETWORK, "Network on its own thread",
-		WHEN_RESTART, VITA_FLAG_NO_NET_THREAD, true,
+		WHEN_NET_IDLE, VITA_FLAG_NO_NET_THREAD, true,
 		"Run the network, TLS included, on the second and third "
 		"cores beside the page. Off runs it on the page's thread." },
 	[SET_GPU_VIDEO] = { CAT_MEDIA, "Draw video with the GPU",
-		WHEN_RESTART, VITA_FLAG_NO_GPU_VIDEO, true,
+		WHEN_NEW_PAGES, VITA_FLAG_NO_GPU_VIDEO, true,
 		"Draw a playing video's pictures with the GPU over the page. "
 		"Off copies each picture into the page, which costs the "
 		"page's thread far more." },
 	[SET_DECODE_THREAD] = { CAT_MEDIA, "Decode images on other cores",
-		WHEN_RESTART, VITA_FLAG_NO_DECODE_THREAD, true,
+		WHEN_NOW, VITA_FLAG_NO_DECODE_THREAD, true,
 		"Decode large JPEG, PNG and WebP pictures on threads of their "
 		"own. Off decodes them on the page's thread." },
 	[SET_CDM_TEST] = { CAT_MEDIA, "Test a content decryption module",
@@ -227,7 +231,7 @@ static const struct setting_info settings[SET_COUNT] = {
 	/* an action, not a switch: vita_cdm_fetch_describe says the rest */
 	[SET_CDM_FETCH] = { CAT_MEDIA, "Get the Widevine module", WHEN_NOW,
 		VITA_FLAG_COUNT, false, "" },
-	[SET_VERBOSE] = { CAT_LOG, "Detailed log", WHEN_RESTART,
+	[SET_VERBOSE] = { CAT_LOG, "Detailed log", WHEN_NOW,
 		VITA_FLAG_VERBOSE, false,
 		"Write much more to ux0:data/VitaSurf/log.txt: every fetch, "
 		"script and layout step. Slows the browser; for finding "
@@ -238,7 +242,7 @@ static const struct setting_info settings[SET_COUNT] = {
 		"method, address without the query, status, bytes sent and "
 		"received and time, as a browser's network panel lists them. "
 		"No header values or bodies." },
-	[SET_REMOTE] = { CAT_LOG, "Take commands from a file", WHEN_RESTART,
+	[SET_REMOTE] = { CAT_LOG, "Take commands from a file", WHEN_NOW,
 		VITA_FLAG_REMOTE, false,
 		"For testing from a PC: open an address, tap, or run the site "
 		"test when ux0:data/VitaSurf/remote.cmd says to. Anything that "
@@ -345,6 +349,20 @@ static void change(enum setting s)
 	default:
 		if (i->flag < VITA_FLAG_COUNT)
 			vita_flag_save(i->flag, on != i->flag_means_off);
+		break;
+	}
+	switch (s) {
+	case SET_VERBOSE:
+		verbose_log = on;
+		nslog_set_filter_by_options();
+		break;
+	case SET_DECODE_THREAD:
+		image_cache_use_decoder(on);
+		if (on)
+			image_cache_start_decoder(2,
+						  vita_decode_thread_started);
+		break;
+	default:
 		break;
 	}
 	if (i->flag >= VITA_FLAG_COUNT)

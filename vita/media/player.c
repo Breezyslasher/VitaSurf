@@ -69,7 +69,8 @@ struct slot {
 	bool in_gpu;	/* the picture now in it is in handle's memory */
 };
 
-/* the frontend's memory for pictures, or NULL (VitaSurf) */
+/* the frontend's memory for pictures of players made from now on, or NULL
+ * (VitaSurf); each keeps what it was made with */
 static const struct mplayer_frame_mem *frame_mem;
 
 void mplayer_set_frame_mem(const struct mplayer_frame_mem *mem)
@@ -85,6 +86,7 @@ struct pend {
 };
 
 struct mplayer {
+	const struct mplayer_frame_mem *frame_mem;
 	struct mplayer *next;
 	struct mse_source *mse;	/* a MediaSource's, instead of a store */
 	struct mse_cursor vcur, acur;
@@ -352,17 +354,17 @@ static void frame_out(void *ctx, const struct media_frame *f)
 		/* into memory the GPU draws from, where the frontend has it
 		 * (VitaSurf): the copy out of the decoder is made anyway,
 		 * and the main thread then copies nothing */
-		if (frame_mem != NULL) {
+		if (p->frame_mem != NULL) {
 			if (s->handle != NULL &&
 			    (s->hw != f->width || s->hh != f->height)) {
-				frame_mem->release(s->handle);
+				p->frame_mem->release(s->handle);
 				s->handle = NULL;
 			}
 			if (s->handle == NULL) {
 				uint8_t *px = NULL;
 				int st = 0;
 
-				s->handle = frame_mem->alloc(f->width,
+				s->handle = p->frame_mem->alloc(f->width,
 						f->height, &px, &st);
 				if (s->handle != NULL) {
 					s->rgba_gpu = px;
@@ -1136,6 +1138,7 @@ struct mplayer *mplayer_new(struct bytestore *store)
 	if (p == NULL) {
 		return NULL;
 	}
+	p->frame_mem = frame_mem;
 	media_mutex_init(&p->lock, "vitasurf_player");
 	p->store = store;
 	p->rd.read = bytestore_read;
@@ -1166,6 +1169,7 @@ struct mplayer *mplayer_new_mse(struct mse_source *src)
 	if (p == NULL) {
 		return NULL;
 	}
+	p->frame_mem = frame_mem;
 	media_mutex_init(&p->lock, "vitasurf_player");
 	mse_source_ref(src);
 	p->mse = src;
@@ -1198,8 +1202,8 @@ static void player_destroy(struct mplayer *p)
 	for (i = 0; i < FRAME_SLOTS; i++) {
 		free(p->slots[i].rgba);
 		/* the frontend frees it once the GPU has done with it */
-		if (p->slots[i].handle != NULL && frame_mem != NULL)
-			frame_mem->release(p->slots[i].handle);
+		if (p->slots[i].handle != NULL)
+			p->frame_mem->release(p->slots[i].handle);
 	}
 	free(p->pkt_buf);
 	free(p->pcm);
