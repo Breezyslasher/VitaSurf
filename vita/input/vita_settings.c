@@ -32,7 +32,7 @@
 #include "utils/errors.h"
 #include "utils/log.h"
 #include "utils/nsoption.h"
-#include "image/image_cache.h"
+#include "content/handlers/image/image_cache.h"
 #include "netsurf/types.h"
 #include "framebuffer/gui.h"
 #include "framebuffer/fbtk.h"
