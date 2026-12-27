@@ -2377,7 +2377,7 @@ function scrollGo(el,x,y,how){
    passed runs with didTimeout true though nothing is idle. It had been
    a 50 ms timer whatever was going on, told it had 10 ms left. */
 (function(){
- var IDLE=[],LIVE={},next=1,armed=false,DL=new WeakMap();
+ var IDLE=[],LIVE={},next=1,armed=false,DL=new WeakMap(),LOOK=[4,5,7,6,9],look=0,again=false;
  function now(){return typeof NV.__vitaNow==='function'?NV.__vitaNow():Date.now();}
  function IdleDeadline(){throw new TypeError('Illegal constructor');}
  function dl(o){var d=DL.get(o);if(!d)throw new TypeError('Illegal invocation');return d;}
@@ -2409,7 +2409,16 @@ function scrollGo(el,x,y,how){
    else if(c.due!==undefined&&now()>=c.due)call(c,deadline(0,true));
    else{keep.push(c);if(c.due!==undefined&&c.due<soonest)soonest=c.due;}}
   IDLE=keep.concat(IDLE);
-  if(IDLE.length)arm(Math.max(1,Math.min(16,soonest-now())));}
+  /* Looked for again as a task, which comes after what is due now: the
+     look was every 16 ms, in step with a page's own timers of that length
+     and with frames, and so always as one was due, however idle it was
+     between them, and on the Vita all that comes due in one refresh of the
+     screen runs in one round, the look first. Then a little later, and not
+     at even steps, so a busy page is not asked over and over. */
+  if(!IDLE.length)return;
+  if(!again&&NV.__vitaQueueTask){again=armed=true;NV.__vitaQueueTask(pump);return;}
+  again=false;
+  arm(Math.max(1,Math.min(LOOK[look=(look+1)%LOOK.length],soonest-now())));}
  W.requestIdleCallback=function requestIdleCallback(f,opts){
   var o=otherCall(this,'requestIdleCallback');if(o)return o.call(this,f,opts);
   if(typeof f!=='function')throw new TypeError("Failed to execute 'requestIdleCallback' on 'Window': The callback provided as parameter 1 is not a function.");

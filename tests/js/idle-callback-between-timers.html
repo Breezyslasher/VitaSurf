@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<!--
+  requestIdleCallback beside timers as regular as frames (VitaSurf): its look
+  for an idle moment came every 16 ms itself, in step with a page's own 16 ms
+  timer and so always as that was due, and a callback waited until its
+  timeout, 3 s on a Vita with nothing to do. YouTube's player makes the token
+  its video needs after the first minute in one, asked for anew whenever other
+  work comes in, and none was made until the video had stopped.
+-->
+<html><head><meta charset="utf-8"><title>Idle callbacks between timers</title></head>
+<body>
+<script>
+function ok(name, got) { console.log((got ? 'PASS ' : 'FAIL ') + name); }
+var waits = [], late = 0, ticks = 0, frames = 0, done = false;
+(function tick() { ticks++; if (!done) setTimeout(tick, 16); })();
+(function tick() { if (!done) setTimeout(tick, 8); })();
+(function frame() { frames++; if (!done) requestAnimationFrame(frame); })();
+function ask() {
+	var t = performance.now();
+	requestIdleCallback(function (d) {
+		waits.push(performance.now() - t);
+		if (d.didTimeout) late++;
+		if (waits.length < 40) setTimeout(ask, 16);
+		else end();
+	}, { timeout: 3000 });
+}
+/* one cancelled and asked for again at every 40 ms, as a scheduler with more
+   urgent work does, is given its moment too */
+var again = 0, id = 0, tries = 0;
+function reask() {
+	cancelIdleCallback(id);
+	if (again || ++tries > 60) return;
+	id = requestIdleCallback(function () { again = tries; });
+	setTimeout(reask, 40);
+}
+function end() {
+	done = true;
+	var worst = Math.max.apply(null, waits), sorted = waits.slice().sort(function (a, b) { return a - b; });
+	console.log('waits: middle ' + sorted[20].toFixed(1) + ' ms, longest ' + worst.toFixed(1) + ' ms');
+	ok('none waits for its timeout', late === 0);
+	ok('most are called within a frame or so', sorted[20] < 30);
+	ok('none much longer', worst < 400);
+	ok('one asked for again and again is called', again > 0 && again < 10);
+	ok('the timers went on', ticks > 10);
+	console.log('PASS end');
+}
+setTimeout(function () { ask(); reask(); }, 100);
+setTimeout(function () { if (!done) { ok('finished in time, after ' + waits.length, false); done = true; } }, 9000);
+</script>
+</body></html>
