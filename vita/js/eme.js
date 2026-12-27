@@ -185,7 +185,7 @@ function typeOk(t,kind){
 /* The robustness levels there are: Widevine's module decrypts in software,
    and the frame is decoded outside it, so nothing above its first */
 function robustOk(ks,level){
- return level===''||ks===WIDEVINE&&level==='SW_SECURE_CRYPTO';}
+ return level===''||ks===WIDEVINE&&level==='SW_SECURE_DECODE';}
 /* Get Supported Capabilities for Audio/Video Type */
 function supportedCaps(list,kind,ks){
  var out=[];
