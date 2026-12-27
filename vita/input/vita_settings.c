@@ -250,8 +250,10 @@ static const struct setting_info settings[SET_COUNT] = {
 		"pages. The menu's row writes the page shown now." },
 };
 
-/* the most settings a category has, and a row more to go back */
-#define SET_ROWS_MAX 6
+/* room for any category's settings, and a row more to go back; the rows made
+ * are as many as the longest category needs (count_rows), as a fixed number
+ * had left the last settings of one that grew past it out of reach */
+#define SET_ROWS_MAX (SET_COUNT + 1)
 
 static fbtk_widget_t *window;
 static fbtk_widget_t *tabs[CAT_COUNT];
@@ -264,6 +266,8 @@ static int selected;
 /* the settings of the category shown, in their order, and how many */
 static enum setting shown[SET_ROWS_MAX];
 static int nshown;
+/* the rows this screen has */
+static int nrows;
 /* the first press of "Get the Widevine module" asks; the second starts */
 static bool fetch_armed;
 
@@ -351,13 +355,26 @@ static void change(enum setting s)
 /* ------------------------------------------------------------------------ */
 /* Widgets                                                                  */
 
+/** The rows the longest category needs, the one to go back with it. */
+static int count_rows(void)
+{
+	int in[CAT_COUNT] = { 0 };
+	int s, most = 0;
+
+	for (s = 0; s < SET_COUNT; s++) {
+		if (++in[settings[s].category] > most)
+			most = in[settings[s].category];
+	}
+	return most + 1;
+}
+
 static void choose_category(enum category c)
 {
 	int s;
 
 	category = c;
 	nshown = 0;
-	for (s = 0; s < SET_COUNT && nshown < SET_ROWS_MAX - 1; s++) {
+	for (s = 0; s < SET_COUNT; s++) {
 		if (settings[s].category == c)
 			shown[nshown++] = (enum setting)s;
 	}
@@ -520,7 +537,7 @@ static void update(void)
 				 dark ? COLOUR_DARK_TAB : COLOUR_TAB,
 				 COLOUR_HEAD_TEXT);
 	}
-	for (i = 0; i < SET_ROWS_MAX; i++) {
+	for (i = 0; i < nrows; i++) {
 		if (i == selected)
 			fbtk_set_colours(rows[i], COLOUR_SELECTED,
 					 COLOUR_SELECTED_TEXT);
@@ -591,10 +608,8 @@ static bool build(void)
 {
 	int rw = fbtk_get_width(fbtk);
 	int rh = fbtk_get_height(fbtk);
-	int height = SET_HEADER + SET_TAB_H + SET_ROWS_MAX * SET_ROW_H +
-		SET_PAD + SET_ABOUT_ROWS * SET_ABOUT_H + SET_PAD;
+	int height, y;
 	int x = (rw - SET_WIDTH) / 2;
-	int y = (rh - height) / 2;
 	int tab_w = (SET_WIDTH - 2 * SET_PAD) / CAT_COUNT;
 	int top;
 	bool dark = nsoption_bool(prefer_dark_mode);
@@ -607,6 +622,10 @@ static bool build(void)
 
 	if (window != NULL)
 		return true;
+	nrows = count_rows();
+	height = SET_HEADER + SET_TAB_H + nrows * SET_ROW_H + SET_PAD +
+		SET_ABOUT_ROWS * SET_ABOUT_H + SET_PAD;
+	y = (rh - height) / 2;
 	if (y < 0)
 		y = 0;
 	window = fbtk_create_window(fbtk, x, y, SET_WIDTH, height, bg);
@@ -634,7 +653,7 @@ static bool build(void)
 						  (void *)(intptr_t)i);
 	}
 	top += SET_TAB_H;
-	for (i = 0; i < SET_ROWS_MAX; i++) {
+	for (i = 0; i < nrows; i++) {
 		rows[i] = fbtk_create_text_button(window, SET_PAD,
 						  top + i * SET_ROW_H,
 						  SET_WIDTH - 2 * SET_PAD,
@@ -643,7 +662,7 @@ static bool build(void)
 						  (void *)(intptr_t)i);
 		row_shown[i] = true;
 	}
-	top += SET_ROWS_MAX * SET_ROW_H + SET_PAD;
+	top += nrows * SET_ROW_H + SET_PAD;
 	for (i = 0; i < SET_ABOUT_ROWS; i++) {
 		about[i] = fbtk_create_text(window, SET_PAD,
 					    top + i * SET_ABOUT_H,
