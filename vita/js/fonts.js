@@ -314,9 +314,13 @@ function settle(){
 function check(){
  var a, b;
  waiting = false;
- refresh();
  want();
- if (pending.size || D.readyState === 'loading' || !NV.__vitaFonts(CALM)) {
+ /* the faces are listed once the page is quiet: listing them goes through
+    every rule of its sheets, 15 ms of the Vita's on YouTube, and a face that
+    comes meanwhile is told of (__vitaFontsChanged) */
+ a = D.readyState !== 'loading' && NV.__vitaFonts(CALM);
+ if (a) refresh();
+ if (!a || pending.size) {
   if (!waiting) { waiting = true; setTimeout(check, 100); }
   return;
  }

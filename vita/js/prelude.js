@@ -4077,7 +4077,7 @@ REAL.PerformanceObserver.prototype.observe=REAL.PerformanceObserver.prototype.un
 /* the decoding and encoding are done in C where the natives are there
    (VitaSurf): this loop was a quarter of Cloudflare's challenge script
    on the Vita */
-var ATOB=NV.__vitaAtob,BTOA=NV.__vitaBtoa;
+var ATOB=NV.__vitaAtob,BTOA=NV.__vitaBtoa,FROM_BASE64=Uint8Array.fromBase64;
 try{delete NV.__vitaAtob;delete NV.__vitaBtoa;}catch(e){}
 W.atob=function(s){
  if(arguments.length<1)
@@ -4174,26 +4174,35 @@ function Option(t,v,dflt,on){var o=OWN_MAKE.call(document,'option');if(t!==undef
 
 /* A data: URL's media type and bytes, or null when it is not one. */
 function dataURL(u){
- var m=/^data:([^,]*),([\s\S]*)$/i.exec(String(u)),meta,b64,body,out,i,c,s,enc;
- if(!m)return null;
- meta=m[1];b64=/;\s*base64\s*$/i.test(meta);
+ var at,meta,b64,body,out,i,n,k,c,s,HEX=/^[0-9a-fA-F]{2}$/;
+ u=String(u);
+ if(!/^data:/i.test(u))return null;
+ at=u.indexOf(',');
+ if(at<0)return null;
+ meta=u.slice(5,at);b64=/;\s*base64\s*$/i.test(meta);
  if(b64)meta=meta.replace(/;\s*base64\s*$/i,'');
  meta=meta.replace(/^\s+|\s+$/g,'')||'text/plain;charset=US-ASCII';
- body=m[2];
+ body=u.slice(at+1);
  if(b64){
-  try{s=W.atob(decodeURIComponent(body));}catch(e){return null;}
-  out=new Uint8Array(s.length);
-  for(i=0;i<s.length;i++)out[i]=s.charCodeAt(i)&255;}
+  /* straight to bytes, atob() deciding what is not base64 */
+  try{s=body.indexOf('%')<0?body:decodeURIComponent(body);
+   try{out=FROM_BASE64.call(Uint8Array,s);}
+   catch(e){s=W.atob(s);out=new Uint8Array(s.length);
+    for(i=0;i<s.length;i++)out[i]=s.charCodeAt(i)&255;}
+  }catch(e){return null;}}
  else{
-  /* runs of text are encoded whole, so a character outside the basic
-     plane is not split into two halves */
-  var bytes=[],parts=body.split(/(%[0-9a-fA-F]{2})/),k,e;enc=new REAL.TextEncoder();
-  for(i=0;i<parts.length;i++){
-   c=parts[i];
-   if(!c)continue;
-   if(c.length===3&&c.charAt(0)==='%'&&/^%[0-9a-fA-F]{2}$/.test(c))bytes.push(parseInt(c.slice(1),16));
-   else{e=enc.encode(c);for(k=0;k<e.length;k++)bytes.push(e[k]);}}
-  out=new Uint8Array(bytes);}
+  /* encoded whole, so a character outside the basic plane is not split
+     in two, and the escapes made bytes where they stand */
+  out=new REAL.TextEncoder().encode(body);
+  at=out.indexOf(37);
+  if(at>=0){
+   for(i=k=at,n=out.length;i<n;k++){
+    c=out[i];
+    if(c===37&&i+2<n&&HEX.test(s=String.fromCharCode(out[i+1],out[i+2]))){
+     c=parseInt(s,16);i+=3;}
+    else i++;
+    out[k]=c;}
+   out=out.slice(0,k);}}
  return {type:meta,bytes:out.buffer};}
 /* --- XMLHttpRequest and fetch over NV.__vitaFetch (qjs.c) --- */
 function XMLHttpRequest(){this.readyState=0;this.status=0;this.statusText='';this._bytes=null;this._tx=undefined;this._rv=undefined;this.responseType='';this.responseURL='';this.timeout=0;this.withCredentials=false;this._h={};this._sent=false;this._id=0;this._rh='';this.upload=XHR_UPLOAD?Object.create(XHR_UPLOAD):new EventTarget();}

@@ -1,0 +1,39 @@
+<!doctype html><meta charset="utf-8"><title>fetch of data: addresses</title>
+<script>
+/* The bytes and type of a data: address. The answers are Chrome's. */
+function t(name, got, want) {
+  console.log((got === want ? 'PASS ' : 'FAIL ') + name + (got === want ? '' : ': ' + got + ', not ' + want));
+}
+var big = '', i;
+for (i = 0; i < 3000; i++) big += 'A%42c';
+var cases = [
+  ['plain', 'data:,abc', 'text/plain;charset=US-ASCII', '61 62 63'],
+  ['escapes', 'data:text/plain,a%20b%2Cc', 'text/plain', '61 20 62 2c 63'],
+  ['an escape at the end', 'data:text/plain,%41%4a%4B', 'text/plain', '41 4a 4b'],
+  ['not escapes', 'data:text/plain,100%25%zz%4', 'text/plain', '31 30 30 25 25 7a 7a 25 34'],
+  ['a comma in the body', 'data:text/plain,a,b', 'text/plain', '61 2c 62'],
+  ['upper case scheme', 'DATA:text/html,x', 'text/html', '78'],
+  ['bytes that are no text', 'data:application/octet-stream,%00%ff%80', 'application/octet-stream', '00 ff 80'],
+  ['past the basic plane', 'data:text/plain,\u{1F600}', 'text/plain', 'f0 9f 98 80'],
+  ['base64', 'data:image/png;base64,iVBORw0KGgo=', 'image/png', '89 50 4e 47 0d 0a 1a 0a'],
+  ['base64 without padding', 'data:text/plain;base64,YWI', 'text/plain', '61 62'],
+  ['base64 escaped', 'data:text/plain;base64,YWI%3D', 'text/plain', '61 62'],
+  ['base64 with spaces', 'data:text/plain;base64,YW%20Jj', 'text/plain', '61 62 63'],
+  ['a type with a parameter', 'data:text/plain;charset=utf-8,x', 'text/plain;charset=utf-8', '78'],
+  ['empty', 'data:text/plain,', 'text/plain', ''],
+  ['bad base64', 'data:text/plain;base64,Y', 'refused', ''],
+  ['no comma', 'data:text/plain', 'refused', '']];
+(function next(n) {
+  if (n === cases.length) {
+    fetch('data:text/plain,' + big).then(function (r) { return r.text(); }).then(function (s) {
+      t('a long one', s.length + s.slice(-6), '9000ABcABc'); });
+    return;
+  }
+  var c = cases[n];
+  fetch(c[1]).then(function (r) {
+    return r.arrayBuffer().then(function (b) {
+      t(c[0] + ', type', r.headers.get('content-type'), c[2]);
+      t(c[0] + ', bytes', Array.from(new Uint8Array(b), function (x) { return (x + 256).toString(16).slice(1); }).join(' '), c[3]); });
+  }).catch(function () { t(c[0], 'refused', c[2]); }).then(function () { next(n + 1); });
+})(0);
+</script>
