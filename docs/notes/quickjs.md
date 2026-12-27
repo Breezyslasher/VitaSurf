@@ -105,6 +105,8 @@ Property reads go through one of three shared pieces (`jit_make_get`, patch 0981
 
 The room and the threshold were tried on a Vita: 768 KB or 3 MB, 400 or 1200 runs, BBC's main thread was busy 56.3 to 57.4 s, against 58.8 with the JIT off, and GitHub's 12.8 to 13.0 against 12.6. One load each. With the shared property reads and the usual settings BBC was at 55.1 and 54.6 s, against 59.1.
 
+Each runtime has 2 MB since (`JIT_SLOT_BYTES` in `qjs_jit.c`), 768 KB where the console refuses that much: Cloudflare's check on claude.ai had 12,415 functions made in 768 KB and 10,114 let go of, each to run in the interpreter until it was hot once more. 1,500 functions of 1 KB of code called in turns took 28.5 s under qemu-arm with 768 KB, 10,500 made again, and 19.4 s with 2 MB, none. Not measured on a Vita yet; the log now says how many were made again.
+
 `try`, `finally` and `throw` are compiled. An exception leaves the machine code as before, and `jit_catch` unwinds to the innermost `try` of the function, as the interpreter's `exception:` does, for `jit_out` to go on in the handler's code. A `for of` to be closed on the way is the interpreter's. A change to one is a change to the other.
 
 The other session timed it on the Vita, on `c21488b`, off, before and with patch 0976, best of five: styled-components 334, 332 and 265 ms, calls 127, 80 and 59, `fib` 24, 24 and 12, `try` 75, 55 and 34, `typeof` 108, 59 and 24. On pages, on against off: BBC's main thread busy 55.6 s against 58.7 s, CNN's script the same, GitHub's 5.2 s against 4.9 s. Of BBC's 1,500 compiled functions 700 were thrown away for want of room, so 768 KB may be too little there.
@@ -140,7 +142,7 @@ A method's bytecode compiled ahead of the first function made of it, on a compil
 
 What obfuscated and older bundled script does most outside arithmetic, found in the profile of Cloudflare's check (patch 1036). `[].slice.call(arguments)` copies the elements at once (`js_slice_fast`) from an array or an arguments object to an empty array, where each had been looked up and defined as a property; and a sloppy function with no parameters gets arguments that hold values (`JS_CLASS_ARGUMENTS`, with `callee`), where each had been a reference of its own to share with nothing. The two take a wrapper that passes its arguments on from 7,900 instructions a call to 5,100. A stack trace is made only for an error without one: a plain value thrown had been given one that only the engine's command line tool could print, five sixths of what `throw 1` caught in place cost (2,370 instructions to 370), and an error thrown again after another was caught a second. A page's `Error.prepareStackTrace` was called for both, as Chrome does not. `tests/js/slice-and-arguments.html`, `tests/js/throw-plain-values.html`.
 
-The check itself is some 12.7 s of script on the build machine and 140 s on the Vita, spread over the whole interpreter with no one place to fix; and claude.ai refuses it however fast it ends (see `input.md`).
+The check itself is some 12.7 s of script on the build machine and 140 s on the Vita, spread over the whole interpreter with no one place to fix; what a minute more or less of it means is in `input.md`.
 
 ## Function.prototype.caller and arguments
 

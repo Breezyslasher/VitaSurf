@@ -22,7 +22,11 @@
 #include "qjs_jit.h"
 
 #define JIT_SLOTS 4
-#define JIT_SLOT_BYTES (768 * 1024)
+/* Cloudflare's check on claude.ai had 12,400 functions made in 768 KB and
+   10,100 of them let go of, to run in the interpreter until they were hot
+   once more; tried smaller where the console has not that much to give */
+#define JIT_SLOT_BYTES (2048 * 1024)
+#define JIT_SLOT_BYTES_LEAST (768 * 1024)
 /* calls and loop turns before a function is compiled */
 #define JIT_THRESHOLD 400
 
@@ -30,6 +34,7 @@
 static SceUID jit_block = -1;
 static uint8_t *jit_base;
 static bool jit_tried;
+static size_t jit_slot = JIT_SLOT_BYTES;
 static JSRuntime *jit_owner[JIT_SLOTS];
 
 static void jit_sync(void *opaque, void *p, size_t size)
@@ -48,7 +53,12 @@ static bool jit_memory(void)
 	}
 	jit_tried = true;
 	jit_block = sceKernelAllocMemBlockForVM("vitasurf-jit",
-			(JIT_SLOTS * JIT_SLOT_BYTES + 0xfffff) & ~0xfffff);
+			(JIT_SLOTS * jit_slot + 0xfffff) & ~0xfffff);
+	if (jit_block < 0) {
+		jit_slot = JIT_SLOT_BYTES_LEAST;
+		jit_block = sceKernelAllocMemBlockForVM("vitasurf-jit",
+			(JIT_SLOTS * jit_slot + 0xfffff) & ~0xfffff);
+	}
 	if (jit_block < 0) {
 		vita_log("jit: no memory for machine code (0x%08x)",
 			 (unsigned int)jit_block);
@@ -69,7 +79,8 @@ static bool jit_memory(void)
 	}
 	jit_base = base;
 	vita_log("jit: hot script functions are made machine code, %d KB "
-		 "for each of %d runtimes", JIT_SLOT_BYTES / 1024, JIT_SLOTS);
+		 "for each of %d runtimes", (int) (jit_slot / 1024),
+		 JIT_SLOTS);
 	return true;
 }
 #endif
@@ -85,8 +96,8 @@ bool qjs_jit_attach(JSRuntime *rt)
 	}
 	for (i = 0; i < JIT_SLOTS; i++) {
 		if (jit_owner[i] == NULL) {
-			if (JS_SetJIT(rt, jit_base + i * JIT_SLOT_BYTES,
-				      JIT_SLOT_BYTES, jit_sync, NULL,
+			if (JS_SetJIT(rt, jit_base + i * jit_slot,
+				      jit_slot, jit_sync, NULL,
 				      JIT_THRESHOLD) != 0) {
 				return false;
 			}

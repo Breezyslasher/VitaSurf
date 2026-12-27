@@ -1,0 +1,44 @@
+diff --git a/quickjs-jit.h b/quickjs-jit.h
+index cbaa9a5..7c2488c 100644
+--- a/quickjs-jit.h
++++ b/quickjs-jit.h
+@@ -105,6 +105,7 @@ typedef struct JSJit {
+     uint32_t guard_exits;
+     uint32_t gen;            /* another each time the code changes */
+     bool seen;               /* run since the last look for room */
++    bool let_go;             /* it had code, let go of for room */
+     struct JSJit *prev, *next; /* those with code */
+     JitIC *ics;
+ } JSJit;
+@@ -3865,6 +3866,7 @@ static JitBlock *jit_make_room(JSRuntime *rt, struct JSJitHeap *h, uint32_t size
+             if (!jc) break;
+             jit_drop_code(rt, jc);
+             jc->hot = 0;
++            jc->let_go = true;
+             h->stats.evicted++;
+             b = jit_mem_get(rt, h, size);
+             if (b) return b;
+@@ -4138,6 +4140,10 @@ static bool jit_compile(JSContext *ctx, JSFunctionBytecode *b, JSValue *var_buf,
+     h->stats.sync_us += (js__hrtime_ns() - t1) / 1000;
+     h->stats.code_bytes += jc->blk->size;
+     h->stats.compiled++;
++    if (jc->let_go) {
++        jc->let_go = false;
++        h->stats.again++;
++    }
+     ok = true;
+  done:
+     if (!ok) {
+diff --git a/quickjs.h b/quickjs.h
+index f3a50e5..b0b2cea 100644
+--- a/quickjs.h
++++ b/quickjs.h
+@@ -527,7 +527,7 @@ typedef struct JSGCObjectHeader JSGCObjectHeader;
+ typedef void JSJitSync(void *opaque, void *p, size_t size);
+ typedef struct JSJitStats {
+     uint32_t compiled, refused, full, code_bytes, entered, guards,
+-        evicted, compile_us, sync_us;
++        evicted, again, compile_us, sync_us;
+ } JSJitStats;
+ JS_EXTERN int JS_SetJIT(JSRuntime *rt, void *mem, size_t size, JSJitSync *sync,
+                         void *opaque, int threshold);

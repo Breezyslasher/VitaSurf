@@ -115,8 +115,9 @@ int main(int argc, char **argv)
 			(t1.tv_nsec - t0.tv_nsec) / 1000000);
 	if (JS_GetJITStats(rt, &st))
 		fprintf(stderr, ", %u made, %u left, %u entered, %u guards, "
-				"%u evicted", st.compiled, st.refused,
-				st.entered, st.guards, st.evicted);
+				"%u evicted, %u of them made again",
+				st.compiled, st.refused,
+				st.entered, st.guards, st.evicted, st.again);
 	fputc('\n', stderr);
 	JS_FreeContext(ctx);
 	JS_FreeRuntime(rt);
