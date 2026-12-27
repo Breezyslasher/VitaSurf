@@ -183,9 +183,11 @@ function typeOk(t,kind){
  if(!m||m[1].toLowerCase()!==kind)return false;
  try{return !!EL.typeOk(t);}catch(e){return false;}}
 /* The robustness levels there are: Widevine's module decrypts in software,
-   and the frame is decoded outside it, so nothing above its first */
+   and the frame is decoded outside it, so accept both software levels and
+   no hardware one */
 function robustOk(ks,level){
- return level===''||ks===WIDEVINE&&level==='SW_SECURE_DECODE';}
+ return level===''||ks===WIDEVINE&&
+  (level==='SW_SECURE_CRYPTO'||level==='SW_SECURE_DECODE');}
 /* Get Supported Capabilities for Audio/Video Type */
 function supportedCaps(list,kind,ks){
  var out=[];
