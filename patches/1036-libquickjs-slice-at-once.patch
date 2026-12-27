@@ -1,0 +1,126 @@
+diff --git a/quickjs-jit.h b/quickjs-jit.h
+index 590c787..cbaa9a5 100644
+--- a/quickjs-jit.h
++++ b/quickjs-jit.h
+@@ -4213,7 +4213,7 @@ static bool jit_catch(JSContext *ctx, JSFunctionBytecode *b, JitState *st, uint8
+     for (q = st->sp; q > stack_buf; q--)
+         if (JS_VALUE_GET_TAG(q[-1]) == JS_TAG_CATCH_OFFSET) break;
+     if (q <= stack_buf || JS_VALUE_GET_INT(q[-1]) == 0) return false;
+-    if (needs_backtrace(rt->current_exception) || JS_IsUndefined(ctx->error_back_trace)) {
++    if (can_add_backtrace(rt->current_exception)) {
+         bool fresh = needs_backtrace(rt->current_exception);
+         bool interrupted = rt->interrupted;
+         st->sf->cur_pc = st->out_pc;
+diff --git a/quickjs.c b/quickjs.c
+index b8df65d..0789f31 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -18087,11 +18087,29 @@ static JSValue js_build_mapped_arguments(JSContext *ctx, int argc,
+     props[1].u.value = js_dup(ctx->array_proto_values); /* Symbol.iterator */
+     props[2].u.value = js_dup(ctx->rt->current_stack_frame->cur_func); /* callee */
+ 
++    /* with no parameter for them to share they are values as a strict
++       function's are, and need no reference each (VitaSurf): a wrapper
++       that passes its arguments on declares none */
+     val = JS_NewObjectFromShape(ctx, js_dup_shape(ctx->mapped_arguments_shape),
++                                arg_count == 0 ? JS_CLASS_ARGUMENTS :
+                                 JS_CLASS_MAPPED_ARGUMENTS, props);
+     if (JS_IsException(val))
+         return val;
+     p = JS_VALUE_GET_OBJ(val);
++    if (arg_count == 0) {
++        JSValue *values = NULL;
++
++        if (argc > 0) {
++            values = js_malloc(ctx, sizeof(values[0]) * argc);
++            if (!values)
++                goto fail;
++            for(i = 0; i < argc; i++)
++                values[i] = js_dup(argv[i]);
++        }
++        p->u.array.u.values = values;
++        p->u.array.count = argc;
++        return val;
++    }
+ 
+     /* initialize the fast array part */
+     tab = NULL;
+@@ -23300,8 +23318,11 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
+         }
+     }
+  exception:
+-    if (needs_backtrace(rt->current_exception)
+-    || JS_IsUndefined(ctx->error_back_trace)) {
++    /* only an error with no stack yet is given one (VitaSurf): a trace had
++       been built for a plain value thrown too, and a second one for an
++       error thrown again, for a command line tool to print, and a
++       page's Error.prepareStackTrace was called for both */
++    if (can_add_backtrace(rt->current_exception)) {
+         bool fresh = needs_backtrace(rt->current_exception);
+         bool interrupted = rt->interrupted;
+         sf->cur_pc = pc;
+@@ -50942,6 +50963,50 @@ exception:
+     return ret;
+ }
+ 
++/* Copy count elements of obj from start into arr at once, where obj keeps
++   them in a row, as an array or an arguments object does, and arr is an
++   array with none (VitaSurf): each had been defined as a property of its
++   own, and an arguments object's looked up as one as well, the price of
++   every [].slice.call(arguments). arr's length is left as it is.
++   Return 1 if done, 0 if not, -1 without memory. */
++static int js_slice_fast(JSContext *ctx, JSValueConst obj, JSValueConst arr,
++                         int64_t start, int64_t count)
++{
++    JSObject *p, *q;
++    JSValue *dst;
++    uint32_t i, n;
++    bool mapped;
++
++    if (count <= 0 || JS_VALUE_GET_TAG(obj) != JS_TAG_OBJECT ||
++        JS_VALUE_GET_TAG(arr) != JS_TAG_OBJECT)
++        return 0;
++    p = JS_VALUE_GET_OBJ(obj);
++    q = JS_VALUE_GET_OBJ(arr);
++    /* a sloppy function's arguments share its parameters */
++    mapped = p->class_id == JS_CLASS_MAPPED_ARGUMENTS;
++    if ((p->class_id != JS_CLASS_ARRAY && p->class_id != JS_CLASS_ARGUMENTS &&
++         !mapped) || !p->fast_array || start < 0 ||
++        start + count > (int64_t)p->u.array.count)
++        return 0;
++    if (q->class_id != JS_CLASS_ARRAY || !q->fast_array || !q->extensible ||
++        q->u.array.count != 0 ||
++        !(q->shape->prop->flags & JS_PROP_WRITABLE))
++        return 0;
++    n = count;
++    if (n > q->u.array.u1.size && expand_fast_array(ctx, q, n))
++        return -1;
++    dst = q->u.array.u.values;
++    if (mapped) {
++        for (i = 0; i < n; i++)
++            dst[i] = js_dup(*p->u.array.u.var_refs[start + i]->pvalue);
++    } else {
++        for (i = 0; i < n; i++)
++            dst[i] = js_dup(p->u.array.u.values[start + i]);
++    }
++    q->u.array.count = n;
++    return 1;
++}
++
+ static JSValue js_array_slice(JSContext *ctx, JSValueConst this_val,
+                               int argc, JSValueConst *argv, int splice)
+ {
+@@ -50994,6 +51059,13 @@ static JSValue js_array_slice(JSContext *ctx, JSValueConst this_val,
+     k = start;
+     final = start + count;
+     n = 0;
++    kPresent = js_slice_fast(ctx, obj, arr, start, count);
++    if (kPresent < 0)
++        goto exception;
++    if (kPresent) {
++        k = final;
++        n = count;
++    }
+     /* The fast array test on arr ensures that
+        JS_CreateDataPropertyUint32() won't modify obj in case arr is
+        an exotic object */

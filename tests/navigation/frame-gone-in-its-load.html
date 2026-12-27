@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<!--
+  A frame taken out of its page while its load is heard (VitaSurf, patch
+  1037): by the page's listener on the iframe, by the frame's own load
+  listener and by a timer of the frame's, the page being measured before
+  each returns. The measuring laid the page out and freed the frame's
+  window with the frame's script and its load event still to be returned
+  to, and the browser ended, as it did in claude.ai's Cloudflare check.
+  The answers are Chrome's.
+-->
+<html><head><meta charset="utf-8"><title>Frame gone in its load</title></head>
+<body><div id="host"></div>
+<script>
+function ok(name, got, want) { console.log((got === want ? 'PASS ' : 'FAIL ') + name + (got === want ? '' : ': ' + got + ', want ' + want)); }
+var host = document.getElementById('host'), cur, said, elementLoads;
+function add(doc) {
+	var f = document.createElement('iframe');
+	f.srcdoc = doc;
+	elementLoads = 0;
+	f.addEventListener('load', function () { elementLoads++; });
+	host.appendChild(cur = f);
+	return f;
+}
+/* what a frame's script calls: its frame is taken out, the page measured */
+function takeOut(how) {
+	cur.remove();
+	host.innerHTML = '<p style="height:40px;margin:0">' + how + '</p>';
+	said = how + ' ' + host.offsetHeight + ' ' + frames.length;
+	return how;
+}
+function next(fn) { setTimeout(fn, 200); }
+var FRAME = '<p>in<iframe srcdoc="deeper"></iframe><scr' + 'ipt>';
+function one() {
+	add('<p>plain</p>').onload = function () {
+		takeOut('the page');
+		ok('taken out by the page\'s listener', said, 'the page 40 0');
+		next(two);
+	};
+}
+function two() {
+	add(FRAME + 'addEventListener("load", function () { parent.after = parent.takeOut("its load") + " returned"; })</scr' + 'ipt>');
+	setTimeout(function () {
+		ok('taken out by its own load listener', said, 'its load 40 0');
+		ok('whose script goes on', window.after, 'its load returned');
+		three();
+	}, 900);
+}
+function three() {
+	add(FRAME + 'setTimeout(function () { parent.after = parent.takeOut("a timer") + " returned"; }, 100)</scr' + 'ipt>');
+	setTimeout(function () {
+		ok('taken out by its own timer', said, 'a timer 40 0');
+		ok('whose script goes on', window.after, 'a timer returned');
+		four();
+	}, 900);
+}
+function four() {
+	var f = add('<p>again</p>'), loads = 0;
+	f.onload = function () {
+		if (++loads === 1) {
+			/* out, measured, and in again: a new window, loaded again */
+			f.remove();
+			host.offsetHeight;
+			host.appendChild(f);
+			setTimeout(function () {
+				ok('put back, it loads again', loads, 2);
+				ok('and is the page\'s one frame', frames.length, 1);
+				ok('end', true, true);
+			}, 900);
+		}
+	};
+}
+onload = one;
+</script>
+</body></html>

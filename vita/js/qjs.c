@@ -29004,6 +29004,19 @@ static void media_paint(struct js_media *m)
 }
 
 /* exported interface documented in javascript/js.h */
+bool js_script_on_stack(void)
+{
+	jsthread *t;
+
+	for (t = all_threads; t != NULL; t = t->all_next) {
+		if (t->script_depth > 0) {
+			return true;
+		}
+	}
+	return false;
+}
+
+/* exported interface documented in javascript/js.h */
 bool js_leave_fullscreen(void)
 {
 	jsthread *thread = fullscreen_thread;
