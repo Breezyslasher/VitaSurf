@@ -6678,9 +6678,9 @@ Object.defineProperty(P,'isConnected',{configurable:true,get:function(){
   if(!f)return;
   P[k]=function(n,o){
    if(!watch)return f.call(this,n,o);
-   var from=n&&n.parentNode,r=f.call(this,n,o);
-   touch(this);if(from&&from!==this)touch(from);
-   if(k==='replaceChild'&&o)touch(this);
+   var h=NV.__vitaSlotHosts(this,n),r=f.call(this,n,o),i;
+   if(h!==null){for(i=0;i<h.length;i++)dirty.add(h[i]);
+    if(!queued){queued=true;Promise.resolve().then(run);}}
    return r;};});
  var sa=P.setAttribute,ra=P.removeAttribute;
  P.setAttribute=function(n,v){
@@ -6790,11 +6790,10 @@ var contentRead=false;
      * document, and its children cannot move into a fragment made
      * here. Polymer parses its templates that way, so every node
      * lookup came back undefined. */
-    var f=(this.ownerDocument||D).createDocumentFragment(),
-     c=kidsOf(this).slice(),i;
+    var f=(this.ownerDocument||D).createDocumentFragment();
     Object.defineProperty(f,'__tplContent',{value:true});
     contentRead=true;
-    for(i=0;i<c.length;i++)OWN_APPEND.call(f,c[i]);
+    NV.__vitaTakeContent(this,f);
     Object.defineProperty(this,'__content',
      {configurable:true,writable:true,value:f});
    }
@@ -10296,14 +10295,19 @@ P.removeAttributeNode=function(a){
  P.removeAttribute=function(n){
   needArgs(arguments.length,1,'removeAttribute');
   n=domString(n,'removeAttribute');
-  var m=this.__vitaAttrs,raw,k;
+  var m=this.__vitaAttrs,c=this.__vitaAttrMap,st=c?NV.__vitaAttrStamp.call(this):0,raw,k;
+  if(c&&c.s!==st)st=-2;
   /* only where the page has the attribute's node: every attribute had been
      listed, twice, for each that Polymer takes off its templates */
   if(m){
    k=m['|'+n]?n:asciiLower(n);
    if(m['|'+k]&&m['|'+k].name===k)detachAttr(this,null,k);
-   else if((raw=rawByName(this,n)))detachAttr(this,raw.namespace||null,raw.localName||raw.name);}
-  origRm.call(this,n);attrGone(this);};
+   else{k=null;if((raw=rawByName(this,n)))detachAttr(this,raw.namespace||null,raw.localName||raw.name);}}
+  origRm.call(this,n);
+  if(!c)return;
+  /* what a page holds of its attributes has one less */
+  if(st!==-2&&m&&k){nnmDrop(c.m,k);c.s=NV.__vitaAttrStamp.call(this);}
+  else nnmFresh(c.m);};
  P.removeAttributeNS=function(ns,n){
   detachAttr(this,(ns===''||ns===undefined)?null:ns,String(n));
   origRmNS.apply(this,arguments);attrGone(this);};})();
@@ -12250,23 +12254,36 @@ Object.defineProperty(NamedNodeMap.prototype,'length',{configurable:true,
    asks for, sees to it that it is what the element has now, and so does
    taking an attribute away. React 19 keeps the list and removes its first
    until there is none, and had the one removed before given it again. */
-function nnmFill(map,el,raw){
- var g=domGen(),n=map[NNM_LEN],i,a;
- if(n)Object.getOwnPropertyNames(map).forEach(function(k){delete map[k];});
- /* The C side hands back plain name-and-value pairs; an attribute is a
-    node, and code reads nodeValue, ownerElement and localName off one. */
- for(i=0;i<raw.length;i++){
-  a=attrNodeFor(el,raw[i],g);
-  Object.defineProperty(map,i,{value:a,enumerable:true,configurable:true});
-  if(!HAS.call(map,a.name))
-   Object.defineProperty(map,a.name,{value:a,enumerable:false,configurable:true});}
- map[NNM_LEN]=raw.length;}
+function nnmFill(map,el){
+ map[NNM_LEN]=NV.__vitaAttrsFill(map,el,attrMap(el),newAttr,domGen());}
+/* an attribute as C finds it: a node, off which code reads nodeValue,
+   ownerElement and localName */
+function newAttr(el,name,value,ns,local,prefix,g){
+ var a=new Attr(el,name,value);
+ a._g=g;
+ if(ns!==null){a.namespaceURI=ns;a.localName=local;a.prefix=prefix;}
+ return a;}
+/* One attribute gone, by its name: its own places alone (VitaSurf). The map
+   had been filled again, for each that Polymer takes off a template's
+   element, from the last to the first. */
+function nnmDrop(map,name){
+ var n=map[NNM_LEN],i=n-1,a,j,b;
+ while(i>=0&&map[i].name!==name)i--;
+ if(i<0)return;
+ a=map[i];
+ for(j=i;j<n-1;j++)Object.defineProperty(map,j,{value:map[j+1],enumerable:true,configurable:true});
+ delete map[n-1];map[NNM_LEN]=n-1;
+ if(HAS.call(map,name)&&map[name]===a){
+  delete map[name];
+  /* one of another namespace may go by the name now */
+  for(j=0;j<n-1;j++){b=map[j];
+   if(b.name===name){Object.defineProperty(map,name,{value:b,enumerable:false,configurable:true});break;}}}}
 function nnmFresh(map){
  var el=map[NNM_OWNER],c=el&&el.__vitaAttrMap,st;
  if(!el)throw new TypeError('Illegal invocation');
  if(!c||c.m!==map)return;
  st=NV.__vitaAttrStamp.call(el);
- if(c.s!==st){c.s=st;nnmFill(map,el,rawAttrs.call(el));}}
+ if(c.s!==st){c.s=st;nnmFill(map,el);}}
 NamedNodeMap.prototype.item=function(i){
  nnmFresh(this);
  i=i>>>0;return Object.prototype.hasOwnProperty.call(this,i)?this[i]:null;};
@@ -12302,10 +12319,10 @@ W.NamedNodeMap=NamedNodeMap;
      on any change to the document, and Alpine, which writes attributes
      as it walks, had every element's map built again on each read. */
   if(c&&st>=0){
-   if(c.s!==st){c.s=st;nnmFill(c.m,el,d.get.call(el));}
+   if(c.s!==st){c.s=st;nnmFill(c.m,el);}
    return c.m;}
   map=new NamedNodeMap(el);
-  nnmFill(map,el,d.get.call(el));
+  nnmFill(map,el);
   if(st>=0)Object.defineProperty(el,'__vitaAttrMap',{value:{s:st,m:map},configurable:true});
   return map;}});
 })();
@@ -13760,11 +13777,13 @@ P.assignedElements=function(o){return this.assignedNodes(o).filter(function(n){r
  (function(){
   var sa=P.setAttribute,ra=P.removeAttribute;
   P.setAttribute=function(n,v){
-   var r=sa.apply(this,arguments);
+   if(arguments.length<2)return sa.apply(this,arguments);
+   var r=sa.call(this,n,v);
    if(n.length===3&&String(n).toLowerCase()==='src'&&isMedia(this))load(this);
    return r;};
   P.removeAttribute=function(n){
-   var r=ra.apply(this,arguments);
+   if(!arguments.length)return ra.call(this);
+   var r=ra.call(this,n);
    if(n.length===3&&String(n).toLowerCase()==='src'&&isMedia(this)&&st(this).net!==EMPTY)
     load(this);
    return r;};})();
@@ -13773,11 +13792,13 @@ P.assignedElements=function(o){return this.assignedNodes(o).filter(function(n){r
   var sa=P.setAttribute,ra=P.removeAttribute;
   function watched(e,n){return typeof n==='string'&&n.length<6&&RANGE_ATTRS[asciiLower(n)]===1&&e.tagName==='INPUT';}
   P.setAttribute=function(n,v){
-   if(!watched(this,n))return sa.apply(this,arguments);
+   if(arguments.length<2)return sa.apply(this,arguments);
+   if(!watched(this,n))return sa.call(this,n,v);
    var was=rangeBefore(this),r=sa.apply(this,arguments);
    rangeAfter(this,asciiLower(n),was);return r;};
   P.removeAttribute=function(n){
-   if(!watched(this,n))return ra.apply(this,arguments);
+   if(!arguments.length)return ra.call(this);
+   if(!watched(this,n))return ra.call(this,n);
    var was=rangeBefore(this),r=ra.apply(this,arguments);
    rangeAfter(this,asciiLower(n),was);return r;};})();
  /* --- Media Source Extensions --------------------------------------
@@ -17012,6 +17033,7 @@ function isAncestor(a,n){
  for(;n;n=n.parentNode)if(n===a)return true;
  return false;}
 function containsNode(parent,node){return isAncestor(node,parent);}
+var CAN_INSERT=NV.__vitaCanInsert;
 var CAN_HAVE_CHILDREN={1:true,9:true,11:true};
 /* What an insertBefore that threw NotFoundError was given, for the log
    (VitaSurf): which page code makes the call is in the stack, and what
@@ -17110,10 +17132,11 @@ function documentRules(parent,node,child,replacing){
  var append=P.appendChild,insert=P.insertBefore,replace=P.replaceChild,
      removeC=P.removeChild;
  P.appendChild=function(node){
-  preInsert(this,node,null,'appendChild');
+  if(CAN_INSERT(this,node)!==true)preInsert(this,node,null,'appendChild');
   return append.call(this,node);};
  P.insertBefore=function(node,child){
-  preInsert(this,node,child===undefined?null:child,'insertBefore');
+  if(CAN_INSERT(this,node,child)!==true)
+   preInsert(this,node,child===undefined?null:child,'insertBefore');
   return insert.call(this,node,child);};
  P.replaceChild=function(node,child){
   needNode(node,'replaceChild',1);

@@ -22094,6 +22094,287 @@ static JSValue win_vita_filled_hosts(JSContext *ctx, JSValueConst this_val,
 	return out;
 }
 
+static JSValue own_string(JSContext *ctx, dom_string *s)
+{
+	return s == NULL ? JS_NULL :
+		JS_NewStringLen(ctx, dom_string_data(s),
+				dom_string_byte_length(s));
+}
+
+/*
+ * __vitaAttrsFill(map, element, nodes, make, gen): put an element's
+ * attributes in its NamedNodeMap, by index and by name, in place of what it
+ * had, and say how many there are (VitaSurf). nodes has the Attr made for
+ * each, by namespace and local name; make(element, name, value, namespace,
+ * local name, prefix) makes one. The prelude had done this from a list of
+ * objects made for it, and Polymer asks for the attributes of every element
+ * of every template.
+ */
+static JSValue win_vita_attrs_fill(JSContext *ctx, JSValueConst this_val,
+				   int argc, JSValueConst *argv)
+{
+	C_WHERE;
+	struct dom_node *el;
+	dom_namednodemap *map = NULL;
+	JSPropertyEnum *names = NULL;
+	dom_ulong count = 0, i;
+	uint32_t n = 0, k = 0;
+
+	(void)this_val;
+	if (argc < 5 || !JS_IsObject(argv[0]) || !JS_IsObject(argv[2]) ||
+	    (el = JS_GetOpaque(argv[1], node_class_id)) == NULL) {
+		return JS_NewInt32(ctx, 0);
+	}
+	if (JS_GetOwnPropertyNames(ctx, &names, &n, argv[0],
+				   JS_GPN_STRING_MASK) == 0) {
+		for (i = 0; i < n; i++) {
+			JS_DeleteProperty(ctx, argv[0], names[i].atom, 0);
+			JS_FreeAtom(ctx, names[i].atom);
+		}
+		js_free(ctx, names);
+	}
+	if (dom_node_get_attributes(el, &map) != DOM_NO_ERR || map == NULL) {
+		return JS_NewInt32(ctx, 0);
+	}
+	dom_namednodemap_get_length(map, &count);
+	vitasurf_js_attr_maps++;
+	vitasurf_js_attr_map_items += count;
+	for (i = 0; i < count; i++) {
+		struct dom_node *attr = NULL;
+		dom_string *name = NULL, *val = NULL, *ns = NULL;
+		dom_string *local = NULL, *prefix = NULL, *key;
+		size_t nl, ll;
+		char small_[96], *buf = small_;
+		JSAtom ka, na;
+		JSValue a;
+
+		if (dom_namednodemap_item(map, i, (void *)&attr) !=
+		    DOM_NO_ERR || attr == NULL) {
+			continue;
+		}
+		dom_node_get_node_name(attr, &name);
+		dom_node_get_node_value(attr, &val);
+		dom_node_get_namespace(attr, &ns);
+		if (ns != NULL) {
+			dom_node_get_local_name(attr, &local);
+			dom_node_get_prefix(attr, &prefix);
+		}
+		key = local != NULL ? local : name;
+		nl = ns != NULL ? dom_string_byte_length(ns) : 0;
+		ll = key != NULL ? dom_string_byte_length(key) : 0;
+		if (nl + ll + 1 > sizeof(small_)) {
+			buf = malloc(nl + ll + 1);
+		}
+		if (name == NULL || buf == NULL) {
+			goto next;
+		}
+		if (nl > 0) memcpy(buf, dom_string_data(ns), nl);
+		buf[nl] = '|';
+		memcpy(buf + nl + 1, dom_string_data(key), ll);
+		ka = JS_NewAtomLen(ctx, buf, nl + ll + 1);
+		a = JS_GetProperty(ctx, argv[2], ka);
+		if (JS_IsObject(a)) {
+			JS_SetPropertyStr(ctx, a, OWN_NAME("_v"),
+					  val != NULL ? own_string(ctx, val) :
+					  JS_NewString(ctx, ""));
+			JS_SetPropertyStr(ctx, a, OWN_NAME("_g"),
+					  JS_DupValue(ctx, argv[4]));
+		} else {
+			JSValue args[7];
+			int j;
+
+			JS_FreeValue(ctx, a);
+			args[0] = JS_DupValue(ctx, argv[1]);
+			args[1] = own_string(ctx, name);
+			args[2] = val != NULL ? own_string(ctx, val) :
+				JS_NewString(ctx, "");
+			args[3] = own_string(ctx, ns);
+			args[4] = own_string(ctx, key);
+			args[5] = own_string(ctx, prefix);
+			args[6] = JS_DupValue(ctx, argv[4]);
+			a = JS_Call(ctx, argv[3], JS_UNDEFINED, 7,
+				    (JSValueConst *)args);
+			for (j = 0; j < 7; j++) JS_FreeValue(ctx, args[j]);
+			if (JS_IsException(a)) {
+				JS_FreeAtom(ctx, ka);
+				if (buf != small_) free(buf);
+				dom_string_unref(name);
+				if (val != NULL) dom_string_unref(val);
+				if (ns != NULL) dom_string_unref(ns);
+				if (local != NULL) dom_string_unref(local);
+				if (prefix != NULL) dom_string_unref(prefix);
+				dom_node_unref(attr);
+				dom_namednodemap_unref(map);
+				return a;
+			}
+			JS_SetProperty(ctx, argv[2], ka, JS_DupValue(ctx, a));
+		}
+		JS_FreeAtom(ctx, ka);
+		JS_DefinePropertyValueUint32(ctx, argv[0], k++,
+				JS_DupValue(ctx, a),
+				JS_PROP_ENUMERABLE | JS_PROP_CONFIGURABLE);
+		na = JS_NewAtomLen(ctx, dom_string_data(name),
+				   dom_string_byte_length(name));
+		/* the map's own members (length, item) are not hidden by an
+		 * attribute of their name */
+		if (JS_HasProperty(ctx, argv[0], na) == 0) {
+			JS_DefinePropertyValue(ctx, argv[0], na, a,
+					       JS_PROP_CONFIGURABLE);
+		} else {
+			JS_FreeValue(ctx, a);
+		}
+		JS_FreeAtom(ctx, na);
+next:
+		if (buf != small_) free(buf);
+		if (name != NULL) dom_string_unref(name);
+		if (val != NULL) dom_string_unref(val);
+		if (ns != NULL) dom_string_unref(ns);
+		if (local != NULL) dom_string_unref(local);
+		if (prefix != NULL) dom_string_unref(prefix);
+		dom_node_unref(attr);
+	}
+	dom_namednodemap_unref(map);
+	return JS_NewUint32(ctx, k);
+}
+
+/*
+ * __vitaCanInsert(parent, node, child): true where an insertion is plainly
+ * allowed: an element, a text or a fragment going into an element or a
+ * fragment, not into itself or what it holds, before a child of that parent
+ * or none. The prelude works out what is wrong with any other.
+ */
+static JSValue win_vita_can_insert(JSContext *ctx, JSValueConst this_val,
+				   int argc, JSValueConst *argv)
+{
+	C_WHERE;
+	struct dom_node *parent, *node, *up = NULL;
+	dom_node_type pt = 0, nt = 0;
+	unsigned depth = 0;
+
+	(void)this_val;
+	if (argc < 2) return JS_FALSE;
+	parent = JS_GetOpaque(argv[0], node_class_id);
+	node = JS_GetOpaque(argv[1], node_class_id);
+	if (parent == NULL || node == NULL || parent == node) return JS_FALSE;
+	dom_node_get_node_type(parent, &pt);
+	dom_node_get_node_type(node, &nt);
+	if ((pt != DOM_ELEMENT_NODE && pt != DOM_DOCUMENT_FRAGMENT_NODE) ||
+	    (nt != DOM_ELEMENT_NODE && nt != DOM_TEXT_NODE &&
+	     nt != DOM_COMMENT_NODE && nt != DOM_DOCUMENT_FRAGMENT_NODE)) {
+		return JS_FALSE;
+	}
+	if (argc > 2 && !JS_IsNull(argv[2]) && !JS_IsUndefined(argv[2])) {
+		struct dom_node *child = JS_GetOpaque(argv[2], node_class_id);
+
+		if (child == NULL ||
+		    dom_node_get_parent_node(child, &up) != DOM_NO_ERR ||
+		    up == NULL) {
+			return JS_FALSE;
+		}
+		dom_node_unref(up);
+		if (up != parent) return JS_FALSE;
+		up = NULL;
+	}
+	if (nt == DOM_TEXT_NODE || nt == DOM_COMMENT_NODE) return JS_TRUE;
+	dom_node_get_first_child(node, &up);
+	if (up == NULL) return JS_TRUE;
+	dom_node_unref(up);
+	/* what has children may hold the parent */
+	parent = dom_node_ref(parent);
+	while (parent != NULL && depth++ < 100000) {
+		up = NULL;
+		dom_node_get_parent_node(parent, &up);
+		dom_node_unref(parent);
+		if (up == node) {
+			dom_node_unref(up);
+			return JS_FALSE;
+		}
+		parent = up;
+	}
+	if (parent != NULL) {
+		dom_node_unref(parent);
+		return JS_FALSE;
+	}
+	return JS_TRUE;
+}
+
+static void slot_host_add(JSContext *ctx, JSValue *out, uint32_t *k,
+			  struct dom_node *n)
+{
+	struct dom_node *sr = shadow_root_of(n), *up;
+
+	if (JS_IsNull(*out) && sr != NULL) *out = JS_NewArray(ctx);
+	if (sr != NULL) {
+		JS_SetPropertyUint32(ctx, *out, (*k)++, wrap_node(ctx, n));
+		dom_node_unref(sr);
+	}
+	n = dom_node_ref(n);
+	for (;;) {
+		up = NULL;
+		dom_node_get_parent_node(n, &up);
+		if (up == NULL) break;
+		dom_node_unref(n);
+		n = up;
+	}
+	up = shadow_host_of(n);
+	dom_node_unref(n);
+	if (up != NULL) {
+		if (JS_IsNull(*out)) *out = JS_NewArray(ctx);
+		JS_SetPropertyUint32(ctx, *out, (*k)++, wrap_node(ctx, up));
+		dom_node_unref(up);
+	}
+}
+
+/*
+ * __vitaSlotHosts(parent, node): the shadow hosts whose slots a change under
+ * parent, and where node is now, may fill or empty: each if it is a host, and
+ * the host of the shadow tree it is in; null for none, as mostly.
+ */
+static JSValue win_vita_slot_hosts(JSContext *ctx, JSValueConst this_val,
+				   int argc, JSValueConst *argv)
+{
+	C_WHERE;
+	struct dom_node *p, *n, *from = NULL;
+	JSValue out = JS_NULL;
+	uint32_t k = 0;
+
+	(void)this_val;
+	p = argc > 0 ? JS_GetOpaque(argv[0], node_class_id) : NULL;
+	n = argc > 1 ? JS_GetOpaque(argv[1], node_class_id) : NULL;
+	/* a node leaves where it is before it goes in */
+	if (n != NULL) dom_node_get_parent_node(n, &from);
+	if (from != NULL) {
+		if (from != p) slot_host_add(ctx, &out, &k, from);
+		dom_node_unref(from);
+	}
+	if (p != NULL) slot_host_add(ctx, &out, &k, p);
+	return out;
+}
+
+/*
+ * __vitaTakeContent(template, fragment): a template's children, which its
+ * content is, into the fragment for it. libdom's parser leaves them in the
+ * element; nothing of them shows, and no page is told, as in a browser they
+ * were never the element's.
+ */
+static JSValue win_vita_take_content(JSContext *ctx, JSValueConst this_val,
+				     int argc, JSValueConst *argv)
+{
+	C_WHERE;
+	struct dom_node *t, *f;
+
+	(void)this_val;
+	t = argc > 1 ? JS_GetOpaque(argv[0], node_class_id) : NULL;
+	f = argc > 1 ? JS_GetOpaque(argv[1], node_class_id) : NULL;
+	if (t != NULL && f != NULL) {
+		move_children(t, f);
+		vita_dom_gen++;
+		vita_tree_gen++;
+		vita_id_gen++;
+	}
+	return JS_UNDEFINED;
+}
+
 static JSValue win_vita_is_constructor(JSContext *ctx, JSValueConst this_val,
 				       int argc, JSValueConst *argv)
 {
@@ -36285,6 +36566,18 @@ static bool setup_globals(jsthread *thread)
 	JS_SetPropertyStr(ctx, global, "__vitaCEMade",
 			  JS_NewCFunction(ctx, win_vita_ce_made,
 					  "__vitaCEMade", 1));
+	JS_SetPropertyStr(ctx, global, "__vitaAttrsFill",
+			  JS_NewCFunction(ctx, win_vita_attrs_fill,
+					  "__vitaAttrsFill", 5));
+	JS_SetPropertyStr(ctx, global, "__vitaCanInsert",
+			  JS_NewCFunction(ctx, win_vita_can_insert,
+					  "__vitaCanInsert", 3));
+	JS_SetPropertyStr(ctx, global, "__vitaSlotHosts",
+			  JS_NewCFunction(ctx, win_vita_slot_hosts,
+					  "__vitaSlotHosts", 2));
+	JS_SetPropertyStr(ctx, global, "__vitaTakeContent",
+			  JS_NewCFunction(ctx, win_vita_take_content,
+					  "__vitaTakeContent", 2));
 	JS_SetPropertyStr(ctx, global, "__vitaHasAttributes",
 			  JS_NewCFunction(ctx, node_has_attributes,
 					  "hasAttributes", 0));
