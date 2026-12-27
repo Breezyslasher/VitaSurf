@@ -364,11 +364,39 @@ function handleCdmEvent(k,r){
   var op=k.ops[r.opId];
   if(!op)return;
   delete k.ops[r.opId];
+  if(op.kind==='close'){
+   var cs=op.s,cst=cs?S.get(cs):null;
+   if(cst&&!cst.closed)sessionClose(cs,cst,'closed-by-application');
+   op.resolve(undefined);
+   return;}
   if(!r.opOk){
    if(op.kind==='cert'&&r.exception===1){op.resolve(false);return;}
+   if(op.kind==='generate'&&op.s){S.get(op.s).requested=false;}
    op.reject(cdmFail(r));return;}
   if(op.kind==='cert'){
    op.resolve(true);
+   return;}
+  if(op.kind==='generate'){
+   var gs=op.s,gst=gs?S.get(gs):null;
+   if(!gst||gst.closed){op.reject(ex('InvalidStateError','The session is closed.'));return;}
+   gst.requested=true;gst.id=r.sessionId;gst.callable=true;
+   setCdmExpiration(gst,r);
+   (r.messages||[]).forEach(function(m){
+    var names=['license-request','license-renewal','license-release',
+     'individualization-request'];
+    fireOn(gs,new MediaKeyMessageEvent('message',{
+     messageType:names[m[0]]||'license-request',message:m[1]}));});
+   op.resolve(undefined);
+   return;}
+  if(op.kind==='update'){
+   var us=op.s,ust=us?S.get(us):null;
+   if(ust){
+    var uq=cdmKeyList(r.keys);
+    ust.kids=uq.kids;
+    setCdmExpiration(ust,r);
+    setStatuses(us,ust,uq.list);}
+   pollWidevine(k);
+   op.resolve(undefined);
    return;}
   if(op.kind==='remove'){
    var rs=op.s,rst=rs?S.get(rs):null;
@@ -531,18 +559,15 @@ members(MediaKeySession.prototype,{
        S.get(s.mk).config.initDataTypes.indexOf(type)<0)
      throw ex('NotSupportedError',"Failed to execute 'generateRequest' on "+
       "'MediaKeySession': The initialization data type '"+type+"' is not supported.");
-    var res=NV.__vitaCdmGenerate(S.get(s.mk).cdm,s.type,type,data.buffer);
-    if(!res||!res.ok)throw cdmFail(res);
-    s.requested=true;
-    s.id=res.sessionId;
-    s.callable=true;
-    setCdmExpiration(s,res);
-    (res.messages||[]).forEach(function(m){
-     var names=['license-request','license-renewal','license-release',
-      'individualization-request'];
-     fireOn(me,new MediaKeyMessageEvent('message',{
-      messageType:names[m[0]]||'license-request',message:m[1]}));});
-    return undefined;}
+    var k=S.get(s.mk);
+    return new Promise(function(resolve,reject){
+     var op=NV.__vitaCdmGenerate(k.cdm,s.type,type,data.buffer);
+     if(!op){reject(ex('NotSupportedError',
+      'Widevine did not accept the session request.'));return;}
+     s.requested=true;
+     k.ops[op]={kind:'generate',s:s,resolve:resolve,reject:reject};
+     ensurePoll(k);
+    });}
    var kids=type==='cenc'?kidsOfCenc(data):kidsOfKeyids(data);
    if(!kids||!kids.length)throw ex('NotSupportedError',"Failed to execute 'generateRequest' "+
     "on 'MediaKeySession': "+(type==='cenc'?'No supported PSSH box found.':
@@ -594,14 +619,13 @@ members(MediaKeySession.prototype,{
    if(!u.length)throw fail('MediaKeySession','update','The response parameter is empty.');
    if(S.get(s.mk).ks===WIDEVINE){
     var k=S.get(s.mk);
-    var r=NV.__vitaCdmUpdate(k.cdm,s.id,u.buffer);
-    if(!r||!r.ok)throw cdmFail(r);
-    var q=cdmKeyList(r.keys);
-    s.kids=q.kids;
-    setCdmExpiration(s,r);
-    setStatuses(me,s,q.list);
-    pollWidevine(k);
-    return undefined;}
+    return new Promise(function(resolve,reject){
+     var op=NV.__vitaCdmUpdate(k.cdm,s.id,u.buffer);
+     if(!op){reject(ex('NotSupportedError',
+      'Widevine did not accept the licence response.'));return;}
+     k.ops[op]={kind:'update',s:s,resolve:resolve,reject:reject};
+     ensurePoll(k);
+    });}
    var set=null;
    try{set=JSON.parse(new REAL.TextDecoder('utf-8',{fatal:true}).decode(u));}catch(e){}
    var keys=set&&Array.isArray(set.keys)?set.keys:null,got=[];
@@ -638,10 +662,19 @@ members(MediaKeySession.prototype,{
     return undefined;}
    if(S.get(s.mk).ks===WIDEVINE){
     s.closing=true;
-    if(typeof NV.__vitaCdmClose==='function')try{
-     NV.__vitaCdmClose(S.get(s.mk).cdm,s.id);}catch(e){}
-    sessionClose(me,s,'closed-by-application');
-    return undefined;}
+    var k=S.get(s.mk);
+    return new Promise(function(resolve){
+     var op=(typeof NV.__vitaCdmClose==='function')?
+      NV.__vitaCdmClose(k.cdm,s.id):0;
+     if(!op){
+      sessionClose(me,s,'closed-by-application');
+      resolve(undefined);
+      return;}
+     k.ops[op]={kind:'close',s:s,resolve:resolve,reject:function(){
+      sessionClose(me,s,'closed-by-application');
+      resolve(undefined);}};
+     ensurePoll(k);
+    });}
    s.closing=true;
    return new Promise(function(resolve){
     task(function(){sessionClose(me,s,'closed-by-application');resolve();});});});},

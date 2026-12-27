@@ -30969,21 +30969,19 @@ static void cdm_result_expiration(JSContext *ctx, JSValue obj,
 static JSValue win_vita_cdm_generate(JSContext *ctx, JSValueConst this_val,
 				     int argc, JSValueConst *argv)
 {
-	struct vita_cdm_result r;
 	const char *stype, *type;
 	uint8_t *data;
 	size_t len = 0;
 	int32_t mk = 0;
-	bool ok, persistent;
+	uint32_t op;
+	bool persistent;
 
 	(void)this_val;
-	if (argc < 4 || JS_ToInt32(ctx, &mk, argv[0]) != 0) {
+	if (argc < 4 || JS_ToInt32(ctx, &mk, argv[0]) != 0)
 		return JS_ThrowTypeError(ctx, "bad arguments");
-	}
 	stype = JS_ToCString(ctx, argv[1]);
-	if (stype == NULL) {
+	if (stype == NULL)
 		return JS_EXCEPTION;
-	}
 	if (strcmp(stype, "persistent-license") == 0) {
 		persistent = true;
 	} else if (strcmp(stype, "temporary") == 0) {
@@ -30994,9 +30992,8 @@ static JSValue win_vita_cdm_generate(JSContext *ctx, JSValueConst this_val,
 	}
 	JS_FreeCString(ctx, stype);
 	type = JS_ToCString(ctx, argv[2]);
-	if (type == NULL) {
+	if (type == NULL)
 		return JS_EXCEPTION;
-	}
 	if (!JS_IsArrayBuffer(argv[3])) {
 		JS_FreeCString(ctx, type);
 		return JS_ThrowTypeError(ctx, "initData is not an ArrayBuffer");
@@ -31006,44 +31003,27 @@ static JSValue win_vita_cdm_generate(JSContext *ctx, JSValueConst this_val,
 		JS_FreeCString(ctx, type);
 		return JS_EXCEPTION;
 	}
-	ok = vita_cdm_generate(mk, persistent, type, data, (uint32_t)len, &r);
+	op = vita_cdm_start_generate(mk, persistent, type, data,
+				     (uint32_t)len);
 	JS_FreeCString(ctx, type);
-	JSValue o = JS_NewObject(ctx);
-
-	if (!ok) {
-		cdm_result_error(ctx, o, &r);
-		vita_cdm_result_free(&r);
-		return o;
-	}
-	JS_SetPropertyStr(ctx, o, "ok", JS_NewBool(ctx, 1));
-	JS_SetPropertyStr(ctx, o, "sessionId",
-			  JS_NewStringLen(ctx, r.session_id ? r.session_id : "",
-					  r.session_id_len));
-	JS_SetPropertyStr(ctx, o, "messages", cdm_messages_array(ctx, &r));
-	cdm_result_expiration(ctx, o, &r);
-	vita_cdm_result_free(&r);
-	return o;
+	return JS_NewInt32(ctx, (int)op);
 }
 
 static JSValue win_vita_cdm_update(JSContext *ctx, JSValueConst this_val,
 				   int argc, JSValueConst *argv)
 {
-	struct vita_cdm_result r;
 	const char *sid;
 	size_t sid_len = 0, len = 0;
 	uint8_t *data;
 	int32_t mk = 0;
-	JSValue o;
-	bool ok;
+	uint32_t op;
 
 	(void)this_val;
-	if (argc < 3 || JS_ToInt32(ctx, &mk, argv[0]) != 0) {
+	if (argc < 3 || JS_ToInt32(ctx, &mk, argv[0]) != 0)
 		return JS_ThrowTypeError(ctx, "bad arguments");
-	}
 	sid = JS_ToCStringLen(ctx, &sid_len, argv[1]);
-	if (sid == NULL) {
+	if (sid == NULL)
 		return JS_EXCEPTION;
-	}
 	if (!JS_IsArrayBuffer(argv[2])) {
 		JS_FreeCString(ctx, sid);
 		return JS_ThrowTypeError(ctx, "response is not an ArrayBuffer");
@@ -31053,49 +31033,29 @@ static JSValue win_vita_cdm_update(JSContext *ctx, JSValueConst this_val,
 		JS_FreeCString(ctx, sid);
 		return JS_EXCEPTION;
 	}
-	ok = vita_cdm_update(mk, sid, (uint32_t)sid_len, data, (uint32_t)len, &r);
+	op = vita_cdm_start_update(mk, sid, (uint32_t)sid_len, data,
+				   (uint32_t)len);
 	JS_FreeCString(ctx, sid);
-	o = JS_NewObject(ctx);
-	if (!ok) {
-		cdm_result_error(ctx, o, &r);
-		vita_cdm_result_free(&r);
-		return o;
-	}
-	JS_SetPropertyStr(ctx, o, "ok", JS_NewBool(ctx, 1));
-	JS_SetPropertyStr(ctx, o, "keys", cdm_keys_array(ctx, &r));
-	cdm_result_expiration(ctx, o, &r);
-	vita_cdm_result_free(&r);
-	return o;
+	return JS_NewInt32(ctx, (int)op);
 }
 
 static JSValue win_vita_cdm_close(JSContext *ctx, JSValueConst this_val,
 				  int argc, JSValueConst *argv)
 {
-	struct vita_cdm_result r;
 	const char *sid;
 	size_t sid_len = 0;
 	int32_t mk = 0;
-	JSValue o;
-	bool ok;
+	uint32_t op;
 
 	(void)this_val;
-	if (argc < 2 || JS_ToInt32(ctx, &mk, argv[0]) != 0) {
+	if (argc < 2 || JS_ToInt32(ctx, &mk, argv[0]) != 0)
 		return JS_ThrowTypeError(ctx, "bad arguments");
-	}
 	sid = JS_ToCStringLen(ctx, &sid_len, argv[1]);
-	if (sid == NULL) {
+	if (sid == NULL)
 		return JS_EXCEPTION;
-	}
-	ok = vita_cdm_close(mk, sid, (uint32_t)sid_len, &r);
+	op = vita_cdm_start_close(mk, sid, (uint32_t)sid_len);
 	JS_FreeCString(ctx, sid);
-	o = JS_NewObject(ctx);
-	if (!ok) {
-		cdm_result_error(ctx, o, &r);
-	} else {
-		JS_SetPropertyStr(ctx, o, "ok", JS_NewBool(ctx, 1));
-	}
-	vita_cdm_result_free(&r);
-	return o;
+	return JS_NewInt32(ctx, (int)op);
 }
 
 static JSValue win_vita_cdm_load(JSContext *ctx, JSValueConst this_val,

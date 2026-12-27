@@ -102,6 +102,13 @@ bool vita_cdm_set_server_certificate(int mk, const uint8_t *cert,
 
 /** Queue asynchronous operations; they return an id (>0) for poll's OP
  * event, or 0 when the request could not be queued. */
+uint32_t vita_cdm_start_generate(int mk, bool persistent_license,
+				 const char *init_type, const uint8_t *init,
+				 uint32_t init_len);
+uint32_t vita_cdm_start_update(int mk, const char *sid, uint32_t sid_len,
+			       const uint8_t *response,
+			       uint32_t response_len);
+uint32_t vita_cdm_start_close(int mk, const char *sid, uint32_t sid_len);
 uint32_t vita_cdm_start_set_server_certificate(int mk, const uint8_t *cert,
 					       uint32_t cert_len);
 uint32_t vita_cdm_start_load(int mk, const char *sid, uint32_t sid_len);
