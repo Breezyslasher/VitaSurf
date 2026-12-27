@@ -1,0 +1,32 @@
+<!doctype html><title>Animated parts of a graphic</title>
+<!-- CSS animations of what is inside an <svg>, a line that draws itself, a colour, an
+     opacity and a width, also over the element's own style. None had begun, so a tick
+     drawn so was never there.
+     The points and colours are Chrome's. -->
+<!-- painted: 18,26=#ffffff 20,27=#ffffff 23,29=#ffffff 29,21=#ffffff 23,78=#ffffff 27,75=#ffffff
+  31,71=#ffffff 26,74=#ffffff 67,23=#ffffff 63,27=#ffffff 64,28=#ffffff 67,25=#ffffff
+  64,77=#ffffff 62,80=#ffffff 70,72=#ffffff 67,75=#ffffff 110,20=#ffffff 105,25=#ffffff
+  100,28=#ffffff 99,26=#ffffff 107,74=#ffffff 104,77=#ffffff 106,74=#ffffff
+  108,72=#ffffff 148,23=#ffffff 142,28=#ffffff 150,20=#ffffff 145,25=#ffffff
+  145,75=#ffffff 146,74=#ffffff 144,76=#ffffff 146,76=#ffffff 188,24=#ffffff
+  184,27=#ffffff 182,28=#ffffff 182,29=#ffffff 183,63=#ffffff 196,76=#ffffff
+  190,63=#ffffff 192,67=#ffffff 218,26=#ffffff 229,21=#ffffff 226,26=#ffffff
+  223,27=#ffffff 266,24=#ffffff 269,23=#ffffff 258,26=#ffffff 268,22=#ffffff
+  299,27=#ffffff 305,26=#ffffff 310,20=#ffffff 308,22=#ffffff 345,26=#ffffff
+  340,27=#ffffff 344,28=#ffffff 346,26=#ffffff 79,86=#2288bb 186,104=#2288bb
+  341,128=#2288bb 426,47=#2288bb 7,124=#2288bb 314,112=#2288bb 321,76=#2288bb
+  386,31=#2288bb -->
+<style>body{margin:0;background:#28b}svg{position:absolute;top:10px;width:30px;height:30px}
+@keyframes s{100%{stroke-dashoffset:0}}@keyframes s2{0%{stroke-dashoffset:242}100%{stroke-dashoffset:0}}@keyframes w2{0%{stroke-width:0}100%{stroke-width:6}}@keyframes w3{100%{stroke-width:6px}}@keyframes o{0%{opacity:0}100%{opacity:1}}@keyframes f{0%{fill:#000}100%{fill:#ff0}}@keyframes w{100%{stroke-width:6}}
+path{fill:none;stroke:#fff;stroke-width:6}.d{stroke-dasharray:242;stroke-dashoffset:242}.e{stroke-dasharray:242px;stroke-dashoffset:242px}</style><body>
+<svg style="left:10px" viewBox="0 0 52 52"><path class="d" style="animation:s .3s forwards" d="m14 27 7 7 17-16"/></svg>
+<svg style="left:50px" viewBox="0 0 52 52"><path class="d" style="animation:s .3s .3s forwards" d="m14 27 7 7 17-16"/></svg>
+<svg style="left:90px" viewBox="0 0 52 52"><path class="d" style="animation:s2 .3s forwards" d="m14 27 7 7 17-16"/></svg>
+<svg style="left:130px" viewBox="0 0 52 52"><path class="e" style="animation:s .3s forwards" d="m14 27 7 7 17-16"/></svg>
+<svg style="left:170px" viewBox="0 0 52 52"><path style="animation:o .3s both" d="m14 27 7 7 17-16"/></svg>
+<svg style="left:210px" viewBox="0 0 52 52"><path style="animation:f .3s both" d="m14 27 7 7 17-16"/></svg>
+<svg style="left:250px" viewBox="0 0 52 52"><path style="stroke-width:0;animation:w .3s forwards" d="m14 27 7 7 17-16"/></svg>
+<svg style="left:290px" viewBox="0 0 52 52"><path id=x class=d d="m14 27 7 7 17-16"/></svg>
+<svg style="left:330px" viewBox="0 0 52 52"><path id=y class=d style="transition:stroke-dashoffset .2s" d="m14 27 7 7 17-16"/></svg>
+<svg style="left:10px;top:60px" viewBox="0 0 52 52"><path style="stroke-width:0;animation:w .3s forwards" d="m14 27 7 7 17-16"/></svg><svg style="left:50px;top:60px" viewBox="0 0 52 52"><path style="stroke-width:2;animation:w .3s forwards" d="m14 27 7 7 17-16"/></svg><svg style="left:90px;top:60px" viewBox="0 0 52 52"><path style="stroke-width:0;animation:w2 .3s forwards" d="m14 27 7 7 17-16"/></svg><svg style="left:130px;top:60px" viewBox="0 0 52 52"><path style="stroke-width:0px;animation:w3 .3s forwards" d="m14 27 7 7 17-16"/></svg>
+<svg style="left:170px;top:60px" viewBox="0 0 30 30"><g style="animation:o .3s both"><path style="fill:#fff;stroke:none" d="M0 0h30v30z"/></g></svg><script>setTimeout(function(){x.style.strokeDashoffset=0;y.style.strokeDashoffset=0},300);</script></body>

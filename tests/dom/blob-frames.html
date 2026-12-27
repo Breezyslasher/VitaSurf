@@ -1,0 +1,42 @@
+<!doctype html>
+<!-- Frames and pictures at blob: addresses (VitaSurf), in a page, in a frame of it, and in one with a policy of its own: each frame loads though its page takes the address back straight after, a picture does not, and what a frame runs is held to the policy of the page that made the address, which says nothing of the page around. In a frame none had loaded, which stopped Cloudflare's check. The expected lines are Chrome's. -->
+<body><script>var out=[];function note(s){out.push(s);}</script>
+<script>
+var said=[];function say(s){said.push(s)}
+setTimeout(function(){said.sort().forEach(function(s){note(''+s)})},2600);
+addEventListener('message',function(e){say(e.data)});
+var MAKE='function mk(h,t){return URL.createObjectURL(new Blob([h],{type:t||"text/html"}))}function put(n,u,gone){var f=document.createElement("iframe");f.onload=function(){top.postMessage(n+" loaded","*")};f.src=u;document.body.append(f);if(gone)URL.revokeObjectURL(u)}'+
+ 'function doc(n){return "<!doctype html><title>t</title><body><script>var r;try{r=eval(\'1+1\')}catch(e){r=e.name}top.postMessage(\''+"\"+n+\""+' ran \'+location.protocol+\' eval \'+r,\'*\')<\\/scr"+"ipt>"}'+
+ 'function pic(n,gone){var i=new Image,u=mk("<svg xmlns=\'http://www.w3.org/2000/svg\' width=\'9\' height=\'9\'><rect width=\'9\' height=\'9\'/></svg>","image/svg+xml");i.onload=function(){top.postMessage(n+" picture "+i.width,"*")};i.onerror=function(){top.postMessage(n+" picture failed","*")};i.src=u;if(gone)URL.revokeObjectURL(u)}'+
+ 'function all(n){put(n+" kept",mk(doc(n+" kept")));put(n+" revoked",mk(doc(n+" revoked")),true);pic(n);pic(n+" revoked",true);var u=mk("x","text/plain");URL.revokeObjectURL(u);fetch(u).then(function(){top.postMessage(n+" fetch of a revoked one worked","*")},function(e){top.postMessage(n+" fetch of a revoked one "+e.name,"*")})}';
+(0,eval)(MAKE);all('page');
+function sub(n,csp){var f=document.createElement('iframe');f.srcdoc=(csp?'<meta http-equiv="Content-Security-Policy" content="'+csp+'">':'')+'<body><script>'+MAKE.replace(/<\/scr/g,'<\\/scr')+';all("'+n+'")<\/script>';document.body.append(f)}
+sub('inside');sub('policy',"script-src 'unsafe-inline'");
+setTimeout(function(){var r;try{r=eval('1+1')}catch(e){r=e.name}say('the page around still evals '+r)},1500);
+</script></body>
+<script>onload=function(){var tries=0,want=[
+ "inside fetch of a revoked one TypeError",
+ "inside kept loaded",
+ "inside kept ran blob: eval 2",
+ "inside picture 9",
+ "inside revoked loaded",
+ "inside revoked picture failed",
+ "inside revoked ran blob: eval 2",
+ "page fetch of a revoked one TypeError",
+ "page kept loaded",
+ "page kept ran blob: eval 2",
+ "page picture 9",
+ "page revoked loaded",
+ "page revoked picture failed",
+ "page revoked ran blob: eval 2",
+ "policy fetch of a revoked one TypeError",
+ "policy kept loaded",
+ "policy kept ran blob: eval EvalError",
+ "policy picture 9",
+ "policy revoked loaded",
+ "policy revoked picture failed",
+ "policy revoked ran blob: eval EvalError",
+ "the page around still evals 2"
+ ];
+ (function look(){if(out.length<want.length&&++tries<60){setTimeout(look,100);return;}
+ for(var i=0;i<Math.max(out.length,want.length);i++)console.log((out[i]===want[i]?'PASS ':'FAIL ')+out[i]+(out[i]===want[i]?'':', Chrome: '+want[i]));})();};</script>

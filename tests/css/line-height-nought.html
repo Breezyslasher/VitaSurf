@@ -1,0 +1,40 @@
+<!doctype html>
+<!-- Letters are as tall as they are at a line height of 0: an inline's rectangle and what a box scrolls to. The expected lines are Chrome's. -->
+<script>var out=[];function note(s){out.push(s);}</script>
+<style>body{margin:0;font:20px sans-serif}.a{width:200px;margin:5px;line-height:0}.w{display:inline-block;width:9px;height:9px}</style><body><span id=ref>a</span><script>
+var tall=ref.getBoundingClientRect().height;function near(a,b){return Math.abs(a-b)<=1.5;}
+function say(q,top){return Math.round(q.width)===0&&!q.height?'none':!q.height?'flat':(near(q.height,tall)?'whole':q.height)}
+['<span>a</span>','<span></span>','<span> </span>','a<span></span>','<span><i></i></span>','<span><i>b</i></span>','<span><b class=w></b>q</span>','b<span><i>a</i></span>','<span>a</span><i></i>','a<br>b'].forEach(function(h,i){['visible','hidden','auto'].forEach(function(o){var d=document.createElement('div');d.className='a';d.style.overflow=o;d.innerHTML=h;document.body.appendChild(d);var t=d.getBoundingClientRect().top;note(''+i+' '+o+' '+(i===6?'':d.clientHeight+' '+(d.scrollHeight>0?'scrolls':0)+' '+[].map.call(d.querySelectorAll('span,i'),function(e){return say(e.getBoundingClientRect(),t)}).join(', ')))})})</script>
+<script>onload=function(){var want=[
+ "0 visible 0 scrolls whole",
+ "0 hidden 0 scrolls whole",
+ "0 auto 0 scrolls whole",
+ "1 visible 0 0 none",
+ "1 hidden 0 0 none",
+ "1 auto 0 0 none",
+ "2 visible 0 0 none",
+ "2 hidden 0 0 none",
+ "2 auto 0 0 none",
+ "3 visible 0 scrolls whole",
+ "3 hidden 0 scrolls whole",
+ "3 auto 0 scrolls whole",
+ "4 visible 0 0 none, none",
+ "4 hidden 0 0 none, none",
+ "4 auto 0 0 none, none",
+ "5 visible 0 scrolls whole, whole",
+ "5 hidden 0 scrolls whole, whole",
+ "5 auto 0 scrolls whole, whole",
+ "6 visible ",
+ "6 hidden ",
+ "6 auto ",
+ "7 visible 0 scrolls whole, whole",
+ "7 hidden 0 scrolls whole, whole",
+ "7 auto 0 scrolls whole, whole",
+ "8 visible 0 scrolls whole, whole",
+ "8 hidden 0 scrolls whole, whole",
+ "8 auto 0 scrolls whole, whole",
+ "9 visible 0 scrolls ",
+ "9 hidden 0 scrolls ",
+ "9 auto 0 scrolls "
+ ];
+ for(var i=0;i<Math.max(out.length,want.length);i++)console.log((out[i]===want[i]?'PASS ':'FAIL ')+out[i]+(out[i]===want[i]?'':', Chrome: '+want[i]));};</script>

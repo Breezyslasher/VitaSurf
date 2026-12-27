@@ -21,7 +21,20 @@ var task=NV.__vitaQueueTask||function(f){Promise.resolve().then(f);};
 var ET=REAL.EventTarget,EV=REAL.Event;
 var S=new WeakMap();		/* each object's own state */
 var CLEARKEY='org.w3.clearkey';
+var WIDEVINE='com.widevine.alpha';
 var INIT_TYPES=['cenc','keyids'];
+/* a CDM instance's key statuses, as cdm::KeyStatus has them */
+var KEYSTATUS=['usable','internal-error','expired','output-restricted',
+ 'output-downscaled','status-pending','released'];
+function widevineOn(){
+ return typeof NV.__vitaCdmAvailable==='function'&&NV.__vitaCdmAvailable();}
+function cdmFail(r){
+ var names=['TypeError','NotSupportedError','InvalidStateError',
+  'QuotaExceededError'];
+ var n=r&&typeof r.exception==='number'?(names[r.exception]||'InvalidStateError'):
+  'InvalidStateError';
+ return ex(n,(r&&r.error)||'Widevine failed');
+}
 var SCHEMES=['cenc','cbcs','cbcs-1-9'];
 /* the Common PSSH box's system ID (ISO/IEC 23001-7), whose version 1
    lists the key IDs */
@@ -169,20 +182,24 @@ function typeOk(t,kind){
  var m=/^\s*([a-z]+)\/([a-z0-9.+-]+)/i.exec(t);
  if(!m||m[1].toLowerCase()!==kind)return false;
  try{return !!EL.typeOk(t);}catch(e){return false;}}
+/* The robustness levels there are: Widevine's module decrypts in software,
+   and the frame is decoded outside it, so nothing above its first */
+function robustOk(ks,level){
+ return level===''||ks===WIDEVINE&&level==='SW_SECURE_DECODE';}
 /* Get Supported Capabilities for Audio/Video Type */
-function supportedCaps(list,kind){
+function supportedCaps(list,kind,ks){
  var out=[];
  for(var i=0;i<list.length;i++){
   var c=list[i];
   if(c.contentType==='')return null;
-  if(c.robustness!=='')continue;
+  if(!robustOk(ks,c.robustness))continue;
   if(c.encryptionScheme!==null&&SCHEMES.indexOf(c.encryptionScheme)<0)continue;
   if(!typeOk(c.contentType,kind))continue;
   out.push({contentType:c.contentType,encryptionScheme:c.encryptionScheme,
-   robustness:''});}
+   robustness:c.robustness});}
  return out;}
 /* Get Supported Configuration: what the system grants, or null */
-function supportedConfig(c){
+function supportedConfig(c,ks){
  var acc={label:c.label,initDataTypes:[],audioCapabilities:[],videoCapabilities:[],
   distinctiveIdentifier:'not-allowed',persistentState:'not-allowed',
   sessionTypes:['temporary']};
@@ -197,10 +214,10 @@ function supportedConfig(c){
  acc.sessionTypes=types.slice();
  if(!c.videoCapabilities.length&&!c.audioCapabilities.length)return null;
  if(c.videoCapabilities.length){
-  acc.videoCapabilities=supportedCaps(c.videoCapabilities,'video');
+  acc.videoCapabilities=supportedCaps(c.videoCapabilities,'video',ks);
   if(!acc.videoCapabilities||!acc.videoCapabilities.length)return null;}
  if(c.audioCapabilities.length){
-  acc.audioCapabilities=supportedCaps(c.audioCapabilities,'audio');
+  acc.audioCapabilities=supportedCaps(c.audioCapabilities,'audio',ks);
   if(!acc.audioCapabilities||!acc.audioCapabilities.length)return null;}
  return acc;}
 function request(keySystem,supportedConfigurations){
@@ -221,10 +238,11 @@ function request(keySystem,supportedConfigurations){
   'The supportedConfigurations parameter is empty.'));
  return new Promise(function(resolve,reject){
   task(function(){
-   if(ks!==CLEARKEY){reject(ex('NotSupportedError',
-    'Unsupported keySystem or supportedConfigurations.'));return;}
+   if(ks!==CLEARKEY&&!(ks===WIDEVINE&&widevineOn())){
+    reject(ex('NotSupportedError',
+     'Unsupported keySystem or supportedConfigurations.'));return;}
    for(var i=0;i<configs.length;i++){
-    var got=supportedConfig(configs[i]);
+    var got=supportedConfig(configs[i],ks);
     if(got){
      var a=Object.create(MediaKeySystemAccess.prototype);
      S.set(a,{is:{MediaKeySystemAccess:1},ks:ks,config:got});
@@ -249,9 +267,16 @@ members(MediaKeySystemAccess.prototype,{
   var me=this;
   return attempt(function(){
    var a=self(me,'MediaKeySystemAccess');
-   var k=Object.create(MediaKeys.prototype);
-   S.set(k,{is:{MediaKeys:1},config:a.config,keys:new Map(),els:new Set(),
-    sessions:new Set()});
+   var k=Object.create(MediaKeys.prototype),st={is:{MediaKeys:1},ks:a.ks,
+    config:a.config,keys:new Map(),els:new Set(),sessions:new Set()};
+   if(a.ks===WIDEVINE){
+    if(typeof NV.__vitaCdmCreate!=='function')
+     throw ex('NotSupportedError','Widevine is not available here.');
+    st.cdm=NV.__vitaCdmCreate();
+    if(!(st.cdm>0))
+     throw ex('NotSupportedError','Widevine could not be initialised.');
+   }
+   S.set(k,st);
    return k;});}});
 
 /* ---- MediaKeys ---- */
@@ -294,6 +319,7 @@ members(MediaKeys.prototype,{
    return false;});}});
 /* every usable key, to each element that holds these MediaKeys */
 function pushKeys(k,only){
+ if(k.ks===WIDEVINE)return;
  k.els.forEach(function(el){
   var id=EL.idOf(el);
   if(!id)return;
@@ -382,6 +408,23 @@ members(MediaKeySession.prototype,{
       S.get(s.mk).config.initDataTypes.indexOf(type)<0)
     throw ex('NotSupportedError',"Failed to execute 'generateRequest' on 'MediaKeySession': "+
      "The initialization data type '"+type+"' is not supported.");
+   if(S.get(s.mk).ks===WIDEVINE){
+    if(INIT_TYPES.indexOf(type)<0||
+       S.get(s.mk).config.initDataTypes.length&&
+       S.get(s.mk).config.initDataTypes.indexOf(type)<0)
+     throw ex('NotSupportedError',"Failed to execute 'generateRequest' on "+
+      "'MediaKeySession': The initialization data type '"+type+"' is not supported.");
+    var res=NV.__vitaCdmGenerate(S.get(s.mk).cdm,type,data.buffer);
+    if(!res||!res.ok)throw cdmFail(res);
+    s.requested=true;
+    s.id=res.sessionId;
+    s.callable=true;
+    (res.messages||[]).forEach(function(m){
+     var names=['license-request','license-renewal','license-release',
+      'individualization-request'];
+     fireOn(me,new MediaKeyMessageEvent('message',{
+      messageType:names[m[0]]||'license-request',message:m[1]}));});
+    return undefined;}
    var kids=type==='cenc'?kidsOfCenc(data):kidsOfKeyids(data);
    if(!kids||!kids.length)throw ex('NotSupportedError',"Failed to execute 'generateRequest' "+
     "on 'MediaKeySession': "+(type==='cenc'?'No supported PSSH box found.':
@@ -417,6 +460,18 @@ members(MediaKeySession.prototype,{
     "'MediaKeySession': The session is not yet initialized.");
    var u=bytesOf(response);
    if(!u.length)throw fail('MediaKeySession','update','The response parameter is empty.');
+   if(S.get(s.mk).ks===WIDEVINE){
+    var r=NV.__vitaCdmUpdate(S.get(s.mk).cdm,s.id,u.buffer);
+    if(!r||!r.ok)throw cdmFail(r);
+    var list=[],kids=[];
+    (r.keys||[]).forEach(function(k){
+     var kid=new Uint8Array(k[0]);
+     list.push([kid,KEYSTATUS[k[1]]||'internal-error']);
+     kids.push(hex(kid));});
+    S.get(s.statuses).list=list;
+    s.kids=kids;
+    fireOn(me,new EV('keystatuseschange'));
+    return undefined;}
    var set=null;
    try{set=JSON.parse(new REAL.TextDecoder('utf-8',{fatal:true}).decode(u));}catch(e){}
    var keys=set&&Array.isArray(set.keys)?set.keys:null,got=[];
@@ -449,6 +504,12 @@ members(MediaKeySession.prototype,{
     s.closed=true;S.get(s.mk).sessions.delete(me);
     s.resolveClosed('closed-by-application');
     return undefined;}
+   if(S.get(s.mk).ks===WIDEVINE){
+    s.closing=true;
+    if(typeof NV.__vitaCdmClose==='function')try{
+     NV.__vitaCdmClose(S.get(s.mk).cdm,s.id);}catch(e){}
+    sessionClose(me,s,'closed-by-application');
+    return undefined;}
    s.closing=true;
    return new Promise(function(resolve){
     task(function(){sessionClose(me,s,'closed-by-application');resolve();});});});},
@@ -461,7 +522,11 @@ members(MediaKeySession.prototype,{
    if(!s.callable)throw ex('InvalidStateError',"Failed to execute 'remove' on "+
     "'MediaKeySession': The session is not yet initialized.");
    /* a temporary session's keys are released, and it stays open */
-   var k=S.get(s.mk),list=s.kids.map(function(h){
+   var k=S.get(s.mk);
+   /* the module is not told, so its keys are not said to be released */
+   if(k.ks===WIDEVINE)throw ex('NotSupportedError',"Failed to execute 'remove' on "+
+    "'MediaKeySession': Not supported for this key system; close() ends the session.");
+   var list=s.kids.map(function(h){
     return [k.keys.get(h).kid.slice(),'released'];});
    s.kids.forEach(function(h){k.keys.delete(h);});
    s.kids=[];
@@ -522,6 +587,10 @@ members(MediaEncryptedEvent.prototype,{
  get initData(){return self(this,'MediaEncryptedEvent').d;}});
 
 /* ---- what the element's side asks of the unit ---- */
+function setCdm(el,handle){
+ var id=EL.idOf(el);
+ if(id&&typeof NV.__vitaMseCdm==='function')NV.__vitaMseCdm(id,handle||0);
+}
 /* HTMLMediaElement's setMediaKeys */
 Object.defineProperty(NV,'__vitaEmeSetKeys',{configurable:true,value:function(el,mk){
  if(mk!==null&&!(S.get(mk)&&S.get(mk).is.MediaKeys))
@@ -534,14 +603,19 @@ Object.defineProperty(NV,'__vitaEmeSetKeys',{configurable:true,value:function(el
    "'HTMLMediaElement': The MediaKeys object is already in use by another media element."));
  return new Promise(function(resolve){
   task(function(){
-   if(cur)S.get(cur).els.delete(el);
-   if(mk){EL.keys.set(el,mk);S.get(mk).els.add(el);pushKeys(S.get(mk));}
+   if(cur){S.get(cur).els.delete(el);
+    if(S.get(cur).ks===WIDEVINE)setCdm(el,0);}
+   if(mk){EL.keys.set(el,mk);S.get(mk).els.add(el);
+    if(S.get(mk).ks===WIDEVINE)setCdm(el,S.get(mk).cdm);
+    else pushKeys(S.get(mk));}
    else EL.keys.delete(el);
    resolve();});});}});
 /* a Media Source attached to an element that holds MediaKeys */
 Object.defineProperty(NV,'__vitaEmeAttached',{configurable:true,value:function(el){
  var mk=EL.keys.get(el);
- if(mk)pushKeys(S.get(mk));}});
+ if(!mk)return;
+ if(S.get(mk).ks===WIDEVINE)setCdm(el,S.get(mk).cdm);
+ else pushKeys(S.get(mk));}});
 /* initialization data an appended segment had */
 Object.defineProperty(NV,'__vitaEmeEncrypted',{configurable:true,value:function(el,type,data){
  var e=new MediaEncryptedEvent('encrypted',{initDataType:type,initData:data});

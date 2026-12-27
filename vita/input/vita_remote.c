@@ -100,13 +100,19 @@ void vita_remote_tick(void)
 	FILE *f;
 	size_t n;
 
-	if (!vita_flag_at_start(VITA_FLAG_REMOTE))
+	if (!vita_flag_saved(VITA_FLAG_REMOTE)) {
+		if (said) {
+			said = false;
+			vita_log("remote: taking no more commands");
+			vita_surface_crash_on_hang(false);
+		}
 		return;
+	}
 	if (!said) {
 		said = true;
 		vita_log("remote: taking commands from %s; a freeze of a minute "
 			 "and a half ends in a crash dump", VITASURF_REMOTE_CMD);
-		vita_surface_crash_on_hang();
+		vita_surface_crash_on_hang(true);
 	}
 	f = fopen(VITASURF_REMOTE_CMD, "rb");
 	if (f == NULL)

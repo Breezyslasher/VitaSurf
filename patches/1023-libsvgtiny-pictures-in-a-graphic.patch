@@ -1,0 +1,366 @@
+diff --git a/include/svgtiny.h b/include/svgtiny.h
+index 9a559c3..b29df40 100644
+--- a/include/svgtiny.h
++++ b/include/svgtiny.h
+@@ -83,7 +83,27 @@ enum svgtiny_join {
+ 	svgtiny_JOIN_BEVEL
+ };
+ 
++/**
++ * A picture inside a graphic, an <image> (VitaSurf). How it fits its box
++ * hangs on its own size, which whoever draws it knows.
++ */
++struct svgtiny_image {
++	char *href;		/**< its address, as it is written */
++	/** its box, a side below 0 being the picture's own, and what takes
++	 * it to the diagram's units: x' = m[0] x + m[2] y + m[4] and
++	 * y' = m[1] x + m[3] y + m[5] */
++	float x, y, width, height;
++	float matrix[6];
++	/** preserveAspectRatio: which part shows, 0 to 1; whether it is
++	 * stretched to its box; and whether it covers it */
++	float align_x, align_y;
++	bool stretch, slice;
++};
++
+ struct svgtiny_shape {
++	/** the picture this is in place of a path or a run of text; its
++	 * opacity is fill_opacity */
++	struct svgtiny_image *image;
+ 	float *path;
+ 	unsigned int path_length;
+ 	char *text;
+diff --git a/src/svgtiny.c b/src/svgtiny.c
+index bb66b3d..de7c331 100644
+--- a/src/svgtiny.c
++++ b/src/svgtiny.c
+@@ -2267,18 +2267,19 @@ svgtiny_parse_switch(dom_element *element, struct svgtiny_parse_state *state)
+ 	return code;
+ }
+ 
+-/* library internal interface */
+-void svgtiny_apply_viewbox(dom_element *element, dom_string *view_box,
+-		float width, float height, struct svgtiny_parse_state *state)
++/**
++ * Read an element's preserveAspectRatio.
++ *
++ * \return false for "none"
++ */
++bool svgtiny_parse_fit(dom_element *element,
++		struct svgtiny_parse_state *state, float *align_x,
++		float *align_y, bool *slice_out)
+ {
+-	/* the viewBox to a box of the given size at the origin */
+ 	dom_string *par = NULL;
+-	float box[4], sx, sy, ax = 0.5f, ay = 0.5f;
++	float ax = 0.5f, ay = 0.5f;
+ 	bool none = false, slice = false;
+ 
+-	if (svgtiny_parse_viewbox_params(dom_string_data(view_box),
+-			dom_string_byte_length(view_box), box) != svgtiny_OK)
+-		return;
+ 	if (dom_element_get_attribute(element,
+ 			state->interned_preserveAspectRatio, &par) ==
+ 			DOM_NO_ERR && par != NULL) {
+@@ -2303,6 +2304,24 @@ void svgtiny_apply_viewbox(dom_element *element, dom_string *view_box,
+ 		}
+ 		dom_string_unref(par);
+ 	}
++	*align_x = ax;
++	*align_y = ay;
++	*slice_out = slice;
++	return !none;
++}
++
++/* library internal interface */
++void svgtiny_apply_viewbox(dom_element *element, dom_string *view_box,
++		float width, float height, struct svgtiny_parse_state *state)
++{
++	/* the viewBox to a box of the given size at the origin */
++	float box[4], sx, sy, ax, ay;
++	bool none, slice;
++
++	if (svgtiny_parse_viewbox_params(dom_string_data(view_box),
++			dom_string_byte_length(view_box), box) != svgtiny_OK)
++		return;
++	none = !svgtiny_parse_fit(element, state, &ax, &ay, &slice);
+ 	sx = width / box[2];
+ 	sy = height / box[3];
+ 	if (!none)
+@@ -2459,6 +2478,102 @@ svgtiny_parse_use(dom_element *use, struct svgtiny_parse_state state)
+ 	return res;
+ }
+ 
++/* library internal interface */
++void svgtiny_image_free(struct svgtiny_image *image)
++{
++	if (image != NULL)
++		free(image->href);
++	free(image);
++}
++
++/**
++ * Parse an <image> element node (VitaSurf): a shape of its own, which the
++ * caller paints the picture in the place of.
++ */
++static svgtiny_code
++svgtiny_parse_image(dom_element *element, struct svgtiny_parse_state state)
++{
++	float x = 0, y = 0, width = -1, height = -1, *p;
++	struct svgtiny_parse_internal_operation ops[] = {
++		{ state.interned_x, SVGTIOP_LENGTH, &state.viewport_width,
++			&x },
++		{ state.interned_y, SVGTIOP_LENGTH, &state.viewport_height,
++			&y },
++		{ state.interned_width, SVGTIOP_LENGTH, &state.viewport_width,
++			&width },
++		{ state.interned_height, SVGTIOP_LENGTH,
++			&state.viewport_height, &height },
++		{ NULL, SVGTIOP_NONE, NULL, NULL },
++	};
++	struct svgtiny_shape *shape;
++	struct svgtiny_image *image;
++	dom_string *href;
++	svgtiny_code code;
++
++	svgtiny_parse_attributes(element, &state, ops);
++	svgtiny_parse_paint_attributes(element, &state);
++	svgtiny_parse_transform_attributes(element, &state);
++	if (width == 0 || height == 0 || state.undisplayed)
++		return svgtiny_OK;
++
++	/* its box, for what is asked where it is, or clipped by its own */
++	p = malloc(13 * sizeof(*p));
++	if (p == NULL)
++		return svgtiny_OUT_OF_MEMORY;
++	p[0] = svgtiny_PATH_MOVE;
++	p[3] = p[6] = p[9] = svgtiny_PATH_LINE;
++	p[12] = svgtiny_PATH_CLOSE;
++	p[1] = p[10] = x;
++	p[2] = p[5] = y;
++	p[4] = p[7] = x + (width > 0 ? width : 0);
++	p[8] = p[11] = y + (height > 0 ? height : 0);
++	if (state.geometry || state.diagram->hits)
++		return svgtiny_add_path(p, 13, &state);
++	/* a mask is of shapes alone */
++	if ((state.in_mask && !state.in_tile) || state.opacity <= 0.002f ||
++			state.hidden) {
++		free(p);
++		return svgtiny_OK;
++	}
++	code = svgtiny_apply_clip(&state, p, 13);
++	free(p);
++	if (code != svgtiny_OK)
++		return code;
++
++	href = svgtiny_href(element, &state);
++	if (href == NULL)
++		return svgtiny_OK;
++	image = calloc(1, sizeof(*image));
++	if (image != NULL)
++		image->href = strndup(dom_string_data(href),
++				dom_string_byte_length(href));
++	dom_string_unref(href);
++	if (image == NULL || image->href == NULL ||
++			(shape = svgtiny_add_shape(&state)) == NULL) {
++		svgtiny_image_free(image);
++		return svgtiny_OUT_OF_MEMORY;
++	}
++	image->x = x;
++	image->y = y;
++	image->width = width;
++	image->height = height;
++	image->matrix[0] = state.ctm.a;
++	image->matrix[1] = state.ctm.b;
++	image->matrix[2] = state.ctm.c;
++	image->matrix[3] = state.ctm.d;
++	image->matrix[4] = state.ctm.e;
++	image->matrix[5] = state.ctm.f;
++	image->stretch = !svgtiny_parse_fit(element, &state, &image->align_x,
++			&image->align_y, &image->slice);
++	shape->image = image;
++	shape->fill = svgtiny_TRANSPARENT;
++	shape->stroke = svgtiny_TRANSPARENT;
++	shape->fill_opacity = state.opacity;
++	shape->clip = state.clip;
++	state.diagram->shape_count++;
++	return svgtiny_OK;
++}
++
+ /* library internal interface */
+ svgtiny_code
+ svgtiny_parse_children(dom_element *element, struct svgtiny_parse_state *state)
+@@ -2538,6 +2653,7 @@ static bool svgtiny_element_extent(dom_element *element,
+ 		free(s->path);
+ 		free(s->text);
+ 		free(s->text_track);
++		svgtiny_image_free(s->image);
+ 	}
+ 	free(scratch.shape);
+ 	return found;
+@@ -2590,6 +2706,9 @@ parse_element(dom_element *element, struct svgtiny_parse_state *state)
+ 		code = svgtiny_parse_text(element, *state);
+ 	} else if (dom_string_caseless_isequal(state->interned_use, nodename)) {
+ 		code = svgtiny_parse_use(element, *state);
++	} else if (dom_string_caseless_isequal(state->interned_image,
++			nodename)) {
++		code = svgtiny_parse_image(element, *state);
+ 	}
+ 	dom_string_unref(nodename);
+ 	return code;
+@@ -2876,6 +2995,7 @@ initialise_parse_state(struct svgtiny_parse_state *state,
+ 	state->geometry = false;
+ 	state->extent = NULL;
+ 	state->in_mask = false;
++	state->in_tile = false;
+ 	state->owner = diagram;
+ 	state->depth = 0;
+ 	state->measured = NULL;
+@@ -3142,6 +3262,7 @@ void svgtiny_free(struct svgtiny_diagram *svg)
+ 		free(svg->shape[i].path);
+ 		free(svg->shape[i].text);
+ 		free(svg->shape[i].text_track);
++		svgtiny_image_free(svg->shape[i].image);
+ 	}
+ 
+ 	free(svg->shape);
+diff --git a/src/svgtiny_gradient.c b/src/svgtiny_gradient.c
+index f1bc817..c29d894 100644
+--- a/src/svgtiny_gradient.c
++++ b/src/svgtiny_gradient.c
+@@ -656,6 +656,7 @@ static void scratch_free(struct svgtiny_diagram *scratch)
+ 		free(scratch->shape[i].path);
+ 		free(scratch->shape[i].text);
+ 		free(scratch->shape[i].text_track);
++		svgtiny_image_free(scratch->shape[i].image);
+ 	}
+ 	free(scratch->shape);
+ }
+@@ -1108,6 +1109,7 @@ static svgtiny_code pattern_fill(dom_element *element, const float *p,
+ 		tile.diagram = &t.drawing;
+ 		tile.clip = NULL;
+ 		tile.in_mask = true;	/* lines as shapes */
++		tile.in_tile = true;
+ 		if (view_box != NULL)
+ 			svgtiny_apply_viewbox(element, view_box, w, h, &tile);
+ 		else if (inside)
+diff --git a/src/svgtiny_internal.h b/src/svgtiny_internal.h
+index 1536da3..a83337b 100644
+--- a/src/svgtiny_internal.h
++++ b/src/svgtiny_internal.h
+@@ -136,6 +136,7 @@ struct svgtiny_parse_state {
+ 	 * filter to know what it is of; NULL when nothing asks */
+ 	struct svgtiny_extent *extent;
+ 	bool in_mask;	/* what is read is a mask's, which is of shapes */
++	bool in_tile;	/* or a tile's, to see whether it is of them */
+ 
+ 	enum svgtiny_cap stroke_cap;
+ 	enum svgtiny_join stroke_join;
+@@ -209,6 +210,10 @@ void svgtiny_parse_transform_attributes(dom_element *node,
+ 		struct svgtiny_parse_state *state);
+ svgtiny_code svgtiny_parse_children(dom_element *element,
+ 		struct svgtiny_parse_state *state);
++void svgtiny_image_free(struct svgtiny_image *image);
++bool svgtiny_parse_fit(dom_element *element,
++		struct svgtiny_parse_state *state, float *align_x,
++		float *align_y, bool *slice);
+ void svgtiny_apply_viewbox(dom_element *element, dom_string *view_box,
+ 		float width, float height, struct svgtiny_parse_state *state);
+ 
+@@ -222,6 +227,8 @@ svgtiny_code svgtiny_parse_attributes(dom_element *node,
+ 		struct svgtiny_parse_state *state,
+ 		struct svgtiny_parse_internal_operation *ops);
+ 
++/** An element's href or xlink:href, a reference, or NULL (VitaSurf). */
++dom_string *svgtiny_href(dom_element *node, struct svgtiny_parse_state *state);
+ svgtiny_code svgtiny_parse_element_from_href(dom_element *node,
+ 		struct svgtiny_parse_state *state, dom_element **element);
+ svgtiny_code svgtiny_parse_poly_points(const char *data, size_t datalen,
+diff --git a/src/svgtiny_parse.c b/src/svgtiny_parse.c
+index b0e3cbf..e563924 100644
+--- a/src/svgtiny_parse.c
++++ b/src/svgtiny_parse.c
+@@ -2635,6 +2635,26 @@ svgtiny_parse_attributes(dom_element *node,
+ }
+ 
+ 
++/* library internal interface */
++dom_string *svgtiny_href(dom_element *node, struct svgtiny_parse_state *state)
++{
++	dom_string *attr = NULL, *ns = NULL;
++
++	if (dom_element_get_attribute(node, state->interned_href, &attr) !=
++			DOM_NO_ERR)
++		return NULL;
++	if (attr != NULL)
++		return attr;
++	if (dom_string_create_interned((const uint8_t *) XLINK_NS,
++			strlen(XLINK_NS), &ns) != DOM_NO_ERR || ns == NULL)
++		return NULL;
++	if (dom_element_get_attribute_ns(node, ns, state->interned_href,
++			&attr) != DOM_NO_ERR)
++		attr = NULL;
++	dom_string_unref(ns);
++	return attr;
++}
++
+ /**
+  * parses href attribute contents as a url fragment and finds matching element
+  *
+@@ -2648,40 +2668,14 @@ svgtiny_parse_element_from_href(dom_element *node,
+ 				struct svgtiny_parse_state *state,
+ 				dom_element **element)
+ {
+-	dom_exception exc;
+-	dom_string *attr;
++	dom_string *attr = svgtiny_href(node, state);
+ 	svgtiny_code res;
+ 	const char *url;
+ 
+-	/* attempt to get href in default namespace */
+-	exc = dom_element_get_attribute(node, state->interned_href, &attr);
+-	if (exc != DOM_NO_ERR) {
+-		return svgtiny_LIBDOM_ERROR;
+-	}
+-
+ 	if (attr == NULL) {
+-		dom_string *xmlns_xlink;
+-		exc = dom_string_create_interned((const uint8_t *)XLINK_NS,
+-						 strlen(XLINK_NS),
+-						 &xmlns_xlink);
+-		if (exc != DOM_NO_ERR || xmlns_xlink == NULL) {
+-			return svgtiny_LIBDOM_ERROR;
+-		}
+-
+-		/* attempt to get href attribute in xlink namespace */
+-		exc = dom_element_get_attribute_ns(node,
+-						   xmlns_xlink,
+-						   state->interned_href,
+-						   &attr);
+-		dom_string_unref(xmlns_xlink);
+-		if (exc != DOM_NO_ERR) {
+-			return svgtiny_LIBDOM_ERROR;
+-		}
+-		if (attr == NULL) {
+-			/* no href attribute */
+-			*element = NULL;
+-			return svgtiny_OK;
+-		}
++		/* no href attribute */
++		*element = NULL;
++		return svgtiny_OK;
+ 	}
+ 
+ 	url = dom_string_data(attr);
+diff --git a/src/svgtiny_strings.h b/src/svgtiny_strings.h
+index c962cef..0f672a7 100644
+--- a/src/svgtiny_strings.h
++++ b/src/svgtiny_strings.h
+@@ -52,6 +52,7 @@ SVGTINY_STRING_ACTION(gradientUnits)
+ SVGTINY_STRING_ACTION(gradientTransform)
+ SVGTINY_STRING_ACTION(userSpaceOnUse)
+ SVGTINY_STRING_ACTION(use)
++SVGTINY_STRING_ACTION(image)
+ SVGTINY_STRING_ACTION(class)
+ SVGTINY_STRING_ACTION(id)
+ SVGTINY_STRING_ACTION2(stroke_width,stroke-width)

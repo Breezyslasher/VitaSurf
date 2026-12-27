@@ -61,8 +61,9 @@ bool backend_video_supported(enum media_codec c, int profile, int level,
 	if (c != MC_H264) {
 		return false;
 	}
-	/* as the Vita's decoder: up to 1920x1088 */
-	return width <= 1920 && height <= 1088;
+	/* as the Vita's decoder: up to 1920x1088, either way up */
+	return (width <= 1920 && height <= 1088) ||
+		(width <= 1088 && height <= 1920);
 }
 
 bool backend_audio_supported(enum media_codec c)

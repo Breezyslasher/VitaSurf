@@ -1,0 +1,51 @@
+<!doctype html>
+<!-- getClientRects has a rectangle for a box of no size, which jQuery's :visible goes by, and none for what has no box. The expected lines are Chrome's. -->
+<script>var out=[];function note(s){out.push(s);}</script>
+<style>body{margin:0;font:20px DejaVu Sans}</style><body><div id=q><p style="display:none"><b>x</b></p><p style="display:contents"><b></b></p><br>a<br><span hidden></span><map><area></map><video></video><picture><img></picture><canvas width=0 height=0></canvas><input type=hidden><input type=checkbox style="appearance:none;margin:0;width:0;height:0"><template><i></i></template><script></script><style></style><noscript>x</noscript><table><tbody></tbody><tr><td></td></tr></table><datalist></datalist><iframe style="width:0;height:0;border:0"></iframe><dialog></dialog><ul><li style="height:0"></li></ul><p style="visibility:hidden;margin:0"></p><p style="margin:0"></p><a href=x></a><label></label><svg width=0 height=0><g></g></svg><hr style="border:0;margin:0"><progress style="width:0;height:0"></progress><span style="float:left"></span><span style="position:fixed"></span></div><script>
+[].forEach.call(document.querySelectorAll('#q *,head,title,style,html'),function(e,i){note(''+i+' '+e.tagName+' '+e.getClientRects().length+' '+(e.offsetWidth>0)+(e.offsetHeight>0))})</script>
+<script>onload=function(){var tries=0,want=[
+ "0 HTML 1 truetrue",
+ "1 HEAD 0 falsefalse",
+ "2 STYLE 0 falsefalse",
+ "3 P 0 falsefalse",
+ "4 B 0 falsefalse",
+ "5 P 0 falsefalse",
+ "6 B 1 falsetrue",
+ "7 BR 1 falsefalse",
+ "8 BR 1 falsefalse",
+ "9 SPAN 0 falsefalse",
+ "10 MAP 1 falsetrue",
+ "11 AREA 0 falsefalse",
+ "12 VIDEO 1 truetrue",
+ "13 PICTURE 1 falsetrue",
+ "14 IMG 1 falsefalse",
+ "15 CANVAS 1 falsefalse",
+ "16 INPUT 0 falsefalse",
+ "17 INPUT 1 falsefalse",
+ "18 TEMPLATE 0 falsefalse",
+ "19 SCRIPT 0 falsefalse",
+ "20 STYLE 0 falsefalse",
+ "21 NOSCRIPT 0 falsefalse",
+ "22 TABLE 1 truetrue",
+ "23 TBODY 1 truefalse",
+ "24 TBODY 1 truetrue",
+ "25 TR 1 truetrue",
+ "26 TD 1 truetrue",
+ "27 DATALIST 0 falsefalse",
+ "28 IFRAME 1 falsefalse",
+ "29 DIALOG 0 falsefalse",
+ "30 UL 1 truefalse",
+ "31 LI 1 truefalse",
+ "32 P 1 truefalse",
+ "33 P 1 truefalse",
+ "34 A 1 falsetrue",
+ "35 LABEL 1 falsetrue",
+ "36 svg 1 falsefalse",
+ "37 g 1 falsefalse",
+ "38 HR 1 truefalse",
+ "39 PROGRESS 1 falsefalse",
+ "40 SPAN 1 falsefalse",
+ "41 SPAN 1 falsefalse"
+ ];
+ (function look(){if(out.length<want.length&&++tries<60){setTimeout(look,100);return;}
+ for(var i=0;i<Math.max(out.length,want.length);i++)console.log((out[i]===want[i]?'PASS ':'FAIL ')+out[i]+(out[i]===want[i]?'':', Chrome: '+want[i]));})();};</script>

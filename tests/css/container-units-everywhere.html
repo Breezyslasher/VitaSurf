@@ -1,0 +1,57 @@
+<!doctype html>
+<!-- Container query units in every property that takes a length, and in math functions, against the element's container (VitaSurf): they had been the viewport's in all but font-size. The expected lines are Chrome's. -->
+<script>var out=[];function note(s){out.push(s);}</script>
+<style>body{margin:0;font:16px sans-serif}.o{container-type:size;width:600px;height:200px}.i{container-type:inline-size;width:300px}.o,.i{position:relative}.x{position:absolute;display:grid;font-size:16px}</style>
+<div class=o><div class=i id=h></div></div><div id=n></div><script>var P=[["width", "50cqw"], ["height", "50cqh"], ["min-width", "10cqi"], ["max-width", "30cqw"], ["min-height", "10cqb"], ["max-height", "30cqmin"], ["margin", "1cqw 2cqh 3cqmin 4cqmax"], ["padding", "1cqw 2cqh"], ["border", "1cqw solid"], ["border-radius", "2cqw 5cqh"], ["letter-spacing", "1cqw"], ["word-spacing", "1cqw"], ["line-height", "10cqw"], ["font-size", "5cqw"], ["font-size", "5cqh"], ["font-size", "calc(4px + 5cqmin)"], ["text-indent", "5cqw"], ["gap", "2cqw 3cqh"], ["gap", "calc(1px + 2cqw) 3cqh"], ["transform", "translate(10cqw, 10cqh)"], ["box-shadow", "1cqw 1cqh 2cqw 3cqw red"], ["text-shadow", "1cqw 1cqh 2cqw red"], ["background-size", "10cqw 20cqh"], ["background-position", "10cqw 20cqh"], ["object-position", "10cqw 20cqh"], ["outline-offset", "1cqw"], ["border-spacing", "1cqw 2cqh"], ["flex-basis", "20cqw"], ["grid-template-columns", "10cqw 20cqh minmax(5cqw, 10cqw)"], ["grid-template-columns", "calc(10cqw + 1px) 1fr"], ["width", "calc(100% - 10cqw)"], ["width", "min(10cqw, 100px)"], ["width", "clamp(10px, 50cqw, 20cqh)"], ["border-radius", "calc(1px + 2cqw)"], ["border-radius", "calc(1% + 2cqw)"], ["padding", "calc(1em + 2cqw)"], ["transform-origin", "1cqw 2cqh"], ["vertical-align", "2cqw"], ["stroke-width", "2cqw"], ["text-underline-offset", "1cqw"], ["text-decoration-thickness", "1cqw"], ["column-width", "10cqw"], ["clip-path", "inset(1cqw 2cqh)"], ["clip-path", "circle(10cqw)"], ["inset", "1cqw 2cqh auto auto"]];
+function sh(p){return p=='margin'?['margin-top','margin-right','margin-bottom','margin-left']:p=='padding'?['padding-top','padding-right']:p=='border'?['border-top-width']:p=='border-radius'?['border-top-left-radius']:p=='gap'?['row-gap','column-gap']:p=='inset'?['top','right']:p=='scroll-margin'?['scroll-margin-top']:[p]}
+var h=document.getElementById('h');P.forEach(function(p){var e=document.createElement('div');e.className='x';e.style.cssText=p[0]+':'+p[1];h.appendChild(e)});
+addEventListener('load',function(){setTimeout(function(){P.forEach(function(p,i){note(''+p.join(' ')+' = '+sh(p[0]).map(function(q){return getComputedStyle(h.children[i]).getPropertyValue(q)}).join(' | '))})},300)})</script>
+<script>onload=function(){var tries=0,want=[
+ "width 50cqw = 150px",
+ "height 50cqh = 100px",
+ "min-width 10cqi = 30px",
+ "max-width 30cqw = 90px",
+ "min-height 10cqb = 20px",
+ "max-height 30cqmin = 60px",
+ "margin 1cqw 2cqh 3cqmin 4cqmax = 3px | 4px | 6px | 12px",
+ "padding 1cqw 2cqh = 3px | 4px",
+ "border 1cqw solid = 3px",
+ "border-radius 2cqw 5cqh = 6px",
+ "letter-spacing 1cqw = 3px",
+ "word-spacing 1cqw = 3px",
+ "line-height 10cqw = 30px",
+ "font-size 5cqw = 15px",
+ "font-size 5cqh = 10px",
+ "font-size calc(4px + 5cqmin) = 14px",
+ "text-indent 5cqw = 15px",
+ "gap 2cqw 3cqh = 6px | 6px",
+ "gap calc(1px + 2cqw) 3cqh = 7px | 6px",
+ "transform translate(10cqw, 10cqh) = matrix(1, 0, 0, 1, 30, 20)",
+ "box-shadow 1cqw 1cqh 2cqw 3cqw red = rgb(255, 0, 0) 3px 2px 6px 9px",
+ "text-shadow 1cqw 1cqh 2cqw red = rgb(255, 0, 0) 3px 2px 6px",
+ "background-size 10cqw 20cqh = 30px 40px",
+ "background-position 10cqw 20cqh = 30px 40px",
+ "object-position 10cqw 20cqh = 30px 40px",
+ "outline-offset 1cqw = 3px",
+ "border-spacing 1cqw 2cqh = 3px 4px",
+ "flex-basis 20cqw = 60px",
+ "grid-template-columns 10cqw 20cqh minmax(5cqw, 10cqw) = 30px 40px 30px",
+ "grid-template-columns calc(10cqw + 1px) 1fr = 31px 0px",
+ "width calc(100% - 10cqw) = 270px",
+ "width min(10cqw, 100px) = 30px",
+ "width clamp(10px, 50cqw, 20cqh) = 40px",
+ "border-radius calc(1px + 2cqw) = 7px",
+ "border-radius calc(1% + 2cqw) = calc(1% + 6px)",
+ "padding calc(1em + 2cqw) = 22px | 22px",
+ "transform-origin 1cqw 2cqh = 3px 4px",
+ "vertical-align 2cqw = 6px",
+ "stroke-width 2cqw = 6px",
+ "text-underline-offset 1cqw = 3px",
+ "text-decoration-thickness 1cqw = 3px",
+ "column-width 10cqw = 30px",
+ "clip-path inset(1cqw 2cqh) = inset(3px 4px)",
+ "clip-path circle(10cqw) = circle(30px)",
+ "inset 1cqw 2cqh auto auto = 3px | 4px"
+ ];
+ (function look(){if(out.length<want.length&&++tries<60){setTimeout(look,100);return;}
+ for(var i=0;i<Math.max(out.length,want.length);i++)console.log((out[i]===want[i]?'PASS ':'FAIL ')+out[i]+(out[i]===want[i]?'':', Chrome: '+want[i]));})();};</script>

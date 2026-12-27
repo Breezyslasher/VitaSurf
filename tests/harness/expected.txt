@@ -1,5 +1,4 @@
 tests/forms/script-form.html    driven by script-form-test.sh
 tests/dom/key-events.html      needs typing; it reports what it saw (tests/forms drives keys)
 tests/dom/scroll-event.html    the monkey frontend has no view that scrolls
-tests/dom/webcrypto.html       vita/js/subtle.c needs mbedTLS 3, and the harness stubs it out
 tests/js/atomics-wait-async.html  needs a cross-origin isolated page, which VitaSurf makes none

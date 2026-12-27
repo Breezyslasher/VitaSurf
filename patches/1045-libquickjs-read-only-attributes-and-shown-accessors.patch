@@ -1,0 +1,194 @@
+diff --git a/quickjs.c b/quickjs.c
+index aa0f66a..e81af50 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -922,7 +922,8 @@ typedef struct JSFunctionBytecode {
+     uint8_t super_allowed : 1;
+     uint8_t arguments_allowed : 1;
+     uint8_t backtrace_barrier : 1; /* stop backtrace on this function */
+-    /* XXX: 5 bits available */
++    uint8_t own_setter : 1; /* VitaSurf: see JS_SetOwnSetter */
++    /* XXX: 4 bits available */
+     uint8_t *byte_code_buf; /* (self pointer) */
+     int byte_code_len;
+     JSAtom func_name;
+@@ -11395,11 +11396,65 @@ static int delete_property(JSContext *ctx, JSObject *p, JSAtom atom)
+     return true;
+ }
+ 
++/* VitaSurf: whether a function is of the browser's own script */
++static bool js_own_code(JSContext *ctx, const JSFunctionBytecode *b)
++{
++    JSAtomStruct *a;
++
++    if (b->filename == JS_ATOM_NULL || __JS_AtomIsTaggedInt(b->filename))
++        return false;
++    a = ctx->rt->atom_array[b->filename];
++    return !a->is_wide_char &&
++        ((a->len >= 8 && !memcmp(str8(a), "<prelude", 8)) ||
++         (a->len == 6 && !memcmp(str8(a), "<intl>", 6)));
++}
++
++/* VitaSurf: whether a page's script is what runs now; under a native, when
++ * through, what called it */
++static bool js_page_runs(JSContext *ctx, bool through)
++{
++    JSStackFrame *sf;
++
++    for (sf = ctx->rt->current_stack_frame; sf; sf = sf->prev_frame) {
++        JSObject *p;
++
++        if (JS_VALUE_GET_TAG(sf->cur_func) != JS_TAG_OBJECT)
++            return false;
++        p = JS_VALUE_GET_OBJ(sf->cur_func);
++        if (js_class_has_bytecode(p->class_id))
++            return !js_own_code(ctx, p->u.func.function_bytecode);
++        if (!through)
++            return false;
++    }
++    return false;
++}
++
++static inline bool js_is_own_setter(JSObject *p)
++{
++    return p->class_id == JS_CLASS_BYTECODE_FUNCTION &&
++        p->u.func.function_bytecode->own_setter;
++}
++
++/* VitaSurf: see quickjs.h */
++void JS_SetOwnSetter(JSContext *ctx, JSValueConst func)
++{
++    JSObject *p;
++
++    if (JS_VALUE_GET_TAG(func) != JS_TAG_OBJECT)
++        return;
++    p = JS_VALUE_GET_OBJ(func);
++    if (p->class_id == JS_CLASS_BYTECODE_FUNCTION)
++        p->u.func.function_bytecode->own_setter = 1;
++}
++
+ static int call_setter(JSContext *ctx, JSObject *setter,
+                        JSValueConst this_obj, JSValue val, int flags)
+ {
+     JSValue ret, func;
+-    if (likely(setter)) {
++    /* one the browser writes a read-only attribute through is none to a
++       page (VitaSurf) */
++    if (likely(setter) &&
++        likely(!js_is_own_setter(setter) || !js_page_runs(ctx, false))) {
+         func = JS_MKPTR(JS_TAG_OBJECT, setter);
+         /* Note: the field could be removed in the setter */
+         func = js_dup(func);
+@@ -13422,6 +13477,43 @@ static void js_make_method(JSContext *ctx, JSValueConst f)
+     p->is_constructor = false;
+ }
+ 
++/*
++ * VitaSurf: an accessor of the browser's own script as a page is shown it:
++ * its functions with no prototype and nothing `new` takes, named `get x` and
++ * `set x`, and no setter where only the browser has one. A page reaches these
++ * functions through a descriptor alone, so what it has not asked for costs
++ * nothing: named for every realm, they were 14 ms of each on the Vita.
++ */
++static void js_show_accessor(JSContext *ctx, JSPropertyDescriptor *d,
++                             JSAtom atom)
++{
++    JSValue *f[2] = { &d->getter, &d->setter };
++    int i;
++
++    if (!(d->flags & JS_PROP_GETSET) || !js_page_runs(ctx, true))
++        return;
++    for (i = 0; i < 2; i++) {
++        JSObject *p;
++
++        if (JS_VALUE_GET_TAG(*f[i]) != JS_TAG_OBJECT)
++            continue;
++        p = JS_VALUE_GET_OBJ(*f[i]);
++        /* the bindings' own are made in C, with one name for them all */
++        if (p->class_id != JS_CLASS_C_FUNCTION &&
++            p->class_id != JS_CLASS_C_FUNCTION_DATA &&
++            (p->class_id != JS_CLASS_BYTECODE_FUNCTION ||
++             !js_own_code(ctx, p->u.func.function_bytecode)))
++            continue;
++        if (js_is_own_setter(p)) {
++            JS_FreeValue(ctx, *f[i]);
++            *f[i] = JS_UNDEFINED;
++            continue;
++        }
++        js_make_method(ctx, *f[i]);
++        js_name_member(ctx, *f[i], atom, i ? "set " : "get ");
++    }
++}
++
+ void JS_NameMembers(JSContext *ctx, JSValueConst obj, bool global)
+ {
+     JSObject *p;
+@@ -13450,24 +13542,6 @@ void JS_NameMembers(JSContext *ctx, JSValueConst obj, bool global)
+                 a->len == 0 || str8(a)[0] < 'a' || str8(a)[0] > 'z')
+                 continue;
+         }
+-        if ((prs->flags & JS_PROP_TMASK) == JS_PROP_GETSET) {
+-            JSObject *g = p->prop[i].u.getset.getter;
+-            JSObject *t = p->prop[i].u.getset.setter;
+-
+-            if (g && g->class_id != JS_CLASS_PROXY) {
+-                js_make_method(ctx, JS_MKPTR(JS_TAG_OBJECT, g));
+-                if (js_name_member(ctx, JS_MKPTR(JS_TAG_OBJECT, g), atom,
+-                                   "get "))
+-                    return;
+-            }
+-            if (t && t->class_id != JS_CLASS_PROXY) {
+-                js_make_method(ctx, JS_MKPTR(JS_TAG_OBJECT, t));
+-                if (js_name_member(ctx, JS_MKPTR(JS_TAG_OBJECT, t), atom,
+-                                   "set "))
+-                    return;
+-            }
+-            continue;
+-        }
+         if ((prs->flags & JS_PROP_TMASK) != JS_PROP_NORMAL)
+             continue;
+         v = p->prop[i].u.value;
+@@ -48102,6 +48176,7 @@ static JSValue js_object_getOwnPropertyDescriptor(JSContext *ctx, JSValueConst t
+             if (JS_IsException(ret))
+                 goto exception1;
+             flags = JS_PROP_C_W_E | JS_PROP_THROW;
++            js_show_accessor(ctx, &desc, atom);
+             if (desc.flags & JS_PROP_GETSET) {
+                 if (JS_DefinePropertyValueConst(ctx, ret, JS_ATOM_get, desc.getter, flags) < 0
+                 ||  JS_DefinePropertyValueConst(ctx, ret, JS_ATOM_set, desc.setter, flags) < 0)
+@@ -48955,6 +49030,7 @@ static JSValue js_object___lookupGetter__(JSContext *ctx, JSValueConst this_val,
+         if (has_prop) {
+             JSProperty *pr;
+ 
++            js_show_accessor(ctx, &desc, prop);
+             if (desc.flags & JS_PROP_GETSET)
+                 res = js_dup(setter ? desc.setter : desc.getter);
+             else
+diff --git a/quickjs.h b/quickjs.h
+index 39f82d5..872cf68 100644
+--- a/quickjs.h
++++ b/quickjs.h
+@@ -1273,13 +1273,17 @@ JS_EXTERN bool JS_IsLazyProperty(JSContext *ctx, JSValueConst obj,
+    named properties turns it off for those, which then take the ordinary
+    paths */
+ JS_EXTERN void JS_SetExoticObject(JSValueConst obj, bool on);
+-/* VitaSurf: the functions an object's properties hold, accessors' too, made
+-   what WebIDL has a member be: with no prototype and nothing `new` takes,
+-   named for the property where they have no name of their own (`get x` and
+-   `set x` for an accessor), an iterator not enumerable. global: only those
+-   whose names begin with a small letter, a global's others being its
+-   interfaces. A function already used as a constructor is left alone. */
++/* VitaSurf: the functions an object's properties hold made what WebIDL has an
++   operation be: with no prototype and nothing `new` takes, named for the
++   property where they have no name of their own, an iterator not enumerable.
++   global: only those whose names begin with a small letter, a global's others
++   being its interfaces. A function already used as a constructor is left
++   alone. An accessor's are made so as a page asks for them. */
+ JS_EXTERN void JS_NameMembers(JSContext *ctx, JSValueConst obj, bool global);
++/* VitaSurf: func, and every closure of its code in this realm, is a setter the
++   browser's own code writes a read-only attribute through: a page's script
++   finds the attribute has none, and its writes do what they do then */
++JS_EXTERN void JS_SetOwnSetter(JSContext *ctx, JSValueConst func);
+ /* VitaSurf: whether an atom is an array index held in the atom itself */
+ JS_EXTERN bool JS_AtomIsIndex(JSAtom atom, uint32_t *index);
+ /* VitaSurf: the file name of the innermost function on the stack that has

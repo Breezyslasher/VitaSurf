@@ -1,0 +1,469 @@
+diff --git a/src/parse/properties/gradient.c b/src/parse/properties/gradient.c
+index 19d3657..dd2b34b 100644
+--- a/src/parse/properties/gradient.c
++++ b/src/parse/properties/gradient.c
+@@ -32,7 +32,9 @@
+  * degrees as CSS counts them (0 pointing up, clockwise; a conic one's is
+  * where it starts), each colour as eight hex digits AARRGGBB, and each
+  * position in tenths of a percent along the gradient line. A length along
+- * it follows as "+12p", in CSS px, for the renderer to add. The shape is
++ * it follows as "+12p", in CSS px, and hundredths of a percent of the
++ * viewport's width and height as "+5000v" and "+5000u", for the renderer to
++ * add. The shape is
+  * any of
+  *
+  *   r                 it repeats
+@@ -64,16 +66,23 @@
+ /* a stop's position when it has none of its own */
+ #define POS_NONE (-0x40000000)
+ 
++/* how far along beyond a percentage: CSS px, and hundredths of a percent of
++ * the viewport's width and height, which is not known here (VitaSurf) */
++struct gradient_px {
++	int px, vw, vh;
++};
++
+ struct gradient_stop {
+ 	uint32_t colour;	/* AARRGGBB */
+ 	int pos;		/* tenths of a percent, or POS_NONE */
+-	int px;			/* and this many CSS px along (VitaSurf) */
++	struct gradient_px px;	/* and this far along (VitaSurf) */
+ 	bool hint;		/* where the colours either side are even */
+ };
+ 
+ /* a length: tenths of a percent, and CSS px */
+ struct gradient_len {
+-	int pos, px;
++	int pos;
++	struct gradient_px px;
+ };
+ 
+ struct gradient {
+@@ -173,83 +182,182 @@ static bool sides_to_angle(bool top, bool bottom, bool left, bool right,
+ 	return true;
+ }
+ 
++static bool px_none(const struct gradient_px *a)
++{
++	return a->px == 0 && a->vw == 0 && a->vh == 0;
++}
++
++/** The place k parts in n of the way from one to another. */
++static struct gradient_px px_between(const struct gradient_px *a,
++		const struct gradient_px *b, int k, int n)
++{
++	struct gradient_px r = { a->px + (b->px - a->px) * k / n,
++			a->vw + (b->vw - a->vw) * k / n,
++			a->vh + (b->vh - a->vh) * k / n };
++
++	return r;
++}
++
++/* a term of a calc(), in floats until it is all added up (VitaSurf) */
++struct gradient_sum {
++	float num, pct, px, vw, vh;
++	bool length;		/* it is one, not a number */
++};
++
+ /**
+- * A length in CSS px, from a value and unit libcss has read; false for
++ * Add a length to a sum, from a value and unit libcss has read; false for
+  * one that cannot be known here (VitaSurf). em and rem are taken at the
+  * default 16px.
+  */
+-static bool stop_length_px(css_fixed value, uint32_t unit, int *px)
++static bool stop_length(css_fixed value, uint32_t unit,
++		struct gradient_sum *sum)
+ {
+ 	float v = FIXTOFLT(value);
+ 
++	sum->length = true;
+ 	switch (unit) {
+-	case UNIT_PX: break;
+-	case UNIT_EM: case UNIT_REM: v *= 16.0f; break;
+-	case UNIT_PT: v *= 4.0f / 3.0f; break;
++	case UNIT_PCT: sum->pct += v; break;
++	case UNIT_PX: sum->px += v; break;
++	case UNIT_EM: case UNIT_REM: sum->px += v * 16.0f; break;
++	case UNIT_PT: sum->px += v * 4.0f / 3.0f; break;
++	case UNIT_PC: sum->px += v * 16.0f; break;
++	case UNIT_IN: sum->px += v * 96.0f; break;
++	case UNIT_CM: sum->px += v * 96.0f / 2.54f; break;
++	case UNIT_MM: sum->px += v * 96.0f / 25.4f; break;
++	case UNIT_VW: case UNIT_VI: sum->vw += v; break;
++	case UNIT_VH: case UNIT_VB: sum->vh += v; break;
+ 	default: return false;
+ 	}
+-	*px = (int) lroundf(v);
+ 	return true;
+ }
+ 
++/** What a page's sums may come to, with a limit to its digits. */
++static int stop_int(float v)
++{
++	return v > 9999999.0f ? 9999999 : v > -9999999.0f ? (int) lroundf(v) :
++			-9999999;
++}
++
++static struct gradient_px sum_px(const struct gradient_sum *sum)
++{
++	struct gradient_px r = { stop_int(sum->px),
++			stop_int(sum->vw * 100.0f),
++			stop_int(sum->vh * 100.0f) };
++
++	return r;
++}
++
++static void sum_add(struct gradient_sum *to, const struct gradient_sum *t,
++		float by)
++{
++	to->num += t->num * by;
++	to->pct += t->pct * by;
++	to->px += t->px * by;
++	to->vw += t->vw * by;
++	to->vh += t->vh * by;
++	to->length |= t->length;
++}
++
+ /**
+- * A stop position written as calc() (VitaSurf): a sum of percentages and
+- * lengths, such as calc(100% - 9px), which is what sites fading the edge
+- * of a scroller write. The percentage parts go to *pos and the lengths
+- * to *px, for the renderer to add once it knows the line's length.
++ * The rest of a calc() or a bracket in one, up to its closing one, as a sum
++ * of percentages and lengths (VitaSurf): calc((50vw - 170px) - 340px) is
++ * where TMDB's shade over a film's picture starts.
+  */
+-static bool parse_stop_calc(css_language *c, const parserutils_vector *vector,
+-		int32_t *ctx, int *pos, int *px)
++static bool parse_stop_sum(css_language *c, const parserutils_vector *vector,
++		int32_t *ctx, struct gradient_sum *sum, int depth)
+ {
+-	const css_token *token;
+-	float pct = 0.0f;
+-	int len = 0;
+-	int sign = 1;
+-	bool want_term = true;
++	struct gradient_sum product = { 0 };
++	char op = '+', sign = '+';
++	bool any = false;
+ 
++	memset(sum, 0, sizeof(*sum));
++	if (depth > 8)
++		return false;
+ 	for (;;) {
++		const css_token *token;
++		struct gradient_sum t = { 0 };
++
+ 		consumeWhitespace(vector, ctx);
+ 		token = parserutils_vector_peek(vector, *ctx);
+ 		if (token == NULL)
+ 			return false;
+-		if (want_term) {
++		if (tokenIsChar(token, '(') ||
++				(token->type == CSS_TOKEN_FUNCTION &&
++				 name_is(token->idata, "calc"))) {
++			parserutils_vector_iterate(vector, ctx);
++			if (!parse_stop_sum(c, vector, ctx, &t, depth + 1))
++				return false;
++		} else if (token->type == CSS_TOKEN_NUMBER) {
++			size_t consumed = 0;
++
++			t.num = FIXTOFLT(css__number_from_lwc_string(
++					token->idata, false, &consumed));
++			parserutils_vector_iterate(vector, ctx);
++		} else {
+ 			css_fixed value;
+ 			uint32_t unit;
+-			int l;
+ 
+-			if (token->type == CSS_TOKEN_NUMBER) {
+-				size_t consumed = 0;
++			if (css__parse_unit_specifier(c, vector, ctx, UNIT_PX,
++					&value, &unit) != CSS_OK ||
++					!stop_length(value, unit, &t))
++				return false;
++		}
++
++		if (op == '*') {
++			struct gradient_sum l = product.length ? product : t;
++			float by = product.length ? t.num : product.num;
+ 
+-				value = css__number_from_lwc_string(
+-						token->idata, false, &consumed);
+-				if (value != 0)
+-					return false;
+-				parserutils_vector_iterate(vector, ctx);
+-			} else if (css__parse_unit_specifier(c, vector, ctx,
+-					UNIT_PX, &value, &unit) != CSS_OK) {
++			if (product.length && t.length)
+ 				return false;
+-			} else if (unit == UNIT_PCT) {
+-				pct += sign * FIXTOFLT(value);
+-			} else if (stop_length_px(value, unit, &l)) {
+-				len += sign * l;
+-			} else {
++			memset(&product, 0, sizeof(product));
++			sum_add(&product, &l, by);
++		} else if (op == '/') {
++			struct gradient_sum l = product;
++
++			if (t.length || t.num == 0)
+ 				return false;
+-			}
+-			want_term = false;
+-		} else if (tokenIsChar(token, ')')) {
+-			parserutils_vector_iterate(vector, ctx);
+-			break;
+-		} else if (tokenIsChar(token, '+') ||
+-				tokenIsChar(token, '-')) {
+-			sign = tokenIsChar(token, '+') ? 1 : -1;
+-			parserutils_vector_iterate(vector, ctx);
+-			want_term = true;
++			memset(&product, 0, sizeof(product));
++			sum_add(&product, &l, 1.0f / t.num);
+ 		} else {
++			product = t;
++			sign = op;
++		}
++
++		consumeWhitespace(vector, ctx);
++		token = parserutils_vector_iterate(vector, ctx);
++		if (token == NULL)
+ 			return false;
++		if (tokenIsChar(token, '*') || tokenIsChar(token, '/')) {
++			op = tokenIsChar(token, '*') ? '*' : '/';
++			continue;
+ 		}
++		/* a product is done: a number is no length to add to one */
++		if (any && product.length != sum->length)
++			return false;
++		sum_add(sum, &product, sign == '-' ? -1.0f : 1.0f);
++		any = true;
++		if (tokenIsChar(token, ')'))
++			return true;
++		if (tokenIsChar(token, '+'))
++			op = '+';
++		else if (tokenIsChar(token, '-'))
++			op = '-';
++		else
++			return false;
+ 	}
+-	*pos = (int) lroundf(pct * 10.0f);
+-	*px = len;
++}
++
++/** A stop position written as calc(): the percentages, and the rest. */
++static bool parse_stop_calc(css_language *c, const parserutils_vector *vector,
++		int32_t *ctx, int *pos, struct gradient_px *px)
++{
++	struct gradient_sum sum;
++
++	if (!parse_stop_sum(c, vector, ctx, &sum, 0) ||
++			(!sum.length && sum.num != 0))
++		return false;
++	*pos = stop_int(sum.pct * 10.0f);
++	*px = sum_px(&sum);
+ 	return true;
+ }
+ 
+@@ -261,14 +369,15 @@ static bool parse_stop_calc(css_language *c, const parserutils_vector *vector,
+  */
+ static bool parse_stop_position(css_language *c,
+ 		const parserutils_vector *vector, int32_t *ctx, int *pos,
+-		int *px, bool fraction)
++		struct gradient_px *px, bool fraction)
+ {
+ 	const css_token *token;
+ 	css_fixed value;
+ 	uint32_t unit;
++	struct gradient_sum sum = { 0 };
+ 	int32_t orig = *ctx;
+ 
+-	*px = 0;
++	memset(px, 0, sizeof(*px));
+ 	consumeWhitespace(vector, ctx);
+ 	token = parserutils_vector_peek(vector, *ctx);
+ 	if (token != NULL && token->type == CSS_TOKEN_FUNCTION &&
+@@ -325,9 +434,10 @@ static bool parse_stop_position(css_language *c,
+ 		default: d /= 360; break;
+ 		}
+ 		*pos = (int) lround(d * 1000);
+-	} else if (stop_length_px(value, unit, px)) {
++	} else if (stop_length(value, unit, &sum)) {
+ 		/* a length: from the start of the line, resolved by the
+ 		 * renderer, which knows how long it is (VitaSurf) */
++		*px = sum_px(&sum);
+ 		*pos = 0;
+ 	} else {
+ 		*pos = POS_NONE;
+@@ -345,7 +455,7 @@ static bool parse_stop(css_language *c, const parserutils_vector *vector,
+ 	uint16_t kind = 0;
+ 	uint32_t colour = 0;
+ 	int pos = POS_NONE, pos2;
+-	int px = 0, px2 = 0;
++	struct gradient_px px = { 0, 0, 0 }, px2 = { 0, 0, 0 };
+ 	int32_t orig = *ctx;
+ 
+ 	consumeWhitespace(vector, ctx);
+@@ -420,7 +530,8 @@ static bool parse_stops(css_language *c, const parserutils_vector *vector,
+ 		if (token->type == CSS_TOKEN_PERCENTAGE ||
+ 				token->type == CSS_TOKEN_DIMENSION ||
+ 				token->type == CSS_TOKEN_NUMBER) {
+-			int pos, px;
++			struct gradient_px px;
++			int pos;
+ 
+ 			if (!parse_stop_position(c, vector, ctx, &pos, &px,
+ 					false))
+@@ -486,7 +597,8 @@ static bool parse_legacy_point(css_language *c,
+ 				return false;
+ 		} else if (token->type == CSS_TOKEN_PERCENTAGE ||
+ 				token->type == CSS_TOKEN_NUMBER) {
+-			int p, px;
++			struct gradient_px px;
++			int p;
+ 
+ 			if (!parse_stop_position(c, vector, ctx, &p, &px,
+ 					true))
+@@ -557,7 +669,8 @@ static bool parse_legacy_webkit(css_language *c,
+ 		if (g->n < GRADIENT_MAX_STOPS) {
+ 			uint16_t kind = 0;
+ 			uint32_t colour = 0;
+-			int pos, px;
++			struct gradient_px px;
++			int pos;
+ 
+ 			if (name_is(token->idata, "from")) {
+ 				pos = 0;
+@@ -614,7 +727,8 @@ static void resolve_positions(struct gradient *g, bool sort)
+ 	if (g->stop[g->n - 1].pos == POS_NONE)
+ 		g->stop[g->n - 1].pos = 1000;
+ 	for (i = 1; i < g->n - 1; i++) {
+-		int span, from, from_px;
++		struct gradient_px from_px;
++		int span, from;
+ 
+ 		if (g->stop[i].pos != POS_NONE)
+ 			continue;
+@@ -628,13 +742,13 @@ static void resolve_positions(struct gradient *g, bool sort)
+ 
+ 			g->stop[i].pos = from + (g->stop[j].pos - from) *
+ 					k / span;
+-			g->stop[i].px = from_px + (g->stop[j].px - from_px) *
+-					k / span;
++			g->stop[i].px = px_between(&from_px, &g->stop[j].px,
++					k, span);
+ 			i++;
+ 		}
+ 	}
+ 	for (i = 0; i < g->n; i++) {
+-		if (g->stop[i].px != 0)
++		if (!px_none(&g->stop[i].px))
+ 			lengths = true;
+ 	}
+ 	if (lengths)
+@@ -686,14 +800,15 @@ static void mix_stops(struct gradient *g)
+ 		const struct gradient_stop *a = &g->stop[i], *b = a + 1;
+ 
+ 		all[n++] = *a;
+-		if (i + 1 == g->n || (a->pos == b->pos && a->px == b->px) ||
++		if (i + 1 == g->n || (a->pos == b->pos &&
++				memcmp(&a->px, &b->px, sizeof(a->px)) == 0) ||
+ 				a->colour == b->colour)
+ 			continue;
+ 		for (k = 1; k <= each; k++) {
+ 			struct gradient_stop *s = &all[n++];
+ 
+ 			s->pos = a->pos + (b->pos - a->pos) * k / (each + 1);
+-			s->px = a->px + (b->px - a->px) * k / (each + 1);
++			s->px = px_between(&a->px, &b->px, k, each + 1);
+ 			s->hint = false;
+ 			s->colour = css__mix(&g->space, a->colour, b->colour,
+ 					(double) k / (each + 1));
+@@ -764,7 +879,7 @@ static bool parse_centre(css_language *c, const parserutils_vector *vector,
+ 		{ "left", 0, 0 }, { "right", 0, 1000 }, { "top", 1, 0 },
+ 		{ "bottom", 1, 1000 }, { "center", 2, 500 },
+ 	};
+-	struct gradient_len at[2] = { { 500, 0 }, { 500, 0 } };
++	struct gradient_len at[2] = { { 500, { 0, 0, 0 } }, { 500, { 0, 0, 0 } } };
+ 	int n = 0, first = -1, last = -1, words = 0, i;
+ 	bool bare = false;	/* a length with no edge before it */
+ 
+@@ -794,7 +909,7 @@ static bool parse_centre(css_language *c, const parserutils_vector *vector,
+ 			if (bare && axis == 0)
+ 				return false;
+ 			at[axis].pos = word[i].pos;
+-			at[axis].px = 0;
++			memset(&at[axis].px, 0, sizeof(at[axis].px));
+ 			last = axis;
+ 			if (n == 0)
+ 				first = axis;
+@@ -821,7 +936,12 @@ static bool parse_centre(css_language *c, const parserutils_vector *vector,
+ 			bool far = at[last].pos == 1000;
+ 
+ 			at[last].pos = far ? 1000 - l.pos : l.pos;
+-			at[last].px = far ? -l.px : l.px;
++			at[last].px = l.px;
++			if (far) {
++				at[last].px.px = -l.px.px;
++				at[last].px.vw = -l.px.vw;
++				at[last].px.vh = -l.px.vh;
++			}
+ 			last = -1;
+ 			n = 2;
+ 			continue;
+@@ -938,15 +1058,28 @@ static bool parse_conic(css_language *c, const parserutils_vector *vector,
+ 	}
+ }
+ 
++/** Write what a place has beyond its percentage. */
++static size_t write_px(char *buf, size_t size, const struct gradient_px *px)
++{
++	size_t n = 0;
++
++	buf[0] = '\0';
++	if (px->px != 0)
++		n += (size_t) snprintf(buf + n, size - n, "%+dp", px->px);
++	if (px->vw != 0)
++		n += (size_t) snprintf(buf + n, size - n, "%+dv", px->vw);
++	if (px->vh != 0)
++		n += (size_t) snprintf(buf + n, size - n, "%+du", px->vh);
++	return n;
++}
++
+ /** Write a length, after the letter that says what it is. */
+ static size_t write_len(char *buf, size_t size, char what,
+ 		const struct gradient_len *l)
+ {
+ 	size_t n = (size_t) snprintf(buf, size, "%c%d", what, l->pos);
+ 
+-	if (l->px != 0)
+-		n += (size_t) snprintf(buf + n, size - n, "%+dp", l->px);
+-	return n;
++	return n + write_px(buf + n, size - n, &l->px);
+ }
+ 
+ /* exported interface documented in properties.h */
+@@ -958,7 +1091,8 @@ css_error css__parse_gradient(css_language *c,
+ 	const css_token *token;
+ 	struct gradient g;
+ 	bool legacy_angles = false;
+-	char buf[160 + GRADIENT_ALL_STOPS * 36];
++	/* a stop is 9 of colour, up to 11 of place and 3 of 9 (stop_int) */
++	char buf[320 + GRADIENT_ALL_STOPS * 52];
+ 	bool sort = false;
+ 	size_t len;
+ 	int i;
+@@ -1186,10 +1320,7 @@ css_error css__parse_gradient(css_language *c,
+ 				(unsigned int) g.stop[i].colour,
+ 				g.stop[i].pos);
+ 		/* a length along the line, after the percentage */
+-		if (g.stop[i].px != 0)
+-			len += (size_t) snprintf(buf + len,
+-					sizeof(buf) - len, "%+dp",
+-					g.stop[i].px);
++		len += write_px(buf + len, sizeof(buf) - len, &g.stop[i].px);
+ 	}
+ 
+ 	if (lwc_intern_string(buf, len, out) != lwc_error_ok)

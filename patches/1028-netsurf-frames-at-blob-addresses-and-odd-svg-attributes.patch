@@ -1,0 +1,88 @@
+diff --git a/content/csp.c b/content/csp.c
+index c1535f8..bbb0398 100644
+--- a/content/csp.c
++++ b/content/csp.c
+@@ -87,6 +87,27 @@ void csp_add(struct csp **csp, const char *text, nsurl *self, bool meta)
+ 		if (*csp == NULL)
+ 			return;
+ 		(*csp)->refs = 1;
++	} else if ((*csp)->refs > 1) {
++		/* another page's too, as the page around a srcdoc's: what is
++		 * said in this one is this one's alone */
++		struct csp *own = calloc(1, sizeof(*own));
++		unsigned i;
++
++		if (own == NULL)
++			return;
++		own->refs = 1;
++		own->by_header = (*csp)->by_header;
++		for (i = 0; i < (*csp)->n; i++) {
++			own->policies[i].text = strdup(
++					(*csp)->policies[i].text);
++			if (own->policies[i].text == NULL)
++				break;
++			own->policies[i].self = nsurl_ref(
++					(*csp)->policies[i].self);
++			own->n++;
++		}
++		csp_unref(*csp);
++		*csp = own;
+ 	}
+ 	end = text + strnlen(text, CSP_TEXT_MAX);
+ 	while ((*csp)->n < CSP_MAX && next_word(&at, end, ",", &one)) {
+diff --git a/content/handlers/html/box_special.c b/content/handlers/html/box_special.c
+index 3f06f08..ba6ddb0 100644
+--- a/content/handlers/html/box_special.c
++++ b/content/handlers/html/box_special.c
+@@ -2408,7 +2408,14 @@ static bool svg_name_ok(const char *s, size_t n)
+ 
+ 		if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+ 		    (c >= '0' && c <= '9') ||
+-		    c == '_' || c == '-' || c == '.' || c == ':') {
++		    c == '_' || c == '-' || c == '.') {
++			continue;
++		}
++		/* a prefix the reader knows: one it does not is an error of
++		 * the whole picture, and Alpine and Vue leave a ":class" or
++		 * an "x-on:click" on an icon, so it was never there */
++		if (c == ':' && ((i == 5 && strncmp(s, "xlink", 5) == 0) ||
++				(i == 3 && strncmp(s, "xml", 3) == 0))) {
+ 			continue;
+ 		}
+ 		return false;
+diff --git a/content/handlers/html/page_policy.c b/content/handlers/html/page_policy.c
+index eb75536..a143b96 100644
+--- a/content/handlers/html/page_policy.c
++++ b/content/handlers/html/page_policy.c
+@@ -54,6 +54,9 @@ void html_policy_init(html_content *c)
+ 		c->csp = csp_ref(owner->csp);
+ 		return;
+ 	}
++	/* one made by a script, of the page that made it */
++	if (js_blob_policy(url, &c->csp))
++		return;
+ 	if (c->base.llcache == NULL)
+ 		return;
+ 	for (i = 0; (value = llcache_handle_get_header_n(c->base.llcache,
+diff --git a/content/handlers/javascript/js.h b/content/handlers/javascript/js.h
+index 77a6031..a6cff60 100644
+--- a/content/handlers/javascript/js.h
++++ b/content/handlers/javascript/js.h
+@@ -348,6 +348,17 @@ void js_loaded_without_realm(struct html_content *htmlc);
+  */
+ void js_page_destroyed(struct html_content *htmlc);
+ 
++/**
++ * The Content-Security-Policy a document at a blob: address has, that of the
++ * page that made the address (VitaSurf).
++ *
++ * \param url  the document's address
++ * \param csp  set to a holder's own reference, or NULL if there is none
++ * \return false if the address is not blob:, or not known
++ */
++struct csp;
++bool js_blob_policy(struct nsurl *url, struct csp **csp);
++
+ /**
+  * Submit a form the user submitted with a button, as script submits one
+  * (VitaSurf): the submit event naming the button, the HTML standard's

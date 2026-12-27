@@ -18,7 +18,7 @@ License: NetSurf is GPLv2, so this project is GPLv2. Every added library must be
 
 | Note | Read it before touching |
 |---|---|
-| `platform.md` | clocks, the heap and its checks, file buffering |
+| `platform.md` | clocks, the heap and its checks, file buffering, Linux file calls (`vita/vproc`) |
 | `quickjs.md` | the engine: interpreter fast paths, lazy functions, test262, newer features |
 | `compiler.md` | the parser and bytecode passes, regular expressions, strings, shapes |
 | `parser-and-scripts.md` | HTML parsing, `document.write`, script elements, timers, compile threads, the main loop, bodies and messages |
@@ -76,6 +76,7 @@ vita/platform    SceNet, DNS, memory, paths, logging, blocklist
 vita/js          QuickJS bindings (qjs.c) and the prelude (prelude.js, nodes.js, units)
 vita/media       demuxers, codecs, player, Media Source, Web Audio
 vita/cdm         content decryption module loader and fetcher
+vita/vproc       virtual filesystem behind the Linux file calls
 resources/       NetSurf resources, cacert.pem, Choices, font, Intl pack
 tests/           test pages, servers and native tests; tests/harness builds nsmonkey
 docs/            benchmarks and the notes above

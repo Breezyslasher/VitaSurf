@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<!--
+  While a sound or a video plays, a page's heavy timers have a quarter of the
+  main thread and no more (VitaSurf): Frndly TV's player page spent all of it
+  in them, and its video ran dry. With nothing playing they run as asked, and
+  a light timer does either way. This is VitaSurf's own rule, not Chrome's.
+-->
+<html><head><meta charset="utf-8"><title>Timers while playing</title></head><body><script>
+function ok(name, good, got) { console.log((good ? 'PASS ' : 'FAIL ') + name + (good ? '' : ': ' + got)); }
+function wav(seconds) {
+  var n = 8000 * seconds, b = new ArrayBuffer(44 + n), v = new DataView(b);
+  function w(at, s) { for (var i = 0; i < s.length; i++) v.setUint8(at + i, s.charCodeAt(i)); }
+  w(0, 'RIFF'); v.setUint32(4, 36 + n, true); w(8, 'WAVEfmt '); v.setUint32(16, 16, true);
+  v.setUint16(20, 1, true); v.setUint16(22, 1, true); v.setUint32(24, 8000, true);
+  v.setUint32(28, 8000, true); v.setUint16(32, 1, true); v.setUint16(34, 8, true);
+  w(36, 'data'); v.setUint32(40, n, true); new Uint8Array(b, 44).fill(128);
+  return URL.createObjectURL(new Blob([b], { type: 'audio/wav' }));
+}
+/* four timers 100 ms apart that each hold the thread 40 ms, half of it in a
+   promise's job; what part of a second and a half they had of it */
+function crowd() {
+  return new Promise(function (done) {
+    var held = 0, light = 0, ids = [], t0 = performance.now();
+    function hold(ms) { var b = performance.now(); while (performance.now() - b < ms); held += performance.now() - b; }
+    for (var i = 0; i < 4; i++)
+      ids.push(setInterval(function () { hold(20); Promise.resolve().then(function () { hold(20); }); }, 100));
+    setTimeout(function () { ids.forEach(clearInterval); done(held / (performance.now() - t0)); }, 1500);
+  });
+}
+function lights() {
+  return new Promise(function (done) {
+    var n = 0, t0 = performance.now(), id = setInterval(function () {
+      if (++n === 10) { clearInterval(id); done(performance.now() - t0); } }, 30);
+  });
+}
+(async function () {
+  var a = new Audio(wav(20)), part = await crowd();
+  ok('nothing playing: heavy timers run as asked', part > 0.6, part.toFixed(2));
+  a.muted = true;
+  await a.play();
+  part = await crowd();
+  ok('playing: heavy timers have a quarter of the time', part > 0.05 && part < 0.4, part.toFixed(2));
+  await new Promise(function (r) { setTimeout(r, 600); });
+  var ms = await lights();
+  ok('playing: light timers run as asked', ms < 700, ms.toFixed(0) + ' ms');
+  a.pause();
+  part = await crowd();
+  ok('paused: as asked again', part > 0.45, part.toFixed(2));
+})();
+</script></body></html>

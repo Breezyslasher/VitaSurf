@@ -694,6 +694,7 @@ static const char *const flag_paths[VITA_FLAG_COUNT] = {
 	VITASURF_NETLOG_FLAG,
 	VITASURF_NOCACHE_FLAG,
 	VITASURF_CDM_TEST_FLAG,
+	VITASURF_CDM_TRACE_FLAG,
 	VITASURF_REMOTE_FLAG,
 	VITASURF_NO_ADBLOCK_FLAG,
 	VITASURF_NO_LOGINS_FLAG,
@@ -762,12 +763,12 @@ void vita_flag_save(enum vita_flag flag, bool on)
 
 bool vita_adblock_wanted(void)
 {
-	return !vita_flag_at_start(VITA_FLAG_NO_ADBLOCK);
+	return !vita_flag_saved(VITA_FLAG_NO_ADBLOCK);
 }
 
 int vita_verbose_requested(void)
 {
-	return vita_flag_at_start(VITA_FLAG_VERBOSE);
+	return vita_flag_saved(VITA_FLAG_VERBOSE);
 }
 
 
@@ -856,16 +857,17 @@ int vita_layout_dump_requested(void)
 /* exported interface documented in vita_platform.h */
 bool vita_decode_thread_wanted(void)
 {
-	return !vita_flag_at_start(VITA_FLAG_NO_DECODE_THREAD);
+	return !vita_flag_saved(VITA_FLAG_NO_DECODE_THREAD);
 }
 
 /* exported interface documented in vita_platform.h */
 bool vita_gpu_video_wanted(void)
 {
-	static int wanted = -1;
+	static int logged = -1;
+	int wanted = vita_flag_saved(VITA_FLAG_NO_GPU_VIDEO) ? 0 : 1;
 
-	if (wanted < 0) {
-		wanted = vita_flag_at_start(VITA_FLAG_NO_GPU_VIDEO) ? 0 : 1;
+	if (logged != wanted) {
+		logged = wanted;
 		vita_log("media: video is drawn by the %s",
 			 wanted ? "GPU over the page" :
 			 "CPU into the page (nogpuvideo)");
@@ -882,15 +884,7 @@ bool vita_netlog_wanted(void)
 /* exported interface documented in vita_platform.h */
 bool vita_net_thread_wanted(void)
 {
-	static int wanted = -1;
-
-	if (wanted < 0) {
-		wanted = vita_flag_at_start(VITA_FLAG_NO_NET_THREAD) ? 0 : 1;
-		if (!wanted)
-			vita_log("network: curl stays on the main thread "
-				 "(nonetthread)");
-	}
-	return wanted != 0;
+	return !vita_flag_saved(VITA_FLAG_NO_NET_THREAD);
 }
 
 /* exported interface documented in vita_platform.h */

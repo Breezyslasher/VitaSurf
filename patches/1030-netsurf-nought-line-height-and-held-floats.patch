@@ -1,0 +1,124 @@
+diff --git a/content/handlers/html/box_inspect.c b/content/handlers/html/box_inspect.c
+index a00ecb5..3b30e9b 100644
+--- a/content/handlers/html/box_inspect.c
++++ b/content/handlers/html/box_inspect.c
+@@ -1917,6 +1917,33 @@ box_pick_text_box(struct html_content *html,
+ }
+ 
+ 
++/**
++ * Whether a box of no height is on lines with letters on them all the same
++ * (VitaSurf): a line height of 0 leaves the letters as they are, and a line
++ * of nothing but spaces and empty inlines is no line at all.
++ */
++static bool box_line_lettered(const struct box *box)
++{
++	const struct box *b = box;
++	size_t i;
++
++	if (box->parent != NULL && box->parent->children != NULL &&
++			(box->type != BOX_TEXT || box->length == 0 ||
++			 box->text[0] == ' '))
++		b = box->parent->children;
++	for (; b != NULL; b = b->next) {
++		if (b->type == BOX_BR || b->object != NULL ||
++				b->type == BOX_INLINE_BLOCK ||
++				b->type == BOX_INLINE_FLEX)
++			return true;
++		for (i = 0; b->type == BOX_TEXT && i < b->length; i++)
++			if (b->text[i] != ' ')
++				return true;
++	}
++	return false;
++}
++
++
+ /* exported interface documented in html/box_inspect.h */
+ void box_text_letters(const css_unit_ctx *unit_len_ctx, const struct box *box,
+ 		int *top, int *height)
+@@ -1926,7 +1953,8 @@ void box_text_letters(const css_unit_ctx *unit_len_ctx, const struct box *box,
+ 
+ 	*top = 0;
+ 	*height = box->height;
+-	if (box->style == NULL || box->height <= 0)
++	if (box->style == NULL || box->height < 0 ||
++			(box->height == 0 && !box_line_lettered(box)))
+ 		return;
+ 	font_plot_style_from_css(unit_len_ctx, box->style, &fs);
+ 	html_font_content_area(&fs, &above, &below, NULL);
+@@ -1961,7 +1989,9 @@ void box_inline_letters(const css_unit_ctx *unit_len_ctx,
+ 	if (line == NULL && other == NULL)
+ 		other = from;
+ 	b = line != NULL ? line : other;
+-	if (inl->style == NULL || b->height <= 0) {
++	if (inl->style == NULL || b->height < 0 ||
++			(b->height == 0 && (line == NULL ||
++			 !box_line_lettered(b)))) {
+ 		*top = b->y + b->padding[TOP];
+ 		*height = b->height > 0 ? b->height : 0;
+ 		return;
+diff --git a/content/handlers/html/layout.c b/content/handlers/html/layout.c
+index 707de21..fb06d47 100644
+--- a/content/handlers/html/layout.c
++++ b/content/handlers/html/layout.c
+@@ -11199,7 +11199,7 @@ layout_get_box_bbox(
+ 	/* an inline's background is as tall as its letters, which a tight line
+ 	 * height is not (VitaSurf) */
+ 	if (box->type == BOX_INLINE && box->inline_end != NULL &&
+-			box->style != NULL && box->height > 0) {
++			box->style != NULL && box->height >= 0) {
+ 		int top, letters;
+ 
+ 		box_text_letters(unit_len_ctx, box, &top, &letters);
+@@ -12044,6 +12044,42 @@ void layout_scroll_extent(const css_unit_ctx *unit_len_ctx, struct box *box,
+ 	layout_unfixed_bbox(unit_len_ctx, box, false, &x0, &y0, x1, y1);
+ }
+ 
++/** Grow an element's scrolling area by the floats in it that a block round it
++ * holds (VitaSurf): a block of nothing but floats is of no height, and what a
++ * script opens it to is the height of its scrolling area. */
++static void layout_floats_extent(const css_unit_ctx *unit_len_ctx,
++		const struct box *box, int *x1, int *y1)
++{
++	const struct box *holder, *up;
++	struct box *f;
++	int off_x = box->x, off_y = box->y;
++
++	for (holder = box->parent; holder != NULL &&
++			holder->float_children == NULL;
++			holder = holder->parent) {
++		off_x += holder->x;
++		off_y += holder->y;
++	}
++	if (holder == NULL)
++		return;
++	for (f = holder->float_children; f != NULL; f = f->next_float) {
++		struct box acc;
++
++		for (up = f->parent; up != NULL && up != box && up != holder;
++				up = up->parent)
++			;
++		if (up != box)
++			continue;
++		acc.descendant_x0 = acc.descendant_y0 = 0;
++		acc.descendant_x1 = *x1;
++		acc.descendant_y1 = *y1;
++		layout_update_descendant_bbox(unit_len_ctx, &acc, f, off_x,
++				off_y);
++		*x1 = acc.descendant_x1;
++		*y1 = acc.descendant_y1;
++	}
++}
++
+ /* exported function documented in html/layout.h */
+ void layout_element_scroll_extent(const css_unit_ctx *unit_len_ctx,
+ 		struct box *box, int *x1, int *y1)
+@@ -12051,6 +12087,8 @@ void layout_element_scroll_extent(const css_unit_ctx *unit_len_ctx,
+ 	int x0, y0;
+ 
+ 	layout_unfixed_bbox(unit_len_ctx, box, true, &x0, &y0, x1, y1);
++	if (box->floats_through)
++		layout_floats_extent(unit_len_ctx, box, x1, y1);
+ }
+ 
+ 

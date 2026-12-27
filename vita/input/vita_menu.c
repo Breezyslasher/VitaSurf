@@ -1816,7 +1816,8 @@ static struct prompt prompts[PROMPT_COUNT] = {
 	[PROMPT_TEXT] = { .answers = { "Copy", "Select all", "Cancel" },
 			  .n = 3 },
 	[PROMPT_CHECK] = { .heading = "Check not passing",
-			   .answers = { "Retry", "Go back" }, .n = 2 },
+			   .answers = { "Retry", "Clear cookies, retry",
+					"Go back" }, .n = 3 },
 	[PROMPT_LOGIN] = { .heading = "Save this password?",
 			   .answers = { "Save", "Not now",
 					"Never for this site" }, .n = 3 },
@@ -1873,7 +1874,13 @@ static void prompt_answer(int row)
 		open_view(VIEW_LOGINS);
 		break;
 	case PROMPT_CHECK:
-		if (row >= 0 && !vita_input_check_answer(row == 0)) {
+		/* a check failed once may be asked for on every visit the
+		 * site's cookies are sent with: claude.ai gave one with
+		 * them, and none in a private window a minute later */
+		if (row == 1) {
+			clear_site_cookies();
+		}
+		if (row >= 0 && !vita_input_check_answer(row != 2)) {
 			go_home();
 		}
 		break;

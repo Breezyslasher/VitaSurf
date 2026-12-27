@@ -1,0 +1,248 @@
+diff --git a/content/fetchers/curl.c b/content/fetchers/curl.c
+index 9c9e2d9..e7c09a7 100644
+--- a/content/fetchers/curl.c
++++ b/content/fetchers/curl.c
+@@ -467,6 +467,9 @@ static void net_unlock(void)
+ static void fetch_curl_net_ask(struct curl_fetch_info *f, unsigned int cmd);
+ static void fetch_curl_free_now(struct curl_fetch_info *f);
+ static void fetch_curl_net_stop(void);
++/* the fetches there are, from fetch_curl_setup until they are freed */
++static unsigned int curl_fetches;
++static void fetch_curl_net_follow(void);
+ 
+ /* for the page profile */
+ unsigned int vitasurf_curl_pumps;
+@@ -913,6 +916,8 @@ fetch_curl_setup(struct fetch *parent_fetch,
+ 	struct curl_slist *slist;
+ 	int i;
+ 
++	fetch_curl_net_follow();
++
+ 	fetch = fetch_alloc();
+ 	if (fetch == NULL)
+ 		return NULL;
+@@ -1039,6 +1044,7 @@ fetch_curl_setup(struct fetch *parent_fetch,
+ 		APPEND(fetch->headers, headers[i]);
+ 	}
+ 
++	curl_fetches++;
+ 	return fetch;
+ 
+ #undef APPEND
+@@ -1706,6 +1712,10 @@ static CURLcode fetch_curl_set_options(struct curl_fetch_info *f)
+ 	}
+ 
+ 	SETOPT(CURLOPT_URL, nsurl_access(f->url));
++	/* the name to go by now (VitaSurf): it changes while the browser runs,
++	 * and the one the handles began with was sent until a restart, beside
++	 * the new one a page's script was told */
++	SETOPT(CURLOPT_USERAGENT, user_agent_string());
+ 	/* waiting to share a connection only where it may be HTTP/2, over
+ 	 * TLS (VitaSurf): a plain http request waited for the one before
+ 	 * it to its host, and against an HTTP/1.0 server, whose
+@@ -2310,6 +2320,7 @@ static void fetch_curl_free_now(struct curl_fetch_info *f)
+ 	}
+ 
+ 	free(f);
++	curl_fetches--;
+ }
+ 
+ 
+@@ -4147,21 +4158,38 @@ static void fetch_curl_share_unlock(CURL *h, curl_lock_data data,
+ }
+ #endif
+ 
++/* whether curl is to have a thread of its own */
++static bool fetch_curl_net_wanted(void)
++{
++#ifdef __vita__
++	return vita_net_thread_wanted();
++#else
++	/* for a test: the other way at each chance to change */
++	if (getenv("VITASURF_NET_FLIP") != NULL)
++		return !net_threaded;
++	return getenv("VITASURF_NET_UNTHREADED") == NULL;
++#endif
++}
++
+ /* start the network thread, or leave curl on the main thread */
+ static void fetch_curl_net_start(void)
+ {
+ #ifdef __vita__
++	static bool locks_made;
+ 	unsigned int i;
+ 	SceUID thid;
+ 
+-	if (!vita_net_thread_wanted())
++	if (!fetch_curl_net_wanted()) {
++		vita_log("network: curl stays on the main thread "
++			 "(nonetthread)");
+ 		return;
++	}
+ 	/* made here, before two threads may make it at once */
+ 	vita_tls_lean_suites(NULL);
+-	if (sceKernelCreateLwMutex(&net_mutex, "vitasurf_net", 0, 0,
+-				   NULL) < 0)
++	if (!locks_made && sceKernelCreateLwMutex(&net_mutex, "vitasurf_net",
++						  0, 0, NULL) < 0)
+ 		return;
+-	for (i = 0; i < CURL_LOCK_DATA_LAST; i++) {
++	for (i = 0; !locks_made && i < CURL_LOCK_DATA_LAST; i++) {
+ 		if (sceKernelCreateLwMutex(&share_mutex[i], "vitasurf_share",
+ 					   0, 0, NULL) < 0) {
+ 			vita_log("network: no lock for curl's share; curl "
+@@ -4169,6 +4197,7 @@ static void fetch_curl_net_start(void)
+ 			return;
+ 		}
+ 	}
++	locks_made = true;
+ 	share_locks = true;
+ 	net_threaded = true;
+ 	/* on the second and third cores, above the compile threads and
+@@ -4190,7 +4219,7 @@ static void fetch_curl_net_start(void)
+ #else
+ 	pthread_attr_t attr;
+ 
+-	if (getenv("VITASURF_NET_UNTHREADED") != NULL)
++	if (!fetch_curl_net_wanted())
+ 		return;
+ 	net_threaded = true;
+ 	pthread_attr_init(&attr);
+@@ -4230,6 +4259,57 @@ static void fetch_curl_net_stop(void)
+ 	}
+ 	net_threaded = false;
+ 	vitasurf_net_threaded = false;
++	net_quit = false;
++}
++
++/*
++ * The network thread made or stopped as Settings now has it (VitaSurf),
++ * which had waited for the next start. Only as a fetch begins with none
++ * there, outside every poll: nothing is then listed for either side, and
++ * curl has no transfer, only the connections it keeps, which are the multi
++ * handle's and go with it. A thread that could not be made is not tried
++ * again until the setting changes.
++ */
++static void fetch_curl_net_follow(void)
++{
++	static bool tried;
++	bool wanted;
++
++	if (inside_curl || fetch_curl_multi == NULL)
++		return;
++	if (net_threaded) {
++		/* those the thread has let go of since the last poll, which
++		 * was the last there was once nothing was being fetched */
++		struct curl_fetch_info *f, *rel;
++
++		net_lock();
++		rel = net_released;
++		net_released = NULL;
++		net_unlock();
++		while ((f = rel) != NULL) {
++			rel = f->net_next;
++			f->net_next = NULL;
++			fetch_curl_free_now(f);
++		}
++	}
++	if (curl_fetches != 0)
++		return;
++	wanted = fetch_curl_net_wanted();
++	if (wanted == net_threaded) {
++		tried = false;
++		return;
++	}
++	if (tried)
++		return;
++	if (wanted) {
++		fetch_curl_net_start();
++		tried = !net_threaded;
++	} else {
++		fetch_curl_net_stop();
++#ifdef __vita__
++		vita_log("network: curl is on the main thread");
++#endif
++	}
+ }
+ 
+ static int fetch_curl_fdset(lwc_string *scheme, fd_set *read_set,
+@@ -4258,8 +4338,13 @@ static int fetch_curl_fdset(lwc_string *scheme, fd_set *read_set,
+ /* exported function documented in content/fetchers/curl.h */
+ CURL *fetch_curl_blank_dup(void)
+ {
+-	return fetch_blank_curl != NULL ? curl_easy_duphandle(fetch_blank_curl)
+-					: NULL;
++	CURL *c = fetch_blank_curl != NULL ?
++		curl_easy_duphandle(fetch_blank_curl) : NULL;
++
++	if (c != NULL) {
++		curl_easy_setopt(c, CURLOPT_USERAGENT, user_agent_string());
++	}
++	return c;
+ }
+ 
+ /* exported function documented in content/fetchers/curl.h */
+diff --git a/content/handlers/image/image_cache.c b/content/handlers/image/image_cache.c
+index 2a5158f..f135be6 100644
+--- a/content/handlers/image/image_cache.c
++++ b/content/handlers/image/image_cache.c
+@@ -1351,6 +1351,8 @@ static pthread_t decoder_thread[DECODER_THREADS_MAX];
+ static int decoder_threads;
+ static bool decoder_on;
+ static bool decoder_quit;
++/* whether pictures are given to the threads there are; main thread only */
++static bool decoder_used = true;
+ static struct decode_job *decoder_head, *decoder_tail;
+ static unsigned int decoder_waiting;
+ /* the job each thread is decoding, NULL when it waits */
+@@ -1428,6 +1430,12 @@ int image_cache_start_decoder(int threads, void (*started)(int index))
+ 	return i;
+ }
+ 
++/* exported interface documented in image_cache.h */
++void image_cache_use_decoder(bool use)
++{
++	decoder_used = use;
++}
++
+ /** Stop the threads and throw away what they have not handed over. */
+ static void image_cache_decoder_stop(void)
+ {
+@@ -1739,7 +1747,7 @@ bool image_cache_redraw(struct content *c,
+ 			 * there, and is drawn as nothing until it is
+ 			 * back (VitaSurf) */
+ 			if (image_cache_live(ctx) && decoder_on &&
+-			    centry->threadsafe &&
++			    decoder_used && centry->threadsafe &&
+ 			    (uint64_t)c->width * (uint64_t)c->height >
+ 					IMAGE_CACHE_HOLD_PIXELS) {
+ 				if (!centry->queued) {
+@@ -1775,8 +1783,9 @@ bool image_cache_redraw(struct content *c,
+ 		/* decoded for a smaller size than it is now drawn at:
+ 		 * decode it again for this one, drawing what there is
+ 		 * meanwhile (VitaSurf) */
+-		if (image_cache_live(ctx) && decoder_on && centry->threadsafe &&
+-		    !centry->queued && c->decode_hint_width > 0 &&
++		if (image_cache_live(ctx) && decoder_on && decoder_used &&
++		    centry->threadsafe && !centry->queued &&
++		    c->decode_hint_width > 0 &&
+ 		    image_cache_wants_bigger(centry, data)) {
+ 			image_cache_decoder_queue(centry,
+ 				data->width > c->decode_hint_width ?
+diff --git a/content/handlers/image/image_cache.h b/content/handlers/image/image_cache.h
+index 3a62860..e294b99 100644
+--- a/content/handlers/image/image_cache.h
++++ b/content/handlers/image/image_cache.h
+@@ -328,6 +328,12 @@ bool image_cache_ready(const void *key);
+  */
+ int image_cache_start_decoder(int threads, void (*started)(int index));
+ 
++/**
++ * Whether pictures are given to the decode threads from now on (VitaSurf);
++ * they are unless this says not. What the threads have is still taken.
++ */
++void image_cache_use_decoder(bool use);
++
+ /** Whether the decode thread has work queued, running or to hand over. */
+ bool image_cache_decoder_busy(void);
+ 

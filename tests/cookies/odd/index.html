@@ -1,0 +1,7 @@
+<!DOCTYPE html>
+<!-- odd cookies, set and read back; see odd-cookies-test.sh -->
+<meta charset="utf-8"><title>Odd cookies</title><link rel=icon href="data:,"><script>
+function t(c){var before=document.cookie;document.cookie=c;var got=document.cookie;var all=got?got.split('; '):[];all.forEach(function(x){var i=x.indexOf('=');document.cookie=(i<0?'':x.slice(0,i))+'=; Max-Age=0; path=/';document.cookie=(i<0?'':x.slice(0,i))+'=; Max-Age=0';});return got}
+var c=['a=1','solo','=v2','x=','=','','a b = c d ; path=/','version=2; path=/','path=/x','Comment=hi','domain=foo; path=/','secure=1','max-age=5','expires=never','httponly=1','samesite=lax','b="q 1" ','c=" sp "','d=a"b"c','e="open','f=1,g=2','\t tab\t=\tv\t','__Secure-x','=__Host-y','__Secure-z=1','h=1; ; path=/','i==j','; k=1','l=a;Max-Age=100','SECURE','m=1; Secure','n = ','p=a\tb','q=caf\u00e9'];
+c.forEach(function(x,i){console.log('OC '+i+' '+JSON.stringify(x)+' '+JSON.stringify(t(x)))});
+</script>

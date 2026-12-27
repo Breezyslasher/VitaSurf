@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<!--
+  A stack trace is made once, for an error without one (VitaSurf, patch
+  1036): a plain value thrown had been given a trace nobody could read,
+  most of what throwing and catching it cost, an error thrown again after
+  another was caught a second one, and a page's Error.prepareStackTrace
+  was called for each. The answers are Chrome's.
+-->
+<html><head><meta charset="utf-8"><title>Throwing plain values</title></head>
+<body>
+<script>
+function ok(name, got, want) { console.log((got === want ? 'PASS ' : 'FAIL ') + name + (got === want ? '' : ': ' + got + ', want ' + want)); }
+function thrown(v) { try { throw v; } catch (e) { return e; } }
+var calls = 0;
+Error.prepareStackTrace = function (e, sites) { calls++; return 'made for ' + e.message + ', ' + Array.isArray(sites); };
+thrown(1); thrown('a'); thrown({}); thrown(null); thrown(undefined); thrown(function () {});
+ok('prepareStackTrace is not called for plain values', calls, 0);
+var made = thrown(new Error('x'));
+ok('an error thrown has the stack of its making', made.stack, 'made for x, true');
+ok('made once', calls, 1);
+try { null.x; } catch (e) { ok('one the engine raises has one', / true$/.test(e.stack), true); }
+ok('made once too', calls, 2);
+thrown(new Error('other')); calls = 0; thrown(made);
+ok('nor again for an error thrown again', calls, 0);
+Error.prepareStackTrace = undefined;
+function deep() { return thrown(new TypeError('y')); }
+ok('a trace names its function', /deep/.test(deep().stack), true);
+function raised() { try { undefined.q(); } catch (e) { return e.stack; } }
+ok('and that of an error the engine raised', /raised/.test(raised()), true);
+var frozen = Object.freeze(new Error('z'));
+ok('a frozen error is thrown as it is', thrown(frozen), frozen);
+function Like() {}
+Like.prototype = Object.create(Error.prototype);
+ok('an object made to look like one gets none', Object.prototype.hasOwnProperty.call(thrown(new Like()), 'stack'), false);
+class Own extends RangeError {}
+ok('a class of errors has one', /at /.test(thrown(new Own('w')).stack), true);
+var in_loop = 0;
+for (var i = 0; i < 1000; i++) { try { try { throw i; } finally { in_loop++; } } catch (e) { in_loop += e === i; } }
+ok('values pass through finally', in_loop, 2000);
+</script>
+</body></html>

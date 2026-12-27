@@ -1,0 +1,79 @@
+<!doctype html>
+<!-- How much selectors count, the lists of :is(), :not(), :has() and :where() among them, as far as ids, classes and types find it. The expected lines are Chrome's. -->
+<html><body><div id=t class="t"><div class="n f"><i class="m k" id=z>x</i></div></div><script>var out=[];function note(s){out.push(s);}</script>
+<script>
+var el=document.querySelector('i'),S=['.n :is(.m)','.n :is(.m,.q)','.n :is(.q,.m)','.n :is(.m,#q)','.n i:is(.m)','.n i:is(.m,.q)','.n .k:is(.m,.q)',':is(.m,.q)',':is(.n) .m',':is(.n,.x) .m','.t :is(.n) .m','.n > :is(.m,.q)','.t .n > :is(.m)','.n :where(.m,.q)','.n i:where(.m)','.n :is(i)','.n :is(i,b)','.n :is(i.m)','.n :is(i.m,.q)','.n :is(.m.k)','.n :is(:is(.m))','.n :is(:where(.m))',':is(.n :is(.m))','.n :not(.q)','.n :is(.m):not(.q)','#t :is(.m)',':is(#t) .m','.n :is(#z,.m)','.n :is(.m)::before','.t :is(.n .m)','.n :is(.m), .zz','.n *:is(.m)','.n :is(.m) ','.n.f :is(.m,.q)','.n :not(.q,#q)','.n :not(b)','.n .m:not(.q,b)',':has(.m) .m','.n:has(.m) .m','.n:has(#z) .m','.n:has(i) .m','.n:has(.m,#z) .m','.n :is(:not(#q))','.n :is(:nth-child(1))','.n :nth-child(1 of .m)','.n :is([class])','.n :not(:is(.q,b))','.t:not(:has(.q)) .m','.n:is(:has(.m,#z)) .m',':is(.n .m)',':is(.n .m,#q)',':where(.n .m)','.k:is(.n .m)',':where(.t .n) .m','.n :not(.q,.r,.s)','.n :not(:where(.q,.r))','.n :not(b,[id=q],:hover)','.n :not(:is(.q,.r))','.n :not(.q .r,.s)','.n .m:not(.q):not(.r)','.n :not(b,#q.r)','.t :not(.q,b):is(.m,b)','.n :not(.q\\:r,b)','.n :not([a="b,c"],b)'];
+function spec(sel){var a,b,c,pe=/::before/.test(sel);
+ function wins(ref){var s=document.createElement('style');s.textContent=sel+'{color:rgb(1,1,1)}'+ref+(pe?'::before':'')+'{color:rgb(2,2,2)}'+(pe?'i::before{content:"x"}':'');document.head.appendChild(s);var r=getComputedStyle(el,pe?'::before':null).color;s.remove();return r==='rgb(1, 1, 1)'}
+ var out='';for(a=0;a<3;a++){var ia='';for(var k=0;k<a;k++)ia+='#z';if(!wins(ia+(a?'':'*')))break}
+ a=Math.max(a-1,0);var base='';for(k=0;k<a;k++)base+='#z';for(b=0;b<7;b++){var cl=base;for(k=0;k<b;k++)cl+='.m';if(!wins(cl||'*'))break}
+ b=b-1;if(b<0)return a+',<';var bb=base;for(k=0;k<b;k++)bb+='.m';var tags=['','i','div i','div div i','body div div i','html body div div i'];for(c=0;c<6;c++){if(!wins((c?tags[c]:'*')+bb))break}return a+','+b+','+(c-1)}
+S.forEach(function(s){note(''+s+' -> '+spec(s))})</script>
+<script>onload=function(){var tries=0,want=[
+ ".n :is(.m) -> 0,1,5",
+ ".n :is(.m,.q) -> 0,1,5",
+ ".n :is(.q,.m) -> 0,1,5",
+ ".n :is(.m,#q) -> 1,0,5",
+ ".n i:is(.m) -> 0,2,0",
+ ".n i:is(.m,.q) -> 0,2,0",
+ ".n .k:is(.m,.q) -> 0,2,5",
+ ":is(.m,.q) -> 0,0,5",
+ ":is(.n) .m -> 0,1,5",
+ ":is(.n,.x) .m -> 0,1,5",
+ ".t :is(.n) .m -> 0,2,5",
+ ".n > :is(.m,.q) -> 0,1,5",
+ ".t .n > :is(.m) -> 0,2,5",
+ ".n :where(.m,.q) -> 0,0,5",
+ ".n i:where(.m) -> 0,1,0",
+ ".n :is(i) -> 0,1,0",
+ ".n :is(i,b) -> 0,1,0",
+ ".n :is(i.m) -> 0,2,0",
+ ".n :is(i.m,.q) -> 0,2,0",
+ ".n :is(.m.k) -> 0,2,5",
+ ".n :is(:is(.m)) -> 0,1,5",
+ ".n :is(:where(.m)) -> 0,0,5",
+ ":is(.n :is(.m)) -> 0,1,5",
+ ".n :not(.q) -> 0,1,5",
+ ".n :is(.m):not(.q) -> 0,2,5",
+ "#t :is(.m) -> 1,0,5",
+ ":is(#t) .m -> 1,0,5",
+ ".n :is(#z,.m) -> 1,0,5",
+ ".n :is(.m)::before -> 0,1,5",
+ ".t :is(.n .m) -> 0,2,5",
+ ".n :is(.m), .zz -> 0,1,5",
+ ".n *:is(.m) -> 0,1,5",
+ ".n :is(.m)  -> 0,1,5",
+ ".n.f :is(.m,.q) -> 0,2,5",
+ ".n :not(.q,#q) -> 1,0,5",
+ ".n :not(b) -> 0,1,0",
+ ".n .m:not(.q,b) -> 0,2,5",
+ ":has(.m) .m -> 0,1,5",
+ ".n:has(.m) .m -> 0,2,5",
+ ".n:has(#z) .m -> 1,1,5",
+ ".n:has(i) .m -> 0,2,0",
+ ".n:has(.m,#z) .m -> 1,1,5",
+ ".n :is(:not(#q)) -> 1,0,5",
+ ".n :is(:nth-child(1)) -> 0,1,5",
+ ".n :nth-child(1 of .m) -> 0,2,5",
+ ".n :is([class]) -> 0,1,5",
+ ".n :not(:is(.q,b)) -> 0,1,5",
+ ".t:not(:has(.q)) .m -> 0,2,5",
+ ".n:is(:has(.m,#z)) .m -> 1,1,5",
+ ":is(.n .m) -> 0,1,5",
+ ":is(.n .m,#q) -> 0,6,5",
+ ":where(.n .m) -> 0,<",
+ ".k:is(.n .m) -> 0,2,5",
+ ":where(.t .n) .m -> 0,0,5",
+ ".n :not(.q,.r,.s) -> 0,1,5",
+ ".n :not(:where(.q,.r)) -> 0,0,5",
+ ".n :not(b,[id=q],:hover) -> 0,1,5",
+ ".n :not(:is(.q,.r)) -> 0,1,5",
+ ".n :not(.q .r,.s) -> 0,2,5",
+ ".n .m:not(.q):not(.r) -> 0,3,5",
+ ".n :not(b,#q.r) -> 1,1,5",
+ ".t :not(.q,b):is(.m,b) -> 0,2,5",
+ ".n :not(.q\\:r,b) -> 0,1,5",
+ ".n :not([a=\"b,c\"],b) -> 0,1,5"
+ ];
+ (function look(){if(out.length<want.length&&++tries<60){setTimeout(look,100);return;}
+ for(var i=0;i<Math.max(out.length,want.length);i++)console.log((out[i]===want[i]?'PASS ':'FAIL ')+out[i]+(out[i]===want[i]?'':', Chrome: '+want[i]));})();};</script>

@@ -564,19 +564,18 @@ int codec_can_play(const char *type, bool mse)
 	 * does to find the largest stream a device decodes */
 	if (semi != NULL) {
 		const char *p = semi;
+		long wide = 0, high = 0;
 
 		while ((p = strchr(p, ';')) != NULL) {
 			p++;
 			while (*p == ' ') {
 				p++;
 			}
-			if (strncasecmp(p, "width=", 6) == 0 &&
-			    strtol(p + 6 + (p[6] == '"'), NULL, 10) > 1920) {
-				return 0;
+			if (strncasecmp(p, "width=", 6) == 0) {
+				wide = strtol(p + 6 + (p[6] == '"'), NULL, 10);
 			}
-			if (strncasecmp(p, "height=", 7) == 0 &&
-			    strtol(p + 7 + (p[7] == '"'), NULL, 10) > 1088) {
-				return 0;
+			if (strncasecmp(p, "height=", 7) == 0) {
+				high = strtol(p + 7 + (p[7] == '"'), NULL, 10);
 			}
 			if (strncasecmp(p, "framerate=", 10) == 0 &&
 			    strtod(p + 10 + (p[10] == '"'), NULL) > 60.5) {
@@ -586,6 +585,10 @@ int codec_can_play(const char *type, bool mse)
 			    strtol(p + 9 + (p[9] == '"'), NULL, 10) > 8) {
 				return 0;
 			}
+		}
+		/* either way up, as the decoder takes them */
+		if (wide > 1920 || high > 1920 || (wide > 1088 && high > 1088)) {
+			return 0;
 		}
 	}
 	if (codecs == NULL) {

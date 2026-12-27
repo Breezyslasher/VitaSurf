@@ -123,10 +123,11 @@ scripts() {
 native() {
     scripts native '' tests/media/run.sh tests/surface/run.sh \
         tests/net/run.sh tests/scheduler/run.sh \
-        tests/input/fbtk-test.sh tests/input/picker-test.sh \
+        tests/input/fbtk-test.sh tests/input/ime-test.sh tests/input/picker-test.sh \
         tests/input/logins-test.sh \
         tests/cdm/fetch-test.sh tests/cdm/run.sh \
-        tests/linux/run.sh tests/font/run.sh tests/jit/run.sh \
+        tests/linux/run.sh tests/vproc/run-native.sh \
+        tests/font/run.sh tests/jit/run.sh \
         tests/js/run.sh tests/paint/run.py
 }
 
@@ -139,7 +140,7 @@ commands() {
     fi
     # shellcheck disable=SC2046
     scripts commands "$NSMONKEY" $(find tests -name '*-test.sh' \
-        ! -path 'tests/cdm/*' ! -name fbtk-test.sh ! -name picker-test.sh \
+        ! -path 'tests/cdm/*' ! -name fbtk-test.sh ! -name ime-test.sh ! -name picker-test.sh \
         ! -name logins-test.sh | sort)
 }
 

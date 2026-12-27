@@ -420,9 +420,9 @@ static void enumerate_members(JSContext *ctx, JSValueConst o, bool statics)
 	if (!JS_IsObject(o)) {
 		return;
 	}
-	/* and a method is named for itself: the prelude's `P.click =
-	 * function() {}` leaves a function no name */
-	JS_NameMembers(ctx, o);
+	/* and a method is one, named for itself: the prelude's `P.click =
+	 * function() {}` leaves a constructor with no name */
+	JS_NameMembers(ctx, o, false);
 	if (JS_GetOwnPropertyNames(ctx, &tab, &n, o, JS_GPN_STRING_MASK) < 0) {
 		JS_FreeValue(ctx, JS_GetException(ctx));
 		return;
@@ -461,6 +461,236 @@ static void enumerate_members(JSContext *ctx, JSValueConst o, bool statics)
 	JS_FreePropertyEnum(ctx, tab, n);
 }
 
+/*
+ * The operations whose functions here take more or fewer parameters than
+ * WebIDL counts (VitaSurf): an operation's length is the number of its
+ * required arguments, and these are written in script with their optional
+ * ones, or read `arguments`. A line for each interface, window for the
+ * global: its name, then each member and its length, a static's after a dot.
+ * tests/js/member-shapes.html has some of them; the list is every one that
+ * differed from Chrome's.
+ */
+static const char member_lengths[] =
+	"AbortController abort:0\n"
+	"AbortSignal .abort:0\n"
+	"AudioBuffer copyFromChannel:2 copyToChannel:2\n"
+	"AudioBufferSourceNode start:0\n"
+	"AudioNode connect:1 disconnect:0\n"
+	"AudioParamMap forEach:1\n"
+	"AudioScheduledSourceNode start:0 stop:0\n"
+	"BaseAudioContext createChannelMerger:0 createChannelSplitter:0 "
+	"createDelay:0 createPeriodicWave:2 createScriptProcessor:0 "
+	"decodeAudioData:1\n"
+	"Blob slice:0\n"
+	"CSSGroupingRule insertRule:1\n"
+	"CSSStyleDeclaration setProperty:2\n"
+	"CSSStyleRule insertRule:1\n"
+	"CSSStyleSheet addRule:0 insertRule:1 removeRule:0\n"
+	"CanvasRenderingContext2D createImageData:1 drawFocusIfNeeded:1 "
+	"isPointInPath:2 isPointInStroke:2\n"
+	"CharacterData remove:0\n"
+	"CompositionEvent initCompositionEvent:1\n"
+	"CredentialsContainer create:0 get:0\n"
+	"CustomElementRegistry define:2 initialize:1\n"
+	"CustomEvent initCustomEvent:1\n"
+	"CustomStateSet forEach:1\n"
+	"DOMImplementation createDocument:2 createHTMLDocument:0\n"
+	"DOMMatrix multiplySelf:0 preMultiplySelf:0 rotateAxisAngleSelf:0 "
+	"rotateFromVectorSelf:0 rotateSelf:0 scale3dSelf:0 scaleSelf:0 "
+	"skewXSelf:0 skewYSelf:0 translateSelf:0 .fromMatrix:0\n"
+	"DOMMatrixReadOnly multiply:0 rotate:0 rotateAxisAngle:0 "
+	"rotateFromVector:0 scale:0 scale3d:0 scaleNonUniform:0 skewX:0 "
+	"skewY:0 transformPoint:0 translate:0 .fromMatrix:0\n"
+	"DOMPoint .fromPoint:0\n"
+	"DOMPointReadOnly matrixTransform:0 .fromPoint:0\n"
+	"DOMQuad .fromQuad:0 .fromRect:0\n"
+	"DOMRect .fromRect:0\n"
+	"DOMRectReadOnly .fromRect:0\n"
+	"DOMTokenList forEach:1 toggle:1\n"
+	"DataTransfer clearData:0 setDragImage:3\n"
+	"DataTransferItemList add:1 remove:1\n"
+	"Document caretRangeFromPoint:0 createElement:1 createExpression:1 "
+	"createNodeIterator:1 createTreeWalker:1 execCommand:1 "
+	"getElementsByClassName:1 getElementsByName:1 "
+	"getElementsByTagName:1 getElementsByTagNameNS:2 importNode:1 "
+	"queryCommandIndeterm:1\n"
+	"DocumentType remove:0\n"
+	"Element attachShadow:1 getElementsByClassName:1 "
+	"getElementsByTagName:1 getElementsByTagNameNS:2 getHTML:0 "
+	"hasPointerCapture:1 releasePointerCapture:1 remove:0 scroll:0 "
+	"scrollBy:0 scrollIntoView:0 scrollIntoViewIfNeeded:0 scrollTo:0 "
+	"setPointerCapture:1 toggleAttribute:1\n"
+	"ElementInternals setFormValue:1 setValidity:1\n"
+	"Event initEvent:1\n"
+	"FontFaceSet check:1 forEach:1 load:1\n"
+	"FormData append:2 forEach:1 set:2\n"
+	"HTMLDialogElement close:0 requestClose:0\n"
+	"HTMLElement togglePopover:0\n"
+	"HTMLFormElement requestSubmit:0\n"
+	"HTMLInputElement setRangeText:1 setSelectionRange:2 stepDown:0 "
+	"stepUp:0\n"
+	"HTMLMediaElement addTextTrack:1\n"
+	"HTMLOptionsCollection add:1\n"
+	"HTMLSelectElement add:1 remove:0\n"
+	"HTMLSlotElement assignedElements:0 assignedNodes:0\n"
+	"HTMLTableElement insertRow:0\n"
+	"HTMLTableRowElement insertCell:0\n"
+	"HTMLTableSectionElement insertRow:0\n"
+	"HTMLTextAreaElement setRangeText:1 setSelectionRange:2\n"
+	"HTMLVideoElement cancelVideoFrameCallback:1\n"
+	"Headers forEach:1\n"
+	"History go:0 pushState:2 replaceState:2\n"
+	"IDBCursor continue:0\n"
+	"IDBDatabase createObjectStore:1 transaction:1\n"
+	"IDBFactory open:1\n"
+	"IDBIndex count:0 getAll:0 getAllKeys:0 getAllRecords:0 "
+	"openCursor:0 openKeyCursor:0\n"
+	"IDBKeyRange .bound:2 .lowerBound:1 .upperBound:1\n"
+	"IDBObjectStore add:1 count:0 createIndex:2 getAll:0 getAllKeys:0 "
+	"getAllRecords:0 openCursor:0 openKeyCursor:0 put:1\n"
+	"KeyboardEvent initKeyboardEvent:1\n"
+	"MediaDevices getUserMedia:0\n"
+	"MediaKeyStatusMap forEach:1\n"
+	"MediaKeys createSession:0\n"
+	"MediaSource endOfStream:0\n"
+	"MessageEvent initMessageEvent:1\n"
+	"MessagePort postMessage:1\n"
+	"MimeTypeArray namedItem:1\n"
+	"MouseEvent initMouseEvent:1\n"
+	"MutationObserver observe:1\n"
+	"NavigateEvent intercept:0\n"
+	"Navigation back:0 forward:0 navigate:1 reload:0 traverseTo:1\n"
+	"Navigator registerProtocolHandler:2 unregisterProtocolHandler:2 "
+	"vibrate:1\n"
+	"Node cloneNode:0 getRootNode:0\n"
+	"Notification .requestPermission:0\n"
+	"OffscreenCanvasRenderingContext2D createImageData:1 "
+	"isPointInPath:2 isPointInStroke:2\n"
+	"Performance clearMarks:0 clearMeasures:0 clearResourceTimings:0 "
+	"getEntriesByName:1 mark:1 measure:1 setResourceTimingBufferSize:1\n"
+	"PerformanceObserver observe:0\n"
+	"PerformanceObserverEntryList getEntriesByName:1\n"
+	"Plugin namedItem:1\n"
+	"PluginArray namedItem:1\n"
+	"Range collapse:0\n"
+	"ReadableByteStreamController error:0\n"
+	"ReadableStream cancel:0 getReader:0 pipeThrough:1 pipeTo:1 "
+	"values:0\n"
+	"ReadableStreamBYOBReader cancel:0\n"
+	"ReadableStreamDefaultController enqueue:0 error:0\n"
+	"ReadableStreamDefaultReader cancel:0\n"
+	"ResizeObserver observe:1\n"
+	"Response .json:1 .redirect:1\n"
+	"SVGGeometryElement isPointInFill:0 isPointInStroke:0\n"
+	"SVGSVGElement setCurrentTime:1 suspendRedraw:1 unsuspendRedraw:1\n"
+	"SVGTextContentElement getCharNumAtPosition:0 getRotationOfChar:1 "
+	"selectSubString:2\n"
+	"Scheduler postTask:1\n"
+	"ScreenOrientation lock:1\n"
+	"Selection collapse:1 extend:1 modify:0 setPosition:1\n"
+	"ShadowRoot getHTML:0\n"
+	"StorageEvent initStorageEvent:1\n"
+	"StylePropertyMap append:1 delete:1 set:1\n"
+	"StylePropertyMapReadOnly forEach:1 get:1 getAll:1 has:1\n"
+	"SubtleCrypto decrypt:3 deriveBits:2 deriveKey:5 digest:2 encrypt:3 "
+	"exportKey:2 generateKey:3 importKey:5 sign:3 unwrapKey:7 verify:4 "
+	"wrapKey:4\n"
+	"TextDecoder decode:0\n"
+	"TextEncoder encode:0\n"
+	"TextEvent initTextEvent:1\n"
+	"TransformStreamDefaultController enqueue:0 error:0\n"
+	"TrustedTypePolicyFactory createPolicy:1 getAttributeType:2 "
+	"getPropertyType:2\n"
+	"UIEvent initUIEvent:1\n"
+	"URL .canParse:1 .parse:1\n"
+	"URLSearchParams delete:1 forEach:1 has:1\n"
+	"WakeLock request:0\n"
+	"WebSocket close:0\n"
+	"Worker postMessage:1\n"
+	"Worklet addModule:1\n"
+	"WritableStream abort:0\n"
+	"WritableStreamDefaultController error:0\n"
+	"WritableStreamDefaultWriter abort:0 write:0\n"
+	"XMLHttpRequest open:2 send:0\n"
+	"XPathEvaluator createExpression:1 evaluate:2\n"
+	"XPathExpression evaluate:1\n"
+	"window .clearInterval:0 .clearTimeout:0 .fetchLater:1 .find:0 "
+	".moveBy:2 .moveTo:2 .open:0 .postMessage:1 .requestIdleCallback:1 "
+	".resizeBy:2 .resizeTo:2 .scroll:0 .scrollBy:0 .scrollTo:0 "
+	".setInterval:1 .setTimeout:1\n";
+
+/* a line's member of o: its function is given the length it has */
+static void set_member_length(struct shape_state *s, JSValueConst o,
+			      const char *name, size_t len, int n)
+{
+	JSContext *ctx = s->ctx;
+	JSAtom k = JS_NewAtomLen(ctx, name, len);
+	JSPropertyDescriptor d;
+	int has = JS_GetOwnProperty(ctx, &d, o, k);
+
+	JS_FreeAtom(ctx, k);
+	if (has <= 0) {
+		if (has < 0)
+			JS_FreeValue(ctx, JS_GetException(ctx));
+		return;
+	}
+	if (!(d.flags & JS_PROP_GETSET) && JS_IsFunction(ctx, d.value)) {
+		define_value_conf(ctx, d.value, s->a_length,
+				  JS_NewInt32(ctx, n));
+	}
+	JS_FreeValue(ctx, d.getter);
+	JS_FreeValue(ctx, d.setter);
+	JS_FreeValue(ctx, d.value);
+}
+
+/* the line for an interface, or NULL: the lines are in the order of their
+ * names, and found by halves */
+static const char *lengths_line(const char *name)
+{
+	static const char *line[256];
+	static int lines;
+	int lo = 0, hi;
+
+	if (lines == 0) {
+		const char *l = member_lengths;
+
+		while (*l != '\0' && lines < 256) {
+			line[lines++] = l;
+			l = strchr(l, '\n') + 1;
+		}
+	}
+	for (hi = lines; lo < hi;) {
+		int mid = (lo + hi) / 2;
+		size_t n = strcspn(line[mid], " ");
+		int c = strncmp(name, line[mid], n);
+
+		if (c == 0 && name[n] == '\0')
+			return line[mid] + n;
+		if (c < 0)
+			hi = mid;
+		else
+			lo = mid + 1;
+	}
+	return NULL;
+}
+
+/* the lengths of an interface's operations, f being the interface object
+ * and proto its prototype, or both the window */
+static void set_lengths(struct shape_state *s, const char *name,
+			JSValueConst f, JSValueConst proto)
+{
+	const char *c = lengths_line(name);
+
+	while (c != NULL && *c == ' ') {
+		const char *w = c + 1, *colon = strchr(w, ':');
+		bool stat = *w == '.';
+
+		set_member_length(s, stat ? f : proto, w + stat,
+				  (size_t)(colon - w) - stat, colon[1] - '0');
+		c = colon + 2;
+	}
+}
+
 static void shape_row(struct shape_state *s, int ri)
 {
 	JSContext *ctx = s->ctx;
@@ -488,6 +718,11 @@ static void shape_row(struct shape_state *s, int ri)
 		/* the interface object alone */
 		F = JS_DupValue(ctx, C);
 		define_value_conf(ctx, F, s->a_length, JS_NewInt32(ctx, len));
+		/* and its prototype is the one it has, as WebIDL's are */
+		swallow(ctx, JS_DefineProperty(ctx, F, s->a_prototype,
+					       JS_UNDEFINED, JS_UNDEFINED,
+					       JS_UNDEFINED,
+					       JS_PROP_HAS_WRITABLE));
 	} else {
 		JSValue args[4];
 		JSPropertyEnum *tab = NULL;
@@ -630,6 +865,7 @@ static void shape_row(struct shape_state *s, int ri)
 
 		enumerate_members(ctx, FP, false);
 		enumerate_members(ctx, F, true);
+		set_lengths(s, r->name, F, FP);
 		JS_FreeValue(ctx, FP);
 	}
 	define_value(ctx, s->win, a_self, JS_DupValue(ctx, F),
@@ -825,6 +1061,9 @@ static JSValue win_shape_interfaces(JSContext *ctx, JSValueConst this_val,
 			}
 		}
 		free(take);
+		/* the window's own operations and accessors */
+		JS_NameMembers(ctx, s.win, true);
+		set_lengths(&s, "window", s.win, s.win);
 	}
 out:
 	JS_FreeAtom(ctx, s.a_length);

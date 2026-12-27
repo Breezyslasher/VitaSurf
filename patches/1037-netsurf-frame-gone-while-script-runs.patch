@@ -1,0 +1,140 @@
+diff --git a/content/handlers/javascript/js.h b/content/handlers/javascript/js.h
+index 71605e4..da834dd 100644
+--- a/content/handlers/javascript/js.h
++++ b/content/handlers/javascript/js.h
+@@ -477,4 +477,10 @@ void js_media_drawn(struct dom_node *node, int w, int h);
+  */
+ bool js_leave_fullscreen(void);
+ 
++/**
++ * Whether any page's script is running now, to be returned to
++ * (VitaSurf).
++ */
++bool js_script_on_stack(void);
++
+ #endif /* NETSURF_JAVASCRIPT_JS_H_ */
+diff --git a/desktop/browser_private.h b/desktop/browser_private.h
+index a54beaf..f285fbc 100644
+--- a/desktop/browser_private.h
++++ b/desktop/browser_private.h
+@@ -292,6 +292,8 @@ struct browser_window {
+ 	 * for the same element (VitaSurf) */
+ 	struct dom_node *frame_node;
+ 	struct nsurl *frame_src;
++	/** the next window of a frame that left while script ran */
++	struct browser_window *next_going;
+ 
+ 	/** browser window child of root browser window which has input focus */
+ 	struct browser_window *focus;
+diff --git a/desktop/frames.c b/desktop/frames.c
+index 3307a34..8cbcdb6 100644
+--- a/desktop/frames.c
++++ b/desktop/frames.c
+@@ -36,15 +36,18 @@
+ #include "utils/nsurl.h"
+ #include "utils/corestrings.h"
+ #include "netsurf/content.h"
++#include "netsurf/misc.h"
+ #include "content/hlcache.h"
+ #include "html/html.h"
+ #include "html/box.h"
+ #include "html/box_inspect.h"
+ #include "html/html_save.h"
+ #include "html/frame_doc.h"
++#include "javascript/js.h"
+ 
+ #include "desktop/browser_private.h"
+ #include "desktop/frames.h"
++#include "desktop/gui_internal.h"
+ #include "desktop/scrollbar.h"
+ 
+ /** maximum frame resize margin */
+@@ -397,6 +400,56 @@ static void iframe_window_free(struct browser_window *window)
+ 	free(window);
+ }
+ 
++/** windows of frames that left their page while script ran, the last to
++ * go first (VitaSurf) */
++static struct browser_window *going_iframes;
++
++/** Free the windows that were waiting for script to end. */
++static void iframe_going_free(void *p)
++{
++	(void)p;
++
++	if (going_iframes == NULL) {
++		return;
++	}
++	if (js_script_on_stack()) {
++		/* a dialog a page opened runs the scheduler too */
++		guit->misc->schedule(20, iframe_going_free, NULL);
++		return;
++	}
++	while (going_iframes != NULL) {
++		struct browser_window *window = going_iframes;
++
++		going_iframes = window->next_going;
++		iframe_window_free(window);
++	}
++}
++
++/**
++ * Let go of the window of a frame that has left its page (VitaSurf).
++ *
++ * While script runs that waits until it has ended: a frame's load
++ * listener, or the page's on its iframe, may take the frame out and
++ * then measure the page, which lays it out and comes here, with the
++ * frame's own script and its load event still to be returned to. Both
++ * read the window after it was freed; claude.ai's Cloudflare check ended
++ * the browser so.
++ */
++static void iframe_window_release(struct browser_window *window)
++{
++	if (!js_script_on_stack()) {
++		iframe_window_free(window);
++		return;
++	}
++	if (window->box != NULL) {
++		window->box->iframe = NULL;
++		window->box = NULL;
++	}
++	window->next_going = going_iframes;
++	going_iframes = window;
++	guit->misc->schedule(0, iframe_going_free, NULL);
++}
++
+ /* exported function documented in desktop/frames.h */
+ nserror browser_window_create_iframes(struct browser_window *bw)
+ {
+@@ -507,7 +560,7 @@ nserror browser_window_rebuild_iframes(struct browser_window *bw)
+ 			fresh[n++] = old[j];
+ 		} else {
+ 			gone_loading |= browser_window_check_throbber(old[j]);
+-			iframe_window_free(old[j]);
++			iframe_window_release(old[j]);
+ 		}
+ 	}
+ 	free(old);
+@@ -779,8 +832,22 @@ void browser_window_recalculate_iframes(struct browser_window *bw)
+ /* exported function documented in desktop/frames.h */
+ nserror browser_window_destroy_iframes(struct browser_window *bw)
+ {
++	struct browser_window **at = &going_iframes;
+ 	int i;
+ 
++	/* those still to go hold this window as their parent (VitaSurf) */
++	while (*at != NULL) {
++		struct browser_window *window = *at;
++
++		if (window->parent != bw) {
++			at = &window->next_going;
++			continue;
++		}
++		*at = window->next_going;
++		iframe_window_free(window);
++		at = &going_iframes;
++	}
++
+ 	if (bw->iframes != NULL) {
+ 		for (i = 0; i < bw->iframe_count; i++) {
+ 			iframe_window_free(bw->iframes[i]);

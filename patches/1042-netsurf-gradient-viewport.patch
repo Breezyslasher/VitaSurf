@@ -1,0 +1,113 @@
+diff --git a/content/handlers/html/gradient.c b/content/handlers/html/gradient.c
+index 175cec9..b671aa3 100644
+--- a/content/handlers/html/gradient.c
++++ b/content/handlers/html/gradient.c
+@@ -43,7 +43,23 @@ struct length {
+ 	float px;
+ };
+ 
+-/* tenths of a percent, and "+12p" after it where it has CSS px */
++/* the viewport's size in CSS px, of the page being drawn (VitaSurf) */
++static float viewport_w, viewport_h;
++
++/* exported interface documented in html/gradient.h */
++void html_gradient_viewport(float *width, float *height)
++{
++	float w = viewport_w, h = viewport_h;
++
++	viewport_w = *width;
++	viewport_h = *height;
++	*width = w;
++	*height = h;
++}
++
++/* tenths of a percent, and after it "+12p" where it has CSS px, and "+5000v"
++ * and "+5000u" for hundredths of a percent of the viewport's width and
++ * height */
+ static struct length read_length(const char **p)
+ {
+ 	struct length l = { 0, 0 };
+@@ -51,13 +67,18 @@ static struct length read_length(const char **p)
+ 
+ 	l.part = strtol(*p, &end, 10) / 1000.0f;
+ 	*p = end;
+-	if (*end == '+' || *end == '-') {
+-		long px = strtol(end, &end, 10);
+-
+-		if (*end == 'p') {
+-			l.px = px;
+-			*p = end + 1;
+-		}
++	while (*end == '+' || *end == '-') {
++		long n = strtol(end, &end, 10);
++
++		if (*end == 'p')
++			l.px += n;
++		else if (*end == 'v')
++			l.px += n * viewport_w / 10000.0f;
++		else if (*end == 'u')
++			l.px += n * viewport_h / 10000.0f;
++		else
++			break;
++		*p = ++end;
+ 	}
+ 	return l;
+ }
+diff --git a/content/handlers/html/gradient.h b/content/handlers/html/gradient.h
+index e4bd66a..0d6a395 100644
+--- a/content/handlers/html/gradient.h
++++ b/content/handlers/html/gradient.h
+@@ -49,6 +49,15 @@ struct html_gradient {
+ 	uint32_t colour[GRADIENT_COLOURS + 1];
+ };
+ 
++/**
++ * Say how large the viewport is of the page about to be drawn, for what is
++ * in vw and vh.
++ *
++ * \param width   its size in CSS px; given what it was, to be put back
++ * \param height
++ */
++void html_gradient_viewport(float *width, float *height);
++
+ /**
+  * Make a gradient ready for a box.
+  *
+diff --git a/content/handlers/html/html.c b/content/handlers/html/html.c
+index c24fcea..58f413a 100644
+--- a/content/handlers/html/html.c
++++ b/content/handlers/html/html.c
+@@ -7020,7 +7020,7 @@ static void html_dynamic_restyle(html_content *c, enum nscss_dynamic which,
+ 	if (c->layout == NULL || c->bctx == NULL || c->reflowing ||
+ 			c->box_conversion_context != NULL) {
+ 		/* no tree to restyle; the next one is built in the new
+-		 * state */
++		 * state. */
+ 		goto out;
+ 	}
+ 
+diff --git a/content/handlers/html/redraw.c b/content/handlers/html/redraw.c
+index 997cebc..c56fa81 100644
+--- a/content/handlers/html/redraw.c
++++ b/content/handlers/html/redraw.c
+@@ -14825,6 +14825,12 @@ bool html_redraw(struct content *c, struct content_redraw_data *data,
+ {
+ 	bool result;
+ 	bool live = html_redraw_live;
++	const css_unit_ctx *unit = &((html_content *) c)->unit_len_ctx;
++	float vw = FIXTOFLT(unit->viewport_width);
++	float vh = FIXTOFLT(unit->viewport_height);
++
++	/* a frame's gradients go by its own viewport (VitaSurf) */
++	html_gradient_viewport(&vw, &vh);
+ 
+ 	/* a redraw inside a bitmap painted aside keeps what the one
+ 	 * around it was (VitaSurf) */
+@@ -14880,6 +14886,7 @@ bool html_redraw(struct content *c, struct content_redraw_data *data,
+ 	html_redraw_nesting--;
+ 	html_bidi_redraw_end();
+ 	html_redraw_live = live;
++	html_gradient_viewport(&vw, &vh);
+ 	return result;
+ }
+ 

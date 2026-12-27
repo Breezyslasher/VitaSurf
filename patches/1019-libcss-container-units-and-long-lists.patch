@@ -1,0 +1,1260 @@
+diff --git a/include/libcss/select.h b/include/libcss/select.h
+index 0f8d06b..677df57 100644
+--- a/include/libcss/select.h
++++ b/include/libcss/select.h
+@@ -304,9 +304,15 @@ typedef struct css_select_handler {
+ 	 * \a height, in CSS pixels; or to 2 if its size is not known
+ 	 * yet, when the query is taken against the viewport. NULL
+ 	 * answers 2 for every node.
++	 *
++	 * \a block asks for the nearest whose height can be asked about
++	 * too, one of container-type size, as a unit of its height does;
++	 * \a self asks for a pseudo-element of the node, whose container
++	 * the node itself can be.
+ 	 */
+ 	css_error (*node_container_size)(void *pw, void *node,
+-			lwc_string *name, css_fixed *width, css_fixed *height,
++			lwc_string *name, bool block, bool self,
++			css_fixed *width, css_fixed *height,
+ 			uint8_t *status);
+ 
+ 	/**
+diff --git a/src/bytecode/bytecode.h b/src/bytecode/bytecode.h
+index 7e2f3b1..4fa66b5 100644
+--- a/src/bytecode/bytecode.h
++++ b/src/bytecode/bytecode.h
+@@ -81,9 +81,9 @@ typedef enum unit {
+ 	UNIT_VMAX = (1u << 8) + 16,
+ 	UNIT_Q    = (1u << 8) + 17,
+ 	UNIT_RLH  = (1u << 8) + 18,	/* (VitaSurf) */
+-	/* container query units (VitaSurf): their viewport counterparts
+-	 * wherever a length is resolved without an element, and against
+-	 * the element's container where one is known (font-size) */
++	/* container query units (VitaSurf): pixels against the element's
++	 * container once its style is chosen (select/container.c), and
++	 * their viewport counterparts where it has none */
+ 	UNIT_CQW  = (1u << 8) + 19,
+ 	UNIT_CQH  = (1u << 8) + 20,
+ 	UNIT_CQI  = (1u << 8) + 21,
+@@ -127,6 +127,7 @@ typedef enum unit {
+ } unit;
+ 
+ /** Whether a bytecode unit is a held math function (VitaSurf) */
++#define UNIT_IS_CONTAINER(u) ((u) >= UNIT_CQW && (u) <= UNIT_CQMAX)
+ #define UNIT_IS_EXPR(u) ((u) == UNIT_CALC_EXPR || (u) == UNIT_CALC_EXPR_PCT)
+ 
+ typedef uint32_t colour;
+diff --git a/src/parse/language.c b/src/parse/language.c
+index bd55bcf..42fa431 100644
+--- a/src/parse/language.c
++++ b/src/parse/language.c
+@@ -5266,12 +5266,10 @@ static int findAlternative(const parserutils_vector *vector, int32_t *ctx,
+ 		int want)
+ {
+ 	int32_t i = *ctx;
+-	int32_t starts[CSS_ALT_MAX];
+-	int depth = 0, n = 0;
++	int32_t from = i;	/* where `want` starts, or the last there is */
++	int depth = 0, n = 1;
+ 	const css_token *t;
+ 
+-	starts[0] = i;
+-	n = 1;
+ 	while ((t = parserutils_vector_peek(vector, i)) != NULL) {
+ 		if (t->type == CSS_TOKEN_FUNCTION || tokenIsChar(t, '(') ||
+ 				tokenIsChar(t, '[')) {
+@@ -5283,19 +5281,15 @@ static int findAlternative(const parserutils_vector *vector, int32_t *ctx,
+ 				break;
+ 			depth--;
+ 		} else if (depth == 0 && tokenIsChar(t, ',')) {
+-			if (n < CSS_ALT_MAX)
+-				starts[n] = i + 1;
++			if (n <= want)
++				from = i + 1;
+ 			n++;
+ 		}
+ 		i++;
+ 	}
+ 	if (t == NULL)
+ 		return -1;	/* ran out before the ')' */
+-	if (n > CSS_ALT_MAX)
+-		return -1;	/* more arguments than we expand */
+-	if (want >= n)
+-		want = n - 1;
+-	*ctx = starts[want];
++	*ctx = from;
+ 	return n;
+ }
+ 
+@@ -5346,7 +5340,7 @@ static css_error parseAppendGroup(css_language *c,
+ 	c->in_arg++;
+ 	error = parseAppendArgument(c, vector, ctx, parent, which);
+ 	c->in_arg--;
+-	/* more arguments than there is room for is not one of them bad */
++	/* a list that does not end is not one of its arguments bad */
+ 	if (error != CSS_INVALID || findAlternative(vector, &all, 0) < 0)
+ 		return error;
+ 	*ctx = start;
+diff --git a/src/parse/language.h b/src/parse/language.h
+index 696002d..e3e328a 100644
+--- a/src/parse/language.h
++++ b/src/parse/language.h
+@@ -80,8 +80,12 @@ typedef struct css_language {
+ 	 * arguments each one turned out to have, which the caller uses to
+ 	 * step through the combinations.
+ 	 */
++/* the most lists in one selector that are stepped through */
+ #define CSS_ALT_MAX 8
+-#define CSS_ALT_COMBINATIONS_MAX 64
++/* the most selectors one is made into: a list may be of any length, and
++ * style sheets have them of thirty (netlify.com's :where(body, h1, h2,
++ * h3, h4, h5, h6, p, figure, blockquote) was lost to a limit of eight) */
++#define CSS_ALT_COMBINATIONS_MAX 256
+ /* the most selectors one in another's argument */
+ #define CSS_SELECTOR_DEPTH_MAX 32
+ 	int alt_count[CSS_ALT_MAX];
+diff --git a/src/parse/properties/utils.c b/src/parse/properties/utils.c
+index 0d86c37..97e9b3d 100644
+--- a/src/parse/properties/utils.c
++++ b/src/parse/properties/utils.c
+@@ -17,6 +17,7 @@
+ #include "bytecode/opcodes.h"
+ #include "parse/properties/properties.h"
+ #include "parse/properties/utils.h"
++#include "select/helpers.h"
+ #include "utils/parserutilserror.h"
+ 
+ 
+@@ -3174,10 +3175,9 @@ static bool css__parse_viewport_unit(const char *ptr, size_t len,
+ css_error css__parse_unit_keyword(const char *ptr, size_t len, uint32_t *unit)
+ {
+ 	/*
+-	 * Container query units (VitaSurf): units of their own, which mean
+-	 * their viewport counterparts wherever a length is resolved without
+-	 * an element, and the element's container's size where it is known
+-	 * (font-size: see css__cascade_font_size). cqi had been vi
++	 * Container query units (VitaSurf): units of their own, made pixels
++	 * against the element's container when its style is chosen
++	 * (select/container.c). cqi had been vi
+ 	 * everywhere, so Amazon's card titles at 11.8cqi were set at an
+ 	 * eighth of the screen's width, not the card's.
+ 	 */
+@@ -3200,6 +3200,7 @@ css_error css__parse_unit_keyword(const char *ptr, size_t len, uint32_t *unit)
+ 		case UNIT_VMAX: *unit = UNIT_CQMAX; break;
+ 		default: return CSS_INVALID;
+ 		}
++		css__container_units_used = true;
+ 		return CSS_OK;
+ 	}
+ 
+diff --git a/src/select/Makefile b/src/select/Makefile
+index dc1b67a..c13be30 100644
+--- a/src/select/Makefile
++++ b/src/select/Makefile
+@@ -3,6 +3,6 @@
+ select_generator:
+ 	python3 src/select/select_generator.py
+ 
+-DIR_SOURCES := arena.c blend.c calc.c computed.c custom.c dispatch.c filter.c hash.c kept.c select.c shadow.c strings.c font_face.c format_list_style.c unit.c
++DIR_SOURCES := arena.c blend.c calc.c computed.c container.c custom.c dispatch.c filter.c hash.c kept.c select.c shadow.c strings.c font_face.c format_list_style.c unit.c
+ 
+ include $(NSBUILD)/Makefile.subdir
+diff --git a/src/select/container.c b/src/select/container.c
+new file mode 100644
+index 0000000..f3cdf5f
+--- /dev/null
++++ b/src/select/container.c
+@@ -0,0 +1,273 @@
++/*
++ * This file is part of LibCSS
++ * Licensed under the MIT License,
++ *                http://www.opensource.org/licenses/mit-license.php
++ *
++ * Container query units (VitaSurf).
++ *
++ * cqw is a hundredth of the element's container's width. What lays a
++ * length out has the element's style and no more, so a length in these
++ * units is made one in pixels when the element's style is chosen, against
++ * its container as the last layout left it. The lookup is @container's
++ * (css_select_handler's node_container_size), and asking it is what has
++ * the styles chosen again when the container comes out another size.
++ *
++ * A container not known, or none at all, leaves the viewport's units.
++ */
++
++#include <stdlib.h>
++#include <string.h>
++
++#include <libcss/select.h>
++
++#include "stylesheet.h"
++#include "bytecode/bytecode.h"
++#include "parse/mq.h"
++#include "select/calc.h"
++#include "select/helpers.h"
++#include "select/mq.h"
++#include "select/unit.h"
++#include "utils/utils.h"
++
++/** The most words of an expression made over: far past any page's. */
++#define CONTAINED_CALC_MAX 512
++
++/** The expressions last made over, so that the elements of one container
++ * share theirs. Each holds its two strings until its place is taken. */
++#define CONTAINED_CALCS 32
++
++static struct contained_calc {
++	lwc_string *from, *to;
++	css_fixed width, height;
++} contained_calcs[CONTAINED_CALCS];
++static unsigned contained_calcs_next;
++
++/* exported variable documented in select/helpers.h */
++bool css__container_units_used;
++
++/** The container's inline or block size, or 0 where it is not known. */
++static css_fixed contained_axis(bool block)
++{
++	css_fixed width = 0, height = 0;
++
++	if (mq__container_axis(NULL, block, &width, &height) != 1)
++		return 0;
++	return block ? height : width;
++}
++
++/** That, or else the viewport's: one axis of cqmin and cqmax. */
++static css_fixed contained_axis_or_view(bool block)
++{
++	const css_unit_ctx *u = css__container_ctx->unit_ctx;
++	css_fixed size = contained_axis(block);
++
++	if (size > 0 || u == NULL)
++		return size;
++	return block ? u->viewport_height : u->viewport_width;
++}
++
++/** What a container unit is a hundredth of, or 0 for its viewport's. */
++static css_fixed contained_of(uint32_t unit)
++{
++	css_fixed w, h;
++
++	if (css__container_ctx == NULL)
++		return 0;
++
++	switch (unit) {
++	case UNIT_CQW:
++	case UNIT_CQI:
++		return contained_axis(false);
++	case UNIT_CQH:
++	case UNIT_CQB:
++		return contained_axis(true);
++	case UNIT_CQMIN:
++	case UNIT_CQMAX:
++		if (contained_axis(false) <= 0)
++			return 0;
++		w = contained_axis_or_view(false);
++		h = contained_axis_or_view(true);
++		return (unit == UNIT_CQMIN) == (w < h) ? w : h;
++	default:
++		return 0;
++	}
++}
++
++static css_fixed contained_px(css_fixed value, css_fixed of)
++{
++	int64_t v = (int64_t) value * of;
++
++	/* to the nearest 1/1024 px */
++	v = (v + (v < 0 ? -1 : 1) * (int64_t) (F_100 / 2)) / F_100;
++	if (v > INT32_MAX)
++		return INT32_MAX;
++	if (v < INT32_MIN)
++		return INT32_MIN;
++	return (css_fixed) v;
++}
++
++/** How many words follow an operation's own. */
++static inline size_t calc_operands(css_code_t op)
++{
++	return op == CALC_PUSH_VALUE ? 2 : op == CALC_PUSH_NUMBER ? 1 : 0;
++}
++
++/**
++ * An expression with its container units in pixels.
++ *
++ * \param expr   The expression
++ * \param plain  Set where it is left with nothing but pixels and numbers
++ * \return the expression made over, held by the table above and to be
++ *	   referenced by who keeps it; or \a expr where there is nothing to do
++ */
++static lwc_string *contained_calc(lwc_string *expr, bool *plain)
++{
++	const css_code_t *code = (const css_code_t *)(const void *)
++			lwc_string_data(expr);
++	size_t n = lwc_string_length(expr) / sizeof(css_code_t), i;
++	css_code_t made[CONTAINED_CALC_MAX];
++	css_fixed w = 0, h = 0;
++	struct contained_calc *e;
++	lwc_string *to = NULL;
++	bool any = false;
++	unsigned k;
++
++	*plain = true;
++	for (i = 0; i < n && code[i] != CALC_FINISH;
++			i += 1 + calc_operands(code[i])) {
++		if (code[i] != CALC_PUSH_VALUE || i + 2 >= n)
++			continue;
++		if (UNIT_IS_CONTAINER(code[i + 2]))
++			any = true;
++		else if (code[i + 2] != UNIT_PX)
++			*plain = false;
++	}
++	if (!any || n > CONTAINED_CALC_MAX || css__container_ctx == NULL) {
++		*plain = false;
++		return expr;
++	}
++
++	w = contained_axis(false);
++	h = contained_axis(true);
++	for (k = 0; k < CONTAINED_CALCS; k++) {
++		e = &contained_calcs[k];
++		if (e->from == expr && e->width == w && e->height == h) {
++			to = e->to;
++			break;
++		}
++	}
++
++	memcpy(made, code, n * sizeof(css_code_t));
++	any = false;
++	for (i = 0; i < n && code[i] != CALC_FINISH;
++			i += 1 + calc_operands(code[i])) {
++		css_fixed of;
++
++		if (code[i] != CALC_PUSH_VALUE || i + 2 >= n ||
++				!UNIT_IS_CONTAINER(code[i + 2]))
++			continue;
++		of = contained_of(code[i + 2]);
++		if (of <= 0) {
++			*plain = false;
++			continue;
++		}
++		made[i + 1] = (css_code_t) contained_px(
++				(css_fixed) code[i + 1], of);
++		made[i + 2] = UNIT_PX;
++		any = true;
++	}
++	if (to != NULL)
++		return to;
++	if (!any || lwc_intern_string((const char *) made,
++			lwc_string_length(expr), &to) != lwc_error_ok) {
++		*plain = false;
++		return expr;
++	}
++
++	e = &contained_calcs[contained_calcs_next];
++	contained_calcs_next = (contained_calcs_next + 1) % CONTAINED_CALCS;
++	if (e->from != NULL) {
++		lwc_string_unref(e->from);
++		lwc_string_unref(e->to);
++	}
++	e->from = lwc_string_ref(expr);
++	e->to = to;
++	e->width = w;
++	e->height = h;
++	return to;
++}
++
++/* exported interface documented in select/helpers.h */
++lwc_string *css__contained_calc(lwc_string *expr)
++{
++	bool plain;
++
++	return contained_calc(expr, &plain);
++}
++
++/** One of the expressions that go by a number, made over. */
++static css_unit contained_expr(css_fixed *value, uint32_t unit)
++{
++	lwc_string *from = css_calc_expr((uint32_t) *value), *to;
++	bool plain;
++	uint32_t id;
++
++	if (from == NULL)
++		return css__to_css_unit(unit);
++	to = contained_calc(from, &plain);
++	if (to == from)
++		return css__to_css_unit(unit);
++	if (plain) {
++		/* a length by now, which takes no number of its own */
++		css_calculator *calc = NULL;
++		css_unit u = CSS_UNIT_PX;
++		css_fixed v = 0;
++		css_error error = css_calculator_create(&calc);
++
++		if (error == CSS_OK) {
++			error = css_calculator_calculate(calc,
++					css__container_ctx->unit_ctx, 0, to,
++					NULL, &u, &v);
++			css_calculator_unref(calc);
++		}
++		if (error == CSS_OK && u == CSS_UNIT_PX) {
++			*value = v;
++			return CSS_UNIT_PX;
++		}
++	}
++	id = css__calc_expr_id(to);
++	if (id != 0)
++		*value = (css_fixed) id;
++	return css__to_css_unit(unit);
++}
++
++/* exported interface documented in select/helpers.h */
++css_unit css__contained_unit(css_fixed *value, uint32_t unit)
++{
++	css_fixed of;
++
++	if (UNIT_IS_EXPR(unit))
++		return contained_expr(value, unit);
++
++	of = contained_of(unit);
++	if (of <= 0)
++		return css__to_css_unit(unit);
++	*value = contained_px(*value, of);
++	return CSS_UNIT_PX;
++}
++
++/* exported interface documented in select/helpers.h */
++void css__contained_release(void)
++{
++	unsigned i;
++
++	for (i = 0; i < CONTAINED_CALCS; i++) {
++		if (contained_calcs[i].from == NULL)
++			continue;
++		lwc_string_unref(contained_calcs[i].from);
++		lwc_string_unref(contained_calcs[i].to);
++		contained_calcs[i].from = contained_calcs[i].to = NULL;
++	}
++	contained_calcs_next = 0;
++	css__container_units_used = false;
++}
+diff --git a/src/select/helpers.h b/src/select/helpers.h
+index 98f77f8..4392629 100644
+--- a/src/select/helpers.h
++++ b/src/select/helpers.h
+@@ -33,7 +33,7 @@ static inline css_unit css__to_css_unit(uint32_t u)
+ 	case UNIT_VMAX: return CSS_UNIT_VMAX;
+ 	case UNIT_Q:    return CSS_UNIT_Q;
+ 	case UNIT_RLH:  return CSS_UNIT_RLH;
+-	/* no container here: the viewport's (VitaSurf) */
++	/* no container: the viewport's (VitaSurf) */
+ 	case UNIT_CQW:  return CSS_UNIT_VW;
+ 	case UNIT_CQH:  return CSS_UNIT_VH;
+ 	case UNIT_CQI:  return CSS_UNIT_VI;
+@@ -55,4 +55,41 @@ static inline css_unit css__to_css_unit(uint32_t u)
+ 	return 0;
+ }
+ 
++/** Whether a container unit has been read since the sheets were last all
++ * gone, so that a page without them looks in none of its expressions */
++extern bool css__container_units_used;
++
++/** css__length_unit() for a container unit, or an expression with one. */
++css_unit css__contained_unit(css_fixed *value, uint32_t unit);
++
++/**
++ * A math function's expression with its container units in pixels
++ * (VitaSurf), or itself where it has none. A string of its own is held
++ * only for a time: who keeps it takes a reference.
++ */
++lwc_string *css__contained_calc(lwc_string *expr);
++
++/** Let go of the strings those are kept in. */
++void css__contained_release(void);
++
++/**
++ * Convert the unit bytecode of an element's length to a css_unit. A length
++ * in container units is made pixels against the element's container
++ * (VitaSurf; see select/container.c).
++ */
++static inline css_unit css__length_unit(css_fixed *value, uint32_t u)
++{
++	if (css__container_units_used &&
++			(UNIT_IS_CONTAINER(u) || UNIT_IS_EXPR(u)))
++		return css__contained_unit(value, u);
++	return css__to_css_unit(u);
++}
++
++/** The expression of an element's math function, by the same rule. */
++static inline void css__length_calc(lwc_string **expr)
++{
++	if (css__container_units_used && *expr != NULL)
++		*expr = css__contained_calc(*expr);
++}
++
+ #endif
+diff --git a/src/select/mq.h b/src/select/mq.h
+index 99982b8..79960c6 100644
+--- a/src/select/mq.h
++++ b/src/select/mq.h
+@@ -493,8 +493,10 @@ static inline bool mq__list_match(
+  * being selected, by container name, so each is asked of the client
+  * once per element. Set by css_select_style around its matching.
+  */
++#define CSS_CONTAINER_ASKS 6
+ struct css_container_ask {
+ 	lwc_string *name;
++	bool block, self;
+ 	uint8_t status;
+ 	css_fixed width, height;
+ };
+@@ -505,10 +507,14 @@ struct css_container_ctx {
+ 	const css_computed_style *parent;
+ 	/** an @container's condition is being asked, not an @media's */
+ 	bool asking;
++	/** what is styled is a pseudo-element, of which the element itself
++	 * may be the container */
++	bool self;
++	const css_unit_ctx *unit_ctx;
+ 	struct css_select_handler *handler;
+ 	void *pw;
+ 	unsigned n;
+-	struct css_container_ask ask[4];
++	struct css_container_ask ask[CSS_CONTAINER_ASKS];
+ };
+ 
+ extern struct css_container_ctx *css__container_ctx;
+@@ -542,8 +548,9 @@ static inline bool mq_cond_of_style(const css_mq_cond *cond)
+ 	return cond != NULL;
+ }
+ 
+-/** The size of the element's container of a name (NULL: the nearest). */
+-static inline uint8_t mq__container_size(lwc_string *name,
++/** The size of the element's container of a name (NULL: the nearest), or
++ * of the nearest that is one for its height too (\a block). */
++static inline uint8_t mq__container_axis(lwc_string *name, bool block,
+ 		css_fixed *width, css_fixed *height)
+ {
+ 	struct css_container_ctx *c = css__container_ctx;
+@@ -554,20 +561,23 @@ static inline uint8_t mq__container_size(lwc_string *name,
+ 		return 2;
+ 	for (i = 0; i < c->n; i++) {
+ 		a = &c->ask[i];
+-		if (a->name == name) {
++		if (a->name == name && a->block == block &&
++				a->self == c->self) {
+ 			*width = a->width;
+ 			*height = a->height;
+ 			return a->status;
+ 		}
+ 	}
+-	a = &c->ask[c->n < 4 ? c->n : 3];
++	a = &c->ask[c->n < CSS_CONTAINER_ASKS ? c->n : CSS_CONTAINER_ASKS - 1];
+ 	a->name = name;
++	a->block = block;
++	a->self = c->self;
+ 	a->status = 2;
+ 	a->width = a->height = 0;
+ 	if (c->handler->node_container_size(c->pw, c->node, name,
+-			&a->width, &a->height, &a->status) != CSS_OK)
++			block, c->self, &a->width, &a->height, &a->status) != CSS_OK)
+ 		a->status = 2;
+-	if (c->n < 4)
++	if (c->n < CSS_CONTAINER_ASKS)
+ 		c->n++;
+ 	*width = a->width;
+ 	*height = a->height;
+@@ -600,8 +610,8 @@ static inline bool mq_rule_good_for_media(
+ 			uint8_t status = m->container_name == NULL &&
+ 					m->media != NULL &&
+ 					mq_cond_of_style(m->media->cond) ? 2 :
+-					mq__container_size(m->container_name,
+-						&w, &h);
++					mq__container_axis(m->container_name,
++						false, &w, &h);
+ 
+ 			if (css__container_ctx != NULL)
+ 				css__container_ctx->asking =
+diff --git a/src/select/properties/background_position.c b/src/select/properties/background_position.c
+index f0fd81b..6ac99f3 100644
+--- a/src/select/properties/background_position.c
++++ b/src/select/properties/background_position.c
+@@ -69,8 +69,8 @@ css_error css__cascade_background_position(uint32_t opv, css_style *style,
+ 		}
+ 	}
+ 
+-	hunit = css__to_css_unit(hunit);
+-	vunit = css__to_css_unit(vunit);
++	hunit = css__length_unit(&hlength, hunit);
++	vunit = css__length_unit(&vlength, vunit);
+ 
+ 	if (css__outranks_existing(getOpcode(opv), isImportant(opv), state,
+ 			getFlagValue(opv))) {
+diff --git a/src/select/properties/background_size.c b/src/select/properties/background_size.c
+index 749bc63..386be32 100644
+--- a/src/select/properties/background_size.c
++++ b/src/select/properties/background_size.c
+@@ -53,8 +53,8 @@ css_error css__cascade_background_size(uint32_t opv, css_style *style,
+ 		advance_bytecode(style, sizeof(vunit));
+ 	}
+ 
+-	hunit = css__to_css_unit(hunit);
+-	vunit = css__to_css_unit(vunit);
++	hunit = css__length_unit(&hlength, hunit);
++	vunit = css__length_unit(&vlength, vunit);
+ 	more = css__cascade_more(opv, style);
+ 
+ 	if (css__outranks_existing(getOpcode(opv), isImportant(opv), state,
+diff --git a/src/select/properties/border_bottom_left_radius.c b/src/select/properties/border_bottom_left_radius.c
+index c62966c..0f6728b 100644
+--- a/src/select/properties/border_bottom_left_radius.c
++++ b/src/select/properties/border_bottom_left_radius.c
+@@ -39,8 +39,8 @@ css_error css__cascade_border_bottom_left_radius(uint32_t opv, css_style *style,
+ 		advance_bytecode(style, sizeof(vunit));
+ 	}
+ 
+-	hunit = css__to_css_unit(hunit);
+-	vunit = css__to_css_unit(vunit);
++	hunit = css__length_unit(&hlength, hunit);
++	vunit = css__length_unit(&vlength, vunit);
+ 
+ 	if (css__outranks_existing(getOpcode(opv), isImportant(opv), state,
+ 			getFlagValue(opv))) {
+diff --git a/src/select/properties/border_bottom_right_radius.c b/src/select/properties/border_bottom_right_radius.c
+index 803015d..875e4d1 100644
+--- a/src/select/properties/border_bottom_right_radius.c
++++ b/src/select/properties/border_bottom_right_radius.c
+@@ -39,8 +39,8 @@ css_error css__cascade_border_bottom_right_radius(uint32_t opv, css_style *style
+ 		advance_bytecode(style, sizeof(vunit));
+ 	}
+ 
+-	hunit = css__to_css_unit(hunit);
+-	vunit = css__to_css_unit(vunit);
++	hunit = css__length_unit(&hlength, hunit);
++	vunit = css__length_unit(&vlength, vunit);
+ 
+ 	if (css__outranks_existing(getOpcode(opv), isImportant(opv), state,
+ 			getFlagValue(opv))) {
+diff --git a/src/select/properties/border_spacing.c b/src/select/properties/border_spacing.c
+index 1f70aff..2573f7c 100644
+--- a/src/select/properties/border_spacing.c
++++ b/src/select/properties/border_spacing.c
+@@ -36,8 +36,8 @@ css_error css__cascade_border_spacing(uint32_t opv, css_style *style,
+ 		advance_bytecode(style, sizeof(vunit));
+ 	}
+ 
+-	hunit = css__to_css_unit(hunit);
+-	vunit = css__to_css_unit(vunit);
++	hunit = css__length_unit(&hlength, hunit);
++	vunit = css__length_unit(&vlength, vunit);
+ 
+ 	if (css__outranks_existing(getOpcode(opv), isImportant(opv), state,
+ 			getFlagValue(opv))) {
+diff --git a/src/select/properties/border_top_left_radius.c b/src/select/properties/border_top_left_radius.c
+index 844501c..5737718 100644
+--- a/src/select/properties/border_top_left_radius.c
++++ b/src/select/properties/border_top_left_radius.c
+@@ -39,8 +39,8 @@ css_error css__cascade_border_top_left_radius(uint32_t opv, css_style *style,
+ 		advance_bytecode(style, sizeof(vunit));
+ 	}
+ 
+-	hunit = css__to_css_unit(hunit);
+-	vunit = css__to_css_unit(vunit);
++	hunit = css__length_unit(&hlength, hunit);
++	vunit = css__length_unit(&vlength, vunit);
+ 
+ 	if (css__outranks_existing(getOpcode(opv), isImportant(opv), state,
+ 			getFlagValue(opv))) {
+diff --git a/src/select/properties/border_top_right_radius.c b/src/select/properties/border_top_right_radius.c
+index a61e9e7..452c3ec 100644
+--- a/src/select/properties/border_top_right_radius.c
++++ b/src/select/properties/border_top_right_radius.c
+@@ -39,8 +39,8 @@ css_error css__cascade_border_top_right_radius(uint32_t opv, css_style *style,
+ 		advance_bytecode(style, sizeof(vunit));
+ 	}
+ 
+-	hunit = css__to_css_unit(hunit);
+-	vunit = css__to_css_unit(vunit);
++	hunit = css__length_unit(&hlength, hunit);
++	vunit = css__length_unit(&vlength, vunit);
+ 
+ 	if (css__outranks_existing(getOpcode(opv), isImportant(opv), state,
+ 			getFlagValue(opv))) {
+diff --git a/src/select/properties/box_shadow.c b/src/select/properties/box_shadow.c
+index ed5705a..0b136bf 100644
+--- a/src/select/properties/box_shadow.c
++++ b/src/select/properties/box_shadow.c
+@@ -53,7 +53,7 @@ css_error css__cascade_box_shadow(uint32_t opv, css_style *style,
+ 	}
+ 
+ 	for (i = 0; i < 4; i++) {
+-		unit[i] = css__to_css_unit(unit[i]);
++		unit[i] = css__length_unit(&length[i], unit[i]);
+ 	}
+ 
+ 	if (css__outranks_existing(getOpcode(opv), isImportant(opv), state,
+diff --git a/src/select/properties/box_shadow_2.c b/src/select/properties/box_shadow_2.c
+index 6a18452..e7063e9 100644
+--- a/src/select/properties/box_shadow_2.c
++++ b/src/select/properties/box_shadow_2.c
+@@ -49,7 +49,7 @@ css_error css__cascade_box_shadow_2(uint32_t opv, css_style *style,
+ 	}
+ 
+ 	for (i = 0; i < 4; i++) {
+-		unit[i] = css__to_css_unit(unit[i]);
++		unit[i] = css__length_unit(&length[i], unit[i]);
+ 	}
+ 
+ 	if (css__outranks_existing(getOpcode(opv), isImportant(opv), state,
+diff --git a/src/select/properties/clip.c b/src/select/properties/clip.c
+index c0b9c2b..0647a6f 100644
+--- a/src/select/properties/clip.c
++++ b/src/select/properties/clip.c
+@@ -65,10 +65,10 @@ css_error css__cascade_clip(uint32_t opv, css_style *style,
+ 		}
+ 	}
+ 
+-	rect.tunit = css__to_css_unit(rect.tunit);
+-	rect.runit = css__to_css_unit(rect.runit);
+-	rect.bunit = css__to_css_unit(rect.bunit);
+-	rect.lunit = css__to_css_unit(rect.lunit);
++	rect.tunit = css__length_unit(&rect.top, rect.tunit);
++	rect.runit = css__length_unit(&rect.right, rect.runit);
++	rect.bunit = css__length_unit(&rect.bottom, rect.bunit);
++	rect.lunit = css__length_unit(&rect.left, rect.lunit);
+ 
+ 	if (css__outranks_existing(getOpcode(opv), isImportant(opv), state,
+ 			getFlagValue(opv))) {
+diff --git a/src/select/properties/clip_path.c b/src/select/properties/clip_path.c
+index 08fdc13..7886ee0 100644
+--- a/src/select/properties/clip_path.c
++++ b/src/select/properties/clip_path.c
+@@ -60,7 +60,7 @@ css_error css__cascade_clip_path(uint32_t opv, css_style *style,
+ 	}
+ 
+ 	for (i = 0; i < 4; i++) {
+-		unit[i] = css__to_css_unit(unit[i]);
++		unit[i] = css__length_unit(&length[i], unit[i]);
+ 	}
+ 
+ 	if (css__outranks_existing(getOpcode(opv), isImportant(opv), state,
+diff --git a/src/select/properties/flex_basis.c b/src/select/properties/flex_basis.c
+index 12a2c95..d9c8d1a 100644
+--- a/src/select/properties/flex_basis.c
++++ b/src/select/properties/flex_basis.c
+@@ -43,7 +43,8 @@ css_error css__cascade_flex_basis(uint32_t opv, css_style *style,
+ 			value = CSS_FLEX_BASIS_SET;
+ 			length.value = *((css_fixed *) style->bytecode);
+ 			advance_bytecode(style, sizeof(length.value));
+-			unit = css__to_css_unit(*((uint32_t *) style->bytecode));
++			unit = css__length_unit(&length.value,
++					*((uint32_t *) style->bytecode));
+ 			advance_bytecode(style, sizeof(unit));
+ 			break;
+ 		case FLEX_BASIS_CALC:
+@@ -55,6 +56,7 @@ css_error css__cascade_flex_basis(uint32_t opv, css_style *style,
+ 			advance_bytecode(style, sizeof(snum));
+ 			unit = CSS_UNIT_CALC;
+ 			css__stylesheet_string_get(style->sheet, snum, &length.calc);
++			css__length_calc(&length.calc);
+ 			break;
+ 		default:
+ 			assert(0 && "Invalid value");
+diff --git a/src/select/properties/font_size.c b/src/select/properties/font_size.c
+index 8d69533..e972ed8 100644
+--- a/src/select/properties/font_size.c
++++ b/src/select/properties/font_size.c
+@@ -13,28 +13,6 @@
+ 
+ #include "select/properties/properties.h"
+ #include "select/properties/helpers.h"
+-#include "select/mq.h"
+-
+-/*
+- * A font size in a container's inline-size units, against the element's
+- * nearest container as the last layout left it (VitaSurf): cqw and cqi,
+- * which every kind of container has. The block-size ones need a size
+- * container, which the lookup does not tell apart, and keep their
+- * viewport meaning, as everything does while a container's size is not
+- * known. Asking notes that the page's styles hang on its containers, so
+- * they are chosen again once the layout has measured them.
+- */
+-static bool font_size_from_container(uint32_t raw, css_fixed *value)
+-{
+-	css_fixed width = 0, height = 0;
+-
+-	if (raw != UNIT_CQW && raw != UNIT_CQI)
+-		return false;
+-	if (mq__container_size(NULL, &width, &height) != 1 || width <= 0)
+-		return false;
+-	*value = FDIV(FMUL(*value, width), F_100);
+-	return true;
+-}
+ 
+ css_error css__cascade_font_size(uint32_t opv, css_style *style,
+ 		css_select_state *state)
+@@ -52,12 +30,7 @@ css_error css__cascade_font_size(uint32_t opv, css_style *style,
+ 			size.value = *((css_fixed *) style->bytecode);
+ 			advance_bytecode(style, sizeof(size.value));
+ 
+-			if (font_size_from_container(
+-					*((uint32_t *) style->bytecode),
+-					&size.value))
+-				unit = CSS_UNIT_PX;
+-			else
+-				unit = css__to_css_unit(
++			unit = css__length_unit(&size.value,
+ 					*((uint32_t *) style->bytecode));
+ 			advance_bytecode(style, sizeof(unit));
+ 			break;
+@@ -97,6 +70,7 @@ css_error css__cascade_font_size(uint32_t opv, css_style *style,
+ 			advance_bytecode(style, sizeof(snum));
+ 			unit = CSS_UNIT_CALC;
+ 			css__stylesheet_string_get(style->sheet, snum, &size.calc);
++			css__length_calc(&size.calc);
+ 			break;
+ 		default:
+ 			assert(0 && "Invalid value");
+diff --git a/src/select/properties/helpers.c b/src/select/properties/helpers.c
+index 620dca2..2be0d40 100644
+--- a/src/select/properties/helpers.c
++++ b/src/select/properties/helpers.c
+@@ -167,7 +167,8 @@ css_error css__cascade_border_width(uint32_t opv, css_style *style,
+ 			value = CSS_BORDER_WIDTH_WIDTH;
+ 			length.value = *((css_fixed *) style->bytecode);
+ 			advance_bytecode(style, sizeof(length.value));
+-			unit = css__to_css_unit(*((uint32_t *) style->bytecode));
++			unit = css__length_unit(&length.value,
++					*((uint32_t *) style->bytecode));
+ 			advance_bytecode(style, sizeof(unit));
+ 			break;
+ 		case BORDER_WIDTH_THIN:
+@@ -189,6 +190,7 @@ css_error css__cascade_border_width(uint32_t opv, css_style *style,
+ 			unit = CSS_UNIT_CALC;
+ 			css__stylesheet_string_get(style->sheet, snum,
+ 					&length.calc);
++			css__length_calc(&length.calc);
+ 			break;
+ 		default:
+ 			assert(0 && "Invalid value");
+@@ -221,7 +223,8 @@ css_error css__cascade_length_auto(uint32_t opv, css_style *style,
+ 			value = CSS_BOTTOM_SET;
+ 			length.value = *((css_fixed *) style->bytecode);
+ 			advance_bytecode(style, sizeof(length.value));
+-			unit = css__to_css_unit(*((uint32_t *) style->bytecode));
++			unit = css__length_unit(&length.value,
++					*((uint32_t *) style->bytecode));
+ 			advance_bytecode(style, sizeof(unit));
+ 			break;
+ 		case BOTTOM_AUTO:
+@@ -246,6 +249,7 @@ css_error css__cascade_length_auto(uint32_t opv, css_style *style,
+ 			unit = CSS_UNIT_CALC;
+ 			css__stylesheet_string_get(style->sheet, snum,
+ 					&length.calc);
++			css__length_calc(&length.calc);
+ 			break;
+ 		default:
+ 			assert(0 && "Invalid value");
+@@ -279,7 +283,8 @@ css_error css__cascade_length_normal(uint32_t opv, css_style *style,
+ 			value = CSS_LETTER_SPACING_SET;
+ 			length.value = *((css_fixed *) style->bytecode);
+ 			advance_bytecode(style, sizeof(length.value));
+-			unit = css__to_css_unit(*((uint32_t *) style->bytecode));
++			unit = css__length_unit(&length.value,
++					*((uint32_t *) style->bytecode));
+ 			advance_bytecode(style, sizeof(unit));
+ 			break;
+ 		case LETTER_SPACING_NORMAL:
+@@ -295,6 +300,7 @@ css_error css__cascade_length_normal(uint32_t opv, css_style *style,
+ 			unit = CSS_UNIT_CALC;
+ 			css__stylesheet_string_get(style->sheet, snum,
+ 					&length.calc);
++			css__length_calc(&length.calc);
+ 			break;
+ 		default:
+ 			assert(0 && "Invalid value");
+@@ -327,7 +333,8 @@ css_error css__cascade_length_none(uint32_t opv, css_style *style,
+ 			value = CSS_MAX_HEIGHT_SET;
+ 			length.value = *((css_fixed *) style->bytecode);
+ 			advance_bytecode(style, sizeof(length.value));
+-			unit = css__to_css_unit(*((uint32_t *) style->bytecode));
++			unit = css__length_unit(&length.value,
++					*((uint32_t *) style->bytecode));
+ 			advance_bytecode(style, sizeof(unit));
+ 			break;
+ 		case MAX_HEIGHT_NONE:
+@@ -352,6 +359,7 @@ css_error css__cascade_length_none(uint32_t opv, css_style *style,
+ 			unit = CSS_UNIT_CALC;
+ 			css__stylesheet_string_get(style->sheet, snum,
+ 					&length.calc);
++			css__length_calc(&length.calc);
+ 			break;
+ 		default:
+ 			assert(0 && "Invalid value");
+@@ -384,7 +392,8 @@ css_error css__cascade_length(uint32_t opv, css_style *style,
+ 			value = CSS_MIN_HEIGHT_SET;
+ 			length.value = *((css_fixed *) style->bytecode);
+ 			advance_bytecode(style, sizeof(length.value));
+-			unit = css__to_css_unit(*((uint32_t *) style->bytecode));
++			unit = css__length_unit(&length.value,
++					*((uint32_t *) style->bytecode));
+ 			advance_bytecode(style, sizeof(unit));
+ 			break;
+ 		case MIN_HEIGHT_CALC:
+@@ -397,6 +406,7 @@ css_error css__cascade_length(uint32_t opv, css_style *style,
+ 			unit = CSS_UNIT_CALC;
+ 			css__stylesheet_string_get(style->sheet, snum,
+ 					&length.calc);
++			css__length_calc(&length.calc);
+ 			break;
+ 		default:
+ 			assert(0 && "Invalid value");
+@@ -645,6 +655,7 @@ static void css__read_grid_breadth(css_style *style, uint8_t *type,
+ 
+ 		advance_bytecode(style, sizeof(snum));
+ 		css__stylesheet_string_get(style->sheet, snum, calc);
++		css__length_calc(calc);
+ 		*unit = CSS_UNIT_CALC;
+ 		*type = (*type == GRID_TRACK_CALC) ? CSS_GRID_TRACK_LENGTH :
+ 				CSS_GRID_TRACK_FIT_CONTENT;
+@@ -654,7 +665,8 @@ static void css__read_grid_breadth(css_style *style, uint8_t *type,
+ 	case GRID_TRACK_FIT_CONTENT:
+ 		*value = *((css_fixed *) style->bytecode);
+ 		advance_bytecode(style, sizeof(*value));
+-		*unit = css__to_css_unit(*((uint32_t *) style->bytecode));
++		*unit = css__length_unit(value,
++				*((uint32_t *) style->bytecode));
+ 		advance_bytecode(style, sizeof(uint32_t));
+ 		break;
+ 	case GRID_TRACK_FR:
+diff --git a/src/select/properties/last_gaps.c b/src/select/properties/last_gaps.c
+index 4ce0760..7b82466 100644
+--- a/src/select/properties/last_gaps.c
++++ b/src/select/properties/last_gaps.c
+@@ -474,8 +474,9 @@ css_error css__cascade_shape_margin(uint32_t opv, css_style *style,
+ 
+ 	if (css__outranks_existing(getOpcode(opv), isImportant(opv), state,
+ 			getFlagValue(opv))) {
+-		return set_shape_margin(state->computed, value, length,
+-				css__to_css_unit(unit));
++		css_unit u = css__length_unit(&length, unit);
++
++		return set_shape_margin(state->computed, value, length, u);
+ 	}
+ 
+ 	return CSS_OK;
+diff --git a/src/select/properties/line_height.c b/src/select/properties/line_height.c
+index 6700483..07a174c 100644
+--- a/src/select/properties/line_height.c
++++ b/src/select/properties/line_height.c
+@@ -33,7 +33,8 @@ css_error css__cascade_line_height(uint32_t opv, css_style *style,
+ 			value = CSS_LINE_HEIGHT_DIMENSION;
+ 			val.value = *((css_fixed *) style->bytecode);
+ 			advance_bytecode(style, sizeof(val.value));
+-			unit = css__to_css_unit(*((uint32_t *) style->bytecode));
++			unit = css__length_unit(&val.value,
++					*((uint32_t *) style->bytecode));
+ 			advance_bytecode(style, sizeof(unit));
+ 			break;
+ 		case LINE_HEIGHT_NORMAL:
+@@ -48,6 +49,7 @@ css_error css__cascade_line_height(uint32_t opv, css_style *style,
+ 			advance_bytecode(style, sizeof(snum));
+ 			unit = CSS_UNIT_CALC;
+ 			css__stylesheet_string_get(style->sheet, snum, &val.calc);
++			css__length_calc(&val.calc);
+ 			break;
+ 		default:
+ 			assert(0 && "Invalid value");
+diff --git a/src/select/properties/mask_position.c b/src/select/properties/mask_position.c
+index e13966e..c3254f0 100644
+--- a/src/select/properties/mask_position.c
++++ b/src/select/properties/mask_position.c
+@@ -72,8 +72,8 @@ css_error css__cascade_mask_position(uint32_t opv, css_style *style,
+ 		}
+ 	}
+ 
+-	hunit = css__to_css_unit(hunit);
+-	vunit = css__to_css_unit(vunit);
++	hunit = css__length_unit(&hlength, hunit);
++	vunit = css__length_unit(&vlength, vunit);
+ 
+ 	if (css__outranks_existing(getOpcode(opv), isImportant(opv), state,
+ 			getFlagValue(opv))) {
+diff --git a/src/select/properties/mask_size.c b/src/select/properties/mask_size.c
+index efea225..6c45ed1 100644
+--- a/src/select/properties/mask_size.c
++++ b/src/select/properties/mask_size.c
+@@ -52,8 +52,8 @@ css_error css__cascade_mask_size(uint32_t opv, css_style *style,
+ 		advance_bytecode(style, sizeof(vunit));
+ 	}
+ 
+-	hunit = css__to_css_unit(hunit);
+-	vunit = css__to_css_unit(vunit);
++	hunit = css__length_unit(&hlength, hunit);
++	vunit = css__length_unit(&vlength, vunit);
+ 
+ 	if (css__outranks_existing(getOpcode(opv), isImportant(opv), state,
+ 			getFlagValue(opv))) {
+diff --git a/src/select/properties/object_position.c b/src/select/properties/object_position.c
+index cae2079..ffdec23 100644
+--- a/src/select/properties/object_position.c
++++ b/src/select/properties/object_position.c
+@@ -69,8 +69,8 @@ css_error css__cascade_object_position(uint32_t opv, css_style *style,
+ 		}
+ 	}
+ 
+-	hunit = css__to_css_unit(hunit);
+-	vunit = css__to_css_unit(vunit);
++	hunit = css__length_unit(&hlength, hunit);
++	vunit = css__length_unit(&vlength, vunit);
+ 
+ 	if (css__outranks_existing(getOpcode(opv), isImportant(opv), state,
+ 			getFlagValue(opv))) {
+diff --git a/src/select/properties/outline_offset.c b/src/select/properties/outline_offset.c
+index 93328c1..2f65aa9 100644
+--- a/src/select/properties/outline_offset.c
++++ b/src/select/properties/outline_offset.c
+@@ -37,7 +37,7 @@ css_error css__cascade_outline_offset(uint32_t opv, css_style *style,
+ 		}
+ 	}
+ 
+-	unit = css__to_css_unit(unit);
++	unit = css__length_unit(&length, unit);
+ 
+ 	if (css__outranks_existing(getOpcode(opv), isImportant(opv), state,
+ 			getFlagValue(opv))) {
+diff --git a/src/select/properties/perspective.c b/src/select/properties/perspective.c
+index c8e6bb7..b3d98f4 100644
+--- a/src/select/properties/perspective.c
++++ b/src/select/properties/perspective.c
+@@ -33,7 +33,7 @@ css_error css__cascade_perspective(uint32_t opv, css_style *style,
+ 			advance_bytecode(style, sizeof(unit));
+ 		}
+ 	}
+-	unit = css__to_css_unit(unit);
++	unit = css__length_unit(&length, unit);
+ 
+ 	if (css__outranks_existing(getOpcode(opv), isImportant(opv), state,
+ 			getFlagValue(opv))) {
+diff --git a/src/select/properties/perspective_origin.c b/src/select/properties/perspective_origin.c
+index 1e1f264..93a5fbe 100644
+--- a/src/select/properties/perspective_origin.c
++++ b/src/select/properties/perspective_origin.c
+@@ -71,8 +71,8 @@ css_error css__cascade_perspective_origin(uint32_t opv, css_style *style,
+ 		}
+ 	}
+ 
+-	hunit = css__to_css_unit(hunit);
+-	vunit = css__to_css_unit(vunit);
++	hunit = css__length_unit(&hlength, hunit);
++	vunit = css__length_unit(&vlength, vunit);
+ 
+ 	if (css__outranks_existing(getOpcode(opv), isImportant(opv), state,
+ 			getFlagValue(opv))) {
+diff --git a/src/select/properties/small_gaps.c b/src/select/properties/small_gaps.c
+index de35305..6219262 100644
+--- a/src/select/properties/small_gaps.c
++++ b/src/select/properties/small_gaps.c
+@@ -305,7 +305,7 @@ css_error css__cascade_tab_size(uint32_t opv, css_style *style,
+ 		}
+ 	}
+ 
+-	unit = css__to_css_unit(unit);
++	unit = css__length_unit(&length, unit);
+ 
+ 	if (css__outranks_existing(getOpcode(opv), isImportant(opv), state,
+ 			getFlagValue(opv))) {
+@@ -446,11 +446,11 @@ static css_error cascade_position_half(uint32_t opv, css_style *style,
+ 		unit = UNIT_PCT;
+ 	}
+ 	if (x) {
++		hu = css__length_unit(&length, unit);
+ 		hl = length;
+-		hu = css__to_css_unit(unit);
+ 	} else {
++		vu = css__length_unit(&length, unit);
+ 		vl = length;
+-		vu = css__to_css_unit(unit);
+ 	}
+ 	return set_background_position(state->computed,
+ 			CSS_BACKGROUND_POSITION_SET, hl, hu, vl, vu);
+diff --git a/src/select/properties/stroke.c b/src/select/properties/stroke.c
+index 2ed8ab0..96af3ce 100644
+--- a/src/select/properties/stroke.c
++++ b/src/select/properties/stroke.c
+@@ -110,7 +110,7 @@ css_error css__cascade_stroke_dashoffset(uint32_t opv, css_style *style,
+ 		advance_bytecode(style, sizeof(unit));
+ 	}
+ 
+-	unit = css__to_css_unit(unit);
++	unit = css__length_unit(&length, unit);
+ 
+ 	if (css__outranks_existing(getOpcode(opv), isImportant(opv), state,
+ 			getFlagValue(opv))) {
+diff --git a/src/select/properties/stroke_width.c b/src/select/properties/stroke_width.c
+index a1063e6..960cf0d 100644
+--- a/src/select/properties/stroke_width.c
++++ b/src/select/properties/stroke_width.c
+@@ -36,7 +36,7 @@ css_error css__cascade_stroke_width(uint32_t opv, css_style *style,
+ 		}
+ 	}
+ 
+-	unit = css__to_css_unit(unit);
++	unit = css__length_unit(&length, unit);
+ 
+ 	if (css__outranks_existing(getOpcode(opv), isImportant(opv), state,
+ 			getFlagValue(opv))) {
+diff --git a/src/select/properties/text_decoration_thickness.c b/src/select/properties/text_decoration_thickness.c
+index 6110a98..dc76e10 100644
+--- a/src/select/properties/text_decoration_thickness.c
++++ b/src/select/properties/text_decoration_thickness.c
+@@ -36,7 +36,7 @@ css_error css__cascade_text_decoration_thickness(uint32_t opv, css_style *style,
+ 		}
+ 	}
+ 
+-	unit = css__to_css_unit(unit);
++	unit = css__length_unit(&length, unit);
+ 
+ 	if (css__outranks_existing(getOpcode(opv), isImportant(opv), state,
+ 			getFlagValue(opv))) {
+diff --git a/src/select/properties/text_shadow.c b/src/select/properties/text_shadow.c
+index 361d514..1919f7f 100644
+--- a/src/select/properties/text_shadow.c
++++ b/src/select/properties/text_shadow.c
+@@ -47,7 +47,7 @@ css_error css__cascade_text_shadow(uint32_t opv, css_style *style,
+ 	}
+ 
+ 	for (i = 0; i < 3; i++) {
+-		unit[i] = css__to_css_unit(unit[i]);
++		unit[i] = css__length_unit(&length[i], unit[i]);
+ 	}
+ 
+ 	if (css__outranks_existing(getOpcode(opv), isImportant(opv), state,
+diff --git a/src/select/properties/text_underline_offset.c b/src/select/properties/text_underline_offset.c
+index 0ea8405..1352b2b 100644
+--- a/src/select/properties/text_underline_offset.c
++++ b/src/select/properties/text_underline_offset.c
+@@ -36,7 +36,7 @@ css_error css__cascade_text_underline_offset(uint32_t opv, css_style *style,
+ 		}
+ 	}
+ 
+-	unit = css__to_css_unit(unit);
++	unit = css__length_unit(&length, unit);
+ 
+ 	if (css__outranks_existing(getOpcode(opv), isImportant(opv), state,
+ 			getFlagValue(opv))) {
+diff --git a/src/select/properties/transform.c b/src/select/properties/transform.c
+index 44dbbd4..ce20f31 100644
+--- a/src/select/properties/transform.c
++++ b/src/select/properties/transform.c
+@@ -63,8 +63,8 @@ css_error css__cascade_transform(uint32_t opv, css_style *style,
+ 		}
+ 	}
+ 
+-	hunit = css__to_css_unit(hunit);
+-	vunit = css__to_css_unit(vunit);
++	hunit = css__length_unit(&hlength, hunit);
++	vunit = css__length_unit(&vlength, vunit);
+ 
+ 	if (css__outranks_existing(getOpcode(opv), isImportant(opv), state,
+ 			getFlagValue(opv))) {
+diff --git a/src/select/properties/transform_origin.c b/src/select/properties/transform_origin.c
+index af30551..8ac91f2 100644
+--- a/src/select/properties/transform_origin.c
++++ b/src/select/properties/transform_origin.c
+@@ -69,8 +69,8 @@ css_error css__cascade_transform_origin(uint32_t opv, css_style *style,
+ 		}
+ 	}
+ 
+-	hunit = css__to_css_unit(hunit);
+-	vunit = css__to_css_unit(vunit);
++	hunit = css__length_unit(&hlength, hunit);
++	vunit = css__length_unit(&vlength, vunit);
+ 
+ 	if (css__outranks_existing(getOpcode(opv), isImportant(opv), state,
+ 			getFlagValue(opv))) {
+diff --git a/src/select/properties/translate.c b/src/select/properties/translate.c
+index 39d4f2e..24becbd 100644
+--- a/src/select/properties/translate.c
++++ b/src/select/properties/translate.c
+@@ -63,9 +63,11 @@ css_error css__cascade_translate(uint32_t opv, css_style *style,
+ 
+ 	if (css__outranks_existing(getOpcode(opv), isImportant(opv), state,
+ 			getFlagValue(opv))) {
++		css_unit x = css__length_unit(&t[0], tu[0]);
++		css_unit y = css__length_unit(&t[1], tu[1]);
++
+ 		return set_translate(state->computed, value,
+-				t[0], css__to_css_unit(tu[0]),
+-				t[1], css__to_css_unit(tu[1]));
++				t[0], x, t[1], y);
+ 	}
+ 
+ 	return CSS_OK;
+diff --git a/src/select/properties/vertical_align.c b/src/select/properties/vertical_align.c
+index 7a198b3..40db353 100644
+--- a/src/select/properties/vertical_align.c
++++ b/src/select/properties/vertical_align.c
+@@ -29,7 +29,8 @@ css_error css__cascade_vertical_align(uint32_t opv, css_style *style,
+ 
+ 			length.value = *((css_fixed *) style->bytecode);
+ 			advance_bytecode(style, sizeof(length.value));
+-			unit = css__to_css_unit(*((uint32_t *) style->bytecode));
++			unit = css__length_unit(&length.value,
++					*((uint32_t *) style->bytecode));
+ 			advance_bytecode(style, sizeof(unit));
+ 			break;
+ 		case VERTICAL_ALIGN_BASELINE:
+@@ -65,6 +66,7 @@ css_error css__cascade_vertical_align(uint32_t opv, css_style *style,
+ 			advance_bytecode(style, sizeof(snum));
+ 			unit = CSS_UNIT_CALC;
+ 			css__stylesheet_string_get(style->sheet, snum, &length.calc);
++			css__length_calc(&length.calc);
+ 			break;
+ 		default:
+ 			assert(0 && "Invalid value");
+diff --git a/src/select/select.c b/src/select/select.c
+index 5ed0f40..7c6e3de 100644
+--- a/src/select/select.c
++++ b/src/select/select.c
+@@ -3687,6 +3687,8 @@ static css_error select_style(css_select_ctx *ctx, void *node,
+ 	css_select_container_ctx.n = 0;
+ 	css_select_container_ctx.parent = ctx->parent_style;
+ 	css_select_container_ctx.asking = false;
++	css_select_container_ctx.self = false;
++	css_select_container_ctx.unit_ctx = unit_ctx;
+ 	css__container_ctx = &css_select_container_ctx;
+ 
+ 	/*
+@@ -6879,6 +6881,11 @@ css_error cascade_style(const css_style *style, css_select_state *state)
+ 	css_style s = *style;
+ 	uint32_t base = state->order_base;
+ 
++	/* a pseudo-element's container can be its element (VitaSurf) */
++	if (css__container_units_used && css__container_ctx != NULL)
++		css__container_ctx->self = state->current_pseudo !=
++				CSS_PSEUDO_ELEMENT_NONE;
++
+ 	while (s.used > 0) {
+ 		opcode_t op;
+ 		css_error error;
+diff --git a/src/stylesheet.c b/src/stylesheet.c
+index ba0a9bf..85fcee2 100644
+--- a/src/stylesheet.c
++++ b/src/stylesheet.c
+@@ -21,6 +21,7 @@
+ #include "utils/parserutilserror.h"
+ #include "utils/utils.h"
+ #include "select/dispatch.h"
++#include "select/helpers.h"
+ #include "select/font_face.h"
+ 
+ static css_error _add_selectors(css_stylesheet *sheet, css_rule *rule);
+@@ -1229,6 +1230,7 @@ void css__grid_names_release(void)
+ 	free(calc_exprs);
+ 	calc_exprs = NULL;
+ 	n_calc_exprs = 0;
++	css__contained_release();
+ }
+ 
+ lwc_string *css_grid_line_name(uint32_t id)

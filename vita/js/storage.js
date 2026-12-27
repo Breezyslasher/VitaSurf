@@ -306,6 +306,10 @@ function platformBrand(v, b){
      typeof v.appendChild === 'function') return 'Node';
  return b;
 }
+function cloneGone(){
+ throw new REAL.DOMException('An ArrayBuffer is detached and could not be cloned.',
+  'DataCloneError');
+}
 function cloneFail(what){
  throw new REAL.DOMException(what === 'MessagePort' ?
   'A MessagePort could not be cloned because it was not transferred.' :
@@ -315,8 +319,11 @@ var ownKeyCount = typeof NV.__vitaOwnKeyCount === 'function' ?
  NV.__vitaOwnKeyCount : null;
 var plainObject = typeof NV.__vitaPlainObject === 'function' ?
  NV.__vitaPlainObject : null;
-/* given: what each thing a transfer list hands over has become, a Map */
-function clone(value, given){
+/* given: what each thing a transfer list hands over has become, a Map.
+   first, of the two copies cloneFor makes: the views made on what is to be
+   handed over, with where they begin and how long they are, and the rest
+   that need not be made again; placed is those views, of the second */
+function clone(value, given, first, placed){
  var seen = given || new Map(), hasOwn = Object.prototype.hasOwnProperty,
   isEnum = Object.prototype.propertyIsEnumerable;
  function copyArray(v){
@@ -375,7 +382,9 @@ function clone(value, given){
      own, so ask what they are */
   if (b === 'Object' || b === 'Error') b = platformBrand(v, b);
   if (keyHooks && keyHooks.is(v)) {
-   c = keyHooks.unpack(keyHooks.pack(v)); seen.set(v, c); return c;
+   c = keyHooks.unpack(keyHooks.pack(v)); seen.set(v, c);
+   if (first) first.kept.push(c);
+   return c;
   }
   if ((b === 'ImageBitmap' || b === 'OffscreenCanvas') && v.__vsCanvas) {
    if (!NV.__vitaCanvasClone) NV.__vitaRunUnit('canvas', 'a clone');
@@ -388,7 +397,9 @@ function clone(value, given){
   case 'BigInt': c = toObj(BigInt.prototype.valueOf.call(v)); break;
   case 'Date': c = new Date(Date.prototype.getTime.call(v)); break;
   case 'RegExp': c = new RegExp(v.source, v.flags); break;
-  case 'ArrayBuffer': c = v.slice(0); break;
+  case 'ArrayBuffer':
+   if (v.detached) cloneGone();
+   c = v.slice(0); break;
   case 'Map':
    c = new Map(); seen.set(v, c);
    Map.prototype.forEach.call(v, function(val, key){ c.set(walk(key), walk(val)); });
@@ -438,10 +449,22 @@ function clone(value, given){
    cloneFail(b);
   default:
    if (ArrayBuffer.isView(v)) {
+    k = placed && placed.get(v);
+    if (k) {
+     c = new (REAL[b] || v.constructor)(seen.get(v.buffer), k[0], k[1]);
+     break;
+    }
+    if (v.buffer.detached) cloneGone();
     var buf = seen.has(v.buffer) ? seen.get(v.buffer) : v.buffer.slice(0);
+    if (first && !seen.has(v.buffer)) first.kept.push(buf);
     seen.set(v.buffer, buf);
     c = b === 'DataView' ? new DataView(buf, v.byteOffset, v.byteLength)
                          : new (REAL[b] || v.constructor)(buf, v.byteOffset, v.length);
+    if (first && buf === v.buffer) {
+     first.views.set(c, [v.byteOffset, b === 'DataView' ? v.byteLength : v.length]);
+     seen.set(v, c);
+     return c;
+    }
     break;
    }
    /* an ordinary object, whatever its class; a platform object or one
@@ -453,6 +476,7 @@ function clone(value, given){
    return c;
   }
   seen.set(v, c);
+  if (first) first.kept.push(c);
   return c;
  }
  return walk(value);
@@ -463,9 +487,15 @@ function clone(value, given){
  * ArrayBuffer's bytes, a port's connection and a canvas's or a picture's
  * pixels are the copy's, and the one given has nothing left. make is
  * what makes a port, another realm's where it goes to one. Gives {data, ports}.
+ *
+ * It is copied before anything is handed over, as what cannot be copied
+ * leaves all of it as it was, and a view of a buffer handed over no longer
+ * says where it began: each had come empty, and video.js's worker with it.
+ * That copy still names what was given, and a second puts what it became
+ * in its place.
  */
 function cloneFor(value, transfer, make){
- var given, ports = [], list;
+ var given, ports = [], list, first, c;
  if (transfer !== undefined && transfer !== null && typeof transfer === 'object') {
   list = typeof transfer[Symbol.iterator] === 'function' ? transfer : transfer.transfer;
   if (list !== undefined && list !== null) list = arrayFrom(list);
@@ -473,21 +503,33 @@ function cloneFor(value, transfer, make){
  if (!list || !list.length) return { data: clone(value), ports: ports };
  given = new Map();
  list.forEach(function(t, i){
-  var n;
+  if (t === null || typeof t !== 'object')
+   throw new TypeError('Value at index ' + i + ' of the transfer list is not an object.');
   if (given.has(t)) throw new REAL.DOMException('Value at index ' + i +
    ' is a duplicate of an earlier one.', 'DataCloneError');
-  if (t && t.__vsPort) { n = NV.__vitaPortMove([t], make)[0]; ports.push(n); }
-  else if (t instanceof ArrayBuffer || brand(t) === 'ArrayBuffer') {
-   if (t.detached) throw new REAL.DOMException('An ArrayBuffer is detached and could not be cloned.',
-    'DataCloneError');
-   n = ArrayBuffer.prototype.transfer.call(t);
-  } else if (NV.__vitaCanvasClone || (t && t.__vsCanvas)) {
+  if (!t.__vsPort && !t.__vsCanvas && brand(t) !== 'ArrayBuffer')
+   throw new REAL.DOMException('Value at index ' + i +
+    ' does not have a transferable type.', 'DataCloneError');
+  given.set(t, t);
+ });
+ first = { views: new Map(), kept: [] };
+ c = clone(value, given, first);
+ list.forEach(function(t){
+  if (!t.__vsPort && !t.__vsCanvas && t.detached) cloneGone();
+ });
+ given = new Map();
+ first.kept.forEach(function(k){ given.set(k, k); });
+ list.forEach(function(t){
+  var n;
+  if (t.__vsPort) { n = NV.__vitaPortMove([t], make)[0]; ports.push(n); }
+  else if (t.__vsCanvas) {
    if (!NV.__vitaCanvasClone) NV.__vitaRunUnit('canvas', 'a transfer');
    n = NV.__vitaCanvasClone(t, true);
-  }
-  if (n !== undefined) given.set(t, n);
+   if (n === undefined) cloneFail(brand(t));
+  } else n = ArrayBuffer.prototype.transfer.call(t);
+  given.set(t, n);
  });
- return { data: clone(value, given), ports: ports };
+ return { data: clone(c, given, null, first.views), ports: ports };
 }
 NV.__vitaCloneFor = cloneFor;
 

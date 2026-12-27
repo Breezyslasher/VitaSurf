@@ -1,0 +1,328 @@
+diff --git a/src/parse/language.c b/src/parse/language.c
+index 69bc5a9..bd55bcf 100644
+--- a/src/parse/language.c
++++ b/src/parse/language.c
+@@ -639,8 +639,9 @@ static bool tokenIsVar(const css_token *t)
+  * env() names a value the user agent supplies -- the safe-area insets
+  * of a notched phone, mostly. There is nothing of the kind on the
+  * Vita's screen, so every one of them is zero: an env() with a
+- * fallback reads as its fallback, and one without reads as 0
+- * (VitaSurf). The zero token is interned once per parser and released
++ * fallback reads as its fallback, and one without reads as 0px
++ * (VitaSurf), a length, which max() compares with others: a number there
++ * had cost the declaration. The zero token is interned once per parser and released
+  * with it; the vectors that borrow it never outlive the parser.
+  */
+ static bool tokenIsEnv(const css_token *t)
+@@ -648,6 +649,16 @@ static bool tokenIsEnv(const css_token *t)
+ 	return t != NULL && t->type == CSS_TOKEN_FUNCTION && nameIs(t->idata, "env");
+ }
+ 
++/** Whether an env() is one of those that are there, and nothing. */
++static bool nameIsInset(lwc_string *name)
++{
++	const char *s = lwc_string_data(name);
++	size_t len = lwc_string_length(name);
++
++	return (len > 10 && memcmp(s, "safe-area-", 10) == 0) ||
++		(len > 15 && memcmp(s, "keyboard-inset-", 15) == 0);
++}
++
+ static bool vectorHasVar(const parserutils_vector *vector, int32_t ctx)
+ {
+ 	const css_token *t;
+@@ -844,18 +855,21 @@ static css_error appendSubstituted(css_language *c, const css_token *tokens,
+ 				error = appendSubstituted(c, &tokens[fb_from],
+ 						fb_to - fb_from, out, depth + 1,
+ 						map);
++			} else if (!nameIsInset(tokens[name_at].idata)) {
++				/* one there is nothing of */
++				error = CSS_INVALID;
+ 			} else if (out == NULL) {
+ 				error = CSS_OK;
+ 			} else {
+ 				css_token zero;
+ 
+ 				if (c->env_zero == NULL &&
+-						lwc_intern_string("0", 1,
++						lwc_intern_string("0px", 3,
+ 							&c->env_zero) !=
+ 							lwc_error_ok)
+ 					return CSS_NOMEM;
+ 				memset(&zero, 0, sizeof(zero));
+-				zero.type = CSS_TOKEN_NUMBER;
++				zero.type = CSS_TOKEN_DIMENSION;
+ 				zero.idata = c->env_zero;
+ 				error = (parserutils_vector_append(out, &zero) ==
+ 						PARSERUTILS_OK) ? CSS_OK :
+diff --git a/src/parse/language.h b/src/parse/language.h
+index 52391d4..696002d 100644
+--- a/src/parse/language.h
++++ b/src/parse/language.h
+@@ -117,7 +117,7 @@ typedef struct css_language {
+ 	int in_arg;
+ 	/** the css_combinator left of the compound being parsed */
+ 	int left_comb;
+-	lwc_string *env_zero;		/**< "0", what an env() reads as */
++	lwc_string *env_zero;		/**< "0px", what an env() reads as */
+ 
+ 	/*
+ 	 * The @property rule being read (VitaSurf). It is not a rule the
+diff --git a/src/select/select.c b/src/select/select.c
+index c9663b9..5ed0f40 100644
+--- a/src/select/select.c
++++ b/src/select/select.c
+@@ -422,6 +422,11 @@ static css_error record_deferred(css_select_state *state,
+ 	for (i = 0; i < rs->n_deferred; i++) {
+ 		css_deferred_match *m;
+ 
++		/* a visited link's variables are any other's */
++		if (state->part == CSS_PART_COLOURS &&
++				rs->deferred[i].custom != NULL)
++			continue;
++
+ 		if (state->n_deferred == state->deferred_alloc) {
+ 			uint32_t want = (state->deferred_alloc == 0) ?
+ 					16 : state->deferred_alloc * 2;
+@@ -446,6 +451,7 @@ static css_error record_deferred(css_select_state *state,
+ 		m->layer = state->current_layer;
+ 		m->origin = state->current_origin;
+ 		m->pseudo = pseudo;
++		m->part = state->part;
+ 	}
+ 
+ 	return CSS_OK;
+@@ -858,11 +864,13 @@ static css_error apply_deferred(css_select_ctx *ctx, css_select_state *state)
+ 		state->computed = state->results->styles[m->pseudo];
+ 		state->current_order = m->order;
+ 		state->order_fixed = true;
++		state->part = m->part;
+ 
+ 		/* the declaration owns the bytecode now and keeps it for
+ 		 * the next element that resolves it the same (VitaSurf) */
+ 		error = cascade_style(style, state);
+ 		state->order_fixed = false;
++		state->part = CSS_PART_ALL;
+ 		if (error != CSS_OK) {
+ 			result = error;
+ 			break;
+@@ -5164,16 +5172,39 @@ static css_error match_combinators(css_select_ctx *ctx,
+ 	return CSS_OK;
+ }
+ 
++/* Match a whole selector, as far as the element scoped it names furthest out
++ * (VitaSurf) */
++static css_error match_whole(css_select_ctx *ctx,
++		const css_selector *selector, css_select_state *state,
++		void **scoped, css_pseudo_element *pseudo, bool *match)
++{
++	css_error error;
++
++	*match = false;
++	*scoped = state->node;
++	error = match_details(ctx, state->node, &selector->data, state, match,
++			pseudo);
++	/* Details don't match, so reject selector chain */
++	if (error != CSS_OK || *match == false) {
++		css_select_cand_details_failed++;
++		return error;
++	}
++
++	error = match_combinators(ctx, selector, state, state->node, true,
++			scoped, match);
++	if (error == CSS_OK && *match == false)
++		css_select_cand_comb_failed++;
++	return error;
++}
++
+ css_error match_selector_chain(css_select_ctx *ctx,
+ 		const css_selector *selector, css_select_state *state)
+ {
+-	const css_selector *s = selector;
+-	void *node = state->node;
+ 	void *scoped = state->node;
+-	const css_selector_detail *detail = &s->data;
+ 	bool match = false;
+ 	css_pseudo_element pseudo;
+ 	css_error error;
++	uint8_t part = CSS_PART_ALL;
+ 
+ #ifdef DEBUG_CHAIN_MATCHING
+ 	fprintf(stderr, "matching: ");
+@@ -5188,24 +5219,40 @@ css_error match_selector_chain(css_select_ctx *ctx,
+ 	 * any selector chains containing pseudo elements anywhere
+ 	 * else.
+ 	 */
+-	error = match_details(ctx, node, detail, state, &match, &pseudo);
++	state->met_visited = false;
++	error = match_whole(ctx, selector, state, &scoped, &pseudo, &match);
+ 	if (error != CSS_OK)
+ 		return error;
+ 
+-	/* Details don't match, so reject selector chain */
+-	if (match == false) {
+-		css_select_cand_details_failed++;
+-		return CSS_OK;
++	/*
++	 * A link's having been visited changes its colours and nothing else
++	 * of it, as in every browser (VitaSurf): what a rule says of a link
++	 * not visited holds for all, and of one that is, its colours. A page's
++	 * a:visited, written for a colour with the size beside it, had made
++	 * wikiHow's button small once the page was in the history.
++	 */
++	if (state->met_visited) {
++		css_pseudo_element vpseudo;
++		void *vscoped;
++		bool visited;
++
++		state->as_visited = true;
++		error = match_whole(ctx, selector, state, &vscoped, &vpseudo,
++				&visited);
++		state->as_visited = false;
++		if (error != CSS_OK)
++			return error;
++		if (visited && !match) {
++			part = CSS_PART_COLOURS;
++			match = true;
++			scoped = vscoped;
++			pseudo = vpseudo;
++		} else if (match && !visited) {
++			part = CSS_PART_REST;
++		}
+ 	}
+-
+-	error = match_combinators(ctx, selector, state, node, true, &scoped,
+-			&match);
+-	if (error != CSS_OK)
+-		return error;
+-	if (match == false) {
+-		css_select_cand_comb_failed++;
++	if (match == false)
+ 		return CSS_OK;
+-	}
+ 
+ 	/*
+ 	 * A page's rule is for the elements of its own tree, and a rule
+@@ -5274,21 +5321,27 @@ css_error match_selector_chain(css_select_ctx *ctx,
+ 
+ 	state->current_pseudo = pseudo;
+ 	state->computed = state->results->styles[pseudo];
++	state->part = part;
+ 
+ 	error = record_deferred(state,
+ 			(css_rule_selector *) selector->rule, pseudo,
+ 			state->order_base);
+-	if (error != CSS_OK)
++	if (error != CSS_OK) {
++		state->part = CSS_PART_ALL;
+ 		return error;
++	}
+ 
+ 	if (((css_rule_selector *) selector->rule)->style == NULL) {
+ 		/* past its held-over declarations */
+ 		state->order_base += 2;
++		state->part = CSS_PART_ALL;
+ 		return CSS_OK;
+ 	}
+ 
+-	return cascade_style(((css_rule_selector *) selector->rule)->style,
++	error = cascade_style(((css_rule_selector *) selector->rule)->style,
+ 			state);
++	state->part = CSS_PART_ALL;
++	return error;
+ }
+ 
+ css_error match_named_combinator(css_select_ctx *ctx, css_combinator type,
+@@ -6563,6 +6616,10 @@ css_error match_detail(css_select_ctx *ctx, void *node,
+ 		} else if (detail->qname.name == ctx->str.visited) {
+ 			error = state->handler->node_is_visited(state->pw,
+ 					node, match);
++			if (*match) {
++				state->met_visited = true;
++				*match = state->as_visited;
++			}
+ 			flags = CSS_NODE_FLAGS_NONE;
+ 		} else if (detail->value_type ==
+ 				CSS_SELECTOR_DETAIL_VALUE_SELECTOR &&
+@@ -6749,7 +6806,7 @@ static css_error cascade_kept(uint32_t opv, css_style *style,
+ 	advance_bytecode(style, sizeof(css_code_t));
+ 	css__stylesheet_string_get(style->sheet, *style->bytecode, &value);
+ 	advance_bytecode(style, sizeof(css_code_t));
+-	if (name == NULL || value == NULL)
++	if (name == NULL || value == NULL || state->part == CSS_PART_COLOURS)
+ 		return CSS_OK;
+ 
+ 	for (i = 0; i < state->n_kept; i++) {
+@@ -6961,9 +7018,34 @@ static bool outranks(prop_state *existing, bool important,
+ 	return wins;
+ }
+ 
++/* the properties a link's having been visited may change (VitaSurf) */
++static bool prop_is_link_colour(uint16_t op)
++{
++	switch (op) {
++	case CSS_PROP_COLOR:
++	case CSS_PROP_BACKGROUND_COLOR:
++	case CSS_PROP_BORDER_TOP_COLOR:
++	case CSS_PROP_BORDER_RIGHT_COLOR:
++	case CSS_PROP_BORDER_BOTTOM_COLOR:
++	case CSS_PROP_BORDER_LEFT_COLOR:
++	case CSS_PROP_OUTLINE_COLOR:
++	case CSS_PROP_COLUMN_RULE_COLOR:
++	case CSS_PROP_TEXT_DECORATION_COLOR:
++	case CSS_PROP_CARET_COLOR:
++	case CSS_PROP_FILL:
++	case CSS_PROP_STROKE:
++		return true;
++	default:
++		return false;
++	}
++}
++
+ bool css__outranks_existing(uint16_t op, bool important, css_select_state *state,
+ 		enum flag_value explicit_default)
+ {
++	if (state->part != CSS_PART_ALL && prop_is_link_colour(op) !=
++			(state->part == CSS_PART_COLOURS))
++		return false;
+ 	/* a keyframe's declarations, those asked for alone (VitaSurf) */
+ 	if (state->only != NULL && (important || !prop_in(state->only, op)))
+ 		return false;
+diff --git a/src/select/select.h b/src/select/select.h
+index 0bc39c8..55c678a 100644
+--- a/src/select/select.h
++++ b/src/select/select.h
+@@ -192,6 +192,12 @@ struct kept_won {
+ 	prop_state won;
+ };
+ 
++/* The declarations of a rule that count: all, colours alone, or all but
++ * colours (VitaSurf) */
++#define CSS_PART_ALL 0
++#define CSS_PART_COLOURS 1
++#define CSS_PART_REST 2
++
+ typedef struct css_select_state {
+ 	struct kept_won *kept;
+ 	uint32_t n_kept;
+@@ -230,6 +236,12 @@ typedef struct css_select_state {
+ 
+ 	css_select_handler *handler;	/* Handler functions */
+ 	void *pw;			/* Client data for handlers */
++	/* What a link's having been visited may do (VitaSurf): whether
++	 * :visited matches now, whether one was asked of a visited link,
++	 * and which of a rule's declarations count, of CSS_PART_* */
++	bool as_visited;
++	bool met_visited;
++	uint8_t part;
+ 	bool in_has;			/* matching a :has()'s argument
+ 					 * right of its first compound */
+ 
+@@ -315,6 +327,7 @@ typedef struct css_deferred_match {
+ 	uint16_t layer;
+ 	css_origin origin;
+ 	css_pseudo_element pseudo;
++	uint8_t part;		/**< of CSS_PART_* */
+ } css_deferred_match;
+ 
+ static inline void advance_bytecode(css_style *style, uint32_t n_bytes)

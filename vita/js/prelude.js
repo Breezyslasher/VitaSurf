@@ -15,6 +15,17 @@ var URL=REAL.URL,URLSearchParams=REAL.URLSearchParams;
    (a test's fake clock, zone.js) does not see or change (VitaSurf) */
 var setTimeout=window.setTimeout,clearTimeout=window.clearTimeout,
     setInterval=window.setInterval,clearInterval=window.clearInterval;
+/*
+ * A window's function called on another window is that one's (VitaSurf), as
+ * the timers are (timer_window in qjs.c): scripts take fetch out of a frame
+ * they made for it, so as to have the browser's own, and call it on theirs.
+ * Gives the other window's, or nothing for one called on its own or on none.
+ */
+NV.__vitaOwnCalls={__proto__:null};
+function otherCall(self,name){
+ if(self===undefined||self===null||self===window)return null;
+ var n=typeof self==='object'&&NV.__vitaNativesOf(self);
+ return n&&n!==NV&&n.__vitaOwnCalls&&n.__vitaOwnCalls[name]||null;}
 /* The DOM's own methods, for the prelude's own calls (VitaSurf): what a page
    puts in their place it means for its own code. Osano's consent script has
    its own setAttribute, which sets a script's async, whose setter here called
@@ -231,7 +242,8 @@ P.getClientRects=function(){
  var a=NV.__vitaInlineRects(this),r;
  if(a)return pageRects(a);
  if((r=svgRect(this)))return [this.getBoundingClientRect()];
- r=this.getBoundingClientRect();return r.width||r.height?[r]:[];};
+ /* one of no size too, for a box of none: jQuery's :visible goes by it */
+ r=this.getBoundingClientRect();return r.width||r.height||NV.__vitaBox(this)?[r]:[];};
 P.focus=P.blur=P.select=function(){};
 /* CSSOM View's scroll into view: each box around the element that scrolls,
    then the page, by as much as puts the element where it is asked for, less
@@ -740,8 +752,7 @@ function pseudoOk(el,p){
  case 'focus':return focusIn(el,false);
  case 'focus-within':return focusIn(el,true);
  case 'focus-visible':
-  return focusIn(el,false)&&focused===el&&(el.tagName==='TEXTAREA'||
-   (el.tagName==='INPUT'&&!/^(button|submit|reset|checkbox|radio|image|file|range|color)$/i.test(el.type||'')));
+  return focusIn(el,false)&&focused===el&&focusSeen;
  /* Nothing here has a pointer or a history. */
  case 'indeterminate':
   if(el.tagName==='PROGRESS')return !OWN_HAS.call(el,'value');
@@ -1037,14 +1048,6 @@ function attrList(el){
  for(i=0;i<m.length;i++)a.push(m[i]);
  return a;}
 P.hasAttributes=function(){return this.attributes.length>0;};
-/* attributes, and every node list here, is a plain array from qjs.c, so
- * the NamedNodeMap and NodeList calls go on the array prototype. They
- * must be non-enumerable: an enumerable one would appear in every
- * for..in over an array on the page. */
-[['item',function(i){return this[i]===undefined?null:this[i];}],
- ['getNamedItem',function(n){n=String(n).toLowerCase();for(var i=0;i<this.length;i++)if(this[i]&&String(this[i].name).toLowerCase()===n)return this[i];return null;}],
- ['namedItem',function(n){n=String(n);for(var i=0;i<this.length;i++){var e=this[i];if(e&&(e.id===n||e.name===n))return e;}return null;}]
-].forEach(function(p){if(!(p[0] in Array.prototype))Object.defineProperty(Array.prototype,p[0],{value:p[1],writable:true,configurable:true,enumerable:false});});
 P.getAttributeNode=function(n){var v=OWN_GET.call(this,n);return v===null?null:{name:String(n),value:v,specified:true};};
 /* getAttributeNS and the rest of the namespaced set come from the C
    side now, which asks libdom for the namespace it was given. */
@@ -1580,6 +1583,19 @@ var NATIVE_MOUSE=' dblclick mousedown mouseup mousemove mouseover mouseout '+
 var NATIVE_KEY=' keydown keyup keypress ';
 var NATIVE_FOCUS=' focus blur focusin focusout ';
 var NATIVE_INPUT=' input beforeinput ';
+/* the key of an American keyboard that gives a character: the keyboard here
+   is on the screen and has none of its own */
+function keyCodeName(k){
+ var i;
+ if(k.length!==1)return k==='Unidentified'?'':k;
+ if(/[a-z]/i.test(k))return 'Key'+k.toUpperCase();
+ if(k>='0'&&k<='9')return 'Digit'+k;
+ if(k===' ')return 'Space';
+ i=')!@#$%^&*('.indexOf(k);
+ if(i>=0)return 'Digit'+i;
+ i='-_=+[{]}\\|;:\'",<.>/?`~'.indexOf(k);
+ return i<0?'':['Minus','Equal','BracketLeft','BracketRight','Backslash','Semicolon',
+  'Quote','Comma','Period','Slash','Backquote'][i>>1];}
 /* A finger's drag, as Chrome sends it (VitaSurf): one Touch, which the
    lists hold until it lifts. */
 var NATIVE_TOUCH=' touchstart touchmove touchend touchcancel ';
@@ -1613,6 +1629,11 @@ Object.defineProperty(NV,'__vitaNativeEvent',{configurable:true,
     f=['key','code','keyCode','which','charCode','ctrlKey','shiftKey',
        'altKey','metaKey','repeat','isComposing'];
     for(i=0;i<f.length;i++)if(p[f[i]]!==undefined)init[f[i]]=p[f[i]];
+    if(!init.code)init.code=keyCodeName(String(init.key||''));
+    init.cancelable=true;
+    /* keypress is of the character, not of the key */
+    if(t==='keypress'&&init.key&&init.key.length===1)
+     init.keyCode=init.which=init.charCode=init.key.charCodeAt(0);
    }else if(NATIVE_FOCUS.indexOf(k)>=0){C=REAL.FocusEvent;init.view=W;}
    else if(NATIVE_INPUT.indexOf(k)>=0&&REAL.InputEvent){C=REAL.InputEvent;init.view=W;}
    else if(NATIVE_POINTER.indexOf(k)>=0||NATIVE_MOUSE.indexOf(k)>=0){
@@ -1626,7 +1647,7 @@ Object.defineProperty(NV,'__vitaNativeEvent',{configurable:true,
   /* the legacy key numbers, which a KeyboardEvent built from a
      dictionary does not take */
   if(NATIVE_KEY.indexOf(k)>=0&&p.which!==undefined){
-   try{e.which=p.which;}catch(err){}}
+   try{e.which=init.which;}catch(err){}}
   if(p.target)e.target=p.target;
   /* a mutation event's own fields, as DOM Level 3 Events has them */
   if(p.__vsMutation){f=p.__vsMutation;
@@ -2181,12 +2202,17 @@ W.prompt=function prompt(){
    try{c.f.call(undefined,t);}
    catch(e){if(NV.__vitaReportError)NV.__vitaReportError(e);}}}
  W.requestAnimationFrame=function requestAnimationFrame(f){
+  var o=otherCall(this,'requestAnimationFrame');if(o)return o.call(this,f);
   if(typeof f!=='function')throw new TypeError("Failed to execute 'requestAnimationFrame' on 'Window': parameter 1 is not of type 'Function'.");
   var id=next++;
   queue.push({id:id,f:f});live[id]=true;
   if(!armed){armed=true;setTimeout(frame,16);}
   return id;};
- W.cancelAnimationFrame=function cancelAnimationFrame(id){delete live[id];};
+ W.cancelAnimationFrame=function cancelAnimationFrame(id){
+  var o=otherCall(this,'cancelAnimationFrame');if(o)return o.call(this,id);
+  delete live[id];};
+ NV.__vitaOwnCalls.requestAnimationFrame=W.requestAnimationFrame;
+ NV.__vitaOwnCalls.cancelAnimationFrame=W.cancelAnimationFrame;
 })();
 /*
  * Scrolling by script (VitaSurf): the page, for W, or a box, to x and y,
@@ -2343,7 +2369,7 @@ function scrollGo(el,x,y,how){
    passed runs with didTimeout true though nothing is idle. It had been
    a 50 ms timer whatever was going on, told it had 10 ms left. */
 (function(){
- var IDLE=[],LIVE={},next=1,armed=false,DL=new WeakMap();
+ var IDLE=[],LIVE={},next=1,armed=false,DL=new WeakMap(),LOOK=[4,5,7,6,9],look=0,again=false;
  function now(){return typeof NV.__vitaNow==='function'?NV.__vitaNow():Date.now();}
  function IdleDeadline(){throw new TypeError('Illegal constructor');}
  function dl(o){var d=DL.get(o);if(!d)throw new TypeError('Illegal invocation');return d;}
@@ -2375,14 +2401,28 @@ function scrollGo(el,x,y,how){
    else if(c.due!==undefined&&now()>=c.due)call(c,deadline(0,true));
    else{keep.push(c);if(c.due!==undefined&&c.due<soonest)soonest=c.due;}}
   IDLE=keep.concat(IDLE);
-  if(IDLE.length)arm(Math.max(1,Math.min(16,soonest-now())));}
+  /* Looked for again as a task, which comes after what is due now: the
+     look was every 16 ms, in step with a page's own timers of that length
+     and with frames, and so always as one was due, however idle it was
+     between them, and on the Vita all that comes due in one refresh of the
+     screen runs in one round, the look first. Then a little later, and not
+     at even steps, so a busy page is not asked over and over. */
+  if(!IDLE.length)return;
+  if(!again&&NV.__vitaQueueTask){again=armed=true;NV.__vitaQueueTask(pump);return;}
+  again=false;
+  arm(Math.max(1,Math.min(LOOK[look=(look+1)%LOOK.length],soonest-now())));}
  W.requestIdleCallback=function requestIdleCallback(f,opts){
+  var o=otherCall(this,'requestIdleCallback');if(o)return o.call(this,f,opts);
   if(typeof f!=='function')throw new TypeError("Failed to execute 'requestIdleCallback' on 'Window': The callback provided as parameter 1 is not a function.");
   var id=next++,c={id:id,f:f},to=opts&&opts.timeout!==undefined?Number(opts.timeout):0;
   if(to>0)c.due=now()+to;
   IDLE.push(c);LIVE[id]=true;arm(1);
   return id;};
- W.cancelIdleCallback=function cancelIdleCallback(id){delete LIVE[id];};
+ W.cancelIdleCallback=function cancelIdleCallback(id){
+  var o=otherCall(this,'cancelIdleCallback');if(o)return o.call(this,id);
+  delete LIVE[id];};
+ NV.__vitaOwnCalls.requestIdleCallback=W.requestIdleCallback;
+ NV.__vitaOwnCalls.cancelIdleCallback=W.cancelIdleCallback;
 })();
 /* getComputedStyle. The values are mostly defaults -- there is no style
  * resolution exposed here beyond what NV.__vitaStyle reports and what the
@@ -3855,7 +3895,9 @@ function UIEventC(type,init){Event.call(this,type,init);init=init||{};
 UIEventC.prototype=Object.create(Event.prototype);
 /* The fields these declare, so an interface built on one inherits them
    -- a FocusEvent has view and detail, and had neither. */
-UIEventC.__vitaFields={view:null,detail:0,which:0};
+/* the fields an event class has, for the classes made from it */
+var FIELDS_OF=new WeakMap();
+FIELDS_OF.set(UIEventC,{view:null,detail:0,which:0});
 UIEventC.prototype.initUIEvent=function(t,b,c,v,d){
  if(evInit(this,arguments.length,'initUIEvent','UIEvent',t,b,c)){this.view=v||null;this.detail=d|0;}};
 function MouseEventC(type,init){UIEventC.call(this,type,init);init=init||{};
@@ -3870,10 +3912,10 @@ function MouseEventC(type,init){UIEventC.call(this,type,init);init=init||{};
  this.altKey=!!init.altKey;this.metaKey=!!init.metaKey;
  this.relatedTarget=init.relatedTarget||null;}
 MouseEventC.prototype=Object.create(UIEventC.prototype);
-MouseEventC.__vitaFields={view:null,detail:0,which:0,
+FIELDS_OF.set(MouseEventC,{view:null,detail:0,which:0,
  screenX:0,screenY:0,clientX:0,clientY:0,movementX:0,movementY:0,
  button:0,buttons:0,relatedTarget:null,
- ctrlKey:false,shiftKey:false,altKey:false,metaKey:false};
+ ctrlKey:false,shiftKey:false,altKey:false,metaKey:false});
 MouseEventC.prototype.getModifierState=function(k){
  return k==='Control'?this.ctrlKey:k==='Shift'?this.shiftKey:
         k==='Alt'?this.altKey:k==='Meta'?this.metaKey:false;};
@@ -3889,10 +3931,10 @@ function KeyboardEventC(type,init){UIEventC.call(this,type,init);init=init||{};
  this.ctrlKey=!!init.ctrlKey;this.shiftKey=!!init.shiftKey;
  this.altKey=!!init.altKey;this.metaKey=!!init.metaKey;}
 KeyboardEventC.prototype=Object.create(UIEventC.prototype);
-KeyboardEventC.__vitaFields={view:null,detail:0,which:0,
+FIELDS_OF.set(KeyboardEventC,{view:null,detail:0,which:0,
  key:'',code:'',keyCode:0,charCode:0,location:0,repeat:false,
  isComposing:false,
- ctrlKey:false,shiftKey:false,altKey:false,metaKey:false};
+ ctrlKey:false,shiftKey:false,altKey:false,metaKey:false});
 KeyboardEventC.prototype.getModifierState=MouseEventC.prototype.getModifierState;
 KeyboardEventC.prototype.initKeyboardEvent=function(t,b,c,v,key,loc,ctrl,alt,shift,meta){
  if(!evInit(this,arguments.length,'initKeyboardEvent','KeyboardEvent',t,b,c))return;
@@ -5389,10 +5431,12 @@ function fetchRun(input,init,resolve,reject){
  else if(r.body.s)bodyRead(r.body,'fetch',false).then(send,fail);
  else{r.body.used=true;send(r.body.d);}}
 W.fetch=function fetch(input){
- var a=arguments;
+ var a=arguments,o=otherCall(this,'fetch');
+ if(o)return o.apply(this,a);
  return new Promise(function(resolve,reject){
   if(!a.length)throw new TypeError("Failed to execute 'fetch' on 'Window': 1 argument required, but only 0 present.");
   fetchRun(a[0],a[1],resolve,reject);});};
+NV.__vitaOwnCalls.fetch=W.fetch;
 W.Headers=Headers;W.Response=Response;W.Request=Request;
 /* An AbortSignal is an EventTarget (VitaSurf): its listeners are the
    prelude's, so each is called with the signal as this, an object with
@@ -8549,11 +8593,24 @@ Object.defineProperty(P,'sheet',{configurable:true,get:function(){return null;}}
   var gn=natOf(g),id=gn&&gn.__vitaWinId&&!gn.__vitaInFrame()?gn.__vitaWinId():0;
   if(id&&id!==NV.__vitaWinId())return winView(id);
   if(keyOf(g)===myKey())return g;
-  var el=call(NO,g);
+  return crossView(g);}
+ /* What frames of one origin inside one another see of a window of another
+    is one object (VitaSurf), the outermost of them's, which the others'
+    pages do not outlast. Each had its own, so in a blank frame of an
+    advertisement's frame the walk up from it, while(w!==top)w=w.parent,
+    met its parent's window for the top and never its own: healthline.com
+    lost ten seconds to each of two scripts that begin with one. */
+ function crossView(g){
+  var el=call(NO,g),p,pn,r;
   if(el)return frameView(el);
-  var r=CROSS.get(g);
+  p=call(NP);
+  pn=p&&p!==W&&p!==g&&keyOf(p)===myKey()?natOf(p):null;
+  if(pn&&typeof pn.__vitaCrossView==='function')return pn.__vitaCrossView(g);
+  r=CROSS.get(g);
   if(!r){r=crossWindow(function(){return g;},null);CROSS.set(g,r);}
   return r;}
+ NV.__vitaCrossView=crossView;
+ NV.__vitaParentWindow=function(){return call(NP);};
  function frameGone(){return NV.__vitaGone===true||call(NG)===true;}
  NV.__vitaIsGone=frameGone;
  /* whether this page is a frame's */
@@ -8757,7 +8814,13 @@ Object.defineProperty(P,'sheet',{configurable:true,get:function(){return null;}}
     if(k==='closed')return false;
     if(k==='window'||k==='self'||k==='frames')return self;
     if(k==='top')return view(call(NT)||W);
-    if(k==='parent')return cur()===call(NP)?view(call(NT)||W):W;
+    if(k==='parent'){
+     /* the window around it, or itself where it is the top one */
+     var g=cur(),gn=g&&natOf(g),p;
+     if(!gn||typeof gn.__vitaParentWindow!=='function')
+      return el?W:view(call(NT)||W);
+     p=gn.__vitaParentWindow();
+     return p?view(p):self;}
     if(k==='opener')return null;
     if(k==='length')return 0;
     if(k==='location')return loc;
@@ -8830,6 +8893,7 @@ Object.defineProperty(P,'sheet',{configurable:true,get:function(){return null;}}
   * receiving window's own objects, and the event is queued here.
   */
  W.postMessage=function postMessage(message,options){
+  var o=otherCall(this,'postMessage');if(o)return o.apply(this,arguments);
   if(arguments.length<1)
    throw new TypeError("Failed to execute 'postMessage' on 'Window': 1 argument required, but only 0 present.");
   var to=(options!==null&&typeof options==='object')?options.targetOrigin:options,
@@ -8855,6 +8919,7 @@ Object.defineProperty(P,'sheet',{configurable:true,get:function(){return null;}}
    msgNote(src,message,'delivered'+(to==='*'?' (to any origin)':''));
    NV.__vitaDispatch(null,ev);
    if(tr)setTimeout(function(){msgTraceEnd(tr);},50);});};
+ NV.__vitaOwnCalls.postMessage=W.postMessage;
  /* What a page did with the first few messages another window sent it
     (VitaSurf): which of the event's fields and which of the data's keys
     it read, and what it sent on in the next moment. Names only. The
@@ -12045,8 +12110,8 @@ W.NamedNodeMap=NamedNodeMap;
 var EVENT_FIELDS={};
 function eventClass(name,fields,base){
  var all={},k;
- if(base&&base.__vitaFields)
-  for(k in base.__vitaFields)if(HAS.call(base.__vitaFields,k))all[k]=base.__vitaFields[k];
+ var from=base&&FIELDS_OF.get(base);
+ for(k in from)if(HAS.call(from,k))all[k]=from[k];
  for(k in fields)if(HAS.call(fields,k))all[k]=fields[k];
  var C=function(type,init){
   init=(init===undefined||init===null)?{}:init;
@@ -12061,7 +12126,7 @@ function eventClass(name,fields,base){
  C.prototype.constructor=C;
  /* what Object.prototype.toString calls it, as a browser's are named */
  Object.defineProperty(C.prototype,Symbol.toStringTag,{configurable:true,value:name});
- C.__vitaFields=all;
+ FIELDS_OF.set(C,all);
  EVENT_FIELDS[name]=all;
  W[name]=C;
  return C;}
@@ -12174,8 +12239,11 @@ function eventSlots(proto,names,shown){
   if(!seen)SLOTTED.set(n,seen=[]);
   seen.push(proto);
   var k=NV.__vitaSlot(n);
+  /* a page may write three of them; the rest have no setter it can find */
   Object.defineProperty(proto,n,{configurable:true,enumerable:shown,
-   get:function(){return this[k];},set:function(v){this[k]=v;}});});}
+   get:function(){return this[k];},
+   set:n==='responseType'||n==='timeout'||n==='withCredentials'?
+    function(v){this[k]=v;}:NV.__vitaOwnSetter(function(v){this[k]=v;})});});}
 Object.defineProperty(NV,'__vitaEventSlots',{value:eventSlots});
 eventSlots(Event.prototype,['type','bubbles','cancelable','defaultPrevented',
  'target','currentTarget'],true);
@@ -12183,12 +12251,12 @@ eventSlots(Event.prototype,['type','bubbles','cancelable','defaultPrevented',
 (function(){var TS=NV.__vitaSlot('timeStamp');
  Object.defineProperty(Event.prototype,'timeStamp',{configurable:true,enumerable:true,
   get:function(){var v=this[TS];if(v===undefined){v=evNow();try{this[TS]=v;}catch(e){}}return v;},
-  set:function(v){this[TS]=v;}});})();
+  set:NV.__vitaOwnSetter(function(v){this[TS]=v;})});})();
 eventSlots(Event.prototype,['_phase','__vsOrigin','__vitaPassive','__stopNow','__vitaActivated',
  '__cancelBubble','__vitaRaw'],false);
 eventSlots(CustomEvent.prototype,['detail'],true);
 [UIEventC,MouseEventC,KeyboardEventC].forEach(function(C){
- eventSlots(C.prototype,Object.keys(C.__vitaFields),true);});
+ eventSlots(C.prototype,Object.keys(FIELDS_OF.get(C)),true);});
 eventSlots(MouseEventC.prototype,['pageX','pageY','offsetX','offsetY',
  'layerX','layerY','x','y'],true);
 Object.keys(EVENT_FIELDS).forEach(function(n){
@@ -13065,6 +13133,9 @@ P.assignedElements=function(o){return this.assignedNodes(o).filter(function(n){r
   s.net=NO_SOURCE;
   later(function(){
    if(s.gen!==g)return;
+   /* a <source> put in while this load was pending may already have
+      attached a source (NV.__vitaMediaNew): take that one, not again */
+   if(s.id||s.ms)return;
    if(s.obj){s.net=LOADING;fire(el,'loadstart');
     tryObject(el,s.obj);return;}
    if(OWN_HAS.call(el,'src')){
@@ -13839,14 +13910,16 @@ P.assignedElements=function(o){return this.assignedNodes(o).filter(function(n){r
     var a=cfg.audio,ta=mcType(a,'audio');
     ok=ok&&NV.__vitaMediaCanPlay(ta,mse)>0&&!/^video\//i.test(ta);
     if(a.channels&&parseFloat(a.channels)>8)ok=false;}
-   /* protected playback: honest only for Clear Key, the one key system
-      this build has (eme.js). A keySystemConfiguration naming any other
-      (Widevine, FairPlay, PlayReady) is reported unsupported, so a
-      player falls back rather than attempting DRM this browser cannot
-      do; decodingInfo had answered by codec alone and claimed support. */
+   /* protected playback: Clear Key always, and Widevine where the
+      user's module is on the card (eme.js). A keySystemConfiguration
+      naming any other system is reported unsupported, so a player
+      falls back rather than attempting DRM this browser cannot do. */
    var ksc=cfg.keySystemConfiguration;
-   if(ksc&&typeof ksc==='object'&&String(ksc.keySystem)!=='org.w3.clearkey')
-    ok=false;
+   if(ksc&&typeof ksc==='object'){
+    var kk=String(ksc.keySystem);
+    if(kk!=='org.w3.clearkey'&&!(kk==='com.widevine.alpha'&&
+       typeof NV.__vitaCdmAvailable==='function'&&
+       NV.__vitaCdmAvailable()))ok=false;}
    resolve({supported:ok,smooth:ok&&smooth,powerEfficient:ok&&power,
     keySystemAccess:null,configuration:cfg});});};
  MediaCapabilities.prototype.encodingInfo=function(cfg){
@@ -13990,12 +14063,22 @@ function hasCaret(el){return !!el&&(el.tagName==='INPUT'||el.tagName==='TEXTAREA
 NV.__vitaFocusMoved=function(was,now){
  if(now){if(focused!==now)moveFocus(now,false);}
  else if(was&&focused===was)moveFocus(null,false);};
-function moveFocus(el,caret){
+/* Whether what has focus matches :focus-visible, as Chrome has it: a field
+   that takes typing always, anything else unless the last the user did was
+   to press on the page, whoever moved the focus; and as focus() is told. */
+var focusSeen=false,pressedLast=false;
+function takesTyping(el){
+ return el.tagName==='TEXTAREA'||el.isContentEditable||(el.tagName==='INPUT'&&
+  !/^(button|submit|reset|checkbox|radio|image|file|range|color)$/i.test(el.type||''));}
+W.addEventListener('pointerdown',function(e){if(e.isTrusted)pressedLast=true;},true);
+W.addEventListener('keydown',function(e){if(e.isTrusted)pressedLast=false;},true);
+function moveFocus(el,caret,seen){
  var prev=focused;
  if(prev===el)return;
  focused=el;
+ focusSeen=!!el&&(seen!==undefined?seen:!pressedLast||takesTyping(el));
  /* :focus, :focus-within and :focus-visible in the style sheets */
- if(NV.__vitaSetFocus)try{NV.__vitaSetFocus(el||null);}catch(x){}
+ if(NV.__vitaSetFocus)try{NV.__vitaSetFocus(el||null,focusSeen);}catch(x){}
  if(prev&&ceInDoc(prev)){
   focusEvent(prev,'blur',false,el);focusEvent(prev,'focusout',true,el);}
  /* a handler may have moved it on */
@@ -14014,7 +14097,7 @@ P.focus=function(o){
   if(!el)return;}
  if(focusable(el)&&ceInDoc(el)){
   var had=focused===el;
-  moveFocus(el,true);
+  moveFocus(el,true,o&&o.focusVisible!==undefined?!!o.focusVisible:undefined);
   /* and into view, unless it is there or it was asked not to be */
   if(!had&&focused===el&&!(o&&o.preventScroll))intoView(el,'nearest','nearest',ivPage());}};
 P.blur=function(){if(focused===this)moveFocus(null,false);};
@@ -14088,6 +14171,10 @@ W.addEventListener('click',function(e){
    inputType:inputType,data:data===undefined?null:data}));
   if(ranges)RANGES_OF.set(e,ranges);
   return e;}
+ /* the user's change to a text field, about to be made or made; whether
+    the page refused it */
+ NV.__vitaFieldInput=function(a){
+  return !NV.__vitaDispatch(a[0],inputEvent(a[3]?'beforeinput':'input',a[1],a[2],a[3]));};
  /* a lone <br> keeping an empty host open goes when text comes */
  function dropPlaceholder(c){
   if(c.nodeType===1&&kidsOf(c).length===1&&c.firstChild.nodeName==='BR')OWN_REMOVE.call(c,c.firstChild);}
@@ -14962,13 +15049,32 @@ URL.createObjectURL=function(o){
  var c=W.crypto,id=c&&typeof c.randomUUID==='function'?c.randomUUID():
   String(++blobSeq);
  var u='blob:'+W.origin+'/'+id;
- blobTable()[u]=o;return u;};
-URL.revokeObjectURL=function(u){delete blobTable()[String(u).split('#')[0]];};
+ blobTable()[u]=o;blobMine[u]=true;return u;};
+/* A page taken back is still there for a frame given it before: a browser
+   looks a frame's address up as it is set, where the fetch here is made a
+   little later (VitaSurf). "f.src=u;URL.revokeObjectURL(u)" had loaded
+   nothing. A picture's is gone at once, as in Chrome. Kept five seconds, up
+   to 16 MB in all, and seen by the fetcher alone. */
+var blobGone={},blobGoneSize=0,blobMine={};
+/* whether an address was made here: what is loaded from it has this page's
+   policy (js_blob_policy in qjs.c) */
+Object.defineProperty(NV,'__vitaBlobMine',{value:function(u){
+ u=String(u).split('#')[0];return blobMine[u]===true||blobGone[u]!==undefined;}});
+URL.revokeObjectURL=function(u){
+ var t=blobTable(),b,n;
+ u=String(u).split('#')[0];b=t[u];delete t[u];delete blobMine[u];
+ n=b&&ArrayBuffer.isView(b._u)?b._u.byteLength:0;
+ if(!n||blobGoneSize+n>16777216||!/^text\/|xhtml/.test(b.type))return;
+ blobGone[u]=b;blobGoneSize+=n;
+ setTimeout(function(){delete blobGone[u];blobGoneSize-=n;},5000);};
 /* the bytes a blob: address names, for the fetcher (blobfetch.c); a page's
    own table alone, as each page is asked */
 Object.defineProperty(NV,'__vitaBlobBytes',{value:function(u){
- var b=blobURLs[String(u).split('#')[0]];
- return b&&b._u instanceof Uint8Array?[b._u,b.type]:undefined;}});
+ u=String(u).split('#')[0];
+ var b=blobURLs[u]||blobGone[u];
+ /* a Blob of a frame inside is in this table too, its bytes another
+    realm's (VitaSurf) */
+ return b&&ArrayBuffer.isView(b._u)?[b._u,b.type]:undefined;}});
 /* A module imported from an object URL or a data: URL has nothing to
    fetch: qjs.c asks here for its text, or null if there is none. */
 NV.__vitaLocalModule=function(u){

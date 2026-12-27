@@ -1,0 +1,23 @@
+<!doctype html>
+<!-- env()'s insets are lengths of nothing, in max() and beside others. -->
+<script>var out=[];function note(s){out.push(s);}</script>
+<style>body{margin:0;width:800px}div{box-sizing:border-box}
+#a{padding-left:max(1.5rem,env(safe-area-inset-left))}#b{padding-left:max(1.5rem, env(safe-area-inset-left, 0px))}#c{padding-left:env(safe-area-inset-left)}#d{padding-left:calc(env(safe-area-inset-left) + 10px)}#e{height:54px;padding-top:max(3px,env(safe-area-inset-top))}
+#f{padding:0 max(10px,env(safe-area-inset-right)) 0 max(12px,env(safe-area-inset-left))}#g{padding-left:max(env(safe-area-inset-left),7px)}#h{margin-left:min(20px,env(nothing,9px))}#i{padding-left:max(1.5rem,env(nothing))}#j{height:calc(100vh - env(safe-area-inset-bottom))}#k{padding-inline:1.5rem}@layer u{.px{padding-inline:1.5rem}.h{height:54px}}[data-m]{padding-left:max(1.5rem, env(safe-area-inset-left));padding-right:max(1.5rem, env(safe-area-inset-right))}</style>
+<div id=a>x</div><div id=b>x</div><div id=c>x</div><div id=d>x</div><div id=e>x</div><div id=f>x</div><div id=g>x</div><div id=h>x</div><div id=i>x</div><div id=j>x</div><div id=k>x</div><div id=l data-m class="px h">x</div><div style="display:flex;flex-direction:column"><div id=m data-m class="px h" style="display:flex;margin:-20px 0 0">x</div></div><script>addEventListener('load',function(){'abcdefghijklm'.split('').forEach(function(i){var c=getComputedStyle(document.getElementById(i));note(''+i+' '+c.paddingLeft+' '+c.paddingRight+' '+c.paddingTop+' '+c.marginLeft+' '+(i=='j'?'':/[elm]/.test(i)?c.height:''))})})</script>
+<script>onload=function(){var want=[
+ "a 24px 0px 0px 0px ",
+ "b 24px 0px 0px 0px ",
+ "c 0px 0px 0px 0px ",
+ "d 10px 0px 0px 0px ",
+ "e 0px 0px 3px 0px 54px",
+ "f 12px 10px 0px 0px ",
+ "g 7px 0px 0px 0px ",
+ "h 0px 0px 0px 9px ",
+ "i 0px 0px 0px 0px ",
+ "j 0px 0px 0px 0px ",
+ "k 24px 24px 0px 0px ",
+ "l 24px 24px 0px 0px 54px",
+ "m 24px 24px 0px 0px 54px"
+ ];
+ for(var i=0;i<Math.max(out.length,want.length);i++)console.log((out[i]===want[i]?'PASS ':'FAIL ')+out[i]+(out[i]===want[i]?'':', Chrome: '+want[i]));};</script>

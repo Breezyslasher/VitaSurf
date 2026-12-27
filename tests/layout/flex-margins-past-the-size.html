@@ -1,0 +1,25 @@
+<!doctype html>
+<!-- Flex items whose negative margins take more than their size. -->
+<script>var out=[];function note(s){out.push(s);}</script>
+<style>*{box-sizing:border-box}body{margin:0}#o>div{display:flex;width:200px}.c{flex-direction:column}</style><div id=o></div><script>addEventListener('load',function(){[
+'c|<p style="height:54px"></p><p style="height:32px;margin-bottom:-48px"></p><p style="flex:1"><b style="display:block;height:90px"></b></p>',
+'c|<p style="height:54px"></p><p style="height:32px;margin-bottom:-48px"></p><p style="height:90px"></p>',
+'c|<p style="height:54px"></p><p style="display:flex;margin-bottom:-48px"><b style="height:32px;width:9px"></b></p><p style="flex:1"><b style="display:block;height:90px"></b></p>',
+'c;height:100px|<p style="height:54px"></p><p style="height:32px;margin-bottom:-48px"></p><p style="flex:1"></p>',
+'|<p style="width:54px;height:9px"></p><p style="width:32px;height:9px;margin-right:-48px"></p><p style="flex:1;height:9px"></p>',
+'|<p style="flex:1;height:9px;margin-right:-80px"></p><p style="flex:1;height:9px"></p>','|<p style="flex:1 1 0;height:9px;margin-right:-80px"></p>',
+'c|<p style="flex:1 0 10px;margin-bottom:-30px"></p><p style="flex:1 0 20px"></p>','c;min-height:100px|<p style="flex:1 0 10px;margin-bottom:-30px"></p><p style="flex:1 0 20px"></p>',
+'c;flex-wrap:wrap;height:60px|<p style="height:50px;margin-bottom:-60px;width:20px"></p><p style="height:50px;width:20px"></p><p style="height:50px;width:20px"></p>'].forEach(function(t,k){t=t.split('|');var q=t[0].split(';');o.innerHTML='<div class="'+q.shift()+'" style="'+q.join(';')+'">'+t[1].replace(/<p style="/g,'<p style="margin:0;')+'</div>';var d=o.firstChild;note(''+k+' '+d.offsetWidth+'x'+d.offsetHeight+' '+[].map.call(d.children,function(e){return e.offsetLeft+','+e.offsetTop+','+e.offsetWidth+','+e.offsetHeight}).join(' '))})})</script>
+<script>onload=function(){var want=[
+ "0 200x128 0,0,200,54 0,54,200,32 0,38,200,90",
+ "1 200x128 0,0,200,54 0,54,200,32 0,38,200,90",
+ "2 200x128 0,0,200,54 0,54,200,32 0,38,200,90",
+ "3 200x100 0,0,200,54 0,54,200,32 0,38,200,62",
+ "4 200x9 0,0,54,9 54,0,32,9 38,0,162,9",
+ "5 200x9 0,0,140,9 60,0,140,9",
+ "6 200x9 0,0,280,9",
+ "7 200x0 0,0,200,10 0,-20,200,20",
+ "8 200x100 0,0,200,60 0,30,200,70",
+ "9 200x60 0,0,20,50 0,-10,20,50 100,0,20,50"
+ ];
+ for(var i=0;i<Math.max(out.length,want.length);i++)console.log((out[i]===want[i]?'PASS ':'FAIL ')+out[i]+(out[i]===want[i]?'':', Chrome: '+want[i]));};</script>

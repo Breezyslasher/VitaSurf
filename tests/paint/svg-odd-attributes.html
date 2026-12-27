@@ -1,0 +1,19 @@
+<!doctype html><title>Odd attributes in a graphic</title>
+<!-- An inline <svg> is read again by an XML reader, to which a prefix it does not
+     know is an error of the whole picture: the attributes Alpine, Vue, Angular and
+     drawing programs leave (:class, @click, x-on:click, inkscape:label) had left no
+     picture. The points and colours are Chrome's. -->
+<!-- painted: 21,32=#ff0000 31,18=#ff0000 65,33=#ff0000 69,34=#ff0000 112,16=#ff0000 113,14=#ff0000
+  149,22=#ff0000 151,21=#ff0000 180,29=#ff0000 191,31=#ff0000 229,26=#ff0000
+  234,18=#ff0000 261,34=#ff0000 258,30=#ff0000 306,14=#ff0000 315,16=#ff0000
+  339,32=#ff0000 335,23=#ff0000 45,25=#ffffff 205,60=#ffffff -->
+<style>body{margin:0}svg{position:absolute;top:10px;width:30px;height:30px}</style><body>
+<svg style="left:10px" viewBox="0 0 9 9"><rect width="9" height="9" fill="red"/></svg>
+<svg style="left:50px" viewBox="0 0 9 9" :class="{a:1}"><rect width="9" height="9" fill="red"/></svg>
+<svg style="left:90px" viewBox="0 0 9 9" @click="a" v-on:click="b" x-on:click.away="c" x-transition:enter="d"><rect width="9" height="9" fill="red"/></svg>
+<svg style="left:130px" viewBox="0 0 9 9" [attr]="a" (click)="b" *ngIf="c" #ref><rect width="9" height="9" fill="red"/></svg>
+<svg style="left:170px" viewBox="0 0 9 9"><rect :key="1" width="9" height="9" fill="red" a:b:c="1"/></svg>
+<svg style="left:210px" viewBox="0 0 9 9"><g inkscape:label="x" sodipodi:nodetypes="y"><rect width="9" height="9" fill="red"/></g></svg>
+<svg style="left:250px" viewBox="0 0 9 9"><foo:bar/><rect width="9" height="9" fill="red"/></svg>
+<svg style="left:290px" viewBox="0 0 9 9" 1x="2" $y="3" é="4"><rect width="9" height="9" fill="red"/></svg>
+<svg style="left:330px" viewBox="0 0 9 9" xml:space="preserve" xlink:title="t"><rect width="9" height="9" fill="red"/></svg></body>

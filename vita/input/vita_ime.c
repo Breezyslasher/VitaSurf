@@ -155,6 +155,9 @@ int vita_ime_start_kind(const char *title, const char *initial,
 	param.languagesForced = SCE_FALSE;
 	param.type = type;
 	param.option = SCE_IME_OPTION_NO_AUTO_CAPITALIZATION;
+	if (kind != VITA_IME_TEXT) {
+		param.option |= SCE_IME_OPTION_NO_ASSISTANCE;
+	}
 	if (multiline) {
 		param.option |= SCE_IME_OPTION_MULTILINE;
 	}
@@ -228,8 +231,18 @@ enum vita_ime_status vita_ime_poll(char *out, size_t outlen)
 	if (result.button == SCE_IME_DIALOG_BUTTON_ENTER ||
 	    (ime_multiline && memcmp(ime_text, ime_initial,
 				     sizeof(ime_text)) != 0)) {
+		size_t n;
+
 		utf16_to_utf8(ime_text, out, outlen);
-		vita_log("ime: entered '%s'", out);
+		n = strlen(out);
+		/* the Enter that closed it is not of the text */
+		while (!ime_multiline && n > 0 &&
+				(out[n - 1] == '\n' || out[n - 1] == '\r')) {
+			out[--n] = '\0';
+		}
+		/* never what it was: it may be a password, and logs are
+		 * passed on */
+		vita_log("ime: %u bytes entered", (unsigned int)n);
 		return VITA_IME_DONE;
 	}
 	vita_log("ime: cancelled (button %d)", (int)result.button);

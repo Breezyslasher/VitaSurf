@@ -1,0 +1,40 @@
+diff --git a/quickjs.c b/quickjs.c
+index 343b03a..b8df65d 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -44457,6 +44457,21 @@ int JS_ResolveModuleAlone(JSContext *ctx, JSValueConst obj)
+     return 0;
+ }
+ 
++JSValue JS_GetRunModule(JSContext *ctx, const char *name)
++{
++    JSAtom atom = JS_NewAtom(ctx, name);
++    JSModuleDef *m;
++
++    if (atom == JS_ATOM_NULL)
++        return JS_EXCEPTION;
++    m = js_find_loaded_module(ctx, atom);
++    JS_FreeAtom(ctx, atom);
++    if (!m || (m->status != JS_MODULE_STATUS_EVALUATED &&
++               m->status != JS_MODULE_STATUS_EVALUATING_ASYNC))
++        return JS_UNDEFINED;
++    return js_dup(JS_MKPTR(JS_TAG_MODULE, m));
++}
++
+ int JS_ResolveModule(JSContext *ctx, JSValueConst obj)
+ {
+     if (JS_VALUE_GET_TAG(obj) == JS_TAG_MODULE) {
+diff --git a/quickjs.h b/quickjs.h
+index 3f70d70..f3a50e5 100644
+--- a/quickjs.h
++++ b/quickjs.h
+@@ -1402,6 +1402,9 @@ JS_EXTERN void JS_FreeUnresolvedModules(JSContext *ctx);
+    it makes: on failure only that module is let go, as a compile's is, and
+    not every module still resolving (VitaSurf) */
+ JS_EXTERN int JS_ResolveModuleAlone(JSContext *ctx, JSValueConst obj);
++/* the module of a name that has run in the context, or undefined: a module
++   runs once however often it is named (VitaSurf) */
++JS_EXTERN JSValue JS_GetRunModule(JSContext *ctx, const char *name);
+ /* the specifiers a module's import and export-from statements name, each
+    followed by a NUL, in buf: how many, or -1 if they do not fit
+    (VitaSurf) */

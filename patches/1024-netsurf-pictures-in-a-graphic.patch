@@ -1,0 +1,1004 @@
+diff --git a/content/handlers/html/box_special.c b/content/handlers/html/box_special.c
+index f614a09..4f2f431 100644
+--- a/content/handlers/html/box_special.c
++++ b/content/handlers/html/box_special.c
+@@ -51,6 +51,8 @@
+ #include "desktop/frame_types.h"
+ #include "content/content_factory.h"
+ #include "image/svg.h"
++#include "image/svg_picture.h"
++#include "html/page_policy.h"
+ 
+ #include "html/html.h"
+ #include "html/font.h"
+@@ -3214,6 +3216,51 @@ static void svg_child_attributes(struct svg_buf *b, dom_node *node,
+ 	free(p.data);
+ }
+ 
++/**
++ * Write the address of an <image>'s picture as the page has it from, marked
++ * as the page's (VitaSurf): what draws the graphic is handed the markup alone
++ * and takes no address from it but these.
++ *
++ * \return false for any other attribute, and a picture the graphic holds
++ */
++static bool svg_picture_address(struct svg_buf *b, dom_node *node,
++		dom_node *attr, const char *name, size_t len)
++{
++	dom_string *element, *value = NULL;
++	const char *v;
++	bool image;
++	nsurl *url = NULL, *from;
++
++	if (!((len == 4 && strncmp(name, "href", 4) == 0) ||
++			(len == 10 && strncmp(name, "xlink:href", 10) == 0)))
++		return false;
++	element = svg_qualified_name(node);
++	if (element == NULL)
++		return false;
++	image = dom_string_byte_length(element) == 5 &&
++			strncasecmp(dom_string_data(element), "image", 5) == 0;
++	dom_string_unref(element);
++	if (!image || dom_node_get_node_value(attr, &value) != DOM_NO_ERR ||
++			value == NULL)
++		return false;
++	v = dom_string_data(value);
++	while (isspace((unsigned char) *v))
++		v++;
++	if (strncasecmp(v, "data:", 5) != 0 && *v != '\0' && *v != '#' &&
++			nsurl_join(b->content->base_url, v, &url) ==
++			NSERROR_OK) {
++		from = html_policy_url(b->content, CSP_IMG, url, node, false);
++		svg_buf_lit(b, svg_picture_page_mark());
++		svg_buf_escaped(b, nsurl_access(from),
++				strlen(nsurl_access(from)));
++		nsurl_unref(from);
++		nsurl_unref(url);
++	}
++	image = url != NULL;
++	dom_string_unref(value);
++	return image;
++}
++
+ static void svg_serialise_attributes(struct svg_buf *b, dom_node *node,
+ 				     bool root,
+ 				     const css_computed_style *style,
+@@ -3359,6 +3406,9 @@ static void svg_serialise_attributes(struct svg_buf *b, dom_node *node,
+ 						(nl == 10 && strncmp(nd,
+ 						"xlink:href", 10) == 0))) {
+ 					svg_buf_lit(b, b->href);
++				} else if (svg_picture_address(b, node, attr,
++						nd, nl)) {
++					/* a picture's, from here */
+ 				} else if (dom_node_get_node_value(attr,
+ 						&value) == DOM_NO_ERR &&
+ 						value != NULL) {
+diff --git a/content/handlers/image/Makefile b/content/handlers/image/Makefile
+index c1efb8f..3970d5f 100644
+--- a/content/handlers/image/Makefile
++++ b/content/handlers/image/Makefile
+@@ -10,7 +10,7 @@ S_IMAGE_$(NETSURF_USE_JPEG) += jpeg.c
+ S_IMAGE_$(NETSURF_USE_JPEGXL) += jpegxl.c
+ S_IMAGE_$(NETSURF_USE_ROSPRITE) += nssprite.c
+ S_IMAGE_$(NETSURF_USE_PNG) += png.c
+-S_IMAGE_$(NETSURF_USE_NSSVG) += svg.c
++S_IMAGE_$(NETSURF_USE_NSSVG) += svg.c svg_picture.c
+ S_IMAGE_$(NETSURF_USE_RSVG) += rsvg$(RSVG_API).c
+ S_IMAGE_$(NETSURF_USE_VIDEO) += video.c
+ S_IMAGE_$(NETSURF_USE_WEBP) += webp.c
+diff --git a/content/handlers/image/svg.c b/content/handlers/image/svg.c
+index f262d7d..fad64bf 100644
+--- a/content/handlers/image/svg.c
++++ b/content/handlers/image/svg.c
+@@ -35,10 +35,13 @@
+ #include "utils/nsurl.h"
+ #include "netsurf/plotters.h"
+ #include "netsurf/content.h"
++#include "content/content.h"
+ #include "content/content_protected.h"
+ #include "content/content_factory.h"
+ 
+ #include "image/svg.h"
++#include "image/svg_picture.h"
++#include "image/image_cache.h"
+ #include "desktop/gui_internal.h"
+ #include "desktop/bitmap.h"
+ #include "netsurf/layout.h"
+@@ -92,8 +95,32 @@ typedef struct svg_content {
+ 
+ 	struct svg_raster raster[SVG_RASTER_SIZES];
+ 	unsigned int raster_n;
++
++	/** the pictures in it, one for each shape that is one */
++	struct svg_place *place;
++	unsigned int place_n;
++	struct svg_content *next;	/**< of those with any */
+ } svg_content;
+ 
++/** The most pictures in one graphic, and the memory that what is kept of
++ * them as drawn may take for all. */
++#define SVG_PICTURES_MAX 64
++#define SVG_PLACE_MAX_BYTES (4 * 1024 * 1024)
++#define SVG_PLACE_MAX_PIXELS (1024 * 1024)
++
++/** A picture in a graphic, and how it was last drawn (VitaSurf). */
++struct svg_place {
++	unsigned int shape;
++	struct svg_picture *picture;
++	struct bitmap *drawn;	/**< through its clips, turned and faded */
++	float m[4];		/**< scaled so */
++	float at_x, at_y;	/**< the graphic's corner to its origin */
++	int x, y, width, height;	/**< and its bitmap's place from there */
++};
++
++static size_t svg_place_bytes;
++static struct svg_content *svg_with_pictures;
++
+ /** Free every cached rendering: the graphic changed, or is going. */
+ static void svg_raster_free(svg_content *svg)
+ {
+@@ -105,6 +132,102 @@ static void svg_raster_free(svg_content *svg)
+ 			(size_t)svg->raster[i].height * 4;
+ 	}
+ 	svg->raster_n = 0;
++	for (i = 0; i < svg->place_n; i++) {
++		struct svg_place *p = &svg->place[i];
++
++		if (p->drawn == NULL)
++			continue;
++		guit->bitmap->destroy(p->drawn);
++		p->drawn = NULL;
++		svg_place_bytes -= (size_t)p->width * p->height * 4;
++	}
++}
++
++/** Forget a graphic's pictures. */
++static void svg_places_free(svg_content *svg)
++{
++	struct svg_content **pp;
++	unsigned int i;
++
++	svg_raster_free(svg);
++	for (i = 0; i < svg->place_n; i++)
++		svg_picture_unref(svg->place[i].picture);
++	free(svg->place);
++	svg->place = NULL;
++	svg->place_n = 0;
++	for (pp = &svg_with_pictures; *pp != NULL; pp = &(*pp)->next) {
++		if (*pp == svg) {
++			*pp = svg->next;
++			break;
++		}
++	}
++}
++
++/** A picture has come, or has changed: the graphics it is in are drawn
++ * again. */
++static void svg_picture_came(struct svg_picture *p)
++{
++	struct svg_content *svg, *next;
++	unsigned int i;
++
++	for (svg = svg_with_pictures; svg != NULL; svg = next) {
++		union content_msg_data data;
++
++		next = svg->next;
++		for (i = 0; i < svg->place_n; i++)
++			if (svg->place[i].picture == p)
++				break;
++		if (i == svg->place_n)
++			continue;
++		svg_raster_free(svg);
++		memset(&data, 0, sizeof(data));
++		data.redraw.width = svg->base.width;
++		data.redraw.height = svg->base.height;
++		content_broadcast(&svg->base, CONTENT_MSG_REDRAW, &data);
++	}
++}
++
++/** Ask for the pictures of a graphic that has been read. */
++static void svg_places_make(svg_content *svg)
++{
++	const struct svgtiny_diagram *d = svg->diagram;
++	struct svg_place *was = svg->place;
++	unsigned int was_n = svg->place_n, i, n = 0;
++
++	for (i = 0; i < d->shape_count; i++)
++		if (d->shape[i].image != NULL)
++			n++;
++	if (n == 0 && was == NULL)
++		return;
++	if (n > SVG_PICTURES_MAX)
++		n = SVG_PICTURES_MAX;
++	svg->place = NULL;
++	svg->place_n = 0;
++	if (n > 0)
++		svg->place = calloc(n, sizeof(*svg->place));
++	for (i = 0; svg->place != NULL && i < d->shape_count &&
++			svg->place_n < n; i++) {
++		if (d->shape[i].image == NULL)
++			continue;
++		svg->place[svg->place_n].shape = i;
++		svg->place[svg->place_n++].picture = svg_picture_get(
++				d->shape[i].image->href, svg_picture_came);
++	}
++	if (was == NULL && svg->place != NULL) {
++		svg->next = svg_with_pictures;
++		svg_with_pictures = svg;
++	} else if (was != NULL && svg->place == NULL) {
++		struct svg_content **pp = &svg_with_pictures;
++
++		while (*pp != NULL && *pp != svg)
++			pp = &(*pp)->next;
++		if (*pp != NULL)
++			*pp = svg->next;
++	}
++	/* what it drew is gone with the last reading (svg_raster_free) */
++	for (i = 0; i < was_n; i++)
++		svg_picture_unref(was[i].picture);
++	free(was);
+ }
+ 
+ 
+@@ -497,6 +620,8 @@ static bool svg_parse_at(svg_content *svg, int width, int height)
+ 		      width,
+ 		      height);
+ 	svg_paint_make(svg);
++	svg_raster_free(svg);
++	svg_places_make(svg);
+ 	vitasurf_us_svg_parse += vitasurf_clock_us() - from;
+ 
+ 	svg->parsed = true;
+@@ -750,6 +875,23 @@ static bool svg_scan_root_size(struct content *c, int *width, int *height,
+ }
+ 
+ 
++/** Whether a graphic's text has an <image> in it. */
++static bool svg_names_picture(struct content *c)
++{
++	size_t len;
++	const uint8_t *p = content__get_source_data(c, &len);
++	const uint8_t *end = p + len;
++
++	while (p != NULL && (p = memchr(p, '<', end - p)) != NULL) {
++		if (end - p < 7)
++			return false;
++		if (memcmp(p, "<image", 6) == 0)
++			return true;
++		p++;
++	}
++	return false;
++}
++
+ static bool svg_convert(struct content *c)
+ {
+ 	svg_content *svg = (svg_content *) c;
+@@ -793,6 +935,11 @@ static bool svg_convert(struct content *c)
+ 		c->no_ratio = true;
+ 	}
+ 
++	/* its pictures are asked for now, to be there when it is first drawn,
++	 * and not then (VitaSurf) */
++	if (svg_names_picture(c))
++		svg_parse_at(svg, c->width, c->height);
++
+ 	content_set_ready(c);
+ 	content_set_done(c);
+ 	/* Done: update status bar */
+@@ -1313,6 +1460,397 @@ uintptr_t svg_diagram_hit(const struct svgtiny_diagram *diagram,
+ 	return hit.on;
+ }
+ 
++/** Drawing one content, or one path, into a bitmap aside. */
++struct svg_aside {
++	struct hlcache_handle *content;
++	int width, height;
++	bool mask;
++	colour mask_colour;
++	const plot_style_t *style;
++	const float *path;
++	unsigned int path_n;
++	const float *transform;
++};
++
++static bool svg_aside_content(const struct redraw_context *ctx, void *pw)
++{
++	const struct svg_aside *a = pw;
++	struct content_redraw_data data;
++	struct rect clip = { 0, 0, a->width, a->height };
++
++	memset(&data, 0, sizeof(data));
++	data.width = a->width;
++	data.height = a->height;
++	data.scale = 1.0f;
++	data.background_colour = NS_TRANSPARENT;
++	data.mask = a->mask;
++	data.mask_colour = a->mask_colour;
++	return content_redraw(a->content, &data, &clip, ctx);
++}
++
++static bool svg_aside_path(const struct redraw_context *ctx, void *pw)
++{
++	const struct svg_aside *a = pw;
++
++	return ctx->plot->path(ctx, a->style, a->path, a->path_n,
++			a->transform) == NSERROR_OK;
++}
++
++/** Whether a shape's clips leave all of a box of the diagram's. */
++static bool svg_clips_pass(const struct svgtiny_clip *c, float x0, float y0,
++		float x1, float y1, float slack)
++{
++	for (; c != NULL; c = c->next) {
++		const float *p = c->part[0].path;
++
++		/* a rectangle along the axes, as svgtiny writes one */
++		if (c->mask || c->n != 1 || c->part[0].text != NULL ||
++				c->part[0].path_length != 13 ||
++				p[0] != svgtiny_PATH_MOVE ||
++				p[3] != svgtiny_PATH_LINE ||
++				p[6] != svgtiny_PATH_LINE ||
++				p[9] != svgtiny_PATH_LINE)
++			return false;
++		if (!(p[2] == p[5] && p[4] == p[7] && p[8] == p[11] &&
++				p[10] == p[1]) &&
++		    !(p[1] == p[4] && p[5] == p[8] && p[7] == p[10] &&
++				p[11] == p[2]))
++			return false;
++		if (fminf(p[1], p[7]) > x0 + slack ||
++				fmaxf(p[1], p[7]) < x1 - slack ||
++				fminf(p[2], p[8]) > y0 + slack ||
++				fmaxf(p[2], p[8]) < y1 - slack)
++			return false;
++	}
++	return true;
++}
++
++/**
++ * Lay a picture on what shows of it.
++ *
++ * \param to       what shows, in white, which becomes the picture so
++ * \param from     the picture, as large as it is drawn
++ * \param inverse  from a pixel of the one to one of the other
++ */
++static void svg_place_fill(struct bitmap *to, struct bitmap *from,
++		const float inverse[6])
++{
++	int w = guit->bitmap->get_width(to), h = guit->bitmap->get_height(to);
++	int sw = guit->bitmap->get_width(from);
++	int sh = guit->bitmap->get_height(from);
++	uint8_t *dst = guit->bitmap->get_buffer(to);
++	const uint8_t *src = guit->bitmap->get_buffer(from);
++	size_t dstride = guit->bitmap->get_rowstride(to);
++	size_t sstride = guit->bitmap->get_rowstride(from);
++	bool straight = inverse[1] == 0 && inverse[2] == 0;
++	int x, y, i;
++
++	if (dst == NULL || src == NULL || sw <= 0 || sh <= 0)
++		return;
++	for (y = 0; y < h; y++) {
++		uint8_t *q = dst + (size_t)y * dstride;
++
++		for (x = 0; x < w; x++, q += 4) {
++			unsigned int cover = q[bitmap_layout.a];
++			unsigned int a = 0, r = 0, g = 0, b = 0;
++			float u, v;
++			int iu, iv, fu, fv;
++
++			if (cover == 0)
++				continue;
++			u = inverse[0] * (x + 0.5f) + inverse[2] *
++					(y + 0.5f) + inverse[4] - 0.5f;
++			v = inverse[1] * (x + 0.5f) + inverse[3] *
++					(y + 0.5f) + inverse[5] - 0.5f;
++			if (straight) {
++				u = floorf(u + 0.5f);
++				v = floorf(v + 0.5f);
++			}
++			u = u < 0 ? 0 : u > sw - 1 ? sw - 1 : u;
++			v = v < 0 ? 0 : v > sh - 1 ? sh - 1 : v;
++			iu = (int)u;
++			iv = (int)v;
++			fu = (int)((u - iu) * 256);
++			fv = (int)((v - iv) * 256);
++			/* the four pixels about it, by how near each is */
++			for (i = 0; i < 4; i++) {
++				unsigned int part = (i & 1 ? fu : 256 - fu) *
++						(i & 2 ? fv : 256 - fv);
++				const uint8_t *s;
++				unsigned int sa;
++
++				if (part == 0)
++					continue;
++				s = src + (size_t)(i & 2 ? iv + 1 : iv) *
++						sstride +
++						(size_t)(i & 1 ? iu + 1 : iu) *
++						4;
++				sa = s[bitmap_layout.a] * (part >> 4);
++				a += sa;
++				r += s[bitmap_layout.r] * (sa >> 8);
++				g += s[bitmap_layout.g] * (sa >> 8);
++				b += s[bitmap_layout.b] * (sa >> 8);
++			}
++			/* parts come to 4096, so an opaque pixel's a is 255
++			 * times that, and its colours are of a >> 8 */
++			q[bitmap_layout.a] = (uint8_t)((a >> 12) * cover / 255);
++			a >>= 8;
++			if (a == 0)
++				continue;
++			r /= a;
++			g /= a;
++			b /= a;
++			q[bitmap_layout.r] = (uint8_t)(r > 255 ? 255 : r);
++			q[bitmap_layout.g] = (uint8_t)(g > 255 ? 255 : g);
++			q[bitmap_layout.b] = (uint8_t)(b > 255 ? 255 : b);
++		}
++	}
++	guit->bitmap->set_opaque(to, false);
++	guit->bitmap->modified(to);
++}
++
++/**
++ * Draw a picture that is in a graphic (VitaSurf): as any content is where it
++ * lies straight and nothing cuts it, else through a bitmap of what shows of
++ * it, which its clips, its turn and its opacity all make.
++ *
++ * \param i   its shape
++ * \param t   the diagram to the screen
++ */
++static bool svg_redraw_picture(svg_content *svg, unsigned int i,
++		const float t[6], int x, int y, const struct rect *clip,
++		const struct redraw_context *ctx, bool mask,
++		colour mask_colour)
++{
++	const struct svgtiny_shape *shape = &svg->diagram->shape[i];
++	const struct svgtiny_image *im = shape->image;
++	struct svg_place *place = NULL;
++	struct hlcache_handle *h;
++	struct svg_aside aside;
++	struct image_cache_raster_state saved;
++	struct bitmap *picture = NULL, *shown = NULL;
++	plot_style_t style;
++	float m[6], bx, by, bw, bh, px, py, pw, ph, nw, nh, sx, sy;
++	float x0, y0, x1, y1, len_x, len_y, inv[6], det, path[13];
++	float move[6];
++	unsigned int k, deferred;
++	bool straight, keep, ok = true;
++	struct rect r;
++	int w, hh;
++
++	for (k = 0; k < svg->place_n && place == NULL; k++)
++		if (svg->place[k].shape == i)
++			place = &svg->place[k];
++	h = place != NULL ? svg_picture_content(place->picture) : NULL;
++	if (h == NULL || ctx->plot->bitmap == NULL)
++		return true;
++	nw = content_get_width(h);
++	nh = content_get_height(h);
++	if (!(nw > 0) || !(nh > 0))
++		return true;
++
++	/* its box, a side not given being its own or what keeps its shape */
++	bw = im->width;
++	bh = im->height;
++	if (bw < 0 && bh < 0) {
++		bw = nw;
++		bh = nh;
++	} else if (bw < 0) {
++		bw = bh * nw / nh;
++	} else if (bh < 0) {
++		bh = bw * nh / nw;
++	}
++	bx = im->x;
++	by = im->y;
++	/* the picture in it, and what of the box it leaves */
++	sx = bw / nw;
++	sy = bh / nh;
++	if (!im->stretch)
++		sx = sy = (im->slice ? sx > sy : sx < sy) ? sx : sy;
++	pw = nw * sx;
++	ph = nh * sy;
++	px = bx + (bw - pw) * im->align_x;
++	py = by + (bh - ph) * im->align_y;
++	if (px > bx) {
++		bx = px;
++		bw = pw;
++	}
++	if (py > by) {
++		by = py;
++		bh = ph;
++	}
++	if (!(bw > 0) || !(bh > 0))
++		return true;
++
++	/* to the screen, t being straight */
++	m[0] = t[0] * im->matrix[0];
++	m[1] = t[3] * im->matrix[1];
++	m[2] = t[0] * im->matrix[2];
++	m[3] = t[3] * im->matrix[3];
++	m[4] = t[0] * im->matrix[4] + t[4];
++	m[5] = t[3] * im->matrix[5] + t[5];
++	x0 = y0 = 1e9f;
++	x1 = y1 = -1e9f;
++	for (k = 0; k < 4; k++) {
++		float cx = k == 1 || k == 2 ? bx + bw : bx;
++		float cy = k >= 2 ? by + bh : by;
++		float ux = m[0] * cx + m[2] * cy + m[4];
++		float uy = m[1] * cx + m[3] * cy + m[5];
++
++		x0 = fminf(x0, ux);
++		x1 = fmaxf(x1, ux);
++		y0 = fminf(y0, uy);
++		y1 = fmaxf(y1, uy);
++		path[3 * k] = k == 0 ? PLOTTER_PATH_MOVE : PLOTTER_PATH_LINE;
++		path[3 * k + 1] = im->matrix[0] * cx + im->matrix[2] * cy +
++				im->matrix[4];
++		path[3 * k + 2] = im->matrix[1] * cx + im->matrix[3] * cy +
++				im->matrix[5];
++	}
++	path[12] = PLOTTER_PATH_CLOSE;
++	if (!(x0 > -30000 && y0 > -30000 && x1 < 30000 && y1 < 30000))
++		return true;
++	r.x0 = (int)floorf(x0);
++	r.y0 = (int)floorf(y0);
++	r.x1 = (int)ceilf(x1);
++	r.y1 = (int)ceilf(y1);
++	if (r.x1 <= clip->x0 || r.x0 >= clip->x1 || r.y1 <= clip->y0 ||
++			r.y0 >= clip->y1 || r.x1 <= r.x0 || r.y1 <= r.y0)
++		return true;
++	straight = fabsf(m[1]) < 1e-4f * fabsf(m[0]) &&
++			fabsf(m[2]) < 1e-4f * fabsf(m[3]) &&
++			m[0] > 0 && m[3] > 0;
++
++	/* the plain way: nothing cuts it but edges it does not reach */
++	if (straight && shape->fill_opacity > 0.998f && pw <= bw * 1.001f &&
++			ph <= bh * 1.001f && svg_clips_pass(shape->clip,
++				path[1], path[2], path[7], path[8],
++				0.5f / fmaxf(t[0], 1e-3f))) {
++		struct content_redraw_data data;
++
++		memset(&data, 0, sizeof(data));
++		data.x = lroundf(x0);
++		data.y = lroundf(y0);
++		data.width = lroundf(x1) - data.x;
++		data.height = lroundf(y1) - data.y;
++		if (data.width < 1)
++			data.width = 1;
++		if (data.height < 1)
++			data.height = 1;
++		data.scale = 1.0f;
++		data.background_colour = NS_TRANSPARENT;
++		data.mask = mask;
++		data.mask_colour = mask_colour;
++		return content_redraw(h, &data, clip, ctx);
++	}
++
++	/* as it was drawn last */
++	if (place->drawn != NULL && !mask && place->m[0] == m[0] &&
++			place->m[1] == m[1] && place->m[2] == m[2] &&
++			place->m[3] == m[3] && place->at_x == m[4] - x &&
++			place->at_y == m[5] - y)
++		return ctx->plot->bitmap(ctx, place->drawn, x + place->x,
++				y + place->y, place->width, place->height,
++				NS_TRANSPARENT, BITMAPF_NONE) == NSERROR_OK;
++
++	/* a large one is drawn for what is in sight alone */
++	keep = !mask && place->drawn == NULL;
++	if ((size_t)(r.x1 - r.x0) * (size_t)(r.y1 - r.y0) >
++			SVG_PLACE_MAX_PIXELS) {
++		keep = false;
++		if (r.x0 < clip->x0) r.x0 = clip->x0;
++		if (r.y0 < clip->y0) r.y0 = clip->y0;
++		if (r.x1 > clip->x1) r.x1 = clip->x1;
++		if (r.y1 > clip->y1) r.y1 = clip->y1;
++	}
++	w = r.x1 - r.x0;
++	hh = r.y1 - r.y0;
++	if ((size_t)w * (size_t)hh > 4 * SVG_PLACE_MAX_PIXELS)
++		return true;
++	det = m[0] * m[3] - m[1] * m[2];
++	if (vitasurf_raster == NULL || !(fabsf(det) > 1e-9f))
++		return true;
++
++	/* the picture, the size it is on the screen, as contents draw it */
++	len_x = sqrtf(m[0] * m[0] + m[1] * m[1]) * pw;
++	len_y = sqrtf(m[2] * m[2] + m[3] * m[3]) * ph;
++	memset(&aside, 0, sizeof(aside));
++	aside.content = h;
++	aside.width = len_x < 1 ? 1 : len_x > 2048 ? 2048 : lroundf(len_x);
++	aside.height = len_y < 1 ? 1 : len_y > 2048 ? 2048 : lroundf(len_y);
++	aside.mask = mask;
++	aside.mask_colour = mask_colour;
++	deferred = image_cache_deferred_serial();
++	image_cache_raster_enter(ctx->interactive, r.x0, r.y0, &saved);
++	if (vitasurf_raster(aside.width, aside.height, svg_aside_content,
++			&aside, &picture) != NSERROR_OK)
++		picture = NULL;
++	image_cache_raster_leave(&saved);
++	if (picture == NULL)
++		return true;
++	if (image_cache_deferred_serial() != deferred) {
++		/* being decoded: it is drawn again when it has been */
++		guit->bitmap->destroy(picture);
++		return true;
++	}
++
++	/* what shows of it, in white */
++	memset(&style, 0, sizeof(style));
++	style.stroke_type = PLOT_OP_TYPE_NONE;
++	style.stroke_colour = NS_TRANSPARENT;
++	style.fill_type = PLOT_OP_TYPE_SOLID;
++	style.fill_colour = svg_with_alpha(0xffffff, shape->fill_opacity);
++	if (svg->paint != NULL && i < svg->paint_n)
++		style.path_clip = svg->paint[i].clip;
++	memcpy(move, t, sizeof(move));
++	move[4] -= r.x0;
++	move[5] -= r.y0;
++	aside.style = &style;
++	aside.path = path;
++	aside.path_n = 13;
++	aside.transform = move;
++	if (vitasurf_raster(w, hh, svg_aside_path, &aside, &shown) !=
++			NSERROR_OK || shown == NULL) {
++		guit->bitmap->destroy(picture);
++		return true;
++	}
++
++	/* a pixel shown to one of the picture */
++	inv[0] = m[3] / det;
++	inv[1] = -m[1] / det;
++	inv[2] = -m[2] / det;
++	inv[3] = m[0] / det;
++	inv[4] = inv[0] * (r.x0 - m[4]) + inv[2] * (r.y0 - m[5]) - px;
++	inv[5] = inv[1] * (r.x0 - m[4]) + inv[3] * (r.y0 - m[5]) - py;
++	for (k = 0; k < 6; k++)
++		inv[k] *= k & 1 ? aside.height / ph : aside.width / pw;
++	if (straight)
++		inv[1] = inv[2] = 0;
++	svg_place_fill(shown, picture, inv);
++	guit->bitmap->destroy(picture);
++
++	ok = ctx->plot->bitmap(ctx, shown, r.x0, r.y0, w, hh, NS_TRANSPARENT,
++			BITMAPF_NONE) == NSERROR_OK;
++	if (keep && svg_place_bytes + (size_t)w * hh * 4 <=
++			SVG_PLACE_MAX_BYTES) {
++		place->drawn = shown;
++		memcpy(place->m, m, sizeof(place->m));
++		place->at_x = m[4] - x;
++		place->at_y = m[5] - y;
++		place->x = r.x0 - x;
++		place->y = r.y0 - y;
++		place->width = w;
++		place->height = hh;
++		svg_place_bytes += (size_t)w * hh * 4;
++		return ok;
++	}
++	/* it may be waiting to be plotted */
++	if (ctx->plot->flush != NULL)
++		ok = ctx->plot->flush(ctx) == NSERROR_OK && ok;
++	guit->bitmap->destroy(shown);
++	return ok;
++}
++
+ static bool
+ svg_redraw_internal(svg_content *svg,
+ 		    int x,
+@@ -1379,6 +1917,12 @@ svg_redraw_internal(svg_content *svg,
+ 		const float *path = diagram->shape[i].path;
+ 		unsigned int path_length = diagram->shape[i].path_length;
+ 
++		if (diagram->shape[i].image != NULL) {
++			if (!svg_redraw_picture(svg, i, transform, x, y, clip,
++					ctx, mask, mask_colour))
++				return false;
++			continue;
++		}
+ 		if (path == NULL && svg->paint != NULL &&
+ 				i < svg->paint_n &&
+ 				svg->paint[i].outline != NULL) {
+@@ -1672,6 +2216,9 @@ svg_raster_for(svg_content *svg, const struct content_redraw_data *at,
+ 	 */
+ 	{
+ 		int ss = 1;
++		unsigned int deferred = image_cache_deferred_serial();
++		struct image_cache_raster_state saved;
++		nserror drawn;
+ 
+ 		if ((size_t)data->width * (size_t)data->height <= 64 * 64)
+ 			ss = 4;
+@@ -1683,8 +2230,20 @@ svg_raster_for(svg_content *svg, const struct content_redraw_data *at,
+ 		d.height = data->height * ss;
+ 		d.scale = data->scale * ss;
+ 		d.background = data->background_colour;
+-		if (vitasurf_raster(d.width, d.height, svg_raster_draw_cb,
+-				    &d, &bm) != NSERROR_OK || bm == NULL) {
++		if (svg->place_n > 0)
++			image_cache_raster_enter(ctx->interactive, at->x,
++					at->y, &saved);
++		drawn = vitasurf_raster(d.width, d.height, svg_raster_draw_cb,
++				&d, &bm);
++		if (svg->place_n > 0)
++			image_cache_raster_leave(&saved);
++		if (drawn != NSERROR_OK || bm == NULL) {
++			return NULL;
++		}
++		/* a picture in it is still being decoded (VitaSurf) */
++		if (svg->place_n > 0 &&
++				image_cache_deferred_serial() != deferred) {
++			guit->bitmap->destroy(bm);
+ 			return NULL;
+ 		}
+ 		if (ss > 1) {
+@@ -1755,7 +2314,7 @@ static void svg_destroy(struct content *c)
+ {
+ 	svg_content *svg = (svg_content *) c;
+ 
+-	svg_raster_free(svg);
++	svg_places_free(svg);
+ 	svg_paint_free(svg);
+ 	if (svg->diagram != NULL)
+ 		svgtiny_free(svg->diagram);
+diff --git a/content/handlers/image/svg_picture.c b/content/handlers/image/svg_picture.c
+new file mode 100644
+index 0000000..00f70ff
+--- /dev/null
++++ b/content/handlers/image/svg_picture.c
+@@ -0,0 +1,201 @@
++/*
++ * This file is part of NetSurf, http://www.netsurf-browser.org/
++ *
++ * NetSurf is free software; you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License as published by
++ * the Free Software Foundation; version 2 of the License.
++ */
++
++/**
++ * \file
++ * The pictures inside an SVG, its <image> elements (VitaSurf).
++ *
++ * Drawing programs put a photograph or a whole logo in a graphic so, as a
++ * data: address, and pages cut a face to a circle by an <svg> of their own
++ * around its address. libsvgtiny says where each goes; here is where they
++ * come from, the same content handlers as any other picture's.
++ */
++
++#include <stdint.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <strings.h>
++
++#include <nsutils/time.h>
++
++#include "utils/errors.h"
++#include "utils/nsurl.h"
++#include "utils/utils.h"
++#include "netsurf/content.h"
++#include "netsurf/misc.h"
++#include "content/hlcache.h"
++#include "desktop/gui_internal.h"
++
++#include "image/svg_picture.h"
++
++/** How long one nothing has is kept, and how many of them. */
++#define SVG_PICTURE_KEEP_MS 5000
++#define SVG_PICTURE_KEEP 8
++
++struct svg_picture {
++	struct svg_picture *next;
++	char *href;
++	size_t len;
++	unsigned int users;
++	hlcache_handle *content;	/**< NULL once it has failed */
++	bool ready;
++};
++
++extern int getentropy(void *buf, size_t len) __attribute__((weak));
++
++static struct svg_picture *pictures;
++static svg_picture_cb picture_cb;
++
++/* exported interface documented in image/svg_picture.h */
++const char *svg_picture_page_mark(void)
++{
++	static char mark[40];
++
++	/* a number of this run's: a graphic from elsewhere cannot know it */
++	if (mark[0] == '\0') {
++		uint8_t r[8] = { 0 };
++		uint64_t ms = 0;
++		unsigned int i;
++
++		if (getentropy != NULL && getentropy(r, sizeof(r)) != 0)
++			r[0] ^= 1;
++		nsu_getmonotonic_ms(&ms);
++		ms = (ms + (uintptr_t) guit) * 0x9e3779b97f4a7c15u;
++		for (i = 0; i < 8; i++)
++			r[i] ^= (uint8_t) (ms >> (8 * i));
++		snprintf(mark, sizeof(mark), "vsp:%02x%02x%02x%02x%02x%02x"
++				"%02x%02x:", r[0], r[1], r[2], r[3], r[4],
++				r[5], r[6], r[7]);
++	}
++	return mark;
++}
++
++static void picture_free(struct svg_picture *p)
++{
++	struct svg_picture **pp;
++
++	for (pp = &pictures; *pp != NULL; pp = &(*pp)->next) {
++		if (*pp == p) {
++			*pp = p->next;
++			break;
++		}
++	}
++	if (p->content != NULL)
++		hlcache_handle_release(p->content);
++	free(p->href);
++	free(p);
++}
++
++/** Free the pictures no graphic has. */
++static void pictures_purge(void *pw)
++{
++	struct svg_picture *p = pictures;
++
++	(void) pw;
++	while (p != NULL) {
++		struct svg_picture *next = p->next;
++
++		if (p->users == 0)
++			picture_free(p);
++		p = next;
++	}
++}
++
++static nserror picture_event(hlcache_handle *h, const hlcache_event *event,
++		void *pw)
++{
++	struct svg_picture *p = pw;
++
++	switch (event->type) {
++	case CONTENT_MSG_DONE:
++		p->ready = true;
++		picture_cb(p);
++		break;
++	case CONTENT_MSG_REDRAW:
++		if (p->ready)
++			picture_cb(p);
++		break;
++	case CONTENT_MSG_ERROR:
++		p->content = NULL;
++		p->ready = false;
++		hlcache_handle_release(h);
++		break;
++	default:
++		break;
++	}
++	return NSERROR_OK;
++}
++
++/* exported interface documented in image/svg_picture.h */
++struct svg_picture *svg_picture_get(const char *href, svg_picture_cb cb)
++{
++	const char *mark = svg_picture_page_mark(), *from = href;
++	size_t len = strlen(href);
++	struct svg_picture *p;
++	nsurl *url;
++	nserror error;
++
++	while (*from == ' ' || *from == '\t' || *from == '\n' || *from == '\r')
++		from++;
++	if (strncmp(from, mark, strlen(mark)) == 0)
++		from += strlen(mark);
++	else if (strncasecmp(from, "data:", 5) != 0)
++		return NULL;
++
++	picture_cb = cb;
++	for (p = pictures; p != NULL; p = p->next) {
++		if (p->len == len && memcmp(p->href, href, len) == 0) {
++			p->users++;
++			return p;
++		}
++	}
++	p = calloc(1, sizeof(*p));
++	if (p == NULL)
++		return NULL;
++	p->href = strdup(href);
++	if (p->href == NULL || nsurl_create(from, &url) != NSERROR_OK) {
++		free(p->href);
++		free(p);
++		return NULL;
++	}
++	p->len = len;
++	p->users = 1;
++	p->next = pictures;
++	pictures = p;
++	error = hlcache_handle_retrieve(url, HLCACHE_RETRIEVE_SNIFF_TYPE,
++			NULL, NULL, picture_event, p, NULL, CONTENT_IMAGE,
++			&p->content);
++	nsurl_unref(url);
++	if (error != NSERROR_OK)
++		p->content = NULL;
++	return p;
++}
++
++/* exported interface documented in image/svg_picture.h */
++void svg_picture_unref(struct svg_picture *p)
++{
++	unsigned int spare = 0;
++
++	if (p == NULL || --p->users > 0)
++		return;
++	for (p = pictures; p != NULL; p = p->next)
++		if (p->users == 0)
++			spare++;
++	if (spare > SVG_PICTURE_KEEP)
++		pictures_purge(NULL);
++	else
++		guit->misc->schedule(SVG_PICTURE_KEEP_MS, pictures_purge,
++				NULL);
++}
++
++/* exported interface documented in image/svg_picture.h */
++struct hlcache_handle *svg_picture_content(const struct svg_picture *p)
++{
++	return p != NULL && p->ready ? p->content : NULL;
++}
+diff --git a/content/handlers/image/svg_picture.h b/content/handlers/image/svg_picture.h
+new file mode 100644
+index 0000000..87c15b7
+--- /dev/null
++++ b/content/handlers/image/svg_picture.h
+@@ -0,0 +1,51 @@
++/*
++ * This file is part of NetSurf, http://www.netsurf-browser.org/
++ *
++ * NetSurf is free software; you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License as published by
++ * the Free Software Foundation; version 2 of the License.
++ */
++
++/**
++ * \file
++ * The pictures inside an SVG, its <image> elements (VitaSurf).
++ */
++
++#ifndef _NETSURF_IMAGE_SVG_PICTURE_H_
++#define _NETSURF_IMAGE_SVG_PICTURE_H_
++
++#include <stdbool.h>
++#include <stddef.h>
++
++struct hlcache_handle;
++
++/** One picture, shared by every graphic that has it. */
++struct svg_picture;
++
++/** Told that a picture has come, or is to be drawn again. */
++typedef void (*svg_picture_cb)(struct svg_picture *p);
++
++/**
++ * What a page writes before the address of a picture in its own <svg>, whose
++ * markup goes to the image code as any graphic's does: a graphic from
++ * elsewhere may have no picture but the ones in it, as data: addresses.
++ */
++const char *svg_picture_page_mark(void);
++
++/**
++ * The picture of an address, asked for if it is not here.
++ *
++ * \param href  as the graphic has it
++ * \param cb    called for any picture there is, one function for all
++ * \return a reference, or NULL for an address with no picture to be had
++ */
++struct svg_picture *svg_picture_get(const char *href, svg_picture_cb cb);
++
++/** Let go of a picture. It is kept a while, as an animation makes its
++ * graphic again for each frame. */
++void svg_picture_unref(struct svg_picture *p);
++
++/** The picture's content once it can be drawn, else NULL. */
++struct hlcache_handle *svg_picture_content(const struct svg_picture *p);
++
++#endif

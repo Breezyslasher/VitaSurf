@@ -644,8 +644,9 @@ Crypto.prototype.getRandomValues=getRandomValues;
 Crypto.prototype.randomUUID=randomUUID;
 Object.defineProperty(Crypto.prototype,Symbol.toStringTag,{configurable:true,value:'Crypto'});
 var crypto=Object.create(Crypto.prototype);
-Object.defineProperty(W,'crypto',{configurable:true,enumerable:true,
- get:function(){return crypto;},set:function(){}});
+/* a value, as the window's other objects are, and an accessor to a script
+   that asks what it is (interfaces.js) */
+Object.defineProperty(W,'crypto',{configurable:true,enumerable:true,writable:true,value:crypto});
 W.Crypto=Crypto;W.SubtleCrypto=SubtleCrypto;W.CryptoKey=CryptoKey;
 
 /* structuredClone, postMessage and IndexedDB carry a key as a key; see

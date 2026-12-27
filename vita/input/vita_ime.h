@@ -38,7 +38,10 @@ enum vita_ime_kind {
 	VITA_IME_NUMBER,   /**< digits with signs and points: number, tel */
 	VITA_IME_URL,      /**< a web address */
 	VITA_IME_MAIL,     /**< an e-mail address */
-	VITA_IME_LATIN     /**< plain Latin letters: dates, times, colours */
+	VITA_IME_LATIN,    /**< plain Latin letters: dates, times, colours */
+	VITA_IME_EXACT     /**< no words: a password, a user name. The default
+			    * keyboard, which suggests nothing: a word taken
+			    * from its suggestions has a space after it */
 };
 
 /**

@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<!--
+  Places in a gradient given in vw and vh, and sums of them with brackets,
+  products and quotients (VitaSurf, patches 1041 and 1042): any made the whole
+  gradient none, and themoviedb.org had no shade over a film's picture. The
+  answers are Chrome's, for a window of any size.
+-->
+<html><head><meta charset="utf-8"><title>Gradient viewport units</title></head>
+<body><div id="e"></div>
+<script>
+function ok(name, got, want) { console.log((got === want ? 'PASS ' : 'FAIL ') + name + (got === want ? '' : ': ' + got + ', want ' + want)); }
+var w = innerWidth / 100, h = innerHeight / 100, R = 'rgb(255, 0, 0)', B = 'rgb(0, 0, 255)';
+function px(n) { return +n.toFixed(2) + 'px'; }
+function is(css, want) {
+	e.style.backgroundImage = '';
+	e.style.backgroundImage = css;
+	var got = getComputedStyle(e).backgroundImage.replace(/-?[\d.]+px/g, function (x) { return px(parseFloat(x)); });
+	ok(css, got, want);
+}
+is('linear-gradient(red calc(10vw - 20px), blue)', 'linear-gradient(' + R + ' ' + px(10 * w - 20) + ', ' + B + ')');
+is('linear-gradient(red calc((50vw - 170px) - 340px), blue)', 'linear-gradient(' + R + ' ' + px(50 * w - 510) + ', ' + B + ')');
+is('linear-gradient(red calc((10px + 5vh) * 2), blue)', 'linear-gradient(' + R + ' ' + px(20 + 10 * h) + ', ' + B + ')');
+is('linear-gradient(red calc(3 * (20px - 10px) / 4 + 0.5px), blue)', 'linear-gradient(' + R + ' 8px, ' + B + ')');
+is('linear-gradient(red calc(10% + 5px), blue calc(100% - 16px))', 'linear-gradient(' + R + ' calc(10% + 5px), ' + B + ' calc(100% - 16px))');
+is('radial-gradient(circle at calc(50% + 2px) 3px, red 4px, blue)', 'radial-gradient(circle at calc(50% + 2px) 3px, ' + R + ' 4px, ' + B + ')');
+is('linear-gradient(red calc(10px + 2), blue)', 'none');
+is('linear-gradient(red calc(10px * 2px), blue)', 'none');
+</script>
+</body></html>

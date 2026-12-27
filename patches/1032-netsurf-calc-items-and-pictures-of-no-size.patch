@@ -1,0 +1,280 @@
+diff --git a/content/handlers/html/box.h b/content/handlers/html/box.h
+index 668b6ea..8684def 100644
+--- a/content/handlers/html/box.h
++++ b/content/handlers/html/box.h
+@@ -44,6 +44,8 @@ struct rect;
+ 
+ #define UNKNOWN_WIDTH INT_MAX
+ #define UNKNOWN_MAX_WIDTH INT_MAX
++/** A box's max_width_content or min_width_content not known (VitaSurf) */
++#define CONTENT_WIDTH_UNKNOWN INT_MIN
+ #define BOX_COLLAPSE_UNSET (-0x3fffffff)
+ 
+ 
+@@ -566,14 +568,17 @@ struct box {
+ 
+ 	/**
+ 	 * max_width before its min-width and max-width held it, its width
+-	 * still counting, for a flex item's content basis (VitaSurf).
++	 * still counting, for a flex item's content basis (VitaSurf). Less
++	 * than nothing where negative margins make it so, and
++	 * CONTENT_WIDTH_UNKNOWN before it is worked out.
+ 	 */
+ 	int max_width_content;
+ 
+ 	/**
+ 	 * min_width of its content before its width, min-width and
+ 	 * max-width said otherwise, with its own padding, border and
+-	 * margins, for a flex item's automatic minimum, or -1 (VitaSurf).
++	 * margins, for a flex item's automatic minimum, or
++	 * CONTENT_WIDTH_UNKNOWN (VitaSurf).
+ 	 */
+ 	int min_width_content;
+ 
+diff --git a/content/handlers/html/box_manipulate.c b/content/handlers/html/box_manipulate.c
+index 0b65aa3..1695686 100644
+--- a/content/handlers/html/box_manipulate.c
++++ b/content/handlers/html/box_manipulate.c
+@@ -177,8 +177,8 @@ box_create(css_select_results *styles,
+ 	box->scroll_x = box->scroll_y = NULL;
+ 	box->min_width = 0;
+ 	box->max_width = UNKNOWN_MAX_WIDTH;
+-	box->max_width_content = -1;
+-	box->min_width_content = -1;
++	box->max_width_content = CONTENT_WIDTH_UNKNOWN;
++	box->min_width_content = CONTENT_WIDTH_UNKNOWN;
+ 	box->collapse_pre = BOX_COLLAPSE_UNSET;
+ 	box->measure_pass = 0;
+ 	box->byte_offset = 0;
+diff --git a/content/handlers/html/layout.c b/content/handlers/html/layout.c
+index fb06d47..dd32874 100644
+--- a/content/handlers/html/layout.c
++++ b/content/handlers/html/layout.c
+@@ -2921,6 +2921,11 @@ static void layout_minmax_block(
+ 	 * been 118 wide, and one round a block of margin: -10px holding
+ 	 * 116 pixels 116 where Chromium's is 96 */
+ 	extra_frac = 0;
++	/* a flex item's own size has them take it past nothing, so an icon
++	 * of 14 pixels and margin -24px stays 14 wide */
++	block->max_width_content = (raw_max < 0 ? max : raw_max) + extra_fixed;
++	block->min_width_content = raw_min < 0 ? CONTENT_WIDTH_UNKNOWN :
++			raw_min + extra_fixed;
+ 	block->min_width_under = block->max_width_under = 0;
+ 	if (min + extra_fixed < 0) {
+ 		block->min_width_under = min(-extra_fixed - min, INT16_MAX);
+@@ -2930,28 +2935,16 @@ static void layout_minmax_block(
+ 		block->max_width_under = min(-extra_fixed - max, INT16_MAX);
+ 		max = -extra_fixed;
+ 	}
+-	if (raw_min >= 0 && raw_min + extra_fixed < 0)
+-		raw_min = -extra_fixed;
+-	if (raw_max >= 0 && raw_max + extra_fixed < 0)
+-		raw_max = -extra_fixed;
+ 	if (block->style != NULL &&
+ 			(css_computed_float(block->style) == CSS_FLOAT_LEFT ||
+ 			css_computed_float(block->style) == CSS_FLOAT_RIGHT)) {
+ 		/* floated boxs */
+ 		block->min_width = min + extra_fixed;
+ 		block->max_width = max + extra_fixed;
+-		block->max_width_content = (raw_max < 0 ? max : raw_max) +
+-				extra_fixed;
+-		block->min_width_content = raw_min < 0 ? -1 :
+-				raw_min + extra_fixed;
+ 	} else {
+ 		/* not floated */
+ 		block->min_width = (min + extra_fixed) / (1.0 - extra_frac);
+ 		block->max_width = (max + extra_fixed) / (1.0 - extra_frac);
+-		block->max_width_content = ((raw_max < 0 ? max : raw_max) +
+-				extra_fixed) / (1.0 - extra_frac);
+-		block->min_width_content = raw_min < 0 ? -1 :
+-				(raw_min + extra_fixed) / (1.0 - extra_frac);
+ 	}
+ 
+ 	assert(0 <= block->min_width);
+diff --git a/content/handlers/html/layout_flex.c b/content/handlers/html/layout_flex.c
+index fb01c06..875e0a3 100644
+--- a/content/handlers/html/layout_flex.c
++++ b/content/handlers/html/layout_flex.c
+@@ -383,16 +383,18 @@ static inline bool layout_flex__base_and_main_sizes(
+ 		int available_width)
+ {
+ 	struct box *b = item->box;
+-	int content_min_width = b->min_width;
+-	int content_max_width = b->max_width;
++	/* with what negative margins took past nothing (VitaSurf), where an
++	 * item narrower than its margin had come out as wide as that */
++	int content_min_width = b->min_width - b->min_width_under;
++	int content_max_width = b->max_width - b->max_width_under;
+ 	/* the content's max-content width before its min-width and
+ 	 * max-width hold it, which a content basis is (Flexbox 9.2.3)
+ 	 * (VitaSurf): an empty item of min-width 100px had a basis of 100,
+ 	 * and took its share of the free space on top of it */
+ 	int basis_max_width = (b->type == BOX_BLOCK ||
+ 			b->type == BOX_FLEX) && b->object == NULL &&
+-			b->max_width_content >= 0 ?
+-			b->max_width_content : b->max_width;
++			b->max_width_content != CONTENT_WIDTH_UNKNOWN ?
++			b->max_width_content : content_max_width;
+ 	int delta_outer_main = lh__delta_outer_main(ctx->flex, b);
+ 	int content_h = -1;	/* a container's height laid out at auto */
+ 	int replaced = -1;	/* a picture's own width, by its height */
+@@ -711,7 +713,8 @@ static inline bool layout_flex__base_and_main_sizes(
+ 					 * nothing, where its own min width, its
+ 					 * width, had kept a 220px row from
+ 					 * shrinking below 170 */
+-					if (b->min_width_content >= 0 &&
++					if (b->min_width_content !=
++							CONTENT_WIDTH_UNKNOWN &&
+ 							!(b->flags &
+ 							GRID_CONTAINER))
+ 						item->auto_min =
+diff --git a/content/handlers/html/layout_internal.h b/content/handlers/html/layout_internal.h
+index 2a6619f..9cfcc1d 100644
+--- a/content/handlers/html/layout_internal.h
++++ b/content/handlers/html/layout_internal.h
+@@ -569,11 +569,13 @@ static inline bool lh__box_size_cross_is_auto(
+ 	css_fixed length;
+ 	css_unit unit;
+ 
++	/* a calc() is a size as well (VitaSurf): an item of width
++	 * calc(100% - 24px) in a column was stretched across it */
+ 	if (horizontal) {
+-		return css_computed_height(b->style,
++		return ns_computed_height(b->style, NULL,
+ 				&length, &unit) == CSS_HEIGHT_AUTO;
+ 	} else {
+-		return css_computed_width(b->style,
++		return ns_computed_width(b->style, NULL,
+ 				&length, &unit) == CSS_WIDTH_AUTO;
+ 	}
+ }
+@@ -1040,7 +1042,8 @@ static inline int layout_ratio_least(const css_unit_ctx *unit_len_ctx,
+ 		const struct box *box,
+ 		const css_computed_style *style, int width)
+ {
+-	int least = box->min_width_content < 0 ? 0 : box->min_width_content -
++	int least = box->min_width_content == CONTENT_WIDTH_UNKNOWN ? 0 :
++			box->min_width_content -
+ 			lh__measured_edges(unit_len_ctx, box);
+ 	enum css_overflow_e ox = css_computed_overflow_x(style);
+ 
+diff --git a/content/handlers/html/redraw.c b/content/handlers/html/redraw.c
+index 76ab5bc..997cebc 100644
+--- a/content/handlers/html/redraw.c
++++ b/content/handlers/html/redraw.c
+@@ -1382,8 +1382,12 @@ static void html_background_size(const struct box *box,
+ 	case CSS_BACKGROUND_SIZE_SET:
+ 	{
+ 		int w = 0, h = 0;
++		bool wauto = hl == CSS_SIZE_AXIS_AUTO;
++		bool hauto = vl == CSS_SIZE_AXIS_AUTO;
+ 
+-		if (hu == CSS_UNIT_PCT) {
++		if (wauto) {
++			w = 0;
++		} else if (hu == CSS_UNIT_PCT) {
+ 			w = (int) (box_w * FIXTOFLT(hl) / 100);
+ 		} else if (hu == CSS_UNIT_EXPR) {
+ 			w = ns_expr_device_px(box->style, unit_len_ctx, hl,
+@@ -1392,7 +1396,9 @@ static void html_background_size(const struct box *box,
+ 			w = FIXTOINT(css_unit_len2device_px(box->style,
+ 					unit_len_ctx, hl, hu));
+ 		}
+-		if (vu == CSS_UNIT_PCT) {
++		if (hauto) {
++			h = 0;
++		} else if (vu == CSS_UNIT_PCT) {
+ 			h = (int) (box_h * FIXTOFLT(vl) / 100);
+ 		} else if (vu == CSS_UNIT_EXPR) {
+ 			h = ns_expr_device_px(box->style, unit_len_ctx, vl,
+@@ -1402,16 +1408,22 @@ static void html_background_size(const struct box *box,
+ 					unit_len_ctx, vl, vu));
+ 		}
+ 
++		if (wauto && hauto)
++			break;
++		/* less than a pixel is one, and nothing is nothing: an
++		 * underline that grows on hover is of height 0 till then
++		 * and had filled its link */
++		if (w <= 0 && !wauto)
++			w = hl > 0;
++		if (h <= 0 && !hauto)
++			h = vl > 0;
+ 		/* a side left as auto follows the other, keeping shape */
+-		if (w > 0 && h <= 0) {
++		if (hauto)
+ 			h = (int) ((float) w * ih / iw);
+-		} else if (h > 0 && w <= 0) {
++		else if (wauto)
+ 			w = (int) ((float) h * iw / ih);
+-		}
+-		if (w > 0 && h > 0) {
+-			*width = w;
+-			*height = h;
+-		}
++		*width = w > 0 ? w : 0;
++		*height = h > 0 ? h : 0;
+ 		break;
+ 	}
+ 	default:
+@@ -1431,7 +1443,7 @@ static bool html_background_size_auto(const struct css_background_layer *layer,
+ 		return false;
+ 	if (layer->size != CSS_BACKGROUND_SIZE_SET)
+ 		return true;
+-	return (x ? layer->width : layer->height) == 0;
++	return (x ? layer->width : layer->height) == CSS_SIZE_AXIS_AUTO;
+ }
+ 
+ /**
+@@ -1872,8 +1884,9 @@ static bool html_redraw_bg_layer(struct box *background,
+ 		/* one of a shape and no size is as large as fits */
+ 		if (content_get_ratio_only(image) && (l.size ==
+ 				CSS_BACKGROUND_SIZE_AUTO || (l.size ==
+-				CSS_BACKGROUND_SIZE_SET && l.width == 0 &&
+-				l.height == 0)))
++				CSS_BACKGROUND_SIZE_SET &&
++				l.width == CSS_SIZE_AXIS_AUTO &&
++				l.height == CSS_SIZE_AXIS_AUTO)))
+ 			l.size = CSS_BACKGROUND_SIZE_CONTAIN;
+ 		html_background_size(background, &l, unit_len_ctx, sized_w,
+ 				sized_h, &img_w, &img_h);
+@@ -1883,11 +1896,11 @@ static bool html_redraw_bg_layer(struct box *background,
+ 		img_w = width;
+ 		img_h = height;
+ 		if (l.size == CSS_BACKGROUND_SIZE_SET) {
+-			if (l.width == 0) {
++			if (l.width == CSS_SIZE_AXIS_AUTO) {
+ 				l.width = INTTOFIX(100);
+ 				l.width_unit = CSS_UNIT_PCT;
+ 			}
+-			if (l.height == 0) {
++			if (l.height == CSS_SIZE_AXIS_AUTO) {
+ 				l.height = INTTOFIX(100);
+ 				l.height_unit = CSS_UNIT_PCT;
+ 			}
+@@ -1896,6 +1909,10 @@ static bool html_redraw_bg_layer(struct box *background,
+ 		}
+ 	}
+ 
++	if (layer->size == CSS_BACKGROUND_SIZE_SET && (img_w <= 0 ||
++			img_h <= 0))
++		return true;
++
+ 	/* each axis is repeated its own way (VitaSurf) */
+ 	if ((rep_x == CSS_BACKGROUND_REPEAT_AXIS_ROUND ||
+ 			rep_y == CSS_BACKGROUND_REPEAT_AXIS_ROUND) &&
+diff --git a/content/handlers/image/image.c b/content/handlers/image/image.c
+index 72c57dd..95f6c25 100644
+--- a/content/handlers/image/image.c
++++ b/content/handlers/image/image.c
+@@ -219,6 +219,10 @@ bool image_bitmap_plot(struct bitmap *bitmap,
+ 					area.y1 = data->y + data->height;
+ 				}
+ 
++				/* a plotted colour's top byte is how much
++				 * shows through it, and a pixel's how little
++				 * (VitaSurf): it had painted nothing */
++				fill_style.fill_colour &= 0x00ffffff;
+ 				fill_style.stroke_type = PLOT_OP_TYPE_NONE;
+ 				fill_style.fill_type = PLOT_OP_TYPE_SOLID;
+ 

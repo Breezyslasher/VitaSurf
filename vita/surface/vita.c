@@ -375,11 +375,11 @@ struct vita_surface {
 	unsigned int overlay_writes;  /**< overlay areas written */
 	SceUID vpres_thread;          /**< puts up pictures as they fall due */
 	volatile bool vpres_quit;
+	bool vpres_failed;            /**< could not be made: not tried again */
 	unsigned int vpres_frames;    /**< screens it put up */
 
 	/* diagnostics: claim and update boxes are logged only when the
 	 * verbose flag file exists, and only the first DIAG_BOXES of each */
-	bool verbose;
 	unsigned int updates;
 	unsigned int claims;
 };
@@ -1495,13 +1495,13 @@ static void blit_box(nsfb_t *nsfb, const nsfb_bbox_t *box)
 	vs->blits++;
 	vs->blit_px += (unsigned long long) width *
 			(unsigned long long) (area.y1 - area.y0);
-	if (vs->verbose && vs->updates <= DIAG_BOXES) {
+	if (vita_verbose_requested() && vs->updates <= DIAG_BOXES) {
 		vita_log("surface: update %u box %d,%d-%d,%d (clipped %d,%d-%d,%d) pixel %08x",
 			 vs->updates, box->x0, box->y0, box->x1, box->y1,
 			 area.x0, area.y0, area.x1, area.y1,
 			 (unsigned int)*(const uint32_t *)(const void *)
 				(vs->shadow + area.y0 * nsfb->linelen + area.x0 * 4));
-	} else if (vs->verbose && vs->updates == DIAG_BOXES + 1) {
+	} else if (vita_verbose_requested() && vs->updates == DIAG_BOXES + 1) {
 		vita_log("surface: further updates not logged");
 	}
 
@@ -1874,10 +1874,10 @@ static void busy_draw(struct vita_surface *vs, uint32_t t_ms)
 static SceUID hang_main_thread;	/* the thread that runs the input loop */
 
 /* exported interface documented in vita_surface.h */
-void vita_surface_crash_on_hang(void)
+void vita_surface_crash_on_hang(bool on)
 {
-	hang_crash = true;
 	hang_main_thread = sceKernelGetThreadId();
+	hang_crash = on;
 }
 
 static struct vita_surface *hang_surface;
@@ -2415,7 +2415,6 @@ static int vita_initialise(nsfb_t *nsfb)
 
 	nsfb->surface_priv = vs;
 	the_nsfb = nsfb;
-	vs->verbose = vita_verbose_requested() != 0;
 
 	/* start with the pointer over the page rather than the toolbar */
 	queue_move(vs, SCREEN_WIDTH / 2, SCREEN_HEIGHT / 2);
@@ -2781,7 +2780,18 @@ static void video_free_later(struct vita_surface *vs, vita2d_texture *tex)
 /* exported interface documented in vita_surface.h */
 bool vita_surface_video_on(void)
 {
-	return video_vs() != NULL && vita_gpu_video_wanted();
+	struct vita_surface *vs = video_vs();
+
+	if (vs == NULL) {
+		return false;
+	}
+	/* wanted since the browser started */
+	if (vs->vpres_thread < 0 && !vs->vpres_quit && !vs->vpres_failed &&
+	    vita_gpu_video_wanted()) {
+		vpres_start(vs);
+		vs->vpres_failed = vs->vpres_thread < 0;
+	}
+	return true;
 }
 
 /* exported interface documented in vita_surface.h */
@@ -3425,7 +3435,7 @@ static int vita_claim(nsfb_t *nsfb, nsfb_bbox_t *box)
 
 	if (vs != NULL) {
 		vs->claims++;
-		if (vs->verbose && vs->claims <= DIAG_BOXES) {
+		if (vita_verbose_requested() && vs->claims <= DIAG_BOXES) {
 			vita_log("surface: claim %u box %d,%d-%d,%d",
 				 vs->claims, box->x0, box->y0, box->x1, box->y1);
 		}
