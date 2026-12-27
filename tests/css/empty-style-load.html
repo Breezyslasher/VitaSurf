@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<!-- A page whose script puts an empty <style> in while the page is parsed, after
+     a script from a file, had neither DOMContentLoaded nor load: the empty
+     element had no sheet, and nothing said so. And a <style> emptied by script
+     keeps none of its rules. Each line must say PASS; Chrome's answers. -->
+<html><head><meta charset="utf-8"><title>Empty style elements</title>
+<script src="data:text/javascript,window.first=1"></script></head>
+<body><div id="box">x</div><div id="host"></div>
+<script>
+function ok(n,c){console.log((c?'PASS ':'FAIL ')+n);}
+var told=[];
+document.addEventListener('DOMContentLoaded',function(){told.push('ready');});
+window.addEventListener('load',function(){
+ told.push('load');
+ ok('DOMContentLoaded and load come, in order',told.join()==='ready,load');
+ var s=document.createElement('style'),box=document.getElementById('box');
+ s.textContent='#box{color:rgb(1,2,3)}';document.head.appendChild(s);
+ function colour(){return getComputedStyle(box).color;}
+ ok('a style from script applies',colour()==='rgb(1, 2, 3)');
+ s.textContent='';
+ ok('emptied, it does not, at once',colour()!=='rgb(1, 2, 3)');
+ setTimeout(function(){
+  ok('nor later',colour()!=='rgb(1, 2, 3)');
+  ok('it still has a sheet, of no rules',!!s.sheet&&s.sheet.cssRules.length===0);
+  s.textContent='#box{color:rgb(4,5,6)}';
+  setTimeout(function(){ok('and applies again with new text',colour()==='rgb(4, 5, 6)');ok('done',true);},50);},50);});
+document.body.appendChild(document.createElement('style'));
+document.getElementById('host').innerHTML='<style></style>';
+</script>
+<p>after</p></body></html>

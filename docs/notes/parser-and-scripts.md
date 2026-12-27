@@ -17,6 +17,8 @@ The tokeniser's raw text, RCDATA and script states are one function (`handle_raw
 
 A written external script pauses the parser, and what is written after it waits behind it. `html_script_write` (`script.c`) stops writes nested past 20, and `__vitaDocWrite` is the binding; a write from an async, deferred or module script does nothing (`parserTakes` in `prelude.js`), and one after the parse opens the document anew as before (`tests/dom/document-write.html`, 41 cases, every answer Chrome's).
 
+A document opened and written after its parse is filled at `close()` or the next task (`flush` in `prelude.js`), its scripts run one after another, and what one of them writes goes after it (`after`). It had opened the document anew, and an ad's frame lost all that was written after such a script. Unlike a browser's, what is written cannot be read back before `close()`. `tests/navigation/written-frame.html`.
+
 ## Script elements
 
 Script elements get their load and error events (patch 0512, `script_loaded` and `script_task_soon` in `script.c`): load once an external script, classic or module, has run, as the HTML standard's "execute the script element" sends it, error from a task of its own when its fetch fails, neither for an inline script, and neither bubbles. NetSurf had sent neither, so `onload` and a load listener never ran: a loader that waits on them (a `loadScript()` promise, next/script's `onLoad`, Amazon's asset loader, which chains its jQuery and page bundles on each load) waited for good, and a failed script was never reported.

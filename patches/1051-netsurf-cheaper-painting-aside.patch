@@ -1,0 +1,140 @@
+diff --git a/content/handlers/html/redraw.c b/content/handlers/html/redraw.c
+index f8edb7d..c1a1060 100644
+--- a/content/handlers/html/redraw.c
++++ b/content/handlers/html/redraw.c
+@@ -8034,6 +8034,7 @@ static bool html_composite_raster(const struct rect *area,
+ 
+ 	{
+ 		struct image_cache_raster_state saved;
++		uint64_t t0 = vitasurf_clock_us();
+ 
+ 		image_cache_raster_enter(html_redraw_live, job.ox, job.oy,
+ 				&saved);
+@@ -8041,6 +8042,7 @@ static bool html_composite_raster(const struct rect *area,
+ 				out) != NSERROR_OK)
+ 			*out = NULL;
+ 		image_cache_raster_leave(&saved);
++		vitasurf_us_redraw_aside += vitasurf_clock_us() - t0;
+ 	}
+ 	*ox = job.ox;
+ 	*oy = job.oy;
+@@ -10350,6 +10352,7 @@ static bool html_blur_area(const struct redraw_context *ctx,
+ 					memcmp(&kept->at, &is.at,
+ 						sizeof(is.at)) == 0) {
+ 				guit->bitmap->destroy(src);
++				vitasurf_redraw_blurs_kept++;
+ 				*ok = ctx->plot->clip(ctx, clip) == NSERROR_OK;
+ 				*ok = html_blurred_plot(ctx, kept, area.x0,
+ 						area.y0) && *ok;
+diff --git a/frontends/framebuffer/bitmap.c b/frontends/framebuffer/bitmap.c
+index cf7f093..de619ee 100644
+--- a/frontends/framebuffer/bitmap.c
++++ b/frontends/framebuffer/bitmap.c
+@@ -300,11 +300,15 @@ nserror vitasurf_raster(int width, int height,
+ 	size_t dststride;
+ 	bool opaque = true, ok = true;
+ 	int k, x, y;
++	/* 2^24 / n + 1: (v * over[n]) >> 24 is v / n for every v of 16 bits */
++	static uint32_t over[256];
+ 
+ 	*out = NULL;
+ 	if (width <= 0 || height <= 0) {
+ 		return NSERROR_BAD_PARAMETER;
+ 	}
++	for (k = 1; over[255] == 0 && k < 256; k++)
++		over[k] = (1u << 24) / (uint32_t)k + 1;
+ 	clip.x0 = 0;
+ 	clip.y0 = 0;
+ 	clip.x1 = width;
+@@ -351,9 +355,21 @@ nserror vitasurf_raster(int width, int height,
+ 		uint8_t *dp = dst + (size_t)y * dststride;
+ 
+ 		for (x = 0; x < width; x++, dp += 4) {
+-			uint32_t b = pb[x], w = pw_[x];
++			uint32_t b = pb[x] & 0xffffff, w = pw_[x] & 0xffffff;
+ 			int cb[3], d = 0, i, a;
+ 
++			/* wholly painted, or not at all, as nearly every
++			 * pixel is: neither needs the working out below,
++			 * three divisions the Vita does in software, 130 ms
++			 * of an area 960 by 293 */
++			if (b == w || (b == 0 && w == 0xffffff)) {
++				dp[bitmap_layout.r] = (uint8_t)b;
++				dp[bitmap_layout.g] = (uint8_t)(b >> 8);
++				dp[bitmap_layout.b] = (uint8_t)(b >> 16);
++				dp[bitmap_layout.a] = b == w ? 255 : 0;
++				if (b != w) opaque = false;
++				continue;
++			}
+ 			for (i = 0; i < 3; i++) {
+ 				int vb = (int)((b >> (8 * i)) & 0xff);
+ 				int vw = (int)((w >> (8 * i)) & 0xff);
+@@ -366,7 +382,9 @@ nserror vitasurf_raster(int width, int height,
+ 			for (i = 0; i < 3; i++) {
+ 				/* the colour, undone from its blend
+ 				 * onto black */
+-				cb[i] = a > 0 ? cb[i] * 255 / a : 0;
++				cb[i] = a > 0 ? (int)(((uint64_t)(uint32_t)
++						(cb[i] * 255) * over[a]) >> 24)
++						: 0;
+ 				if (cb[i] > 255) cb[i] = 255;
+ 			}
+ 			dp[bitmap_layout.r] = (uint8_t)cb[0];
+diff --git a/frontends/framebuffer/framebuffer.c b/frontends/framebuffer/framebuffer.c
+index 6f1e785..6d0ecfa 100644
+--- a/frontends/framebuffer/framebuffer.c
++++ b/frontends/framebuffer/framebuffer.c
+@@ -1552,11 +1552,15 @@ void fb_plot_take_stats(char *buf, size_t len)
+ 		int n = snprintf(buf + at, len - at, "; plot calls %u ms in "
+ 				 "all, %u boxes visited, %u image copies for "
+ 				 "opacity, filters, transforms or rounded "
+-				 "corners in %u ms",
++				 "corners in %u ms, %u ms of it painting them "
++				 "aside, %u blurs kept from before",
+ 				 (unsigned int)(plot_us / 1000),
+ 				 vitasurf_redraw_boxes, vitasurf_redraw_copies,
+ 				 (unsigned int)(vitasurf_us_redraw_copies /
+-						1000));
++						1000),
++				 (unsigned int)(vitasurf_us_redraw_aside /
++						1000),
++				 vitasurf_redraw_blurs_kept);
+ 
+ 		if (n > 0 && (size_t)n < len - at) at += (size_t)n;
+ 		if (at < len) {
+@@ -1578,6 +1582,8 @@ void fb_plot_take_stats(char *buf, size_t len)
+ 		vitasurf_redraw_boxes = 0;
+ 		vitasurf_redraw_copies = 0;
+ 		vitasurf_us_redraw_copies = 0;
++		vitasurf_us_redraw_aside = 0;
++		vitasurf_redraw_blurs_kept = 0;
+ 	}
+ 	if (fb_scaled_hits + fb_scaled_made + fb_scaled_parts > 0 &&
+ 	    at < len) {
+diff --git a/utils/utils.c b/utils/utils.c
+index b2d3302..b75f76a 100644
+--- a/utils/utils.c
++++ b/utils/utils.c
+@@ -595,6 +595,8 @@ unsigned long long vita_now_us(void);
+ unsigned int vitasurf_redraw_boxes;
+ unsigned int vitasurf_redraw_copies;
+ uint64_t vitasurf_us_redraw_copies;
++uint64_t vitasurf_us_redraw_aside;
++unsigned int vitasurf_redraw_blurs_kept;
+ unsigned int vitasurf_redraw_calls;
+ uint64_t vitasurf_us_redraw_html;
+ uint64_t vitasurf_us_redraw_all;
+diff --git a/utils/utils.h b/utils/utils.h
+index 6edf3a1..184640c 100644
+--- a/utils/utils.h
++++ b/utils/utils.h
+@@ -153,6 +153,9 @@ uint64_t vitasurf_clock_us(void);
+ extern unsigned int vitasurf_redraw_boxes;
+ extern unsigned int vitasurf_redraw_copies;
+ extern uint64_t vitasurf_us_redraw_copies;
++/** of that, painting aside; and blurred areas a redraw had already */
++extern uint64_t vitasurf_us_redraw_aside;
++extern unsigned int vitasurf_redraw_blurs_kept;
+ /* the page redraws themselves, outermost only, and the boxes looked at
+  * for negative z-index boxes on the way (VitaSurf) */
+ extern unsigned int vitasurf_redraw_calls;

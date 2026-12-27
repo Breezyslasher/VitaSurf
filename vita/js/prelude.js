@@ -742,7 +742,8 @@ function pseudoOk(el,p){
  case 'muted':return (el.tagName==='VIDEO'||el.tagName==='AUDIO')&&el.muted;
  case 'link':case 'any-link':case '-webkit-any-link':
   return (el.tagName==='A'||el.tagName==='AREA')&&OWN_HAS.call(el,'href');
- case 'defined':return el.localName.indexOf('-')<0||!W.customElements||!!W.customElements.get(el.localName);
+ case 'defined':return el.__ceState===2||!ceMayBe(el);
+ case 'state':return !!el.__ceStates&&el.__ceStates.has(p.arg);
  case 'scope':return el===SCOPE;
  case 'popover-open':return popoverShown(el);
  case 'open':
@@ -1013,9 +1014,21 @@ Object.defineProperty(P,'assignedSlot',{configurable:true,get:function(){return 
 Object.defineProperty(P,'slot',{configurable:true,get:function(){var v=OWN_GET.call(this,'slot');return v===null?'':v;},set:function(v){OWN_SET.call(this,'slot',String(v));}});
 /* Turn each argument into a node: a string becomes a text node. */
 function toNodes(args){var out=[];for(var i=0;i<args.length;i++){var a=args[i];out.push(a&&a.nodeType?a:OWN_TEXT.call(D,String(a)));}return out;}
-P.append=function(){var n=toNodes(arguments);for(var i=0;i<n.length;i++)OWN_APPEND.call(this,n[i]);};
-P.prepend=function(){var n=toNodes(arguments),f=this.firstChild;for(var i=0;i<n.length;i++){if(f)OWN_INSERT.call(this,n[i],f);else OWN_APPEND.call(this,n[i]);}};
-P.replaceChildren=function(){var c=kidsOf(this).slice();for(var i=0;i<c.length;i++)OWN_REMOVE.call(this,c[i]);P.append.apply(this,arguments);};
+P.append=function(){
+ var n=toNodes(arguments),i;
+ if(n.length===1){OWN_APPEND.call(this,n[0]);return;}
+ CEhold++;
+ try{for(i=0;i<n.length;i++)OWN_APPEND.call(this,n[i]);}finally{ceClose();}};
+P.prepend=function(){
+ var n=toNodes(arguments),f=this.firstChild,i;
+ CEhold++;
+ try{for(i=0;i<n.length;i++){if(f)OWN_INSERT.call(this,n[i],f);else OWN_APPEND.call(this,n[i]);}}
+ finally{ceClose();}};
+P.replaceChildren=function(){
+ var c=kidsOf(this).slice(),i;
+ CEhold++;
+ try{for(i=0;i<c.length;i++)OWN_REMOVE.call(this,c[i]);P.append.apply(this,arguments);}
+ finally{ceClose();}};
 /* a select's remove(index) takes out that option (VitaSurf): it had taken
    out the select */
 P.remove=function(i){
@@ -1172,9 +1185,22 @@ P.getAnimations=function(){return webAnim().list(this,arguments[0]);};
  * insertAdjacentHTML's steps have it. */
 function parseInContext(host,html){
  if(host&&host.nodeType===1&&host.tagName==='HTML')host=null;
- return NV.__vitaParseFragment(host&&host.nodeType===1?host:null,String(html),
-  (host&&host.ownerDocument)||D)||D.createDocumentFragment();}
-P.insertAdjacentHTML=function(where,html){
+ var own=(host&&host.ownerDocument)||D,
+  f=NV.__vitaParseFragment(host&&host.nodeType===1?host:null,String(html),own)||
+   D.createDocumentFragment();
+ /* its custom elements are made as the method that wanted it ends */
+ if(CEn&&own===D&&!(host&&(host.tagName==='TEMPLATE'||ceInert(host))))ceMade(f,false);
+ return f;}
+/* A method of several steps: the reactions of the custom elements it moves
+   run once it is done, in the order they came up (VitaSurf) */
+function held(f){
+ function h(){
+  if(!CEn)return f.apply(this,arguments);
+  CEhold++;
+  try{return f.apply(this,arguments);}finally{ceClose();}}
+ if(f.length)Object.defineProperty(h,'length',{configurable:true,value:f.length});
+ return h;}
+P.insertAdjacentHTML=held(function(where,html){
  needArgs(arguments.length,2,'insertAdjacentHTML');
  var w=String(where).toLowerCase(),parent=this.parentNode,f;
  if(w!=='beforebegin'&&w!=='afterbegin'&&w!=='beforeend'&&w!=='afterend')
@@ -1192,7 +1218,7 @@ P.insertAdjacentHTML=function(where,html){
  f=parseInContext(this,html);
  if(w==='afterbegin')OWN_INSERT.call(this,f,this.firstChild);
  else OWN_APPEND.call(this,f);
-};
+});
 /* --- what a click does to a form control ---------------------------------
  * A click on a checkbox toggles it and then fires input and change; on
  * a radio it checks that one and clears the rest of its group. None of
@@ -1729,18 +1755,19 @@ var NAME_OK=Object.create(null),NAME_OK_N=0;
 function checkLocalName(q){
  q=String(q);
  if(NAME_OK[q]===true)return;
- if(q===''||!(nameStartOk(q.charCodeAt(0))||q.charCodeAt(0)===0x3a))
-  throw badName();
- for(var i=1;i<q.length;i++)
-  if(!(namePartOk(q.charCodeAt(i))||q.charCodeAt(i)===0x3a))throw badName();
+ if(!elementNameOk(q))throw badName();
  if(NAME_OK_N>=512){NAME_OK=Object.create(null);NAME_OK_N=0;}
  NAME_OK[q]=true;NAME_OK_N++;}
+/* The DOM standard's valid element local name, as browsers have had it since
+   2025: one that starts with a letter may have anything in it a parser would
+   take, and any other is a name of the older kind (VitaSurf) */
+function elementNameOk(n){
+ return /^(?:[A-Za-z][^\0\t\n\f\r \/>]*|[:_\x80-\uffff][A-Za-z0-9.:_\x80-\uffff-]*)$/.test(n);}
 function checkElementName(q){
- var parts=String(q).split(':');
- if(parts.length===1){
-  if(!nameOk(parts[0]))throw badName();
-  return;}
- if(parts.length>2||!nameOk(parts[0])||!nameOk(parts[1]))throw badName();}
+ q=String(q);
+ var i=q.indexOf(':');
+ if(i>=0&&(i===0||/[\0\t\n\f\r \/>]/.test(q.slice(0,i))))throw badName();
+ if(!elementNameOk(i<0?q:q.slice(i+1)))throw badName();}
 (function(){
  var real=D.createElementNS,plain=D.createElement;
  D.createElementNS=function(ns,t){
@@ -1802,7 +1829,7 @@ window.postMessage=function(data){
   NV.__vitaDispatch(null,e);
  },0);
 };
-D.createAttribute=function(n){return new Attr(null,String(n).toLowerCase(),'');};
+D.createAttribute=function(n){n=String(n);checkAttrName(n);return new Attr(null,String(n).toLowerCase(),'');};
 function scratchDocument(title){var html=OWN_MAKE.call(D,'html'),head=OWN_MAKE.call(D,'head'),body=OWN_MAKE.call(D,'body');OWN_APPEND.call(html,head);OWN_APPEND.call(html,body);var doc={nodeType:9,nodeName:'#document',documentElement:html,head:head,body:body,title:title||'',defaultView:null,implementation:D.implementation,createElement:function(t){return OWN_MAKE.call(D,t);},createElementNS:function(ns,t){return OWN_MAKE.call(D,t);},createTextNode:function(t){return OWN_TEXT.call(D,t);},createDocumentFragment:function(){return D.createDocumentFragment();},createComment:function(){return OWN_TEXT.call(D,'');},getElementsByTagName:function(t){return html.getElementsByTagName(t);},getElementById:function(id){return html.querySelector('#'+id);},querySelector:function(s){return html.querySelector(s);},querySelectorAll:function(s){return html.querySelectorAll(s);},addEventListener:function(){},removeEventListener:function(){},write:function(){},open:function(){},close:function(){}};return doc;}
 D.implementation={
  createHTMLDocument:function(t){
@@ -2055,14 +2082,44 @@ Object.defineProperty(D,'activeElement',{configurable:true,get:function(){return
    OWN_DROP.call(to,a.name);});
   Array.prototype.slice.call(from.attributes).forEach(function(a){
    OWN_SET.call(to,a.name,a.value);});}
- function live(el){
-  Array.prototype.slice.call(el.getElementsByTagName('script')).forEach(
-   function(old){
-    var n=OWN_MAKE.call(D,'script');
-    Array.prototype.slice.call(old.attributes).forEach(function(a){
-     OWN_SET.call(n,a.name,a.value);});
-    n.textContent=old.textContent;
-    if(old.parentNode)OWN_REPLACE.call(old.parentNode,n,old);});}
+ /* What a written script writes goes after it (VitaSurf): it had opened the
+    document anew, so what was written after the script was lost, as an ad's
+    frame loses the rest of itself. Kept until the script has run, since a
+    script may write an element in pieces, then parsed in its place. */
+ var written=new WeakMap(),front=null;
+ function after(n){
+  var t=written.get(n),p=n.parentNode,f,g,k,c;
+  if(!t)return;
+  written.set(n,'');
+  if(!p)return;
+  f=parseInContext(p===D.head?D.body:p,t);
+  /* its scripts run as they go in, and what they write follows them */
+  k=listOf(f.querySelectorAll('script')).map(fresh);
+  if(p===D.head&&D.body){
+   /* the first that has no place in a head starts the body, with all after it */
+   for(c=f.firstChild;c&&(c.nodeType!==1?c.nodeType!==3||!/\S/.test(c.data):
+     /^(?:SCRIPT|STYLE|LINK|META|TITLE|BASE|TEMPLATE|NOSCRIPT)$/.test(c.tagName));)c=c.nextSibling;
+   if(c){
+    g=D.createDocumentFragment();
+    while(c){t=c.nextSibling;OWN_APPEND.call(g,c);c=t;}
+    OWN_INSERT.call(D.body,g,front&&front.parentNode===D.body?front:D.body.firstChild);}}
+  OWN_INSERT.call(p,f,n.nextSibling);
+  k.forEach(after);}
+ /* a script in the place of one that was parsed, which never runs */
+ function fresh(old){
+  var n=OWN_MAKE.call(D,'script');
+  Array.prototype.slice.call(old.attributes).forEach(function(a){
+   OWN_SET.call(n,a.name,a.value);});
+  n.textContent=old.textContent;
+  written.set(n,'');
+  if(OWN_HAS.call(n,'src')){
+   if(!OWN_HAS.call(n,'async'))n.async=false;
+   n.addEventListener('load',function(){after(n);});}
+  OWN_REPLACE.call(old.parentNode,n,old);
+  return n;}
+ /* not one that has run already, put in the body by one in the head */
+ function relive(old){if(old.parentNode&&!written.has(old))after(fresh(old));}
+ function live(el){listOf(el.getElementsByTagName('script')).forEach(relive);}
  function flush(){
   var src=buf,p;
   buf=null;
@@ -2072,6 +2129,7 @@ Object.defineProperty(D,'activeElement',{configurable:true,get:function(){return
   attrs(p.documentElement,D.documentElement);
   if(D.head){D.head.innerHTML=p.head?p.head.innerHTML:'';}
   if(D.body){attrs(p.body,D.body);D.body.innerHTML=p.body?p.body.innerHTML:'';}
+  front=D.body?D.body.firstChild:null;
   if(D.head)live(D.head);
   if(D.body)live(D.body);}
  /* these are on Document.prototype, and a script may take one from there and
@@ -2092,6 +2150,8 @@ Object.defineProperty(D,'activeElement',{configurable:true,get:function(){return
   clear(D.head);clear(D.body);
   return D;};
  function write(t){
+  var s=D.currentScript;
+  if(buf===null&&s&&written.has(s)){written.set(s,written.get(s)+t);return;}
   if(parserTakes(t.isWellFormed()?t:t.toWellFormed()))return;
   if(buf===null)D.open.call(D);
   buf+=t;
@@ -5592,58 +5652,58 @@ function joinCodes(codes){
  for(i=0;i<n;i+=8192)s+=F.apply(null,codes.slice(i,i+8192));
  return s;}
 /* --- custom elements ---------------------------------------------------
- * A registry, an upgrade path and the four reactions. Component sites
- * ship their whole UI as custom elements, so without this their script
- * defines classes that nothing ever instantiates and the page stays as
- * the server sent it.
+ * The registry, upgrades and the reactions, as the HTML standard has them
+ * (VitaSurf). The bindings see every move and every attribute change and say
+ * which elements that may be custom ones it concerns (NV.__vitaCE,
+ * NV.__vitaCEAttr; ce_tell in qjs.c); what that calls for is queued on the
+ * element and run before the method that caused it returns. Nothing is
+ * looked for before a page defines its first one.
  *
- * Upgrading works because Node.prototype is the prototype of every node
- * wrapper and wrappers are cached per DOM node in qjs.c, so an element
- * keeps its identity and its expandos. A custom element class extends
- * CEBase below; when its constructor calls super(), CEBase returns the
- * element being upgraded, which is what the derived constructor binds
- * `this` to. That is how a real browser's construction stack works.
- *
- * Everything here bails out on CEn (the number of definitions) so a page
- * that defines none pays one integer test per DOM call.
+ * An element keeps its state: __ceState, nothing while it may yet be
+ * upgraded, 1 while its constructor runs, 2 once it is a custom element and
+ * 3 if that failed; __ceDef, its definition; __ceConn, whether it was last
+ * told it is connected; __ceQ, its reactions.
  */
-var CE={},CEn=0,CEwait={},CEstack=[];
-/* createElement without the upgrade step, for direct construction. */
-var ceRawCreate=null;
-
-function CEBase(){
- var e=CEstack.length?CEstack[CEstack.length-1]:undefined;
- if(e!==undefined)return e;
- /*
-  * Direct construction: "new MyElement()" rather than the parser
-  * upgrading a tag it met. The specification says to find the
-  * definition whose constructor is new.target and make an element with
-  * that definition's name; this used to throw for every case, and
-  * github.com's header constructs its components that way, so the
-  * component threw "Illegal constructor" and React drew its own error
-  * box over the page.
-  */
- var nt;
- try{nt=new.target;}catch(x){nt=undefined;}
- if(nt){
-  for(var n in CE)if(HAS.call(CE,n)){
-   var d=CE[n];
-   if(!d||d.ctor!==nt)continue;
-   var el=ceRawCreate?ceRawCreate.call(D,d.ext||n):OWN_MAKE.call(D,d.ext||n);
-   /* A customised built-in is the tag plus is="", as the parser writes it. */
-   if(d.ext&&d.ext!==n)OWN_SET.call(el,'is',n);
-   /* A class that does not extend HTMLElement would otherwise lose
-    * every DOM method the moment its prototype is installed. */
-   try{if(!P.isPrototypeOf(nt.prototype))Object.setPrototypeOf(nt.prototype,P);
-       Object.setPrototypeOf(el,nt.prototype);}catch(x2){}
-   /* Constructed, so inserting it must not run the constructor again --
-    * but connectedCallback still has to fire, which state 2 allows. */
-   ceSet(el,'__ceState',2);ceSet(el,'__ceDef',d);
-   return el;
-  }
- }
- throw new TypeError('Illegal constructor');
-}
+var CE=Object.create(null),CEn=0,CEwait=Object.create(null),CEctors=new Map(),
+ CEQ=[],CEhold=0,CEclone=0,CEdefining=false,CE_DONE={},CE_NONE=[],
+ ceApply=Reflect.apply,ceNew=Reflect.construct,
+ CE_LIST=NV.__vitaCECandidates,CE_KEY=NV.__vitaCEKey,CE_INERT=NV.__vitaCEInert,
+ CE_ATTRS=NV.__vitaCEAttrs,CE_MADE=NV.__vitaCEMade,CE_ON=NV.__vitaCEOn,
+ CE_OBSERVE=NV.__vitaCEObserve,CE_STATE=NV.__vitaCEState,CEforms=false,CE_PARSED=NV.__vitaParsedCustom,ceParsed=0,
+ IS_CTOR=NV.__vitaIsConstructor;
+CEctors.get=Map.prototype.get;CEctors.set=Map.prototype.set;
+/* createElement without any of this, and what a form-associated element
+   hears of its form (ElementInternals, below) */
+var ceRawCreate=null,ceForm=null;
+/* the constructor every element interface has: only a class defined as a
+   custom element can be made or, while an element is upgraded, handed the
+   element. The one being upgraded is on its own definition's stack: it had
+   been given to whatever class was constructed meanwhile, so an element that
+   made another in its constructor got itself. */
+function ceConstruct(nt,active,name){
+ var d,el,st,p;
+ if(nt===undefined)throw new TypeError("Failed to construct '"+name+
+  "': Please use the 'new' operator, this DOM object constructor cannot be "+
+  'called as a function.');
+ d=nt===active?undefined:CEctors.get(nt);
+ if(!d||d.base!==active)
+  throw new TypeError("Failed to construct '"+name+"': Illegal constructor");
+ p=nt.prototype;
+ if(p===null||(typeof p!=='object'&&typeof p!=='function'))p=active.prototype;
+ st=d.stack;
+ if(!st.length){
+  el=ceRawCreate.call(D,d.ext||d.name);
+  if(d.ext)OWN_SET.call(el,'is',d.name);
+  Object.setPrototypeOf(el,p);
+  el.__ceState=2;el.__ceDef=d;CE_STATE(el,'\x01');
+  return el;}
+ el=st[st.length-1];
+ if(el===CE_DONE)throw new TypeError("Failed to construct '"+name+
+  "': This instance is already constructed");
+ Object.setPrototypeOf(el,p);
+ st[st.length-1]=CE_DONE;
+ return el;}
+function CEBase(){return ceConstruct(new.target,CEBase,'HTMLElement');}
 CEBase.prototype=P;
 /* It is HTMLElement to the page, whatever it is called here. */
 try{Object.defineProperty(CEBase,'name',
@@ -5652,10 +5712,10 @@ W.HTMLElement=CEBase;
 /* Every HTML*Element alias shares it, so `extends HTMLDivElement` works. */
 Object.keys(W).forEach(function(k){if(k.indexOf('HTML')===0&&k!=='HTMLDocument'&&W[k]===REAL.Element)W[k]=CEBase;});
 
-/* QuickJS puts only the frames in e.stack, so printing that alone loses
- * the error's type and message, which is the half worth reading. */
-function ceErr(e){try{console.error('custom element: '+String(e)+(e&&e.stack?'\n'+e.stack:''));}catch(x){}}
-function ceCall(el,name,args){var f=el[name];if(typeof f!=='function')return;try{f.apply(el,args||[]);}catch(e){ceErr(e);}}
+/* An error in a constructor or a callback is the window's to hear, as an
+   event handler's is. They were only written to the console, as something
+   else, so no page's own error reporting knew a component had failed. */
+function ceErr(e){try{NV.__vitaReportError(e);}catch(x){}}
 /* In C, one call for the whole climb (VitaSurf): the parentNode walk
    here was a crossing into C per ancestor, and isConnected, which
    GitHub's components read from every attributeChangedCallback, was 8 %
@@ -5667,21 +5727,44 @@ function ceInDoc(n){
  if(ceConn&&n.nodeType!==undefined)return ceConn(n);
  var r=D.documentElement;while(n){if(n===r)return true;n=n.parentNode;}return false;}
 
-/* The definition an element would upgrade to, or null: an autonomous
+/* The definition for a key of __vitaCEKey's, or undefined: an autonomous
    one for its own name, or for a built-in element with an is, one that
    extends that element (VitaSurf). An autonomous definition had been
    taken for <template is="dom-if">, which Polymer then turns into a
    <dom-if> around the template, so the template became a dom-if, with no
    content, and youtube.com's app stopped there. */
-function ceDefOf(el){
- if(!el||el.nodeType!==1)return null;
- var t=el.tagName,d;if(!t)return null;t=t.toLowerCase();
- if(t.indexOf('-')<0){var is=OWN_GET.call(el,'is');if(!is)return null;
-  d=CE[String(is).toLowerCase()];return d&&d.ext===t?d:null;}
- d=CE[t];return d&&!d.ext?d:null;
-}
+function ceFind(key){
+ var i=key.lastIndexOf(' '),d=CE[i<0?key:key.slice(0,i)];
+ return d&&d.ext===(i<0?null:key.slice(i+1))?d:undefined;}
+/* whether an element may yet be a custom one */
+function ceMayBe(el){
+ var k=CE_KEY(el);
+ return k!==null&&CE_RESERVED.indexOf(' '+k+' ')<0;}
+function ceDefOf(el){var k=CE_KEY(el);return k===null?undefined:ceFind(k);}
 
-function ceSet(el,k,v){Object.defineProperty(el,k,{value:v,writable:true,enumerable:false,configurable:true});}
+/* a reaction: [callback, arguments], or [definition] to upgrade to it */
+function ceQueue(el,r){
+ var q=el.__ceQ;
+ if(!q){el.__ceQ=q=[];if(el.__ceQ!==q)return;}
+ q.push(r);CEQ.push(el);}
+function ceRunEl(el){
+ var q=el.__ceQ,r;
+ while(q.length){
+  r=q.shift();
+  try{
+   if(r.length===1)ceUpgrade(el,r[0]);
+   else ceApply(r[0],el,r[1]);}
+  catch(e){ceErr(e);}}}
+/* Run what is queued, unless one of the methods here that take several
+   steps is still at it (CEhold); they do it as they end. A callback that
+   moves elements about has what that calls for run within it. */
+function ceRun(){
+ var q,i;
+ if(CEhold)return;
+ while(CEQ.length){
+  q=CEQ;CEQ=[];
+  for(i=0;i<q.length;i++)ceRunEl(q[i]);}}
+function ceClose(){if(CEhold>0)CEhold--;if(CEQ.length)ceRun();}
 
 /* Elements waiting for their definition, by name (VitaSurf): what define()
    upgrades. Looking them up by tag in the document missed every one in a
@@ -5689,199 +5772,269 @@ function ceSet(el,k,v){Object.defineProperty(el,k,{value:v,writable:true,enumera
    keeps such a list too; this one forgets an element once it is
    upgraded, and stops growing at CE_PENDING_MAX. */
 var CEpending=Object.create(null),CEpendingN=0,CE_PENDING_MAX=20000;
-function cePend(el){
+/* try to upgrade an element: queue it, or note that it waits */
+function ceTry(el){
+ var k,d,i;
+ if(el.__ceState||el.__ceUp)return;
+ k=CE_KEY(el);
+ if(k===null)return;
+ d=ceFind(k);
+ if(d){el.__ceUp=true;ceQueue(el,[d]);return;}
  if(el.__cePending||CEpendingN>=CE_PENDING_MAX)return;
- var t=el.tagName;if(!t)return;t=t.toLowerCase();
- if(t.indexOf('-')<0){var is=OWN_GET.call(el,'is');if(!is)return;t=String(is).toLowerCase();}
- (CEpending[t]||(CEpending[t]=[])).push(el);CEpendingN++;
- ceSet(el,'__cePending',true);}
-function ceUpgrade(el,inDoc){
+ i=k.lastIndexOf(' ');if(i>=0)k=k.slice(0,i);
+ (CEpending[k]||(CEpending[k]=[])).push(el);CEpendingN++;
+ el.__cePending=true;}
+function ceUpgrade(el,d){
+ var a,i,r;
+ el.__ceUp=false;
  if(el.__ceState)return;
- var d=ceDefOf(el);if(!d){cePend(el);return;}
- ceSet(el,'__ceState',1);ceSet(el,'__ceDef',d);
+ el.__ceState=1;el.__ceDef=d;
+ if(d.at){
+  a=CE_ATTRS(el);
+  for(i=0;i<a.length;i+=3)
+   if(d.obs[a[i]])el.__ceQ.push([d.at,[a[i],null,a[i+1],a[i+2]]]);}
+ if(ceInDoc(el)){el.__ceConn=true;if(d.cc)el.__ceQ.push([d.cc,CE_NONE]);}
+ d.stack.push(el);
  try{
-  /* A class that does not extend HTMLElement would otherwise lose every
-   * DOM method the moment its prototype is installed. */
-  if(!P.isPrototypeOf(d.ctor.prototype))Object.setPrototypeOf(d.ctor.prototype,P);
-  Object.setPrototypeOf(el,d.ctor.prototype);
-  CEstack.push(el);
-  try{Reflect.construct(d.ctor,[],d.ctor);}finally{CEstack.pop();}
- }catch(e){el.__ceState=3;ceErr(e);return;}
- el.__ceState=2;
- var o=d.obs;
- for(var i=0;i<o.length;i++){
-  if(OWN_HAS.call(el,o[i]))ceCall(el,'attributeChangedCallback',[o[i],null,OWN_GET.call(el,o[i]),null]);
- }
- if(inDoc===undefined?ceInDoc(el):inDoc){ceSet(el,'__ceConn',true);ceCall(el,'connectedCallback');}
-}
+  if(d.noShadow&&SH_ROOT(el))throw new DOMException(
+   'The element already has a ShadowRoot though it is disabled by '+
+   "disabledFeatures static field.",'NotSupportedError');
+  r=ceNew(d.ctor,CE_NONE);
+  if(r!==el)throw new TypeError('The custom element constructor did not '+
+   'produce the element being upgraded.');}
+ catch(e){
+  el.__ceState=3;el.__ceDef=undefined;el.__ceConn=false;el.__ceQ.length=0;
+  throw e;}
+ finally{d.stack.pop();}
+ el.__ceState=2;CE_STATE(el,'\x01');
+ if(d.form&&ceForm)ceForm(el,true);}
 
-/* Upgrade and connect every custom element in a subtree just inserted. */
 /* Whether a node is in a template's content, whose node document the
    HTML standard makes an inert one with no custom element registry, so
    that nothing there is upgraded until it is imported or connected
    (VitaSurf). Polymer reads its bindings from the attributes of its
    template's elements and then takes them away; upgraded in the content,
    each element had heard [[data.items]] as its attribute's value. */
-var ceImporting=0;
 function ceInert(n){
- var r=n,p;
- while(r&&(p=r.parentNode)){
-  /* a template's children here are its content until content is read */
-  if(p.tagName==='TEMPLATE'&&p.nodeType===1)return true;
-  r=p;}
- return !!(r&&r.__tplContent);}
-function ceConnectTree(n,inDoc,skipSelf){
- if(!n)return;
- if(!inDoc&&ceInert(n))return;
- /* Only an element with a hyphen in its name or an is attribute can be
-    a custom element, and C finds those without the walk wrapping every
-    node of the subtree (VitaSurf). A callback that moves the tree about
-    can take a later one out from under n; that one is passed over, as
-    the walk would never have reached it. */
- if(typeof NV.__vitaCECandidates==='function'){
-  var l=NV.__vitaCECandidates(n,!skipSelf),g=domGen(),k,e,up;
-  for(k=0;k<l.length;k++){
-   e=l[k];
-   if(domGen()!==g){
-    for(up=e;up&&up!==n;up=treeUp(up));
-    if(!up)continue;}
-   if(ceInert(e))continue;
-   if(!e.__ceState)ceUpgrade(e,inDoc);
-   else if(e.__ceState===2&&!e.__ceConn&&inDoc){ceSet(e,'__ceConn',true);ceCall(e,'connectedCallback');}}
+ var r=CE_INERT(n);
+ return r===true||!!(r&&r.__tplContent);}
+/* the elements a copy or a parse made */
+function ceMade(root,self){
+ var l=CE_LIST(root,self),i;
+ for(i=0;i<l.length;i++)ceTry(l[i]);}
+/* what the parser has put in the page since the last look */
+function ceSweep(){
+ var l=CE_LIST(D.documentElement,true),i,e,d;
+ for(i=0;i<l.length;i++){
+  e=l[i];
+  if(!e.__ceState)ceTry(e);
+  else if(e.__ceState===2&&!e.__ceConn){
+   e.__ceConn=true;d=e.__ceDef;
+   if(d.cc)ceQueue(e,[d.cc,CE_NONE]);}}
+ ceRun();}
+/* The bindings' word on elements that moved: flags 1 they were connected
+   and left, 2 they are in the page, 4 in another document, 8 parsed, 16
+   more is coming; and the documents if they changed theirs. */
+NV.__vitaCE=function(list,flags,from,to){
+ var i,e,s,d,n=list.length;
+ if((flags&10)===8&&ceInert(list[0]))flags&=16;
+ for(i=0;i<n;i++){
+  e=list[i];s=e.__ceState;
+  if(s===2){
+   d=e.__ceDef;
+   if(flags&1&&e.__ceConn){e.__ceConn=false;if(d.dc)ceQueue(e,[d.dc,CE_NONE]);}
+   if(from&&d.ac)ceQueue(e,[d.ac,[from,to]]);
+   if(flags&6&&!e.__ceConn){e.__ceConn=true;if(d.cc)ceQueue(e,[d.cc,CE_NONE]);}
+   if(d.form&&ceForm)ceForm(e);}
+  else if(!s&&flags&10)ceTry(e);}
+ if(!(flags&16)&&CEQ.length)ceRun();};
+NV.__vitaCEAttr=function(el,name,was,now,ns){
+ var d=el.__ceState===2?el.__ceDef:null,l,i;
+ if(!d){
+  /* a fieldset, whose disabled is that of what is in it */
+  if(CEforms&&name==='disabled'&&el.tagName==='FIELDSET'){
+   l=CE_LIST(el,false);
+   for(i=0;i<l.length;i++)if(l[i].__ceState===2&&l[i].__ceDef.form)ceForm(l[i]);
+   if(CEQ.length)ceRun();}
   return;}
- if(!skipSelf&&n.nodeType===1){
-  if(!n.__ceState)ceUpgrade(n,inDoc);
-  else if(n.__ceState===2&&!n.__ceConn&&inDoc){ceSet(n,'__ceConn',true);ceCall(n,'connectedCallback');}
- }
- if(n.tagName==='TEMPLATE')return;
- var c=kidsOf(n);if(!c)return;
- for(var i=0;i<c.length;i++)ceConnectTree(c[i],inDoc,false);
-}
+ if(d.at&&d.obs[name])ceQueue(el,[d.at,[name,was,now,ns]]);
+ if(d.form&&ceForm&&(name==='form'||name==='disabled'))ceForm(el);
+ if(CEQ.length)ceRun();};
 
-function ceDisconnectTree(n,skipSelf){
- if(!n)return;
- /* the elements C finds that could be custom ones, as ceConnectTree
-    does: the walk built a child list for every node of each subtree
-    taken out, text included, and Home Assistant takes out thousands
-    (VitaSurf) */
- if(typeof NV.__vitaCECandidates==='function'){
-  var l=NV.__vitaCECandidates(n,!skipSelf),k,e;
-  for(k=0;k<l.length;k++){
-   e=l[k];
-   if(e.__ceConn){ceSet(e,'__ceConn',false);ceCall(e,'disconnectedCallback');}}
-  return;}
- if(!skipSelf&&n.nodeType===1&&n.__ceConn){ceSet(n,'__ceConn',false);ceCall(n,'disconnectedCallback');}
- var c=kidsOf(n);if(!c)return;
- for(var i=0;i<c.length;i++)ceDisconnectTree(c[i],false);
-}
-
+function ceNoGo(m,name){
+ return new DOMException("Failed to execute 'define' on "+
+  "'CustomElementRegistry': "+m,name);}
+/* a callback as it was when the element was defined */
+function ceCallback(p,k){
+ var f=p[k];
+ if(f===undefined)return null;
+ if(typeof f!=='function')throw new TypeError("Failed to execute 'define' on "+
+  "'CustomElementRegistry': \""+k+'" is not a callable object');
+ return f;}
+/* a sequence of strings, by its iterator; undefined is an empty one */
+function ceStrings(v,what){
+ var out=[],it,r;
+ if(v===undefined)return out;
+ it=v!==null&&(typeof v==='object'||typeof v==='function')?v[Symbol.iterator]:null;
+ if(typeof it!=='function')throw new TypeError("Failed to execute 'define' on "+
+  "'CustomElementRegistry': The provided value cannot be converted to a sequence.");
+ it=ceApply(it,v,CE_NONE);
+ while(!(r=it.next()).done)out.push(String(r.value));
+ return out;}
+/* the interface of a built-in element, which a class that extends the
+   element has to extend */
+function ceInterface(ext){
+ var el=ceRawCreate.call(D,ext),C=REAL[Object.prototype.toString.call(el).slice(8,-1)];
+ return typeof C==='function'?C:CEBase;}
 W.customElements={
- define:function(name,ctor,opts){
-  name=String(name).toLowerCase();
-  if(typeof ctor!=='function')throw new TypeError('constructor is not a function');
-  if(CE[name])throw new Error("the name \""+name+"\" has already been used");
-  var obs=[];
-  try{var a=ctor.observedAttributes;if(a)for(var i=0;i<a.length;i++)obs.push(String(a[i]).toLowerCase());}catch(e){}
-  CE[name]={ctor:ctor,obs:obs,ext:opts&&opts['extends']?String(opts['extends']).toLowerCase():null};
-  CEn++;
-  /* upgrade what the parser already built, and what waits in a shadow
-     tree or out of the page */
-  var list=D.getElementsByTagName(CE[name].ext||name),j,wait=CEpending[name];
-  for(j=0;j<list.length;j++)ceUpgrade(list[j]);
+ define:function(name,ctor){
+  var opts=arguments[2],d,p,ext,j,list,wait,w,obs,dis;
+  needArgs(arguments.length,2,'define');
+  if(!IS_CTOR(ctor))throw new TypeError("Failed to execute 'define' on "+
+   "'CustomElementRegistry': parameter 2 is not of type 'Function'.");
+  name=String(name);
+  ext=opts!==undefined&&opts!==null?opts['extends']:undefined;
+  ext=ext===undefined?null:String(ext);
+  if(!ceValidName(name))throw ceNoGo('"'+name+
+   '" is not a valid custom element name','SyntaxError');
+  if(CE[name])throw ceNoGo('the name "'+name+
+   '" has already been used with this registry','NotSupportedError');
+  if(CEctors.get(ctor))throw ceNoGo(
+   'this constructor has already been used with this registry','NotSupportedError');
+  if(ext!==null&&(ceValidName(ext)||(ext=ext.toLowerCase(),
+    ceInterface(ext)===REAL.HTMLUnknownElement)))
+   throw ceNoGo('"'+ext+'" is a valid custom element name or no HTML element',
+    'NotSupportedError');
+  if(CEdefining)throw ceNoGo('a definition is already under way','NotSupportedError');
+  CEdefining=true;
+  try{
+   p=ctor.prototype;
+   if(p===null||(typeof p!=='object'&&typeof p!=='function'))
+    throw new TypeError("Failed to execute 'define' on 'CustomElementRegistry'"+
+     ": constructor prototype is not an object");
+   d={name:name,ext:ext,ctor:ctor,obs:Object.create(null),stack:[],
+    cc:ceCallback(p,'connectedCallback'),dc:ceCallback(p,'disconnectedCallback'),
+    mc:ceCallback(p,'connectedMoveCallback'),ac:ceCallback(p,'adoptedCallback'),
+    at:ceCallback(p,'attributeChangedCallback')};
+   obs=d.at?ceStrings(ctor.observedAttributes):CE_NONE;
+   dis=ceStrings(ctor.disabledFeatures);
+   d.noShadow=dis.indexOf('shadow')>=0;d.noInternals=dis.indexOf('internals')>=0;
+   d.form=!!ctor.formAssociated;
+   if(d.form){
+    d.fa=ceCallback(p,'formAssociatedCallback');
+    d.fr=ceCallback(p,'formResetCallback');
+    d.fd=ceCallback(p,'formDisabledCallback');
+    d.fs=ceCallback(p,'formStateRestoreCallback');}}
+  finally{CEdefining=false;}
+  d.base=ext===null?CEBase:ceInterface(ext);
+  CE[name]=d;CEctors.set(ctor,d);
+  for(j=0;j<obs.length;j++){d.obs[obs[j]]=true;CE_OBSERVE(obs[j]);}
+  if(d.form){CEforms=true;CE_OBSERVE('form');CE_OBSERVE('disabled');}
+  if(!CEn++){CE_ON();if(D.documentElement)ceMade(D.documentElement,true);}
+  /* what the parser has built, and what waits in a shadow tree */
+  list=D.getElementsByTagName(ext||name);wait=CEpending[name];
+  for(j=0;j<list.length;j++)ceTry(list[j]);
   if(wait){
    delete CEpending[name];CEpendingN-=wait.length;
    for(j=0;j<wait.length;j++){
-    ceSet(wait[j],'__cePending',false);
+    wait[j].__cePending=false;
     /* one made outside the page stays as it is until it goes in */
-    if(ceInDoc(wait[j]))ceUpgrade(wait[j]);}}
-  var w=CEwait[name];
-  if(w){delete CEwait[name];for(var k=0;k<w.length;k++)w[k](ctor);}
+    if(ceInDoc(wait[j]))ceTry(wait[j]);}}
+  if(CEQ.length)ceRun();
+  w=CEwait[name];
+  if(w){delete CEwait[name];w[1](ctor);}
  },
  /* by the name as given: a custom element's name is lower case, and a
     browser answers undefined for any other spelling. Lower-casing it on
     every call was 8 % of GitHub's profile, whose lazy loader asks for
     each tag it may load for every element it scans (VitaSurf). */
- get:function(name){var d=CE[name];return d&&d.ctor?d.ctor:undefined;},
- getName:function(c){for(var k in CE)if(HAS.call(CE,k))if(CE[k].ctor===c)return k;return null;},
+ get:function(name){
+  needArgs(arguments.length,1,'get');
+  var d=CE[name];return d?d.ctor:undefined;},
+ getName:function(c){
+  needArgs(arguments.length,1,'getName');
+  if(typeof c!=='function')throw new TypeError("Failed to execute 'getName' on "+
+   "'CustomElementRegistry': parameter 1 is not of type 'Function'.");
+  var d=CEctors.get(c);return d?d.name:null;},
  whenDefined:function(name){
-  name=String(name).toLowerCase();
+  var w;
+  name=String(name);
+  if(!ceValidName(name))return Promise.reject(new DOMException(
+   "Failed to execute 'whenDefined' on 'CustomElementRegistry': \""+name+
+   '" is not a valid custom element name','SyntaxError'));
   if(CE[name])return Promise.resolve(CE[name].ctor);
-  return new Promise(function(res){(CEwait[name]=CEwait[name]||[]).push(res);});
+  w=CEwait[name];
+  if(!w){
+   w=CEwait[name]=[null,null];
+   w[0]=new Promise(function(res){w[1]=res;});}
+  return w[0];
  },
- upgrade:function(root){if(CEn)ceConnectTree(root,ceInDoc(root),false);}
+ upgrade:function(root){
+  needArgs(arguments.length,1,'upgrade');
+  if(!root||typeof root!=='object'||typeof root.nodeType!=='number')
+   throw new TypeError("Failed to execute 'upgrade' on 'CustomElementRegistry'"+
+    ": parameter 1 is not of type 'Node'.");
+  if(!CEn)return;
+  if(root===D)root=D.documentElement;
+  if(!root||ceInert(root))return;
+  ceMade(root,true);ceRun();}
 };
-
-/* Reactions on the DOM calls that move elements in and out of the tree. */
-/* A fragment hands its children over and is empty once inserted, so
- * they are noted first: everything Lit renders arrives in one, and no
- * custom element in it was ever upgraded. */
-function ceInserted(parent,n){
- var kids=n.nodeType===11?kidsOf(n).slice():null;
- return function(){
-  var inDoc=ceInDoc(parent),i;
-  if(kids){for(i=0;i<kids.length;i++)ceConnectTree(kids[i],inDoc,false);}
-  else ceConnectTree(n,inDoc,false);
- };
-}
-['appendChild','insertBefore'].forEach(function(m){
- var orig=P[m];
- P[m]=function(n,r){
-  var after=(CEn&&n)?ceInserted(this,n):null;
-  r=orig.call(this,n,r);if(after)after();return r;};
-});
+/* The sibling notes a mutation record needs (noteEdges) */
 (function(){
- var orig=P.removeChild;
+ var rm=P.removeChild,rp=P.replaceChild;
  P.removeChild=function(n){
   noteEdges(n);
-  var r=orig.apply(this,arguments);if(CEn&&n)ceDisconnectTree(n,false);return r;};
-})();
-(function(){
- var orig=P.replaceChild;
+  return rm.apply(this,arguments);};
  P.replaceChild=function(nw,old){
   noteEdges(old);
-  var after=(CEn&&nw)?ceInserted(this,nw):null;
-  var r=orig.apply(this,arguments);
-  if(CEn){if(old)ceDisconnectTree(old,false);if(after)after();}return r;};
-})();
+  return rp.apply(this,arguments);};})();
+/* What a constructor made for createElement, checked as the standard has
+   it; where it failed, an element of no class at all. */
+var CE_WRONG=['','must not have attributes','must not have children',
+ 'must not have a parent','must be in the same document'];
+function ceCreate(d,op){
+ var el,m;
+ try{
+  el=ceNew(d.ctor,CE_NONE);
+  if(!el||typeof el!=='object'||el.nodeType!==1||
+     el.namespaceURI!=='http://www.w3.org/1999/xhtml')
+   throw new TypeError("Failed to execute '"+op+"' on 'Document': The result "+
+    'must implement HTMLElement interface');
+  m=CE_WRONG[CE_MADE(el)];
+  if(!m&&el.localName!==d.name)m='must have the same localName';
+  if(m)throw new DOMException("Failed to execute '"+op+"' on 'Document': The "+
+   'result '+m,'NotSupportedError');
+  return el;}
+ catch(e){
+  ceErr(e);
+  el=ceRawCreate.call(D,d.name);el.__ceState=3;
+  Object.setPrototypeOf(el,REAL.HTMLUnknownElement.prototype);
+  return el;}}
 (function(){
- var d=Object.getOwnPropertyDescriptor(P,'innerHTML');
- Object.defineProperty(P,'innerHTML',{configurable:true,get:d.get,set:function(v){
-  var old=CEn?kidsOf(this).slice():null;
-  d.set.call(this,v);
-  if(CEn){for(var i=0;i<old.length;i++)ceDisconnectTree(old[i],false);ceConnectTree(this,ceInDoc(this),true);}
- }});
-})();
-(function(){
- var orig=P.setAttribute;
- P.setAttribute=function(n,v){
-  var d=CEn?this.__ceDef:null;
-  if(!d||d.obs.length===0)return orig.call(this,n,v);
-  var a=String(n).toLowerCase();
-  if(d.obs.indexOf(a)<0)return orig.call(this,n,v);
-  var was=OWN_GET.call(this,n),r=orig.call(this,n,v),now=OWN_GET.call(this,n);
-  if(was!==now)ceCall(this,'attributeChangedCallback',[a,was,now,null]);
-  return r;
- };
- var origRm=P.removeAttribute;
- P.removeAttribute=function(n){
-  var d=CEn?this.__ceDef:null;
-  if(!d||d.obs.length===0)return origRm.call(this,n);
-  var a=String(n).toLowerCase(),was=OWN_GET.call(this,n),r=origRm.call(this,n);
-  if(was!==null&&d.obs.indexOf(a)>=0)ceCall(this,'attributeChangedCallback',[a,was,null,null]);
-  return r;
- };
-})();
-(function(){
- var orig=D.createElement;
- /* CEBase needs this one: creating the element for "new MyElement()"
-  * through the wrapper below would upgrade it, running the very
-  * constructor that is already running. */
+ var orig=D.createElement,origNS=D.createElementNS;
+ /* what makes an element with none of this */
  ceRawCreate=orig;
- D.createElement=function(t,o){
-  var el=orig.call(D,t);
-  if(CEn&&el&&el.nodeType===1){if(o&&o.is)OWN_SET.call(el,'is',o.is);ceUpgrade(el,false);}
-  return el;
- };
+ function is(el,o){
+  if(o!==undefined&&o!==null&&typeof o==='object'&&o.is!==undefined)
+   OWN_SET.call(el,'is',String(o.is));
+  var d=ceDefOf(el);
+  if(d&&d.ext){el.__ceUp=true;ceQueue(el,[d]);ceRun();}}
+ D.createElement=function(t){
+  var d,el,o=arguments[1];
+  if(CEn){
+   d=CE[typeof t==='string'?t:t=String(t)]||CE[t.toLowerCase()];
+   if(d&&d.ext===null)return ceCreate(d,'createElement');}
+  el=arguments.length?orig.call(D,t):orig.call(D);
+  if(o!==undefined&&CEn&&el)is(el,o);
+  return el;};
+ D.createElementNS=function(ns,t){
+  var d,el,o=arguments[2];
+  if(CEn&&ns==='http://www.w3.org/1999/xhtml'){
+   d=CE[typeof t==='string'?t:t=String(t)];
+   if(d&&d.ext===null)return ceCreate(d,'createElementNS');}
+  el=origNS.apply(D,arguments);
+  if(o!==undefined&&CEn&&el)is(el,o);
+  return el;};
 })();
 /* The parser keeps adding elements after a define, so sweep once the
  * document is built. Both events reach document listeners (qjs.c). */
@@ -5939,7 +6092,12 @@ function beforeScript(nested){
  if(typeof SH_TPL==='function'&&(n=SH_TPL())!==shTplSeen){
   shTplSeen=n;declarativeShadows(D);}
  if(typeof ALL_TPL!=='function'||(n=ALL_TPL())!==allTplSeen){
-  allTplSeen=n;sweepTemplates();}}
+  allTplSeen=n;sweepTemplates();}
+ /* custom elements the parser has read since the last script are made
+    before the next one runs, which a browser does as it reads each */
+ if(nested)return;
+ CEhold=0;
+ if(CEn&&(n=CE_PARSED())!==ceParsed){ceParsed=n;ceSweep();}}
 NV.__vitaBeforeScript=beforeScript;
 /* setHTMLUnsafe and parseHTMLUnsafe take declarative shadow roots too;
    innerHTML leaves them as templates */
@@ -5950,10 +6108,10 @@ if(REAL.DOMParser&&REAL.Document&&!REAL.Document.parseHTMLUnsafe)
   return d;};
 W.addEventListener('DOMContentLoaded',function(){
  beforeScript();
- if(CEn)ceConnectTree(D.documentElement,true,false);});
+ if(CEn)ceSweep();});
 W.addEventListener('load',function(){
  sweepTemplates();
- if(CEn)ceConnectTree(D.documentElement,true,false);});
+ if(CEn)ceSweep();});
 
 /* Shadow DOM (VitaSurf). A shadow root is a document fragment its host
  * holds: a tree of its own, which the document's lookups do not enter,
@@ -5974,8 +6132,10 @@ var SHADOW_TAGS=' article aside blockquote body div footer h1 h2 h3 h4 h5 h6 '+
  'header main nav p section span ';
 var CE_RESERVED=' annotation-xml color-profile font-face font-face-src '+
  'font-face-uri font-face-format font-face-name missing-glyph ';
+/* an element name that starts with a lower case letter and has a hyphen
+   and no capital: since 2025 the DOM standard forbids little else in one */
 function ceValidName(n){
- return /^[a-z][a-z0-9._\u00b7\u00c0-\uffff-]*-[a-z0-9._\u00b7\u00c0-\uffff-]*$/.test(n)&&
+ return /^[a-z][^A-Z\0\t\n\f\r \/>]*$/.test(n)&&n.indexOf('-')>0&&
   CE_RESERVED.indexOf(' '+n+' ')<0;}
 var SH_NOTE=NV.__vitaShadowNote;
 try{delete NV.__vitaShadowNote;}catch(e){}
@@ -6664,7 +6824,12 @@ var contentRead=false;
   var f=(to.ownerDocument||D).createDocumentFragment(),
    src=kidsOf(from.__content),i;
   Object.defineProperty(f,'__tplContent',{value:true});
-  for(i=0;i<src.length;i++)OWN_APPEND.call(f,src[i].cloneNode(true));
+  /* a template's content, whose elements are nothing yet (VitaSurf):
+     copying a template with templates in it had made custom elements of
+     what those hold, and Polymer keeps its bindings there */
+  CEclone++;
+  try{for(i=0;i<src.length;i++)OWN_APPEND.call(f,src[i].cloneNode(true));}
+  finally{CEclone--;}
   Object.defineProperty(to,'__content',
    {configurable:true,writable:true,value:f});}
  P.cloneNode=function(deep){
@@ -6678,7 +6843,8 @@ var contentRead=false;
    * the specification has it, so a property set on it before it is
    * inserted (Lit binds its template's values that way) reaches the
    * class's accessor. It is connected later, when it is inserted. */
-  if(CEn&&c&&(ceImporting||!ceInert(this)))ceConnectTree(c,false,false);
+  if(CEn&&c&&!CEclone&&(ceImporting||!ceInert(this)&&
+     (!OTHER_DOCS||this.ownerDocument===D))){ceMade(c,true);ceRun();}
   return c;};
 })();
 /* A shadow root is the one kind of fragment an element holds. Only those
@@ -6838,9 +7004,7 @@ Object.defineProperty(P,'formAction',{configurable:true,get:function(){
   'stepMismatch','badInput','customError'];
  function notSupported(m){return new DOMException(m,'NotSupportedError');}
  function state(i){return INTERNALS.get(i._el);}
- function formAssociated(el){
-  var C=W.customElements&&W.customElements.get(el.localName);
-  return !!(C&&C.formAssociated);}
+ function formAssociated(el){return !!(el.__ceDef&&el.__ceDef.form);}
  function needForm(i,what){
   if(!formAssociated(i._el))throw notSupported("Failed to read the '"+what+
    "' property from 'ElementInternals': The target element is not a "+
@@ -6857,13 +7021,25 @@ Object.defineProperty(P,'formAction',{configurable:true,get:function(){
   for(n=el.parentNode;n&&n.nodeType===1;n=n.parentNode)
    if(n.tagName==='FIELDSET'&&OWN_HAS.call(n,'disabled'))return true;
   return false;}
+ /* its callbacks, where its form or whether it is disabled is another now */
+ ceForm=function(el,first){
+  var d=el.__ceDef,o=formOwner(el),x=disabled(el);
+  function off(){if(x!==!!el.__ceOff){el.__ceOff=x;if(d.fd)ceQueue(el,[d.fd,[x]]);}}
+  if(first)off();
+  if(o!==(el.__ceOwner||null)){el.__ceOwner=o;if(d.fa)ceQueue(el,[d.fa,[o]]);}
+  if(!first)off();};
  /* The states a custom element shows, for :state(); a set of strings */
  function CustomStateSet(){this._s=new Set();}
+ /* and what the style engine matches :state() with */
+ function stateTold(s){
+  var v='\x01';
+  s._s.forEach(function(x){v+=x+'\x01';});
+  if(s._e)CE_STATE(s._e,v,true);}
  CustomStateSet.prototype={constructor:CustomStateSet,
-  add:function(v){this._s.add(String(v));return this;},
-  'delete':function(v){return this._s['delete'](String(v));},
+  add:function(v){v=String(v);if(!this._s.has(v)){this._s.add(v);stateTold(this);}return this;},
+  'delete':function(v){var r=this._s['delete'](String(v));if(r)stateTold(this);return r;},
   has:function(v){return this._s.has(String(v));},
-  clear:function(){this._s.clear();},
+  clear:function(){if(this._s.size){this._s.clear();stateTold(this);}},
   forEach:function(f,t){var me=this;this._s.forEach(function(v){f.call(t,v,v,me);});},
   values:function(){return this._s.values();},
   keys:function(){return this._s.values();},
@@ -6934,20 +7110,23 @@ Object.defineProperty(P,'formAction',{configurable:true,get:function(){
    set:function(v){state(this).aria[k]=v===null?null:String(v);}});});
  W.ElementInternals=ElementInternals;
  P.attachInternals=function(){
-  var el=this,name=el.localName||'',C;
+  var el=this,d;
   if(el.nodeType!==1)throw new TypeError('Illegal invocation');
-  if(name.indexOf('-')<0)throw notSupported("Failed to execute 'attachInternals'"+
+  d=ceDefOf(el);
+  if(!d||d.ext)throw notSupported("Failed to execute 'attachInternals'"+
    " on 'HTMLElement': Unable to attach ElementInternals to non-custom elements.");
-  C=W.customElements&&W.customElements.get(name);
-  if(C&&C.disabledFeatures&&Array.prototype.indexOf.call(C.disabledFeatures,
-   'internals')>=0)throw notSupported("Failed to execute 'attachInternals' on "+
+  if(d.noInternals)throw notSupported("Failed to execute 'attachInternals' on "+
    "'HTMLElement': ElementInternals is disabled by disabledFeature static field.");
+  if(el.__ceState!==1&&el.__ceState!==2)throw notSupported("Failed to execute "+
+   "'attachInternals' on 'HTMLElement': The attachInternals() function cannot "+
+   'be called prior to the execution of the custom element constructor.');
   if(INTERNALS.has(el))throw notSupported("Failed to execute 'attachInternals' on"+
    " 'HTMLElement': ElementInternals for the specified element was already attached.");
   var i=Object.create(EP);
   Object.defineProperty(i,'_el',{value:el});
   var s={flags:{},message:'',anchor:null,value:null,state:null,aria:{},
    states:new CustomStateSet()};
+  s.states._e=el;el.__ceStates=s.states;
   INTERNALS.set(el,s);INTERNALS.set(i,s);
   if(formAssociated(el))NV.__vitaFaceSeen=true;
   return i;};
@@ -8442,7 +8621,15 @@ P.reset=function(){
    return;}
   if(c.tagName==='TEXTAREA'){NV.__vitaInputValue(c,null);selEnd(c);}
   else if(c.tagName==='OUTPUT'){
-   var dv=c.defaultValue;OUTPUT_DEFAULT.delete(c);c.textContent=dv;}});};
+   var dv=c.defaultValue;OUTPUT_DEFAULT.delete(c);c.textContent=dv;}});
+ /* and its custom elements that asked to hear of it */
+ var l,i,d;
+ if(CEforms){
+  l=CE_LIST(D.documentElement.contains(this)?D.documentElement:this,false);
+  for(i=0;i<l.length;i++)
+   if(l[i].__ceOwner===this&&l[i].__ceState===2&&(d=l[i].__ceDef).fr)
+    ceQueue(l[i],[d.fr,CE_NONE]);
+  if(CEQ.length)ceRun();}};
 
 /* --- image, script and link ---------------------------------------------
  * An image that has not loaded reports complete false and zero natural
@@ -9173,7 +9360,7 @@ function rangeBound(s,start,n,o){
   if(other||cmpPoint(n,o,s.sc,s.so)<0){s.sc=n;s.so=o;}
   s.ec=n;s.eo=o;}
  rangeTold(s);}
-function RP(name,fn){Range.prototype[name]=fn;}
+function RP(name,fn){Range.prototype[name]=/Contents$|^insertNode$/.test(name)&&name!=='selectNodeContents'?held(fn):fn;}
 /* AbstractRange has the points, for Range and StaticRange */
 function AbstractRange(){throw new TypeError('Illegal constructor');}
 [['startContainer','sc'],['startOffset','so'],['endContainer','ec'],['endOffset','eo']].forEach(function(k){
@@ -9258,7 +9445,7 @@ RP('intersectsNode',function(n){
  if(!p)return true;
  i=indexOfNode(n);
  return cmpPoint(p,i,s.ec,s.eo)<0&&cmpPoint(p,i+1,s.sc,s.so)>0;});
-Range.prototype.createContextualFragment=function(html){
+Range.prototype.createContextualFragment=held(function(html){
  /* the DOM Parsing standard's: in the context of the range's start, an
     <html> read as a body */
  needArgs(arguments.length,1,'createContextualFragment');
@@ -9274,7 +9461,7 @@ Range.prototype.createContextualFragment=function(html){
   for(j=0;j<a.length;j++)OWN_SET.call(n,a[j].name,a[j].value);
   n.textContent=o.textContent;
   OWN_REPLACE.call(o.parentNode,n,o);}
- return f;};
+ return f;});
 /* CSSOM View's: the rectangles of each element that is all in it, of whose
    parent that is not so, and of each piece of text in it; the caret's for a
    collapsed one in a text. It had given its element's (VitaSurf) */
@@ -10018,7 +10205,7 @@ function rawByNS(el,ns,local){
    accepted, so a stricter reading of the Name production would be wrong
    here. */
 function checkAttrName(n){
- if(String(n)==='')throw new DOMException(
+ if(n===''||/[\0\t\n\f\r \/>=]/.test(n))throw new DOMException(
   'The string contains invalid characters.','InvalidCharacterError');}
 (function(){
  var orig=P.setAttribute;
@@ -10058,7 +10245,8 @@ function nameOk(n){
 function nsExtract(ns,qname,what){
  qname=String(qname);
  ns=(ns===''||ns===null||ns===undefined)?null:String(ns);
- if(qname===''||BAD_NAME.test(qname))throw new DOMException(
+ if(qname===''||(what==='setAttributeNS'||what==='createAttributeNS')&&
+    /[\0\t\n\f\r \/>=]/.test(qname))throw new DOMException(
   'The string contains invalid characters.','InvalidCharacterError');
  var c=qname.indexOf(':'),prefix=null,local=qname;
  if(c>=0){
@@ -12592,6 +12780,7 @@ P.getElementsByName=function(n){
  return byName(this,n);};
 P.createAttribute=function(n){
  if(!isDoc(this))throw new TypeError('createAttribute is not a function');
+ n=String(n);checkAttrName(n);
  var a=new Attr(null,isXml(this)?String(n):String(n).toLowerCase(),'');
  Object.defineProperty(a,'_d',{value:this});
  return a;};
@@ -12646,9 +12835,10 @@ function adoptInto(doc,n){
  return n;}
 /* a copy made for the page's document is upgraded, from a template's
    content too */
+var ceImporting=0;
 function importCopy(n,deep,into){
  if(!n||!n.cloneNode)return null;
- if(into!==D)return n.cloneNode(!!deep);
+ if(into!==D){CEclone++;try{return n.cloneNode(!!deep);}finally{CEclone--;}}
  ceImporting++;
  try{return n.cloneNode(!!deep);}finally{ceImporting--;}}
 P.importNode=function(n,deep){
@@ -12656,7 +12846,9 @@ P.importNode=function(n,deep){
  return isDoc(this)?adoptInto(this,c):c;};
 P.adoptNode=function(n){return isDoc(this)?adoptInto(this,n):n;};
 D.importNode=function(n,deep){
- return adoptInto(D,n&&n.cloneNode?importCopy(n,deep,D):n);};
+ CEhold++;
+ try{return adoptInto(D,n&&n.cloneNode?importCopy(n,deep,D):n);}
+ finally{ceClose();}};
 D.adoptNode=function(n){return adoptInto(D,n);};
 /* A copy of a document: one of its kind, with copies of its children
    when deep. There was no cloneNode on the page's document, and a parsed
@@ -16074,7 +16266,7 @@ NV.__vitaPageFetch=W.fetch;
   return r.documentElement;}
  Object.defineProperty(P,'outerHTML',{configurable:true,
   get:function(){var v=SER(this,true);return v!==undefined?v:ser(this);},
-  set:function(h){
+  set:held(function(h){
    var p=this.parentNode;
    if(p===null||p===undefined)throw new DOMException(
     'The element has no parent.','NoModificationAllowedError');
@@ -16089,7 +16281,7 @@ NV.__vitaPageFetch=W.fetch;
     return;}
    f=parseInContext(p,h===null?'':String(h));
    OWN_INSERT.call(p,f,this);
-   OWN_REMOVE.call(p,this);}});
+   OWN_REMOVE.call(p,this);})});
  P.getHTML=function(o){
   if(!o||(!o.serializableShadowRoots&&!(o.shadowRoots&&o.shadowRoots.length)))
    return this.innerHTML;
@@ -16766,7 +16958,7 @@ function viablePrev(node,nodes){
  var n=node.previousSibling;
  while(n&&nodes.indexOf(n)>=0)n=n.previousSibling;
  return n;}
-P.before=function(){
+P.before=held(function(){
  var p=this.parentNode;
  if(!p)return;
  var n=toNodes(arguments),prev=viablePrev(this,n),f=D.createDocumentFragment(),i;
@@ -16775,20 +16967,20 @@ P.before=function(){
     itself moving put them in the wrong order. */
  for(i=0;i<n.length;i++)OWN_APPEND.call(f,n[i]);
  var ref=prev?prev.nextSibling:p.firstChild;
- if(ref)OWN_INSERT.call(p,f,ref);else OWN_APPEND.call(p,f);};
-P.after=function(){
+ if(ref)OWN_INSERT.call(p,f,ref);else OWN_APPEND.call(p,f);});
+P.after=held(function(){
  var p=this.parentNode;
  if(!p)return;
  var n=toNodes(arguments),ref=viableNext(this,n),f=D.createDocumentFragment(),i;
  for(i=0;i<n.length;i++)OWN_APPEND.call(f,n[i]);
- if(ref)OWN_INSERT.call(p,f,ref);else OWN_APPEND.call(p,f);};
-P.replaceWith=function(){
+ if(ref)OWN_INSERT.call(p,f,ref);else OWN_APPEND.call(p,f);});
+P.replaceWith=held(function(){
  var p=this.parentNode;
  if(!p)return;
  var n=toNodes(arguments),ref=viableNext(this,n),f=D.createDocumentFragment(),i;
  for(i=0;i<n.length;i++)OWN_APPEND.call(f,n[i]);
  if(this.parentNode===p)OWN_REMOVE.call(p,this);
- if(ref)OWN_INSERT.call(p,f,ref);else OWN_APPEND.call(p,f);};
+ if(ref)OWN_INSERT.call(p,f,ref);else OWN_APPEND.call(p,f);});
 
 /* --- what may go where ---------------------------------------------------
  * appendChild, insertBefore and replaceChild took anything they were
@@ -17019,7 +17211,7 @@ stampConsts(P);
   return d;}
  function iface(name,test,from,make){
   var F=make?function(a){return make(a);}
-            :function(){return CEBase.apply(this,arguments);};
+            :function(){return ceConstruct(new.target,F,name);};
   /* the interface's own name: code reads constructor.name, and an
      anonymous function reports the empty string */
   try{Object.defineProperty(F,'name',{configurable:true,value:name});}catch(e){}
@@ -17084,7 +17276,6 @@ stampConsts(P);
   HTMLTemplateElement:'TEMPLATE',HTMLTextAreaElement:'TEXTAREA',
   HTMLTimeElement:'TIME',HTMLTitleElement:'TITLE',HTMLTrackElement:'TRACK',
   HTMLUListElement:'UL',HTMLVideoElement:'VIDEO'};
- stampConsts(CEBase);
  /* for nodes.js, which gives each of these its own prototype */
  NV.__vitaByTag=byTag;NV.__vitaHtmlTags=HTML_TAGS;
  /* Document keeps its own prototype, which polyfills patch, so it is
