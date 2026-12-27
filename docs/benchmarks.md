@@ -873,8 +873,18 @@ with the same build and the cache on, the second from the cache:
 
 The second compiled every script itself, as only fetched ones went to the
 compile threads, and a third ran out of memory in the 9.5 MB one with the page
-before it still held. fcec1ff is to change both; it is not measured on a Vita
-yet.
+before it still held. With fcec1ff, one video after the other, the second again
+from the cache:
+
+| | first | second |
+|---|---:|---:|
+| Loaded (s) | 20.1 | 29.0 |
+| Scripts compiled or read on the page's thread (s) | not read | 5.3 |
+
+The second read its three large scripts compiled from the card: 3.4 MB in 1.0 s
+(3.3 compiling), 1.2 MB in 0.4 (1.3) and 9.5 MB in 2.5 (7.1 to 10.7). The page
+before it was let go of for them, 67 MB of the heap free becoming 130, and
+nothing ran out of memory. One run each.
 
 ## What a load reports
 
