@@ -81,5 +81,9 @@ int module_stop(SceSize args, void *argp)
 {
 	(void)args;
 	(void)argp;
-	return SCE_KERNEL_STOP_SUCCESS;
+	/* The kernel has no call that takes an exception handler back, so
+	 * the handler goes on being called: with the module gone, the next
+	 * system call of any process would jump into freed memory. It stays
+	 * until the console restarts. */
+	return SCE_KERNEL_STOP_CANCEL;
 }

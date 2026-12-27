@@ -182,17 +182,21 @@ function typeOk(t,kind){
  var m=/^\s*([a-z]+)\/([a-z0-9.+-]+)/i.exec(t);
  if(!m||m[1].toLowerCase()!==kind)return false;
  try{return !!EL.typeOk(t);}catch(e){return false;}}
+/* The robustness levels there are: Widevine's module decrypts in software,
+   and the frame is decoded outside it, so nothing above its first */
+function robustOk(ks,level){
+ return level===''||ks===WIDEVINE&&level==='SW_SECURE_CRYPTO';}
 /* Get Supported Capabilities for Audio/Video Type */
 function supportedCaps(list,kind,ks){
  var out=[];
  for(var i=0;i<list.length;i++){
   var c=list[i];
   if(c.contentType==='')return null;
-  if(ks!==WIDEVINE&&c.robustness!=='')continue;
+  if(!robustOk(ks,c.robustness))continue;
   if(c.encryptionScheme!==null&&SCHEMES.indexOf(c.encryptionScheme)<0)continue;
   if(!typeOk(c.contentType,kind))continue;
   out.push({contentType:c.contentType,encryptionScheme:c.encryptionScheme,
-   robustness:ks===WIDEVINE?c.robustness:''});}
+   robustness:c.robustness});}
  return out;}
 /* Get Supported Configuration: what the system grants, or null */
 function supportedConfig(c,ks){
@@ -519,13 +523,9 @@ members(MediaKeySession.prototype,{
     "'MediaKeySession': The session is not yet initialized.");
    /* a temporary session's keys are released, and it stays open */
    var k=S.get(s.mk);
-   if(k.ks===WIDEVINE){
-    var wl=S.get(s.statuses).list.map(function(e){
-     return [e[0].slice(),'released'];});
-    S.get(s.statuses).list=wl;
-    s.kids=[];
-    fireOn(me,new EV('keystatuseschange'));
-    return undefined;}
+   /* the module is not told, so its keys are not said to be released */
+   if(k.ks===WIDEVINE)throw ex('NotSupportedError',"Failed to execute 'remove' on "+
+    "'MediaKeySession': Not supported for this key system; close() ends the session.");
    var list=s.kids.map(function(h){
     return [k.keys.get(h).kid.slice(),'released'];});
    s.kids.forEach(function(h){k.keys.delete(h);});
