@@ -13657,6 +13657,18 @@ static JSValue win_vita_idle_ms(JSContext *ctx, JSValueConst this_val,
 			vitasurf_schedule_free_ms() : 50);
 }
 
+/* __vitaScriptNo(): the number of the task this script is part of, for
+ * requestIdleCallback to know its own (VitaSurf) */
+static uint32_t script_no;
+static JSValue win_vita_script_no(JSContext *ctx, JSValueConst this_val,
+				  int argc, JSValueConst *argv)
+{
+	(void)this_val;
+	(void)argc;
+	(void)argv;
+	return JS_NewInt32(ctx, (int32_t)(script_no & 0x3fffffff));
+}
+
 /* __vitaIsNode(v): whether v is a node wrapper (VitaSurf) */
 static JSValue win_vita_is_node(JSContext *ctx, JSValueConst this_val,
 				int argc, JSValueConst *argv)
@@ -14464,6 +14476,9 @@ static void begin_script(jsthread *thread, enum script_why why)
 		return;
 	}
 	script_why = why;
+	/* one more each time script is entered with none running: a task's
+	   scripts and their promise jobs have one number */
+	script_no++;
 	thread->entry_safe = why != SCRIPT_EVENT || next_event_safe;
 	thread->flush_ms = 0;
 	/* for the busy sampling: what the frames are spent in (VitaSurf) */
@@ -36698,6 +36713,9 @@ static bool setup_globals(jsthread *thread)
 	JS_SetPropertyStr(ctx, global, "__vitaImageState",
 			  JS_NewCFunction(ctx, win_vita_image_state,
 					  "__vitaImageState", 1));
+	JS_SetPropertyStr(ctx, global, "__vitaScriptNo",
+			  JS_NewCFunction(ctx, win_vita_script_no,
+					  "__vitaScriptNo", 0));
 	JS_SetPropertyStr(ctx, global, "__vitaIdleMs",
 			  JS_NewCFunction(ctx, win_vita_idle_ms,
 					  "__vitaIdleMs", 0));

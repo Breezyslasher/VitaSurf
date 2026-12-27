@@ -2236,12 +2236,13 @@ W.prompt=function prompt(){
  * on its time. A callback that throws is reported and the rest run.
  * tests/js/timers.html.
  */
+var frameSoon=false; /* a frame has been asked for */
 (function(){
- var queue=[],live={},next=1,armed=false;
+ var queue=[],live={},next=1;
  function frame(){
   var list=queue,i,c,t=typeof NV.__vitaNow==='function'?
    Math.max(0,Math.round((NV.__vitaNow()-(NV.__vitaHr0||0))*10)/10):Date.now();
-  queue=[];armed=false;
+  queue=[];frameSoon=false;
   for(i=0;i<list.length;i++){
    c=list[i];
    if(!live[c.id])continue;
@@ -2253,7 +2254,7 @@ W.prompt=function prompt(){
   if(typeof f!=='function')throw new TypeError("Failed to execute 'requestAnimationFrame' on 'Window': parameter 1 is not of type 'Function'.");
   var id=next++;
   queue.push({id:id,f:f});live[id]=true;
-  if(!armed){armed=true;setTimeout(frame,16);}
+  if(!frameSoon){frameSoon=true;setTimeout(frame,16);}
   return id;};
  W.cancelAnimationFrame=function cancelAnimationFrame(id){
   var o=otherCall(this,'cancelAnimationFrame');if(o)return o.call(this,id);
@@ -2409,14 +2410,24 @@ function scrollGo(el,x,y,how){
   else{SCROLLS.delete(el);scrollEnded(el);}});
  return to;}
 /* requestIdleCallback as its specification has it (VitaSurf): callbacks
-   run when the event loop has nothing due (NV.__vitaIdleMs, the time to
-   the scheduler's next callback, at most 50 ms), given an IdleDeadline
-   whose timeRemaining() counts down to it, in order, those asked for
-   meanwhile waiting for the next idle period; one whose timeout has
-   passed runs with didTimeout true though nothing is idle. It had been
-   a 50 ms timer whatever was going on, told it had 10 ms left. */
+   run in idle periods, one task each, in order. A period begins when the
+   event loop has nothing due and lasts to the scheduler's next callback
+   (NV.__vitaIdleMs), at most 50 ms: what timeRemaining() counts down to.
+   One asked for by an idle callback, or by a promise job of its, waits for
+   the next period; one asked for by anything else may have this one, unless
+   the page is drawing frames, when there is one period to a frame. One
+   whose timeout has passed runs with didTimeout true though nothing is
+   idle.
+   There is one wake-up pending at a time, the soonest any of them wants.
+   Each pump used to set a timer and a task without looking whether another
+   had: a page that asks again from its callback had one more every few
+   turns, each finding the others due and so nothing idle. After a second
+   no callback ran at all, and after a minute of YouTube on a Vita they
+   were 5,000 a second and two thirds of the main thread. */
 (function(){
- var IDLE=[],LIVE={},next=1,armed=false,DL=new WeakMap(),LOOK=[4,5,7,6,9],look=0,again=false;
+ var IDLE=[],LIVE=new Map(),next=1,DL=new WeakMap(),LOOK=[4,5,7,6,9],look=0,
+  end=0,script=-1,notYet=0,tried=false,running=false,gone=0,
+  wait=0,wakeAt=0,timer=0; /* wait: 1 a task, 2 the timer, for wakeAt */
  function now(){return typeof NV.__vitaNow==='function'?NV.__vitaNow():Date.now();}
  function IdleDeadline(){throw new TypeError('Illegal constructor');}
  function dl(o){var d=DL.get(o);if(!d)throw new TypeError('Illegal invocation');return d;}
@@ -2430,44 +2441,58 @@ function scrollGo(el,x,y,how){
   {configurable:true,value:'IdleDeadline'});
  W.IdleDeadline=IdleDeadline;
  function deadline(end,t){var o=Object.create(IdleDeadline.prototype);DL.set(o,{end:end,t:t});return o;}
- function arm(ms){if(armed)return;armed=true;setTimeout(pump,ms);}
  function call(c,d){
-  delete LIVE[c.id];
+  LIVE.delete(c.id);running=true;
   try{c.f.call(undefined,d);}
-  catch(e){if(NV.__vitaReportError)NV.__vitaReportError(e);}}
+  catch(e){if(NV.__vitaReportError)NV.__vitaReportError(e);}
+  running=false;}
+ /* when c is to be looked at next */
+ function when(c){var t=c.after>notYet?c.after:notYet;return c.due<t?c.due:t;}
+ function wake(at){
+  var t=now();
+  if(wait===1||wait===2&&at>t&&at>=wakeAt)return;
+  if(wait===2)clearTimeout(timer);
+  if(at<=t){wait=1;NV.__vitaQueueTask(pump);return;}
+  wait=2;wakeAt=at;timer=setTimeout(pump,Math.ceil(at-t));}
  function pump(){
-  armed=false;
-  var list=IDLE,keep=[],i,c,t=now(),
-   free=typeof NV.__vitaIdleMs==='function'?NV.__vitaIdleMs():50,
-   end=t+Math.min(50,free),soonest=Infinity;
-  IDLE=[];
-  for(i=0;i<list.length;i++){
-   c=list[i];
-   if(!LIVE[c.id])continue;
-   if(free>=1&&now()<end)call(c,deadline(end,false));
-   else if(c.due!==undefined&&now()>=c.due)call(c,deadline(0,true));
-   else{keep.push(c);if(c.due!==undefined&&c.due<soonest)soonest=c.due;}}
-  IDLE=keep.concat(IDLE);
-  /* Looked for again as a task, which comes after what is due now: the
-     look was every 16 ms, in step with a page's own timers of that length
-     and with frames, and so always as one was due, however idle it was
-     between them, and on the Vita all that comes due in one refresh of the
-     screen runs in one round, the look first. Then a little later, and not
-     at even steps, so a busy page is not asked over and over. */
-  if(!IDLE.length)return;
-  if(!again&&NV.__vitaQueueTask){again=armed=true;NV.__vitaQueueTask(pump);return;}
-  again=false;
-  arm(Math.max(1,Math.min(LOOK[look=(look+1)%LOOK.length],soonest-now())));}
+  var i,c,t=now(),free,at=Infinity,w;
+  wait=0;
+  if(gone){IDLE=IDLE.filter(function(c){return LIVE.has(c.id);});gone=0;}
+  for(i=0;i<IDLE.length&&IDLE[i].after>t;)i++;
+  if(i<IDLE.length&&t>=end){
+   free=typeof NV.__vitaIdleMs==='function'?NV.__vitaIdleMs():50;
+   if(free>=1){end=t+Math.min(50,free);notYet=0;tried=false;}
+   /* Looked for again as a task, which comes after what is due now: a look
+      in step with a page's own timers, or with frames, comes always as one
+      is due, however idle it is between them, and on the Vita all that
+      comes due in one refresh of the screen runs in one round. Then a
+      little later, and not at even steps, so a busy page is not asked over
+      and over. */
+   else if(!tried){tried=true;notYet=t;}
+   else{tried=false;notYet=t+LOOK[look=(look+1)%LOOK.length];}}
+  if(i<IDLE.length&&t<end){
+   c=IDLE.splice(i,1)[0];
+   script=NV.__vitaScriptNo();
+   call(c,deadline(end,false));}
+  else for(i=0;i<IDLE.length;i++)if(IDLE[i].due<=t){
+   c=IDLE.splice(i,1)[0];
+   call(c,deadline(0,true));
+   break;}
+  t=now();
+  for(i=0;i<IDLE.length&&at>t;i++)if(LIVE.has(IDLE[i].id)&&(w=when(IDLE[i]))<at)at=w;
+  if(at<Infinity)wake(at);}
  W.requestIdleCallback=function requestIdleCallback(f,opts){
   var o=otherCall(this,'requestIdleCallback');if(o)return o.call(this,f,opts);
   if(typeof f!=='function')throw new TypeError("Failed to execute 'requestIdleCallback' on 'Window': The callback provided as parameter 1 is not a function.");
-  var id=next++,c={id:id,f:f},to=opts&&opts.timeout!==undefined?Number(opts.timeout):0;
-  if(to>0)c.due=now()+to;
-  IDLE.push(c);LIVE[id]=true;arm(1);
-  return id;};
+  var to=opts&&opts.timeout!==undefined?Number(opts.timeout):0,
+   c={id:next++,f:f,due:to>0?now()+to:Infinity,
+    after:frameSoon||NV.__vitaScriptNo()===script?end:0};
+  IDLE.push(c);LIVE.set(c.id,c);
+  if(!running)wake(when(c));
+  return c.id;};
  W.cancelIdleCallback=function cancelIdleCallback(id){
   var o=otherCall(this,'cancelIdleCallback');if(o)return o.call(this,id);
-  delete LIVE[id];};
+  if(LIVE.delete(Number(id)))gone++;};
  NV.__vitaOwnCalls.requestIdleCallback=W.requestIdleCallback;
  NV.__vitaOwnCalls.cancelIdleCallback=W.cancelIdleCallback;
 })();

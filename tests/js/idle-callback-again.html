@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<!--
+  Idle callbacks that ask again (VitaSurf). Each had left a timer and a task
+  of our own behind, one more every few turns, and each found the others due:
+  after a second beside any other timer no callback ran at all, while the
+  looks for an idle moment went on by the thousand, two thirds of a Vita's
+  main thread after a minute of YouTube. A callback asked for by an idle
+  callback, or by a promise job of its, waits for the next idle period, at
+  most 50 ms on; a page drawing frames has a period to a frame. The bounds
+  hold in Chrome, which gives 21 a second on a still page and 63 beside
+  frames.
+-->
+<html><head><meta charset="utf-8"><title>Idle callbacks that ask again</title></head>
+<body>
+<script>
+function ok(name, got, what) { console.log((got ? 'PASS ' : 'FAIL ') + name + (got ? '' : ': ' + what)); }
+function within(name, n, low, high) { ok(name, n >= low && n <= high, n); }
+/* how many a second, over the last part of ms, and the most time left */
+function rate(ask, ms, done) {
+	var t = performance.now(), n = 0, most = 0, late = 0;
+	requestIdleCallback(function idle(d) {
+		var p = performance.now() - t;
+		if (p > ms / 2) { n++; most = Math.max(most, d.timeRemaining()); }
+		if (d.didTimeout) late++;
+		if (p < ms) ask(function () { requestIdleCallback(idle, { timeout: 3000 }); });
+		else done(Math.round(n * 2000 / ms), most, late);
+	}, { timeout: 3000 });
+}
+var busy, drawing = false, frames = 0;
+function direct(f) { f(); }
+function order() {
+	var seq = [];
+	requestIdleCallback(function () {
+		seq.push('a');
+		Promise.resolve().then(function () { seq.push('a job'); requestIdleCallback(function () { seq.push('d'); }); });
+	});
+	requestIdleCallback(function () { seq.push('b'); });
+	requestIdleCallback(function () { seq.push('c'); });
+	setTimeout(function () {
+		ok('one task each, in order', seq.join() === 'a,a job,b,c,d', seq.join());
+		console.log('PASS end');
+	}, 300);
+}
+addEventListener('load', function () { setTimeout(function () {
+	rate(direct, 1000, function (n, most) {
+		within('asked again by itself, a still page', n, 8, 40);
+		within('with the time to the next', most, 10, 50);
+		rate(function (f) { Promise.resolve().then(f); }, 600, function (n) {
+			within('asked again by a promise job', n, 8, 40);
+			/* some work of 3 ms every 70 ms */
+			busy = setInterval(function () { for (var e = performance.now() + 3; performance.now() < e;); }, 70);
+			rate(direct, 2400, function (n, most, late) {
+				clearInterval(busy);
+				within('beside a timer, and still after a second', n, 8, 60);
+				ok('none waited for its timeout', late === 0, late);
+				drawing = true;
+				(function frame() { frames++; if (drawing) requestAnimationFrame(frame); })();
+				rate(direct, 600, function (n) {
+					within('beside frames, about one a frame', n, 15, 130);
+					var c = new MessageChannel(), then;
+					c.port1.onmessage = function () { then(); };
+					rate(function (f) { then = f; c.port2.postMessage(0); }, 600, function (n) {
+						within('and asked for by a message', n, 15, 200);
+						ok('the frames went on', frames > 20, frames);
+						drawing = false;
+						order();
+					});
+				});
+			});
+		});
+	});
+}, 200); });
+setTimeout(function () { console.log('the end of the time'); }, 9000);
+</script>
+</body></html>
