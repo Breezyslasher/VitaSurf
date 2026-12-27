@@ -2006,6 +2006,7 @@ static void style_memo_free(jsthread *thread);
 /* Persistent storage, defined with the rest of the on-disk code below. */
 static nsurl *own_address(const jsthread *t);
 static char *store_origin(const jsthread *t);
+static void script_arrived(const char *url, const uint8_t *data, size_t len);
 static void thread_sandbox(jsthread *t);
 static void store_flush_thread(jsthread *t);
 static JSValue win_vita_store_load(JSContext *ctx, JSValueConst this_val,
@@ -37384,7 +37385,7 @@ void js_initialise(void)
 	dom_vita_set_named_gain(named_gained);
 	/* each script fetched is compiled on another core as it arrives
 	   (precompile.c) */
-	vitasurf_script_fetched = precompile_offer;
+	vitasurf_script_fetched = script_arrived;
 	vita_log("qjs: QuickJS compiled as %s code",
 		 JS_InterpreterInstructionSet());
 	/* the native harness's way to the interpreter check */
@@ -38355,8 +38356,12 @@ static bool any_page_loading(void)
 	return false;
 }
 
-/* below this much of the heap free, a retired runtime goes at once */
-#define RETIRED_FREE_MIN_KB (48 * 1024)
+/* below this much of the heap free, a retired runtime goes at once: more
+ * while a large script wants room (script_wants_room) */
+#define RETIRED_FREE_BASE_KB (48u * 1024)
+static unsigned int heap_wanted_kb;
+#define RETIRED_FREE_MIN_KB (heap_wanted_kb > RETIRED_FREE_BASE_KB ? \
+			     heap_wanted_kb : RETIRED_FREE_BASE_KB)
 
 /* retired runtimes being freed a slice at a time (VitaSurf) */
 static jsheap *freeing_heaps;
@@ -38538,6 +38543,71 @@ static void heap_retired_squeeze(jsheap *except)
 	while (freeing_heaps != NULL) {
 		heap_free_now(freeing_heaps);
 	}
+}
+
+/*
+ * A script of len bytes is to be compiled, or is on its way (VitaSurf). The
+ * page being left stays on the screen until the next can be drawn, with all it
+ * holds: one YouTube page and the next do not both fit, and the second's
+ * 9.5 MB script ran out of memory halfway. With too little of the heap free
+ * for such a script, that page goes now and the window shows nothing until the
+ * next is ready.
+ */
+#define ROOM_MIN_SCRIPT (256u * 1024)
+
+static size_t room_wanted_len;
+static void script_wants_room_cb(void *p);
+
+static void script_wants_room(size_t len, bool scheduled)
+{
+	jsthread *t, *next;
+	/* as precompile.c's heap_has_room, and the page's own use of it */
+	unsigned int want = 64u * 1024 + (unsigned int)(len / 128);
+	unsigned int before;
+	bool dropped = false;
+
+	if (len < ROOM_MIN_SCRIPT || (before = vita_heap_free_kb()) >= want) {
+		return;
+	}
+	for (t = all_threads; t != NULL && !dropped; t = next) {
+		next = t->all_next;
+		/* a closed thread's window may be gone */
+		if (!t->closed && t->win != NULL) {
+			dropped = browser_window_drop_left(t->win);
+		}
+	}
+	if (!dropped && !scheduled && retired_heaps == NULL &&
+	    freeing_heaps == NULL) {
+		return;
+	}
+	if (!scheduled) {
+		/* what it held goes with its content, which not every caller
+		 * may destroy: at once if this one is let back to the
+		 * scheduler before the script runs */
+		room_wanted_len = len;
+		guit->misc->schedule(0, script_wants_room_cb, NULL);
+	} else {
+		hlcache_clean_now();
+	}
+	heap_wanted_kb = want;
+	heap_retired_squeeze(NULL);
+	heap_wanted_kb = 0;
+	vita_log("qjs: %s for a script of %u KB: %u MB of the heap free, "
+		 "%u MB before",
+		 dropped ? "the page being left was let go of" :
+			   "what closed pages left was freed",
+		 (unsigned)(len / 1024), vita_heap_free_kb() / 1024,
+		 before / 1024);
+}
+
+/* from the scheduler, as a script arrives in the middle of the caches' work */
+static void script_wants_room_cb(void *p)
+{
+	size_t len = room_wanted_len;
+
+	(void)p;
+	room_wanted_len = 0;
+	script_wants_room(len, true);
 }
 
 /*
@@ -39281,6 +39351,44 @@ static void bc_index_make_room(uint32_t bytes)
 }
 
 /**
+ * A script is here whole, fetched or from the cache (the low-level cache's
+ * vitasurf_script_fetched): compiled on a compile thread, unless the card has
+ * it compiled, by its address and length (its text is checked as it is read).
+ */
+static void script_arrived(const char *url, const uint8_t *data, size_t len)
+{
+	size_t n = len;
+
+	while (n > 0 && data[n - 1] == '\0') {
+		n--;
+	}
+	if (n >= ROOM_MIN_SCRIPT && n > room_wanted_len) {
+		room_wanted_len = n;
+		guit->misc->schedule(0, script_wants_room_cb, NULL);
+	}
+	if (n >= BC_MIN_SRC && !urldb_is_private() &&
+	    !vitasurf_cache_disabled()) {
+		char path[256];
+		struct bc_header h;
+		FILE *f;
+		bool has = false;
+
+		bc_path(path, sizeof(path), url);
+		f = fopen(path, "rb");
+		if (f != NULL) {
+			has = fread(&h, 1, sizeof(h), f) == sizeof(h) &&
+				h.magic == BC_MAGIC &&
+				h.src_len == (uint32_t)n;
+			fclose(f);
+		}
+		if (has) {
+			return;
+		}
+	}
+	precompile_offer(url, data, len);
+}
+
+/**
  * The compiled form of this source, or JS_UNDEFINED if it is not cached.
  *
  * The file is named after the URL and carries the length and hash of the
@@ -39453,6 +39561,10 @@ static JSValue bc_load_kind(JSContext *ctx, const char *url,
 #define BC_QUEUE_BUDGET   (24u * 1024 * 1024)
 #define BC_QUIET_MS       1000
 #define BC_FIRST_WAIT_MS  2000
+/* quiet or not, an entry goes to the card this long after its script was
+ * compiled: a page that plays a video runs script all the while, and none of
+ * YouTube's 10 MB was ever written */
+#define BC_LATEST_MS      45000
 
 struct bc_pending {
 	struct bc_pending *next;
@@ -39465,6 +39577,7 @@ struct bc_pending {
 	 * in its page's context */
 	JSContext *ctx;
 	JSValue val;
+	uint64_t queued_ms;
 };
 
 static struct bc_pending *bc_queue, **bc_queue_tail = &bc_queue;
@@ -39475,25 +39588,50 @@ static void bc_flush_callback(void *p);
 static bool bc_pending_serialise(struct bc_pending *q);
 
 /** Write one serialised entry to the card, beside the index. */
-static void bc_write_entry(const char *path, const struct bc_header *h,
-			   const uint8_t *out, size_t out_len, bool module)
+/** Before an entry of this many bytes is written: the one it replaces goes,
+ * and the oldest until it fits. False if there is no place for it. */
+static bool bc_write_begin(const char *path, size_t out_len)
 {
-	char tmp[264], nm[24];
-	FILE *f;
+	char nm[24];
 	struct bc_entry *e;
-	uint64_t t0 = now_ms();
 
 	snprintf(nm, sizeof(nm), "%s", strrchr(path, '/') + 1);
 	bc_index_load();
 	e = bc_index_find(nm);
 	if (e != NULL) {			/* replacing our own entry */
-		unsigned i = (unsigned)(e - bc_index);
-		bc_index_drop(i);
+		bc_index_drop((unsigned)(e - bc_index));
 	}
 	bc_index_make_room((uint32_t)out_len);
+	return bc_index_n < BC_MAX_ENTRIES;
+}
+
+/** Once it is there: its place in the index. */
+static void bc_write_end(const char *path, size_t out_len, bool module,
+			 unsigned ms)
+{
+	char nm[24];
+
+	snprintf(nm, sizeof(nm), "%s", strrchr(path, '/') + 1);
 	if (bc_index_n >= BC_MAX_ENTRIES) {
 		return;
 	}
+	snprintf(bc_index[bc_index_n].name, sizeof(bc_index[0].name), "%s", nm);
+	bc_index[bc_index_n].bytes = (uint32_t)out_len;
+	bc_index[bc_index_n].stamp = ++bc_stamp;
+	bc_index_n++;
+	bc_index_save();
+	vita_log("qjs: wrote %u KB of %s bytecode to the card in %u ms",
+		 (unsigned)(out_len / 1024), module ? "module" : "script", ms);
+}
+
+/** Write an entry here, where no compile thread will. */
+static void bc_write_entry(const char *path, const struct bc_header *h,
+			   const uint8_t *out, size_t out_len, bool module)
+{
+	char tmp[264];
+	FILE *f;
+	uint64_t t0 = now_ms();
+
 	/*
 	 * Written beside the entry and renamed over it, so a battery that
 	 * runs out mid-write leaves the old entry or no entry, never half
@@ -39517,14 +39655,7 @@ static void bc_write_entry(const char *path, const struct bc_header *h,
 		remove(tmp);
 		return;
 	}
-	snprintf(bc_index[bc_index_n].name, sizeof(bc_index[0].name), "%s", nm);
-	bc_index[bc_index_n].bytes = (uint32_t)out_len;
-	bc_index[bc_index_n].stamp = ++bc_stamp;
-	bc_index_n++;
-	bc_index_save();
-	vita_log("qjs: wrote %u KB of %s bytecode to the card in %u ms",
-		 (unsigned)(out_len / 1024), module ? "module" : "script",
-		 (unsigned)(now_ms() - t0));
+	bc_write_end(path, out_len, module, (unsigned)(now_ms() - t0));
 }
 
 /**
@@ -39532,15 +39663,34 @@ static void bc_write_entry(const char *path, const struct bc_header *h,
  */
 static void bc_flush_callback(void *p)
 {
+	/* the entry a compile thread is writing */
+	static char path[256];
+	static size_t writing;
+	static bool writing_module;
 	struct bc_pending *q;
 	uint64_t now = now_ms();
 
 	(void)p;
 	bc_flush_scheduled = false;
+	if (writing != 0) {
+		unsigned ms = 0;
+		int r = precompile_write_result(&ms);
+
+		if (r == 0) {
+			bc_flush_scheduled = true;
+			guit->misc->schedule(100, bc_flush_callback, NULL);
+			return;
+		}
+		if (r > 0) {
+			bc_write_end(path, writing, writing_module, ms);
+		}
+		writing = 0;
+	}
 	if (bc_queue == NULL) {
 		return;
 	}
-	if (now - bc_last_activity_ms < BC_QUIET_MS) {
+	if (now - bc_last_activity_ms < BC_QUIET_MS &&
+	    now - bc_queue->queued_ms < BC_LATEST_MS) {
 		bc_flush_scheduled = true;
 		guit->misc->schedule(BC_QUIET_MS / 2, bc_flush_callback, NULL);
 		return;
@@ -39555,12 +39705,21 @@ static void bc_flush_callback(void *p)
 		goto next;
 	}
 	bc_queue_bytes -= q->out_len;
-	bc_write_entry(q->path, &q->h, q->out, q->out_len,
-		       q->h.format == BC_FORMAT_MODULE);
-	free(q->out);
+	if (!bc_write_begin(q->path, q->out_len)) {
+		free(q->out);
+	} else if (precompile_write_file(q->path, &q->h, sizeof(q->h), q->out,
+					 q->out_len)) {
+		snprintf(path, sizeof(path), "%s", q->path);
+		writing = q->out_len;
+		writing_module = q->h.format == BC_FORMAT_MODULE;
+	} else {
+		bc_write_entry(q->path, &q->h, q->out, q->out_len,
+			       q->h.format == BC_FORMAT_MODULE);
+		free(q->out);
+	}
 	free(q);
 next:
-	if (bc_queue != NULL) {
+	if (bc_queue != NULL || writing != 0) {
 		bc_flush_scheduled = true;
 		guit->misc->schedule(20, bc_flush_callback, NULL);
 	}
@@ -39664,6 +39823,7 @@ static void bc_store_kind(JSContext *ctx, const char *url,
 	 * compile them again.
 	 */
 	q->ctx = ctx;
+	q->queued_ms = now_ms();
 	q->val = JS_DupValue(ctx, fn);
 	if (!later && !bc_pending_serialise(q)) {
 		free(q);
@@ -42505,6 +42665,7 @@ bool js_exec(jsthread *thread, const uint8_t *txt, size_t txtlen, const char *na
 			 name != NULL ? name : "<script>");
 		return false;
 	}
+	script_wants_room(txtlen, false);
 	/*
 	 * Give the prelude a moment before each script. It uses this to
 	 * empty any <template> the parser has read since the last one:

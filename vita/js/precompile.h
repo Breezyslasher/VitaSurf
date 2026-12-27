@@ -70,6 +70,18 @@ void precompile_module_resolved(const char *url, size_t len, uint64_t hash);
 /* the script will not be compiled from its text: let it go */
 void precompile_forget(const char *url, size_t len, uint64_t hash);
 
+/*
+ * Write a file whole on a compile thread: a header and data, beside path and
+ * then renamed over it. The data is the thread's from here on, and is freed
+ * there. One at a time; false if one is being written, or no thread is to be
+ * had, and then nothing is taken.
+ */
+bool precompile_write_file(const char *path, const void *head, size_t head_len,
+			   uint8_t *data, size_t len);
+/* 0 while it is being written, 1 once it is there, -1 if it could not be, and
+   how long that took; its answer is given once, and 1 with no write is 1 */
+int precompile_write_result(unsigned int *ms);
+
 /* what a page's report says, and its start */
 void precompile_stats_reset(void);
 void precompile_stats_log(void);

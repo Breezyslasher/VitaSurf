@@ -88,7 +88,8 @@ for f in "${files[@]}"; do
         continue
     fi
     extra=()
-    if [ "$(basename "$f")" = "qjs.c" ]; then
+    if [ "$(basename "$f")" = "qjs.c" ] ||
+       [ "$(basename "$f")" = "precompile.c" ]; then
         # what it does to ux0: paths goes to stubs.c, which maps them
         extra=(-Drename=harness_rename -Dremove=harness_remove
                -Dmkdir=harness_mkdir -Dfopen=harness_fopen)

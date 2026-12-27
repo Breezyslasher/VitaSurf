@@ -1,0 +1,75 @@
+diff --git a/content/llcache.c b/content/llcache.c
+index c83e27f..0f3f84f 100644
+--- a/content/llcache.c
++++ b/content/llcache.c
+@@ -299,6 +299,30 @@ void (*vitasurf_script_fetched)(const char *url, const uint8_t *data,
+ /* forward referenced catch up function */
+ static void llcache_users_not_caught_up(void);
+ 
++/**
++ * Hand over a script that is here whole, fetched or from the cache, to be
++ * compiled ahead of its element (VitaSurf). One from the cache had not been,
++ * so with the cache on every script was compiled as its element came to it.
++ *
++ * \param object  The object
++ * \param flags   What it was asked for with
++ */
++static void llcache_script_offer(const llcache_object *object, uint32_t flags)
++{
++	if (vitasurf_script_fetched != NULL &&
++	    object->fetch.state == LLCACHE_FETCH_COMPLETE &&
++	    object->source_data != NULL &&
++	    object->source_len > 0 &&
++	    object->fetch.post == NULL &&
++	    /* none for one off the card, where only good answers go */
++	    (object->http_code == 0 ||
++	     (object->http_code >= 200 && object->http_code < 300)) &&
++	    ((flags & LLCACHE_RETRIEVE_DEST_MASK) >>
++	     LLCACHE_RETRIEVE_DEST_SHIFT) == FETCH_DEST_SCRIPT)
++		vitasurf_script_fetched(nsurl_access(object->url),
++				object->source_data, object->source_len);
++}
++
+ 
+ /******************************************************************************
+  * Low-level cache internals						      *
+@@ -2081,6 +2105,7 @@ llcache_object_retrieve_from_cache(nsurl *url,
+ 			 * persistent store
+ 			 */
+ 			*result = newest;
++			llcache_script_offer(newest, flags);
+ 
+ 			return NSERROR_OK;
+ 		}
+@@ -3394,7 +3419,13 @@ static void llcache_fetch_callback(const fetch_msg *msg, void *p)
+ 
+ 	case FETCH_NOTMODIFIED:
+ 		/* Conditional request determined that cached object is fresh */
++	{
++		uint32_t flags = object->fetch.flags;
++
+ 		error = llcache_fetch_notmodified(object, &object);
++		if (error == NSERROR_OK)
++			llcache_script_offer(object, flags);
++	}
+ 		break;
+ 
+ 	/* Normal 2xx state machine */
+@@ -3436,16 +3467,7 @@ static void llcache_fetch_callback(const fetch_msg *msg, void *p)
+ 
+ 		llcache_object_cache_update(object);
+ 
+-		/* a script, to be compiled ahead of its element (VitaSurf) */
+-		if (vitasurf_script_fetched != NULL &&
+-		    object->source_len > 0 &&
+-		    object->fetch.post == NULL &&
+-		    object->http_code >= 200 && object->http_code < 300 &&
+-		    ((object->fetch.flags & LLCACHE_RETRIEVE_DEST_MASK) >>
+-		     LLCACHE_RETRIEVE_DEST_SHIFT) == FETCH_DEST_SCRIPT)
+-			vitasurf_script_fetched(nsurl_access(object->url),
+-					object->source_data,
+-					object->source_len);
++		llcache_script_offer(object, object->fetch.flags);
+ 
+ 		/* record when the fetch finished */
+ 		object->cache.fin_time = time(NULL);

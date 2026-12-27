@@ -39,6 +39,7 @@
 
 #include <stdbool.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -699,6 +700,63 @@ static void worker_compile(struct pc_worker *w, struct pc_job *j)
 		JS_FreeValue(w->ctx, fn);
 }
 
+/* the one file being written (precompile_write_file) */
+#define PC_WRITE_PATH 256
+#define PC_WRITE_HEAD 64
+#define PC_WRITE_STEP (256u * 1024)
+static struct {
+	enum { PW_NONE, PW_QUEUED, PW_RUNNING, PW_DONE, PW_FAILED } state;
+	char path[PC_WRITE_PATH];
+	uint8_t head[PC_WRITE_HEAD];
+	size_t head_len;
+	uint8_t *data;
+	size_t len;
+	uint32_t ms;
+} pc_write;
+
+/* on a worker, which has set the state to PW_RUNNING */
+static void worker_write_file(void)
+{
+	char tmp[PC_WRITE_PATH + 8];
+	uint32_t t0 = pc_now();
+	size_t at = 0;
+	bool ok;
+	FILE *f;
+
+	/* as bc_write_entry: beside it, and renamed over it when whole */
+	snprintf(tmp, sizeof(tmp), "%s.new", pc_write.path);
+	f = fopen(tmp, "wb");
+	ok = f != NULL;
+	if (f != NULL) {
+		/* the pieces are large, so no buffer between */
+		setvbuf(f, NULL, _IONBF, 0);
+		ok = fwrite(pc_write.head, 1, pc_write.head_len, f) ==
+			pc_write.head_len;
+		while (ok && at < pc_write.len) {
+			size_t n = pc_write.len - at;
+
+			if (n > PC_WRITE_STEP)
+				n = PC_WRITE_STEP;
+			ok = fwrite(pc_write.data + at, 1, n, f) == n;
+			at += n;
+		}
+		if (fclose(f) != 0)
+			ok = false;
+		if (ok) {
+			remove(pc_write.path);
+			ok = rename(tmp, pc_write.path) == 0;
+		}
+		if (!ok)
+			remove(tmp);
+	}
+	free(pc_write.data);
+	pc_lock();
+	pc_write.data = NULL;
+	pc_write.ms = pc_now() - t0;
+	pc_write.state = ok ? PW_DONE : PW_FAILED;
+	pc_unlock();
+}
+
 #ifdef __vita__
 static int worker_main(SceSize args, void *argp)
 #else
@@ -714,7 +772,7 @@ static void *worker_main(void *argp)
 #endif
 	for (;;) {
 		struct pc_job *j, *next = NULL;
-		bool more = false;
+		bool more = false, write = false;
 
 		/* a second pass waiting goes on without a new offer */
 		if (w->deep_list == NULL)
@@ -732,8 +790,18 @@ static void *worker_main(void *argp)
 			next->state = PC_RUNNING;
 			next->started_ms = pc_now();
 			next->worker = w->index + 1;
+		} else if (pc_write.state == PW_QUEUED) {
+			pc_write.state = PW_RUNNING;
+			write = true;
 		}
 		pc_unlock();
+		if (write) {
+			/* and round again for what came meanwhile */
+			worker_write_file();
+			if (w->deep_list == NULL)
+				pc_signal();
+			continue;
+		}
 #ifndef __vita__
 		/* the harness's compile threads made as slow as the Vita's
 		 * against its network, for the tests of the page waiting */
@@ -846,6 +914,50 @@ static bool worker_start(void)
 	vita_log("qjs: scripts are compiled on other cores as they arrive, "
 		 "by %d threads", pc_threads);
 	return true;
+}
+
+/* exported interface documented in precompile.h */
+bool precompile_write_file(const char *path, const void *head, size_t head_len,
+			   uint8_t *data, size_t len)
+{
+	bool taken = false;
+
+	if (strlen(path) >= PC_WRITE_PATH || head_len > PC_WRITE_HEAD ||
+	    getenv("VITASURF_NO_PRECOMPILE") != NULL || !worker_start())
+		return false;
+	pc_lock();
+	if (pc_write.state == PW_NONE) {
+		strcpy(pc_write.path, path);
+		memcpy(pc_write.head, head, head_len);
+		pc_write.head_len = head_len;
+		pc_write.data = data;
+		pc_write.len = len;
+		pc_write.state = PW_QUEUED;
+		taken = true;
+	}
+	pc_unlock();
+	if (taken)
+		pc_signal();
+	return taken;
+}
+
+/* exported interface documented in precompile.h */
+int precompile_write_result(unsigned int *ms)
+{
+	int r = 1;
+
+	if (!pc_started)
+		return 1;
+	pc_lock();
+	if (pc_write.state == PW_QUEUED || pc_write.state == PW_RUNNING) {
+		r = 0;
+	} else if (pc_write.state != PW_NONE) {
+		r = pc_write.state == PW_DONE ? 1 : -1;
+		*ms = pc_write.ms;
+		pc_write.state = PW_NONE;
+	}
+	pc_unlock();
+	return r;
 }
 
 /* with the lock held: let go of what has waited too long, and of the
