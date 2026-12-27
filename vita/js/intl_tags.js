@@ -181,19 +181,26 @@ NV.__vitaIntlTags = function (W, N, C, X) {
 			return RULES[lang];
 		out = RULES[lang] = [];
 		l = data('aliases').l;
-		/* the table's keys by their language, read once (VitaSurf):
-		 * each language had walked and lowercased every key, and a
-		 * page listing languages asks about hundreds */
+		/* the table's keys that are more than a language, by it, read
+		 * once (VitaSurf): all but a few are the language alone, which
+		 * the table answers for, and splitting and lowercasing every
+		 * one was a sixth of the script of YouTube's first seconds */
 		if (!BY_LANG) {
 			BY_LANG = Object.create(null);
-			for (k in l) if (HAS.call(l, k)) {
-				kl = k.toLowerCase();
-				p = kl.split('-', 1)[0];
+			for (k in l) {
+				if (k.length <= 3 || k.indexOf('-') < 0 ||
+				    !HAS.call(l, k))
+					continue;
+				p = k.slice(0, k.indexOf('-')).toLowerCase();
 				(BY_LANG[p] || (BY_LANG[p] = [])).push(k);
 			}
 		}
-		for (var ki = 0, keys = BY_LANG[lang.split('-', 1)[0]] || [];
-		     ki < keys.length; ki++) {
+		p = lang.split('-', 1)[0];
+		var keys = BY_LANG[p] || [];
+
+		if (HAS.call(l, p))
+			keys = [p].concat(keys);
+		for (var ki = 0; ki < keys.length; ki++) {
 			k = keys[ki];
 			kl = k.toLowerCase();
 			if (kl !== lang && kl.lastIndexOf(lang + '-', 0) !== 0)

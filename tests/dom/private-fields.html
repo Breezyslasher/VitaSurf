@@ -1,0 +1,69 @@
+<!doctype html><meta charset="utf-8"><title>The browser's own fields</title>
+<body><div id="d" class="a b"></div><script>
+/* The browser's script keeps its state on the objects it gives a page. The
+   page sees none of it, and a field the page sets there is its own: a script
+   that watches requests keeps `_id` or `_url` on each XMLHttpRequest. The
+   answers are Chrome's. */
+function t(name, got, want) {
+  got = String(got); want = String(want);
+  console.log((got === want ? 'PASS ' : 'FAIL ') + name + (got === want ? '' : ': ' + got + ', not ' + want));
+}
+function under(o) {
+  return Reflect.ownKeys(o).filter(function (k) {
+    return typeof k === 'string' && !/^__(proto|define|lookup)/.test(k) && /^[_\W]/.test(k); });
+}
+var found = [];
+Object.getOwnPropertyNames(window).forEach(function (n) {
+  var C;
+  if (!/^[A-Z]/.test(n)) return;
+  try { C = window[n]; } catch (e) { return; }
+  if (typeof C !== 'function' || n === 'RegExp') return;
+  if (under(C).length) found.push(n);
+  if (C.prototype && under(C.prototype).length) found.push(n + '.prototype');
+});
+t('no interface shows one', found, '');
+var d = document.getElementById('d'), xhr = new XMLHttpRequest(), names = ['_id', '_body', '_sent', '_h', '_m',
+  '_u', '_e', '_a', '_t', '_v', '_cb', '_records', '_phase', '_rules', '_text', '_q', '__m', '__s', '_name', '_message'];
+var made = {xhr: xhr, event: new Event('x'), list: d.classList, blob: new Blob(['abc']), attr: d.getAttributeNode('class'),
+  sheet: new CSSStyleSheet(), exception: new DOMException('m', 'AbortError'), form: new FormData(),
+  observer: new MutationObserver(function () {}), port: new MessageChannel().port1, style: d.style};
+Object.keys(made).forEach(function (k) {
+  var o = made[k];
+  t(k + ' shows none', under(o), '');
+  t(k + ' has none by name', names.filter(function (n) { return n in o; }), '');
+});
+/* the page's own, on objects the browser then uses */
+names.forEach(function (n) { Object.keys(made).forEach(function (k) { made[k][n] = 'page'; }); });
+t('the page\'s are kept', names.every(function (n) { return xhr[n] === 'page' && made.event[n] === 'page'; }), true);
+t('and are its own', Object.keys(made.blob).length, names.length);
+d.classList.add('c');
+t('a class list works', d.className + d.classList.length, 'a b c3');
+t('an exception does', made.exception.name + made.exception.message + made.exception.code, 'AbortErrorm20');
+t('an attribute does', made.attr.name + made.attr.value, 'classa b c');
+made.sheet.replaceSync('a { color: red }');
+t('a sheet does', made.sheet.cssRules.length, 1);
+made.form.append('k', 'v');
+t('a form does', made.form.get('k'), 'v');
+var heard = 0;
+d.addEventListener('x', function (e) { heard = e.eventPhase; });
+d.dispatchEvent(made.event);
+t('an event does', heard + ',' + made.event.eventPhase, '2,0');
+xhr.open('GET', 'data:text/plain,hello');
+xhr.setRequestHeader('X-A', 'b');
+xhr.onload = function () { t('a request does', xhr.status + xhr.responseText + xhr._body, '200hellopage'); };
+xhr.onerror = function () { t('a request does', 'an error', ''); };
+xhr.send();
+/* attributes on their interfaces, statics where they belong */
+var e = new DOMException('m', 'NotFoundError');
+t('an exception\'s attributes', ['name', 'message', 'code'].map(function (k) {
+  return e.hasOwnProperty(k) + '' + DOMException.prototype.hasOwnProperty(k); }), 'falsetrue,falsetrue,falsetrue');
+e.name = 'zz';
+t('are read-only', e.name + JSON.stringify(e), 'NotFoundError{}');
+t('and no prototype\'s', (function () { try { return DOMException.prototype.name; } catch (x) { return x.name; } })(), 'TypeError');
+t('a list\'s length', d.classList.hasOwnProperty('length') + '' + DOMTokenList.prototype.hasOwnProperty('length'), 'falsetrue');
+var held = d.classList;
+d.className = 'x';
+t('of a held list', held.length, 1);
+t('supports is a script\'s', HTMLScriptElement.hasOwnProperty('supports') + '' + ('supports' in HTMLDivElement) + HTMLScriptElement.supports('module'), 'truefalsetrue');
+t('constants are Node\'s', HTMLDivElement.hasOwnProperty('ELEMENT_NODE') + '' + HTMLDivElement.ELEMENT_NODE + Node.hasOwnProperty('ELEMENT_NODE'), 'false1true');
+</script>

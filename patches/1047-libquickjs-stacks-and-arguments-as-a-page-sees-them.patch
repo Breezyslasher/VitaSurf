@@ -1,0 +1,560 @@
+diff --git a/quickjs.c b/quickjs.c
+index e81af50..ccba04f 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -626,8 +626,10 @@ struct JSContext {
+     JSValue native_error_proto[JS_NATIVE_ERROR_COUNT];
+     JSValue error_ctor;
+     JSValue error_back_trace;
+-    JSValue error_prepare_stack;
+-    JSValue error_stack_trace_limit;
++    JSAtom page_name; /* VitaSurf: see JS_SetPageName */
++    /* names of Error's options (VitaSurf); an atom of quickjs-atom.h would
++       move those the built-ins' bytecode was compiled with */
++    JSAtom stack_limit_name, stack_prepare_name;
+     JSValue iterator_ctor;
+     JSValue iterator_ctor_getset;
+     JSValue iterator_proto;
+@@ -923,7 +925,9 @@ typedef struct JSFunctionBytecode {
+     uint8_t arguments_allowed : 1;
+     uint8_t backtrace_barrier : 1; /* stop backtrace on this function */
+     uint8_t own_setter : 1; /* VitaSurf: see JS_SetOwnSetter */
+-    /* XXX: 4 bits available */
++    uint8_t no_min_args : 1; /* VitaSurf: see JS_RequireArgs */
++    /* XXX: 3 bits available */
++    uint8_t min_args; /* VitaSurf: see JS_RequireArgs */
+     uint8_t *byte_code_buf; /* (self pointer) */
+     int byte_code_len;
+     JSAtom func_name;
+@@ -1348,7 +1352,8 @@ struct JSObject {
+             JSContext *realm;
+             JSCFunctionType c_function;
+             uint8_t length;
+-            uint8_t cproto;
++            uint8_t cproto : 4;
++            uint8_t min_args : 4; /* VitaSurf: see JS_RequireArgs */
+             int16_t magic;
+         } cfunc;
+         /* array part for fast arrays and typed arrays */
+@@ -2999,9 +3004,9 @@ JSContext *JS_NewContextRaw(JSRuntime *rt)
+     ctx->legacy_str = JS_UNDEFINED;
+     ctx->promise_ctor = JS_NULL;
+     ctx->error_ctor = JS_NULL;
++    ctx->stack_limit_name = JS_NewAtom(ctx, "stackTraceLimit");
++    ctx->stack_prepare_name = JS_NewAtom(ctx, "prepareStackTrace");
+     ctx->error_back_trace = JS_UNDEFINED;
+-    ctx->error_prepare_stack = JS_UNDEFINED;
+-    ctx->error_stack_trace_limit = js_int32(10);
+     init_list_head(&ctx->loaded_modules);
+ 
+     if (JS_AddIntrinsicBasicObjects(ctx)) {
+@@ -3128,8 +3133,6 @@ static void JS_MarkContext(JSRuntime *rt, JSContext *ctx,
+     }
+     JS_MarkValue(rt, ctx->error_ctor, mark_func);
+     JS_MarkValue(rt, ctx->error_back_trace, mark_func);
+-    JS_MarkValue(rt, ctx->error_prepare_stack, mark_func);
+-    JS_MarkValue(rt, ctx->error_stack_trace_limit, mark_func);
+     for(i = 0; i < rt->class_count; i++) {
+         JS_MarkValue(rt, ctx->class_proto[i], mark_func);
+     }
+@@ -3218,8 +3221,9 @@ void JS_FreeContext(JSContext *ctx)
+     }
+     JS_FreeValue(ctx, ctx->error_ctor);
+     JS_FreeValue(ctx, ctx->error_back_trace);
+-    JS_FreeValue(ctx, ctx->error_prepare_stack);
+-    JS_FreeValue(ctx, ctx->error_stack_trace_limit);
++    JS_FreeAtom(ctx, ctx->page_name);
++    JS_FreeAtom(ctx, ctx->stack_limit_name);
++    JS_FreeAtom(ctx, ctx->stack_prepare_name);
+     for(i = 0; i < rt->class_count; i++) {
+         JS_FreeValue(ctx, ctx->class_proto[i]);
+     }
+@@ -6952,6 +6956,7 @@ JSValue JS_NewCFunction3(JSContext *ctx, JSCFunction *func,
+     p->u.cfunc.c_function.generic = func;
+     p->u.cfunc.length = length;
+     p->u.cfunc.cproto = cproto;
++    p->u.cfunc.min_args = 0;
+     p->u.cfunc.magic = magic;
+     p->is_constructor = (cproto == JS_CFUNC_constructor ||
+                          cproto == JS_CFUNC_constructor_magic ||
+@@ -6984,11 +6989,17 @@ JSValue JS_NewCFunction2(JSContext *ctx, JSCFunction *func,
+ typedef struct JSCFunctionDataRecord {
+     JSCFunctionData *func;
+     uint8_t length;
+-    uint8_t data_len;
++    uint8_t data_len : 7;
++    uint8_t needs_args : 1; /* VitaSurf: see JS_RequireArgs */
+     uint16_t magic;
+     JSValue data[];
+ } JSCFunctionDataRecord;
+ 
++static bool js_page_calls(JSContext *ctx);
++static int js_own_length(JSObject *p);
++static JSValue js_too_few_args(JSContext *ctx, JSValueConst func,
++                               JSValueConst this_val, int min, int argc);
++
+ static void js_c_function_data_finalizer(JSRuntime *rt, JSValueConst val)
+ {
+     JSCFunctionDataRecord *s = JS_GetOpaque(val, JS_CLASS_C_FUNCTION_DATA);
+@@ -7034,6 +7045,12 @@ static JSValue js_call_c_function_data(JSContext *ctx, JSValueConst func_obj,
+     arg_buf = argv;
+     arg_count = s->length;
+     if (unlikely(argc < arg_count)) {
++        if (s->needs_args && js_page_calls(ctx)) {
++            int min = js_own_length(JS_VALUE_GET_OBJ(func_obj));
++
++            if (argc < min)
++                return js_too_few_args(ctx, func_obj, this_val, min, argc);
++        }
+         stack_size = arg_count * sizeof(arg_buf[0]);
+         if (js_check_stack_overflow(rt, stack_size))
+             return JS_ThrowStackOverflow(ctx);
+@@ -7083,6 +7100,7 @@ JSValue JS_NewCFunctionData2(JSContext *ctx, JSCFunctionData *func,
+     s->func = func;
+     s->length = length;
+     s->data_len = data_len;
++    s->needs_args = 0;
+     s->magic = magic;
+     for(i = 0; i < data_len; i++)
+         s->data[i] = js_dup(data[i]);
+@@ -8951,6 +8969,68 @@ static void bt_put_atom(JSContext *ctx, DynBuf *d, JSAtom atom)
+     JS_FreeCString(ctx, c);
+ }
+ 
++static bool js_own_code(JSContext *ctx, const JSFunctionBytecode *b);
++
++/* VitaSurf: see quickjs.h */
++void JS_SetPageName(JSContext *ctx, const char *name)
++{
++    JSAtom a = JS_NewAtom(ctx, name);
++
++    if (a == JS_ATOM_NULL) {
++        JS_FreeValue(ctx, JS_GetException(ctx));
++        return;
++    }
++    JS_FreeAtom(ctx, ctx->page_name);
++    ctx->page_name = a;
++}
++
++/* VitaSurf: the file a function's code is from, as a page is told it: its
++ * inline scripts are the page's own */
++static JSAtom js_shown_file(JSContext *ctx, const JSFunctionBytecode *b)
++{
++    JSAtomStruct *a;
++
++    if (!b->realm || b->realm->page_name == JS_ATOM_NULL ||
++        b->filename == JS_ATOM_NULL || __JS_AtomIsTaggedInt(b->filename))
++        return b->filename;
++    a = ctx->rt->atom_array[b->filename];
++    return !a->is_wide_char && a->len == 15 &&
++        !memcmp(str8(a), "?inline script?", 15) ? b->realm->page_name :
++        b->filename;
++}
++
++/* VitaSurf: what a page has as one of Error's stack options, a value of its
++ * own: an accessor's is not asked for */
++static JSValueConst js_error_option(JSContext *ctx, JSAtom name)
++{
++    JSProperty *pr;
++    JSShapeProperty *prs;
++
++    if (JS_VALUE_GET_TAG(ctx->error_ctor) != JS_TAG_OBJECT)
++        return JS_UNDEFINED;
++    prs = find_own_property(&pr, JS_VALUE_GET_OBJ(ctx->error_ctor), name);
++    if (!prs || (prs->flags & JS_PROP_TMASK) != JS_PROP_NORMAL)
++        return JS_UNDEFINED;
++    return pr->u.value;
++}
++
++/* VitaSurf: whether a frame is the browser's own work, its script or a native
++ * that script called, and so in no stack a page is shown: what a page calls
++ * is not written in script as far as it can tell */
++static bool js_own_frame(JSContext *ctx, JSStackFrame *sf)
++{
++    for (; sf; sf = sf->prev_frame) {
++        JSObject *p;
++
++        if (JS_VALUE_GET_TAG(sf->cur_func) != JS_TAG_OBJECT)
++            return false;
++        p = JS_VALUE_GET_OBJ(sf->cur_func);
++        if (js_class_has_bytecode(p->class_id))
++            return js_own_code(ctx, p->u.func.function_bytecode);
++    }
++    return false;
++}
++
+ static void build_backtrace(JSContext *ctx, JSValueConst error_val,
+                             JSValueConst filter_func, const char *filename,
+                             int line_num, int col_num, int backtrace_flags)
+@@ -8965,33 +9045,34 @@ static void build_backtrace(JSContext *ctx, JSValueConst error_val,
+     JSCallSiteData csd[64];
+     uint32_t i;
+     double d;
++    JSValueConst limit;
+     int stack_trace_limit;
+ 
+     rt = ctx->rt;
+     if (rt->in_build_stack_trace)
+         return;
++    /* a number, or no stack at all (VitaSurf), as V8 has it */
++    limit = js_error_option(ctx, ctx->stack_limit_name);
++    if (JS_VALUE_GET_TAG(limit) == JS_TAG_INT)
++        d = JS_VALUE_GET_INT(limit);
++    else if (JS_TAG_IS_FLOAT64(JS_VALUE_GET_TAG(limit)))
++        d = JS_VALUE_GET_FLOAT64(limit);
++    else if (JS_IsNull(ctx->error_ctor))
++        d = 10; /* the realm is being made */
++    else
++        return;
+     rt->in_build_stack_trace = true;
+     /* held (VitaSurf): error_val is often the pending exception, and an
+        allocation failing below throws out of memory over it, which freed
+        it while it was still to be given its stack */
+     error_hold = js_dup(error_val);
+ 
+-    // Save exception because conversion to double may fail.
+-    saved_exception = JS_GetException(ctx);
+-
+-    // Extract stack trace limit.
+-    // Ignore error since it sets d to NAN anyway.
+-    // coverity[check_return]
+-    JS_ToFloat64(ctx, &d, ctx->error_stack_trace_limit);
+     if (isnan(d) || d < 0.0)
+         stack_trace_limit = 0;
+     else if (d > INT32_MAX)
+         stack_trace_limit = INT32_MAX;
+     else
+-        stack_trace_limit = fabs(d);
+-
+-    // Restore current exception.
+-    JS_Throw(ctx, saved_exception);
++        stack_trace_limit = d;
+     saved_exception = JS_UNINITIALIZED;
+ 
+     stack_trace_limit = min_int(stack_trace_limit, countof(csd));
+@@ -9001,7 +9082,7 @@ static void build_backtrace(JSContext *ctx, JSValueConst error_val,
+     i = 0;
+ 
+     if (!JS_IsNull(ctx->error_ctor)) {
+-        prepare = js_dup(ctx->error_prepare_stack);
++        prepare = js_dup(js_error_option(ctx, ctx->stack_prepare_name));
+         has_prepare = JS_IsFunction(ctx, prepare);
+     }
+ 
+@@ -9050,6 +9131,8 @@ static void build_backtrace(JSContext *ctx, JSValueConst error_val,
+             backtrace_flags &= ~JS_BACKTRACE_FLAG_SKIP_FIRST_LEVEL;
+             continue;
+         }
++        if (js_own_frame(ctx, sf))
++            continue;
+ 
+         p = JS_VALUE_GET_OBJ(sf->cur_func);
+         b = NULL;
+@@ -9075,7 +9158,7 @@ static void build_backtrace(JSContext *ctx, JSValueConst error_val,
+                 line_num1 = find_line_num(ctx, b, pc, &col_num1);
+                 dbuf_putstr(&dbuf, " (");
+                 if (b->filename)
+-                    bt_put_atom(ctx, &dbuf, b->filename);
++                    bt_put_atom(ctx, &dbuf, js_shown_file(ctx, b));
+                 else
+                     dbuf_putstr(&dbuf, "<null>");
+                 if (line_num1 != -1) {
+@@ -11435,6 +11518,148 @@ static inline bool js_is_own_setter(JSObject *p)
+         p->u.func.function_bytecode->own_setter;
+ }
+ 
++static JSValue js_function_call(JSContext *ctx, JSValueConst this_val,
++                                int argc, JSValueConst *argv);
++
++/* VitaSurf: whether a page's script makes the call being begun, by itself or
++ * through its call(), apply() or Reflect.apply() */
++static bool js_page_calls(JSContext *ctx)
++{
++    JSStackFrame *sf;
++
++    for (sf = ctx->rt->current_stack_frame; sf; sf = sf->prev_frame) {
++        JSObject *p;
++
++        if (JS_VALUE_GET_TAG(sf->cur_func) != JS_TAG_OBJECT)
++            return false;
++        p = JS_VALUE_GET_OBJ(sf->cur_func);
++        if (js_class_has_bytecode(p->class_id))
++            return !js_own_code(ctx, p->u.func.function_bytecode);
++        if (p->class_id != JS_CLASS_C_FUNCTION ||
++            (p->u.cfunc.c_function.generic != js_function_call &&
++             p->u.cfunc.c_function.generic_magic != js_function_apply))
++            return false;
++    }
++    return false;
++}
++
++/* VitaSurf: a function's own length, 0 if it has none that is a number */
++static int js_own_length(JSObject *p)
++{
++    JSProperty *pr;
++    JSShapeProperty *prs = find_own_property(&pr, p, JS_ATOM_length);
++
++    return prs && (prs->flags & JS_PROP_TMASK) == JS_PROP_NORMAL &&
++        JS_VALUE_GET_TAG(pr->u.value) == JS_TAG_INT ?
++        JS_VALUE_GET_INT(pr->u.value) : 0;
++}
++
++/* VitaSurf: the interface a member called on this_val is of, by the object
++ * that holds func under its name: what that object's own or inherited tag
++ * says, or a function's name for a static one; undefined if there is none */
++static JSValueConst js_member_home(JSContext *ctx, JSValueConst func,
++                                   JSValueConst this_val, JSAtom name)
++{
++    JSObject *p;
++    JSProperty *pr;
++    JSShapeProperty *prs;
++    bool held = false;
++
++    if (JS_VALUE_GET_TAG(this_val) != JS_TAG_OBJECT)
++        this_val = ctx->global_obj;
++    for (p = JS_VALUE_GET_OBJ(this_val); p; p = p->shape->proto) {
++        if (!held) {
++            prs = find_own_property(&pr, p, name);
++            if (!prs || (prs->flags & JS_PROP_TMASK) != JS_PROP_NORMAL ||
++                JS_VALUE_GET_TAG(pr->u.value) != JS_TAG_OBJECT ||
++                JS_VALUE_GET_OBJ(pr->u.value) != JS_VALUE_GET_OBJ(func))
++                continue;
++            held = true;
++        }
++        prs = find_own_property(&pr, p, JS_IsFunction(ctx, JS_MKPTR(JS_TAG_OBJECT, p)) ?
++                                JS_ATOM_name : JS_ATOM_Symbol_toStringTag);
++        if (prs && (prs->flags & JS_PROP_TMASK) == JS_PROP_NORMAL &&
++            JS_VALUE_GET_TAG(pr->u.value) == JS_TAG_STRING)
++            return pr->u.value;
++    }
++    return JS_UNDEFINED;
++}
++
++static JSValue js_too_few_args(JSContext *ctx, JSValueConst func,
++                               JSValueConst this_val, int min, int argc)
++{
++    JSValue name = JS_GetProperty(ctx, func, JS_ATOM_name), r;
++    JSValueConst home = JS_UNDEFINED;
++    const char *s, *h = NULL;
++    JSAtom atom;
++
++    if (JS_IsException(name))
++        return name;
++    s = JS_ToCString(ctx, name);
++    atom = JS_ValueToAtom(ctx, name);
++    JS_FreeValue(ctx, name);
++    if (atom != JS_ATOM_NULL)
++        home = js_member_home(ctx, func, this_val, atom);
++    JS_FreeAtom(ctx, atom);
++    if (!JS_IsUndefined(home))
++        h = JS_ToCString(ctx, home);
++    /* as Chrome words it */
++    r = JS_ThrowTypeError(ctx, "Failed to execute '%s'%s%s%s: %d argument%s "
++                          "required, but only %d present.", s ? s : "",
++                          h ? " on '" : "", h ? h : "", h ? "'" : "", min,
++                          min > 1 ? "s" : "", argc);
++    JS_FreeCString(ctx, s);
++    JS_FreeCString(ctx, h);
++    return r;
++}
++
++/* VitaSurf: see quickjs.h */
++void JS_RequireArgs(JSContext *ctx, JSValueConst func, int n)
++{
++    JSObject *p;
++
++    if (JS_VALUE_GET_TAG(func) != JS_TAG_OBJECT || n < 0 || n > 15)
++        return;
++    p = JS_VALUE_GET_OBJ(func);
++    if (p->class_id == JS_CLASS_BYTECODE_FUNCTION &&
++        js_own_code(ctx, p->u.func.function_bytecode)) {
++        JSFunctionBytecode *b = p->u.func.function_bytecode;
++
++        /* one function's code may be many members, each needing its own
++           number, which is its length: here is the most any needs, and none
++           for good once one of them is let take fewer */
++        if (n == 0)
++            b->no_min_args = 1, b->min_args = 0;
++        else if (!b->no_min_args && b->min_args < n)
++            b->min_args = n;
++    } else if (p->class_id == JS_CLASS_C_FUNCTION_DATA) {
++        JSCFunctionDataRecord *d = JS_GetOpaque(func, JS_CLASS_C_FUNCTION_DATA);
++
++        if (d) {
++            d->needs_args = n > 0;
++            if (d->length < n)
++                d->length = n;
++        }
++    } else if (p->class_id == JS_CLASS_C_FUNCTION && !p->is_constructor) {
++        p->u.cfunc.min_args = n;
++        if (p->u.cfunc.length < n)
++            p->u.cfunc.length = n;
++    }
++}
++
++/* VitaSurf: see quickjs.h */
++void JS_RequireArgsOf(JSContext *ctx, JSValueConst obj, JSAtom name, int n)
++{
++    JSProperty *pr;
++    JSShapeProperty *prs;
++
++    if (JS_VALUE_GET_TAG(obj) != JS_TAG_OBJECT)
++        return;
++    prs = find_own_property(&pr, JS_VALUE_GET_OBJ(obj), name);
++    if (prs && (prs->flags & JS_PROP_TMASK) == JS_PROP_NORMAL)
++        JS_RequireArgs(ctx, pr->u.value, n);
++}
++
+ /* VitaSurf: see quickjs.h */
+ void JS_SetOwnSetter(JSContext *ctx, JSValueConst func)
+ {
+@@ -13551,6 +13776,18 @@ void JS_NameMembers(JSContext *ctx, JSValueConst obj, bool global)
+         js_make_method(ctx, v);
+         if (js_name_member(ctx, v, atom, ""))
+             return;
++        if (atom != JS_ATOM_toString) {
++            JSProperty *lpr;
++            JSShapeProperty *lprs = find_own_property(&lpr,
++                                                      JS_VALUE_GET_OBJ(v),
++                                                      JS_ATOM_length);
++
++            /* its length is how many arguments it needs */
++            if (lprs && (lprs->flags & JS_PROP_TMASK) == JS_PROP_NORMAL &&
++                JS_VALUE_GET_TAG(lpr->u.value) == JS_TAG_INT &&
++                JS_VALUE_GET_INT(lpr->u.value) > 0)
++                JS_RequireArgs(ctx, v, JS_VALUE_GET_INT(lpr->u.value));
++        }
+         /* an iterator is not enumerable, as every other member is */
+         if ((prs->flags & JS_PROP_ENUMERABLE) &&
+             (prs->flags & JS_PROP_CONFIGURABLE) &&
+@@ -19577,6 +19814,19 @@ static JSValue js_call_c_function(JSContext *ctx, JSValueConst func_obj,
+     arg_buf = argv;
+ 
+     if (unlikely(argc < arg_count)) {
++        if (argc < p->u.cfunc.min_args) {
++            /* asked of what called it, whose frame is the one before */
++            bool page;
++
++            rt->current_stack_frame = prev_sf;
++            page = js_page_calls(ctx);
++            if (page) {
++                ret_val = js_too_few_args(ctx, func_obj, this_obj,
++                                          p->u.cfunc.min_args, argc);
++                return ret_val;
++            }
++            rt->current_stack_frame = sf;
++        }
+         /* ensure that at least argc_count arguments are readable */
+         arg_buf = alloca(sizeof(arg_buf[0]) * arg_count);
+         for(i = 0; i < argc; i++)
+@@ -20203,6 +20453,11 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
+         if (!b)
+             return JS_EXCEPTION;
+     }
++    if (unlikely(argc < b->min_args) &&
++        !(flags & JS_CALL_FLAG_CONSTRUCTOR) &&
++        argc < js_own_length(p) && js_page_calls(caller_ctx))
++        return js_too_few_args(caller_ctx, func_obj, this_obj,
++                               js_own_length(p), argc);
+ 
+     if (unlikely(argc < b->arg_count || (flags & JS_CALL_FLAG_COPY_ARGV))) {
+         arg_allocated_size = b->arg_count;
+@@ -49709,45 +49964,6 @@ static JSValue js_error_isError(JSContext *ctx, JSValueConst this_val,
+     return js_bool(JS_IsError(argv[0]));
+ }
+ 
+-static JSValue js_error_get_stackTraceLimit(JSContext *ctx, JSValueConst this_val)
+-{
+-    JSValue val;
+-
+-    val = JS_ToObject(ctx, this_val);
+-    if (JS_IsException(val))
+-        return val;
+-    JS_FreeValue(ctx, val);
+-    return js_dup(ctx->error_stack_trace_limit);
+-}
+-
+-static JSValue js_error_set_stackTraceLimit(JSContext *ctx, JSValueConst this_val, JSValueConst value)
+-{
+-    if (JS_IsUndefined(this_val) || JS_IsNull(this_val))
+-        return JS_ThrowTypeErrorNotAnObject(ctx);
+-    ctx->error_stack_trace_limit = js_dup(value);
+-    return JS_UNDEFINED;
+-}
+-
+-static JSValue js_error_get_prepareStackTrace(JSContext *ctx, JSValueConst this_val)
+-{
+-    JSValue val;
+-
+-    val = JS_ToObject(ctx, this_val);
+-    if (JS_IsException(val))
+-        return val;
+-    JS_FreeValue(ctx, val);
+-    return js_dup(ctx->error_prepare_stack);
+-}
+-
+-static JSValue js_error_set_prepareStackTrace(JSContext *ctx, JSValueConst this_val, JSValueConst value)
+-{
+-    if (JS_IsUndefined(this_val) || JS_IsNull(this_val))
+-        return JS_ThrowTypeErrorNotAnObject(ctx);
+-    JS_FreeValue(ctx, ctx->error_prepare_stack);
+-    ctx->error_prepare_stack = js_dup(value);
+-    return JS_UNDEFINED;
+-}
+-
+ static JSValue js_error_capture_stack_trace(JSContext *ctx, JSValueConst this_val,
+                                             int argc, JSValueConst *argv)
+ {
+@@ -49761,8 +49977,9 @@ static JSValue js_error_capture_stack_trace(JSContext *ctx, JSValueConst this_va
+ static const JSCFunctionListEntry js_error_funcs[] = {
+     JS_CFUNC_DEF("isError", 1, js_error_isError ),
+     JS_CFUNC_DEF("captureStackTrace", 2, js_error_capture_stack_trace),
+-    JS_CGETSET_DEF("stackTraceLimit", js_error_get_stackTraceLimit, js_error_set_stackTraceLimit ),
+-    JS_CGETSET_DEF("prepareStackTrace", js_error_get_prepareStackTrace, js_error_set_prepareStackTrace ),
++    /* a page's to change or remove, as in V8; prepareStackTrace is there once
++       a page sets it (VitaSurf, js_error_option) */
++    JS_PROP_INT32_DEF("stackTraceLimit", 10, JS_PROP_C_W_E ),
+ };
+ 
+ /* AggregateError */
+@@ -71975,7 +72192,7 @@ static void js_new_callsite_data(JSContext *ctx, JSCallSiteData *csd, JSStackFra
+         csd->native = false;
+         csd->line_num = line_num1;
+         csd->col_num = col_num1;
+-        csd->filename = JS_AtomToString(ctx, b->filename);
++        csd->filename = JS_AtomToString(ctx, js_shown_file(ctx, b));
+         if (JS_IsException(csd->filename)) {
+             csd->filename = JS_NULL;
+             JS_FreeValue(ctx, JS_GetException(ctx)); // Clear exception.
+diff --git a/quickjs.h b/quickjs.h
+index 872cf68..9733724 100644
+--- a/quickjs.h
++++ b/quickjs.h
+@@ -1275,7 +1275,8 @@ JS_EXTERN bool JS_IsLazyProperty(JSContext *ctx, JSValueConst obj,
+ JS_EXTERN void JS_SetExoticObject(JSValueConst obj, bool on);
+ /* VitaSurf: the functions an object's properties hold made what WebIDL has an
+    operation be: with no prototype and nothing `new` takes, named for the
+-   property where they have no name of their own, an iterator not enumerable.
++   property where they have no name of their own, needing as many arguments
++   as their lengths say (JS_RequireArgs), an iterator not enumerable.
+    global: only those whose names begin with a small letter, a global's others
+    being its interfaces. A function already used as a constructor is left
+    alone. An accessor's are made so as a page asks for them. */
+@@ -1284,6 +1285,17 @@ JS_EXTERN void JS_NameMembers(JSContext *ctx, JSValueConst obj, bool global);
+    browser's own code writes a read-only attribute through: a page's script
+    finds the attribute has none, and its writes do what they do then */
+ JS_EXTERN void JS_SetOwnSetter(JSContext *ctx, JSValueConst func);
++/* VitaSurf: the address of the page a realm is for, which its inline scripts
++   ("?inline script?" here and in the log) are from in the stacks it sees */
++JS_EXTERN void JS_SetPageName(JSContext *ctx, const char *name);
++/* VitaSurf: func, a method of the browser's, needs n arguments, which is its
++   `length`: a page's script calling it with fewer is given WebIDL's
++   TypeError. n is 0 for one, and every closure of its code, that is not to. */
++JS_EXTERN void JS_RequireArgs(JSContext *ctx, JSValueConst func, int n);
++/* the same of obj's own method of that name, nothing if there is none or it is
++   still to be made */
++JS_EXTERN void JS_RequireArgsOf(JSContext *ctx, JSValueConst obj, JSAtom name,
++                                int n);
+ /* VitaSurf: whether an atom is an array index held in the atom itself */
+ JS_EXTERN bool JS_AtomIsIndex(JSAtom atom, uint32_t *index);
+ /* VitaSurf: the file name of the innermost function on the stack that has

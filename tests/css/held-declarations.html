@@ -1,0 +1,67 @@
+<!doctype html><meta charset="utf-8"><title>Declarations read as their rule matches</title>
+<style id="s"></style>
+<body><p id="p" class="a b c"><i id="i"></i></p>
+<script>
+/* A large sheet's declarations are kept as text and read when their rule
+   first matches an element. Whatever a block has in it, the rule says what it
+   would have said. The answers are Chrome's. */
+function t(name, got, want) {
+  console.log((got === want ? 'PASS ' : 'FAIL ') + name + (got === want ? '' : ': ' + got + ', not ' + want));
+}
+var fill = '', i;
+for (i = 0; i < 300; i++) fill += '.never' + i + ' { color: rgb(1, 2, 3); margin: ' + i + 'px }\n';
+var css = fill +
+'.a { color: rgb(10, 20, 30); background-color: rgb(1, 1, 1); padding-left: 7px }\n' +
+'.b { background-color: rgb(40, 50, 60) !important; --one: 11px; text-indent: var(--one) }\n' +
+'p.c { background-color: rgb(9, 9, 9); padding-left: 8px; bogus: 1; width: 10 0px; height: 21px }\n' +
+'#p::before { content: "a;b}c{d"; position: absolute; top: 3px; left: 4px }\n' +
+"#p::after { content: '\\'}'; position: absolute; top: 5px; left: 6px }\n" +
+'#i { background-image: url(data:image/svg+xml;base64,AA/*}==); right: 12px; position: relative }\n' +
+'#i { /* a comment with } in it */ bottom: 13px; letter-spacing: 1px }\n' +
+'@media (min-width: 1px) { @supports (color: red) { .a { margin-top: 14px; margin-bottom: 15px; } } }\n' +
+'@media (max-width: 1px) { .a { margin-top: 99px; margin-bottom: 99px; } }\n' +
+'@layer base { .a { padding-left: 99px; padding-right: 16px; } }\n' +
+'@keyframes k { from { opacity: 0.25; margin-left: 1px } to { opacity: 0.25; margin-left: 1px } }\n' +
+'.b { animation-name: k; animation-duration: 100s; animation-timing-function: linear }\n' +
+'.c { & i { margin-left: 17px; margin-right: 18px; } border-top-width: 19px; border-top-style: solid }\n' +
+'.a:is(.b) { min-width: calc(10px + 2 * 5px); max-width: 300px }\n' +
+'.a:hover { min-width: 99px; border-bottom: 20px solid }\n' +
+'p[title="}{"] { min-height: 1px; max-height: 1px; outline: 0 }\n' +
+'.b { min-height: 22px; -vita-held: 1; max-height: 230px }\n' +
+'.a { line-height: 24px; word-spacing: 2px; } } .a { orphans: 5; widows: 6; order: 7 }\n' +
+'.b { order: 8; flex-grow: 3; flex-shrink: 4\n';
+document.getElementById('s').textContent = css;
+var p = getComputedStyle(document.getElementById('p')), c = getComputedStyle(document.getElementById('i')),
+  b = getComputedStyle(document.getElementById('p'), '::before'), a = getComputedStyle(document.getElementById('p'), '::after');
+t('a plain block', p.color, 'rgb(10, 20, 30)');
+t('!important in one', p.backgroundColor, 'rgb(40, 50, 60)');
+t('a later one wins', p.paddingLeft, '8px');
+t('past what is not known', p.height, '22px');
+t('what does not parse is dropped', p.width !== '10px', true);
+t('a variable', p.textIndent, '11px');
+t('and its value', p.getPropertyValue('--one').trim(), '11px');
+t('braces in a string', b.content + b.top + b.left, '"a;b}c{d"3px4px');
+t('an escape in a string', a.content + a.top + a.left, '"\'}"5px6px');
+t('a url with a brace', c.right, '12px');
+t('a comment', c.bottom + c.letterSpacing, '13px1px');
+t('in @media and @supports', p.marginTop + p.marginBottom, '14px15px');
+t('in @layer', p.paddingRight, '16px');
+t('keyframes', p.opacity + p.marginLeft, '0.251px');
+t('nested', c.marginLeft + c.marginRight, '17px18px');
+t('beside a nested one', p.borderTopWidth, '19px');
+t('calc()', p.minWidth + p.maxWidth, '20px300px');
+t('not matched', p.borderBottomWidth, '0px');
+t('our own name in a page', p.minHeight + p.maxHeight, '22px230px');
+t('before a stray brace', p.lineHeight + p.wordSpacing, '24px2px');
+t('at the end, not closed', p.order + p.flexGrow + p.flexShrink, '834');
+/* a rule that comes to match later */
+var n = document.createElement('div');
+document.body.appendChild(n);
+n.className = 'never7';
+t('matched later', getComputedStyle(n).color + getComputedStyle(n).marginTop, 'rgb(1, 2, 3)7px');
+var m = document.createElement('div');
+m.className = 'never7';
+document.body.appendChild(m);
+t('and by a second element', getComputedStyle(m).marginTop, '7px');
+t('its rules are listed', document.styleSheets[0].cssRules[7].style.marginTop, '7px');
+</script>

@@ -936,12 +936,17 @@ NV.__vitaIntlPattern = function (N) {
 		return s;
 	}
 
-	function sameOriginal(a, b) {
-		for (var i = 0; i < FIELD_COUNT; i++) {
-			if (a.ch[i] !== b.ch[i] || a.len[i] !== b.len[i])
-				return false;
+	/* what two skeletons with the same fields have alike, as a string
+	 * (VitaSurf): each pattern added was compared, field by field, with
+	 * every one under its letter, a third of a locale's first format */
+	function originalKey(s) {
+		var k = '', i;
+
+		for (i = 0; i < FIELD_COUNT; i++) {
+			if (s.len[i])
+				k += i + s.ch[i] + s.len[i];
 		}
-		return true;
+		return k;
 	}
 
 	function sameTypes(a, b) {
@@ -985,29 +990,20 @@ NV.__vitaIntlPattern = function (N) {
 		return -1;
 	}
 
-	/* PatternMap: a list per base letter, in the order added */
+	/* PatternMap: a list per base letter, in the order added, and the
+	 * first of each base and of each original (both say the letter) */
 	function PatternMap() {
+		this.bases = new Map();
+		this.originals = new Map();
 		this.boot = [];
 		for (var i = 0; i < 52; i++)
 			this.boot[i] = [];
 	}
 	PatternMap.prototype.fromBase = function (base) {
-		var b = bootIndex(base.charAt(0)), l = b < 0 ? [] : this.boot[b], i;
-
-		for (i = 0; i < l.length; i++) {
-			if (l[i].base === base)
-				return l[i];
-		}
-		return null;
+		return this.bases.get(base) || null;
 	};
 	PatternMap.prototype.fromSkeleton = function (skel) {
-		var b = bootIndex(skel.firstChar()), l = b < 0 ? [] : this.boot[b], i;
-
-		for (i = 0; i < l.length; i++) {
-			if (sameOriginal(l[i].skel, skel))
-				return l[i];
-		}
-		return null;
+		return this.originals.get(originalKey(skel)) || null;
 	};
 	PatternMap.prototype.add = function (base, skel, pattern, specified) {
 		var b = bootIndex(base.charAt(0)), l, i;
@@ -1022,8 +1018,14 @@ NV.__vitaIntlPattern = function (N) {
 				return;
 			}
 		}
-		l.push({ base: base, skel: skel.copy(), pattern: pattern,
-			 specified: specified });
+		i = { base: base, skel: skel, pattern: pattern,
+		      specified: specified };
+		l.push(i);
+		if (!this.bases.has(base))
+			this.bases.set(base, i);
+		base = originalKey(skel);
+		if (!this.originals.has(base))
+			this.originals.set(base, i);
 	};
 
 	/*

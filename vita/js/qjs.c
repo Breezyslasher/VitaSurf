@@ -371,6 +371,7 @@ struct jsthread {
 	 * page's window and content for fetching and base URLs, and has no
 	 * document. The page owns its workers and takes them down with it.
 	 */
+	bool page_named;          /**< JS_SetPageName has been told */
 	bool is_worker;
 	bool worker_closing;      /**< its close is scheduled */
 	/*
@@ -7094,7 +7095,7 @@ static struct dom_node *ser_template_content(JSContext *ctx,
 		JS_FreeValue(ctx, w);
 		return NULL;
 	}
-	at = JS_NewAtom(ctx, "__content");
+	at = JS_NewAtom(ctx, OWN_NAME("__content"));
 	has = JS_GetOwnProperty(ctx, &desc, w, at);
 	JS_FreeAtom(ctx, at);
 	if (has > 0) {
@@ -18098,7 +18099,7 @@ static void event_put(JSContext *ctx, JSValueConst ev, const char *name,
 
 static bool event_stopped(JSContext *ctx, JSValueConst ev)
 {
-	JSValue v = JS_GetPropertyStr(ctx, ev, "__cancelBubble");
+	JSValue v = JS_GetPropertyStr(ctx, ev, OWN_NAME("__cancelBubble"));
 	bool r = JS_ToBool(ctx, v) == 1;
 
 	JS_FreeValue(ctx, v);
@@ -18212,7 +18213,7 @@ static void wrap_mutation_fields(JSContext *ctx, JSValue obj,
 		change == DOM_MUTATION_MODIFICATION ? 1 :
 		change == DOM_MUTATION_ADDITION ? 2 :
 		change == DOM_MUTATION_REMOVAL ? 3 : 0));
-	JS_SetPropertyStr(ctx, obj, "__vsMutation", m);
+	JS_SetPropertyStr(ctx, obj, OWN_NAME("__vsMutation"), m);
 }
 
 static JSValue wrap_event(JSContext *ctx, struct dom_event *evt)
@@ -18332,7 +18333,7 @@ static JSValue wrap_event(JSContext *ctx, struct dom_event *evt)
 				  JS_NewInt32(ctx, html_pointer_current.detail));
 		JS_SetPropertyStr(ctx, p, "touch",
 				  JS_NewBool(ctx, html_pointer_current.touch));
-		JS_SetPropertyStr(ctx, obj, "__vsPointer", p);
+		JS_SetPropertyStr(ctx, obj, OWN_NAME("__vsPointer"), p);
 	}
 	wrap_mutation_fields(ctx, obj, evt);
 	JS_SetPropertyStr(ctx, obj, "defaultPrevented", JS_NewBool(ctx, false));
@@ -18811,7 +18812,7 @@ static void listener_trampoline(struct dom_event *evt, void *pw)
 
 		if (dom_event_get_origin(evt, &origin) == DOM_NO_ERR &&
 		    origin != NULL) {
-			JS_SetPropertyStr(ctx, event_obj, "__vsOrigin",
+			JS_SetPropertyStr(ctx, event_obj, OWN_NAME("__vsOrigin"),
 					  wrap_node(ctx,
 						(struct dom_node *)origin));
 		}
@@ -18832,7 +18833,7 @@ static void listener_trampoline(struct dom_event *evt, void *pw)
 	args[0] = event_obj;
 	/* while a passive listener runs, the event refuses to be cancelled */
 	if (l->passive) {
-		JS_SetPropertyStr(ctx, event_obj, "__vitaPassive", JS_TRUE);
+		JS_SetPropertyStr(ctx, event_obj, OWN_NAME("__vsPassive"), JS_TRUE);
 	}
 	/* window.event is the event while a listener has it (VitaSurf):
 	 * older code reads it instead of taking the argument */
@@ -18866,7 +18867,7 @@ static void listener_trampoline(struct dom_event *evt, void *pw)
 		thread->cur_event = prev;
 	}
 	if (l->passive) {
-		JS_SetPropertyStr(ctx, event_obj, "__vitaPassive", JS_FALSE);
+		JS_SetPropertyStr(ctx, event_obj, OWN_NAME("__vsPassive"), JS_FALSE);
 	}
 	/* and none once the listener is done, as after a dispatch */
 	if (d == NULL) {
@@ -18891,7 +18892,7 @@ static void listener_trampoline(struct dom_event *evt, void *pw)
 	}
 	/* stopImmediatePropagation: the rest on this target as well
 	 * (VitaSurf), which went on being called */
-	flag = JS_GetPropertyStr(ctx, event_obj, "__stopNow");
+	flag = JS_GetPropertyStr(ctx, event_obj, OWN_NAME("__stopNow"));
 	if (JS_ToBool(ctx, flag) == 1) {
 		dom_event_stop_immediate_propagation(evt);
 		thread->stop_now_seen = true;
@@ -26364,7 +26365,8 @@ static void qjs_miss_any_add(JSContext *ctx, JSValueConst obj, JSAtom prop,
    the prelude's event flags and its handler slots. */
 static bool qjs_miss_ours(const char *name)
 {
-	return strncmp(name, "__vita", 6) == 0 ||
+	return name[0] == OWN_NAME("")[0] ||
+		strncmp(name, "__vita", 6) == 0 ||
 		strncmp(name, "__vs", 4) == 0 ||
 		strcmp(name, "__shadow") == 0 ||
 		strncmp(name, "__on_", 5) == 0 ||
@@ -26605,13 +26607,15 @@ static void inspect_value(JSContext *ctx, struct inspect_buf *b,
 		return;
 	}
 	if (JS_IsError(v)) {
-		const char *name = NULL, *msg = own_data_cstring(ctx, v,
-							"message");
+		const char *name = own_data_cstring(ctx, v, OWN_NAME("_name"));
+		const char *msg = own_data_cstring(ctx, v, name != NULL ?
+				OWN_NAME("_message") : "message");
 		const char *stack = own_data_cstring(ctx, v, "stack");
 		JSValue p = JS_GetPrototype(ctx, v);
 
 		if (!JS_IsException(p)) {
-			name = own_data_cstring(ctx, p, "name");
+			if (name == NULL)
+				name = own_data_cstring(ctx, p, "name");
 			JS_FreeValue(ctx, p);
 		} else {
 			JS_FreeValue(ctx, JS_GetException(ctx));
@@ -27012,11 +27016,15 @@ static void qjs_throw_hook(JSContext *ctx, JSValueConst error)
 		return;
 	}
 	busy = true;
-	msg = own_data_cstring(ctx, error, "message");
+	/* a DOMException's are the prelude's fields */
+	name = own_data_cstring(ctx, error, OWN_NAME("_name"));
+	msg = own_data_cstring(ctx, error, name != NULL ?
+			OWN_NAME("_message") : "message");
 	stack = own_data_cstring(ctx, error, "stack");
 	proto = JS_GetPrototype(ctx, error);
 	if (!JS_IsException(proto)) {
-		name = own_data_cstring(ctx, proto, "name");
+		if (name == NULL)
+			name = own_data_cstring(ctx, proto, "name");
 		JS_FreeValue(ctx, proto);
 	}
 	/* the first three frames of the stack, on one line */
@@ -35107,9 +35115,9 @@ static JSValue win_vita_dispatch(JSContext *ctx, JSValueConst this_val,
 	dom_event_unref(evt);
 	/* as it is out of a dispatch, ready to be sent again */
 	event_put(ctx, argv[1], "currentTarget", JS_NULL);
-	JS_SetPropertyStr(ctx, argv[1], "_phase", JS_NewInt32(ctx, 0));
-	JS_SetPropertyStr(ctx, argv[1], "__cancelBubble", JS_FALSE);
-	JS_SetPropertyStr(ctx, argv[1], "__stopNow", JS_FALSE);
+	JS_SetPropertyStr(ctx, argv[1], OWN_NAME("_phase"), JS_NewInt32(ctx, 0));
+	JS_SetPropertyStr(ctx, argv[1], OWN_NAME("__cancelBubble"), JS_FALSE);
+	JS_SetPropertyStr(ctx, argv[1], OWN_NAME("__stopNow"), JS_FALSE);
 	if (d.legacy) {
 		event_put(ctx, argv[1], "type",
 				  JS_DupValue(ctx, type_v));
@@ -41811,6 +41819,13 @@ bool js_exec(jsthread *thread, const uint8_t *txt, size_t txtlen, const char *na
 	}
 	begin_script(thread, SCRIPT_PAGE);
 	thread->current_script = name;
+	/* a page's inline scripts are its own address's in what it sees */
+	if (!thread->page_named && !thread->is_worker &&
+	    thread->htmlc != NULL) {
+		JS_SetPageName(thread->ctx, nsurl_access(
+				content_get_url(&thread->htmlc->base)));
+		thread->page_named = true;
+	}
 	{
 		/*
 		 * Compiling and running are separated so a log says which
