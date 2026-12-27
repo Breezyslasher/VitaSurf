@@ -6628,6 +6628,8 @@ Object.defineProperty(P,'isConnected',{configurable:true,get:function(){
  * and over, so handing back a fresh copy each time would lose the
  * preparation. Every other tag keeps the content attribute property,
  * which <meta> needs. */
+/* whether any template's has been */
+var contentRead=false;
 (function(){
  var d=Object.getOwnPropertyDescriptor(P,'content');
  Object.defineProperty(P,'content',{configurable:true,
@@ -6642,6 +6644,7 @@ Object.defineProperty(P,'isConnected',{configurable:true,get:function(){
     var f=(this.ownerDocument||D).createDocumentFragment(),
      c=kidsOf(this).slice(),i;
     Object.defineProperty(f,'__tplContent',{value:true});
+    contentRead=true;
     for(i=0;i<c.length;i++)OWN_APPEND.call(f,c[i]);
     Object.defineProperty(this,'__content',
      {configurable:true,writable:true,value:f});
@@ -6651,20 +6654,26 @@ Object.defineProperty(P,'isConnected',{configurable:true,get:function(){
 })();
 /* A template cloned before its content was read carries its children
  * with it, and after, it does not; give the clone the same fragment
- * treatment either way. */
+ * treatment either way, and so each template inside what is cloned, which
+ * had been left empty: Polymer reads the templates in a template as it
+ * prepares it, and YouTube's dom-ifs then stamped nothing. */
 (function(){
  var clone=P.cloneNode;
+ function carry(from,to){
+  if(!from.__content)return;
+  var f=(to.ownerDocument||D).createDocumentFragment(),
+   src=kidsOf(from.__content),i;
+  Object.defineProperty(f,'__tplContent',{value:true});
+  for(i=0;i<src.length;i++)OWN_APPEND.call(f,src[i].cloneNode(true));
+  Object.defineProperty(to,'__content',
+   {configurable:true,writable:true,value:f});}
  P.cloneNode=function(deep){
-  var c=clone.call(this,deep);
-  if(this.tagName==='TEMPLATE'&&deep&&
-     Object.prototype.hasOwnProperty.call(this,'__content')){
-   var f=(c.ownerDocument||D).createDocumentFragment(),
-    src=kidsOf(this.__content),i;
-   Object.defineProperty(f,'__tplContent',{value:true});
-   for(i=0;i<src.length;i++)OWN_APPEND.call(f,src[i].cloneNode(true));
-   Object.defineProperty(c,'__content',
-    {configurable:true,writable:true,value:f});
-  }
+  var c=clone.call(this,deep),a,b,i;
+  if(deep&&contentRead&&c){
+   if(this.tagName==='TEMPLATE')carry(this,c);
+   if(this.firstChild&&(a=QS.call(this,'template')).length){
+    b=QS.call(c,'template');
+    for(i=0;i<a.length;i++)if(b[i])carry(a[i],b[i]);}}
   /* A copy of a defined custom element is upgraded as it is made, as
    * the specification has it, so a property set on it before it is
    * inserted (Lit binds its template's values that way) reaches the
