@@ -861,6 +861,21 @@ address being opened. Single runs: a second or two either way is noise.
 The freeze is YouTube's framework setting up the page's components in one
 task. The builds before d207df6 threw one uncaught error on this page.
 
+The same video with 15a033a, on 27 December 2026, the prelude's bytecode on the
+card this time where the two above compiled it (1.0 s): load event 18.9 s,
+longest freeze 18.3 s, no uncaught error. Then two videos one after the other
+with the same build and the cache on, the second from the cache:
+
+| | first | second |
+|---|---:|---:|
+| Loaded (s) | 20.4 | 31.6 |
+| Scripts compiled on the page's thread (s) | 5.3 | 13.9 |
+
+The second compiled every script itself, as only fetched ones went to the
+compile threads, and a third ran out of memory in the 9.5 MB one with the page
+before it still held. fcec1ff is to change both; it is not measured on a Vita
+yet.
+
 ## What a load reports
 
 A finished page logs its total, then where the time went:
