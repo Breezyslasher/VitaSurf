@@ -1,0 +1,115 @@
+diff --git a/content/hlcache.c b/content/hlcache.c
+index ccd1d7b..5ec426a 100644
+--- a/content/hlcache.c
++++ b/content/hlcache.c
+@@ -121,6 +121,9 @@ static struct hlcache_s *hlcache = NULL;
+ #define HLCACHE_CLEAN_SLICE_MS 30
+ #define HLCACHE_CLEAN_AGAIN_MS 10
+ 
++/* a clean that is not to be cut short, hlcache_clean_now's */
++static bool hlcache_cleaning_all;
++
+ static void hlcache_clean(void *force_clean_flag)
+ {
+ 	hlcache_entry *entry, *next;
+@@ -188,7 +191,8 @@ again:
+ 
+ 		/* the rest in a turn of their own (VitaSurf) */
+ 		nsu_getmonotonic_ms(&now);
+-		if (!force_clean && now - t0 >= HLCACHE_CLEAN_SLICE_MS) {
++		if (!force_clean && !hlcache_cleaning_all &&
++				now - t0 >= HLCACHE_CLEAN_SLICE_MS) {
+ 			guit->misc->schedule(HLCACHE_CLEAN_AGAIN_MS,
+ 					     hlcache_clean, NULL);
+ 			return;
+@@ -206,6 +210,14 @@ again:
+ 	guit->misc->schedule(hlcache->params.bg_clean_time, hlcache_clean, NULL);
+ }
+ 
++/* exported interface documented in content/hlcache.h */
++void hlcache_clean_now(void)
++{
++	hlcache_cleaning_all = true;
++	hlcache_clean(NULL);
++	hlcache_cleaning_all = false;
++}
++
+ /* exported interface documented in content/hlcache.h */
+ void hlcache_size_report(struct hlcache_size_report *r)
+ {
+diff --git a/content/hlcache.h b/content/hlcache.h
+index ad3d641..d05b838 100644
+--- a/content/hlcache.h
++++ b/content/hlcache.h
+@@ -121,6 +121,13 @@ void hlcache_stop(void);
+  */
+ void hlcache_finalise(void);
+ 
++/**
++ * Let every content no one uses go at once, where it goes a little at a time
++ * in the background (VitaSurf): for a caller short of memory. From the
++ * scheduler alone, as contents may be destroyed.
++ */
++void hlcache_clean_now(void);
++
+ /**
+  * Retrieve a high-level cache handle for an object
+  *
+diff --git a/desktop/browser_private.h b/desktop/browser_private.h
+index f285fbc..fb5ffda 100644
+--- a/desktop/browser_private.h
++++ b/desktop/browser_private.h
+@@ -526,6 +526,16 @@ void browser_window_page_left(struct browser_window *bw);
+  */
+ bool browser_window_may_leave(struct browser_window *bw);
+ 
++/**
++ * Let go of the page a window is leaving, if the next has committed, before
++ * that one is there to be shown in its place (VitaSurf): for a caller short
++ * of memory, as the window shows nothing meanwhile.
++ *
++ * \param bw  the window, or a frame in it
++ * \return true if there was one
++ */
++bool browser_window_drop_left(struct browser_window *bw);
++
+ /**
+  * Whether a page's script is frozen (VitaSurf): this window, or one it
+  * is a frame of, has a page loading that has committed -- it has made
+diff --git a/desktop/browser_window.c b/desktop/browser_window.c
+index 39075af..68d65c2 100644
+--- a/desktop/browser_window.c
++++ b/desktop/browser_window.c
+@@ -521,6 +521,32 @@ static void browser_window_stop_left(struct browser_window *bw)
+ }
+ 
+ 
++/* exported function documented in desktop/browser_private.h */
++bool browser_window_drop_left(struct browser_window *bw)
++{
++	struct hlcache_handle *left;
++
++	while (bw->parent != NULL)
++		bw = bw->parent;
++	left = bw->current_content;
++	if (left == NULL || bw->loading_content == NULL ||
++			bw->frozen_current != left)
++		return false;
++
++	browser_window_remove_caret(bw, false);
++	if (bw->selection.bw != NULL)
++		browser_window_set_selection(bw, false, false);
++	content_close(left);
++	bw->current_content = NULL;
++	bw->frozen_current = NULL;
++	hlcache_handle_release(left);
++	browser_window_destroy_children(bw);
++	browser_window_destroy_iframes(bw);
++	bw->focus = bw;
++	return true;
++}
++
++
+ /**
+  * Stop the busy indicator.
+  *

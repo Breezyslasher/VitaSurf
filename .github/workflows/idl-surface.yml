@@ -11,6 +11,8 @@ name: Generate the DOM surface list
 
 on:
   push:
+    # a tag's push ignores paths, and would run this on no branch
+    branches: ['**']
     paths:
       - fixtures/idl-request.txt
   workflow_dispatch:

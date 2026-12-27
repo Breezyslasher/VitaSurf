@@ -1,0 +1,18 @@
+diff --git a/quickjs.c b/quickjs.c
+index 706ff62..5cbcb17 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -25644,6 +25644,13 @@ int JS_PRINTF_FORMAT_ATTR(2, 3) js_parse_error(JSParseState *s, JS_PRINTF_FORMAT
+     va_list ap;
+     int backtrace_flags;
+ 
++    /* the bytecode could not grow, and what is amiss is only that some of
++       it is missing: YouTube's 9.5 MB script had been an "invalid
++       assignment left-hand side" (VitaSurf) */
++    if (s->cur_func && dbuf_error(&s->cur_func->byte_code)) {
++        JS_ThrowOutOfMemory(ctx);
++        return -1;
++    }
+     va_start(ap, fmt);
+     JS_ThrowError2(ctx, JS_SYNTAX_ERROR, false, fmt, ap);
+     va_end(ap);

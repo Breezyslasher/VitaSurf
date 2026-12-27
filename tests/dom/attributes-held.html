@@ -1,0 +1,64 @@
+<!DOCTYPE html><!-- A held attributes map as attributes go one at a time, what may be inserted
+     where, a template's content, and the order slots hear of a move in. -->
+<title>Held attribute maps</title><body><script>
+var n=0;
+/* what Chrome answers, in its order */
+var X=[['middle','[["a=1","c=3"],["0","1","a","c"],false,true,"2"]'],
+ ['capitals','[["a=1"],["0","a"]]'],
+ ['absent','[["a=1"],1]'],
+ ['again','[["a=1","b=4"],false,["0","1","a","b"]]'],
+ ['empty','[0,[],true]'],
+ ['members','[3,"function",["length=9","item=8","x=7"]]'],
+ ['length gone','[2,["item=8","x=7"]]'],
+ ['backwards','[["t55","t44","t33","t22","t11","t00"],0,"<p></p>"]'],
+ ['clone','[["p=1","r=3"],["p=1","q=2","r=3"]]'],
+ ['insertions','["HierarchyRequestError","HierarchyRequestError","NotFoundError","ok","ok","TypeError","HierarchyRequestError","HierarchyRequestError","TypeError","<b></b><u></u>"]'],
+ ['content','[2,true,"<i>1</i><b>2</b>",true,"I"]'],
+ ['slotchange 0','1'],
+ ['slotchange 0','0'],
+ ['slotchange 1','1'],
+ ['slotchange 1','1'],
+ ['changes','4']],at=0;
+function q(k,v){var x=X[at++]||['',''],s=JSON.stringify(v);
+ console.log((x[0]===k&&x[1]===s?'PASS ':'FAIL ')+k+(x[1]===s?'':': '+s+', not '+x[0]+' '+x[1]));}
+function names(m){var r=[],i;for(i=0;i<m.length;i++)r.push(m[i].name+'='+m[i].value);return r;}
+function own(m){return Object.getOwnPropertyNames(m);}
+var e=document.createElement('div'),m,a,i;
+e.setAttribute('a','1');e.setAttribute('b','2');e.setAttribute('c','3');
+m=e.attributes;a=m.b;
+e.removeAttribute('b');
+q('middle',[names(m),own(m),'b' in m,a.ownerElement===null,a.value]);
+e.removeAttribute('C');q('capitals',[names(m),own(m)]);
+e.removeAttribute('none');q('absent',[names(m),m.length]);
+e.setAttribute('b','4');q('again',[names(m),m.b===a,own(m)]);
+e.removeAttribute('a');e.removeAttribute('b');q('empty',[m.length,own(m),m[0]===undefined]);
+/* names the map has members of */
+e=document.createElement('div');e.setAttribute('length','9');e.setAttribute('item','8');e.setAttribute('x','7');
+m=e.attributes;q('members',[m.length,typeof m.item,names(m)]);
+e.removeAttribute('length');q('length gone',[m.length,names(m)]);
+/* taken away from the last to the first while read, as Polymer does */
+e=document.createElement('p');for(i=0;i<6;i++)e.setAttribute('t'+i,i);
+m=e.attributes;var seen=[];
+for(i=m.length-1;i>=0;i--){a=m[i];seen.push(a.name+a.value);e.removeAttribute(a.name);}
+q('backwards',[seen,m.length,e.outerHTML]);
+/* through a clone and innerHTML */
+e=document.createElement('div');e.innerHTML='<i p=1 q=2 r=3></i>';e=e.firstChild;m=e.attributes;m.length;
+var c=e.cloneNode(true);e.removeAttribute('q');q('clone',[names(m),names(c.attributes)]);
+/* insertions that are refused, and that are not */
+function t(f){try{f();return 'ok';}catch(x){return x.name;}}
+var p=document.createElement('div'),k=document.createElement('b'),o=document.createElement('u');p.appendChild(k);
+q('insertions',[t(function(){k.appendChild(p);}),t(function(){p.appendChild(p);}),t(function(){p.insertBefore(document.createTextNode('x'),o);}),
+ t(function(){p.insertBefore(k,k);}),t(function(){p.insertBefore(o,undefined);}),t(function(){p.appendChild(null);}),
+ t(function(){document.createTextNode('').appendChild(o);}),t(function(){p.appendChild(document);}),
+ t(function(){p.insertBefore(o);}),p.innerHTML]);
+/* a template's content is its own fragment */
+var w=document.createElement('div');w.innerHTML='<template><i>1</i><b>2</b></template>';w=w.firstChild;
+q('content',[w.content.childNodes.length,w.content===w.content,w.innerHTML,w.content.firstChild.parentNode===w.content,w.content.lastChild.previousSibling.nodeName]);
+/* slots told of a change once, by an insert, a move and a removal */
+var h=document.createElement('div'),h2=document.createElement('div');[h,h2].forEach(function(x,j){
+ x.attachShadow({mode:'open'}).innerHTML='<slot></slot>';document.body.appendChild(x);
+ x.shadowRoot.firstChild.addEventListener('slotchange',function(){n++;q('slotchange '+j,this.assignedNodes().length);});});
+var s=document.createElement('span');h.appendChild(s);
+setTimeout(function(){h2.insertBefore(s,null);setTimeout(function(){h2.replaceChild(document.createElement('em'),s);
+ setTimeout(function(){q('changes',n);},50);},50);},50);
+</script>

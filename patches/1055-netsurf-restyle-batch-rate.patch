@@ -1,0 +1,25 @@
+diff --git a/content/handlers/html/html.c b/content/handlers/html/html.c
+index 58f413a..6d68ddc 100644
+--- a/content/handlers/html/html.c
++++ b/content/handlers/html/html.c
+@@ -9756,6 +9756,20 @@ static bool html_restyle_attrs_batch(html_content *c,
+ 				res = BOX_RESTYLE_LAYOUT;
+ 				break;
+ 			}
++			/* and at the rate of those done, once half the time
++			 * is gone: youtube.com's batches were given up 250 ms
++			 * in, seven in a load, at change 10 of 72 or 29 of 91
++			 * (VitaSurf) */
++			if (i >= 4 && (t_now - t_start) * 2 >= max_ms &&
++					(t_now - t_start) * (n - i) / i >
++					(t_start + max_ms - t_now) * 2) {
++				ATTR_WHY("longer than the %u ms building the "
++						"page again took, from the "
++						"rate at change %u of %u",
++						max_ms, i, n);
++				res = BOX_RESTYLE_LAYOUT;
++				break;
++			}
+ 		}
+ 		if (ch->name == NULL) {
+ 			bool was_abs = abs_only;

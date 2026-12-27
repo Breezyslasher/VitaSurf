@@ -170,8 +170,19 @@ struct heap_script {
  * until each is called */
 #define HEAP_SCRIPT_BUDGET (6u * 1024 * 1024)
 
+/** An element name as a string of script's, kept (VitaSurf): see name_result */
+struct name_kept {
+	dom_string *s;		/**< referenced */
+	JSValue v;
+	bool lower;
+};
+#define NAMES_KEPT 256		/* a power of two */
+
 struct jsheap {
 	JSRuntime *rt;
+	struct name_kept names[NAMES_KEPT];
+	JSValue html_ns;	/**< the namespace's address, once asked for */
+	bool has_html_ns;
 	struct qjs_pool *pool;  /**< the runtime's small-block allocator */
 	int timeout;          /**< script time budget, seconds */
 	bool pending_destroy;
@@ -1996,6 +2007,7 @@ static void style_memo_free(jsthread *thread);
 /* Persistent storage, defined with the rest of the on-disk code below. */
 static nsurl *own_address(const jsthread *t);
 static char *store_origin(const jsthread *t);
+static void script_arrived(const char *url, const uint8_t *data, size_t len);
 static void thread_sandbox(jsthread *t);
 static void store_flush_thread(jsthread *t);
 static JSValue win_vita_store_load(JSContext *ctx, JSValueConst this_val,
@@ -3624,6 +3636,97 @@ static JSValue str_result(JSContext *ctx, dom_string *s)
 	return v;
 }
 
+/*
+ * An element's name, as it is or in lower case (VitaSurf). libdom holds one
+ * string for each name, so the string made for script is kept under its
+ * address, with a reference so that the address stays its own: youtube.com's
+ * page asks for tag names hundreds of thousands of times as it is put
+ * together, and each had been made anew. Frees s.
+ */
+static JSValue name_result(JSContext *ctx, dom_string *s, bool lower)
+{
+	jsthread *thread = JS_GetContextOpaque(ctx);
+	struct name_kept *k;
+	const char *p = dom_string_data(s);
+	size_t len = dom_string_byte_length(s), i;
+	char shorter[128], *low = shorter;
+	JSValue v;
+
+	if (thread == NULL || thread->heap == NULL || len >= sizeof(shorter)) {
+		if (!lower) {
+			return str_result(ctx, s);
+		}
+		if (len >= sizeof(shorter) && (low = malloc(len)) == NULL) {
+			return str_result(ctx, s);
+		}
+		k = NULL;
+	} else {
+		k = &thread->heap->names[(((uintptr_t)s >> 4) * 2 +
+					  (lower ? 1 : 0)) & (NAMES_KEPT - 1)];
+		if (k->s == s && k->lower == lower) {
+			dom_string_unref(s);
+			return JS_DupValue(ctx, k->v);
+		}
+	}
+	if (lower) {
+		for (i = 0; i < len; i++) {
+			low[i] = p[i] >= 'A' && p[i] <= 'Z' ? p[i] + 32 : p[i];
+		}
+		p = low;
+	}
+	v = JS_NewStringLen(ctx, p, len);
+	if (low != shorter) free(low);
+	if (k == NULL || JS_IsException(v)) {
+		dom_string_unref(s);
+		return v;
+	}
+	if (k->s != NULL) {
+		dom_string_unref(k->s);
+		JS_FreeValue(ctx, k->v);
+	}
+	k->s = s;
+	k->lower = lower;
+	k->v = JS_DupValue(ctx, v);
+	return v;
+}
+
+/** Let go of them, before the runtime is freed. */
+static void names_drop(jsheap *heap)
+{
+	unsigned i;
+
+	for (i = 0; i < NAMES_KEPT; i++) {
+		struct name_kept *k = &heap->names[i];
+
+		if (k->s != NULL) {
+			dom_string_unref(k->s);
+			JS_FreeValueRT(heap->rt, k->v);
+			k->s = NULL;
+		}
+	}
+	if (heap->has_html_ns) {
+		JS_FreeValueRT(heap->rt, heap->html_ns);
+		heap->has_html_ns = false;
+	}
+}
+
+static JSValue html_ns_result(JSContext *ctx)
+{
+	jsthread *thread = JS_GetContextOpaque(ctx);
+	JSValue v;
+
+	if (thread != NULL && thread->heap != NULL &&
+	    thread->heap->has_html_ns) {
+		return JS_DupValue(ctx, thread->heap->html_ns);
+	}
+	v = JS_NewString(ctx, "http://www.w3.org/1999/xhtml");
+	if (thread != NULL && thread->heap != NULL && !JS_IsException(v)) {
+		thread->heap->html_ns = JS_DupValue(ctx, v);
+		thread->heap->has_html_ns = true;
+	}
+	return v;
+}
+
 /* --- node getters --- */
 
 /** Whether script has made a document of XML yet: most pages make none. */
@@ -3699,7 +3802,7 @@ static JSValue node_get_tag_name(JSContext *ctx, JSValueConst this_val)
 	}
 	if (xml_docs && (v = xml_html_name(ctx, node, s), !JS_IsUndefined(v)))
 		return v;
-	return str_result(ctx, s);
+	return s != NULL ? name_result(ctx, s, false) : JS_NewString(ctx, "");
 }
 
 static JSValue node_get_node_type(JSContext *ctx, JSValueConst this_val)
@@ -5955,17 +6058,29 @@ static JSValue node_get_system_id(JSContext *ctx, JSValueConst this_val)
 /* A node's local name and prefix as libdom holds them, rather than
  * guessed from the tag name: an SVG clipPath keeps its capital P, and
  * an element made with a prefix keeps it. */
+/* libdom strips a prefix rightly but holds an HTML element's name in capitals;
+ * any other's is as it was written, an SVG clipPath's with its P. */
 static JSValue node_get_local_name(JSContext *ctx, JSValueConst this_val)
 {
 	C_WHERE;
 	struct dom_node *node = this_node(ctx, this_val);
-	dom_string *s = NULL;
+	dom_string *s = NULL, *ns = NULL;
+	bool html = true;
 
 	if (node == NULL) return JS_UNDEFINED;
-	if (dom_node_get_local_name(node, &s) != DOM_NO_ERR || s == NULL) {
-		return JS_NULL;
+	if (!node_is_element(node)) {
+		return JS_NewString(ctx, "");
 	}
-	return str_result(ctx, s);
+	if (dom_node_get_local_name(node, &s) != DOM_NO_ERR || s == NULL) {
+		s = NULL;
+		dom_node_get_node_name(node, &s);
+		if (s == NULL) return JS_NewString(ctx, "");
+	}
+	if (dom_node_get_namespace(node, &ns) == DOM_NO_ERR && ns != NULL) {
+		html = ser_is_html(ns);
+		dom_string_unref(ns);
+	}
+	return name_result(ctx, s, html);
 }
 
 static JSValue node_get_prefix(JSContext *ctx, JSValueConst this_val)
@@ -5998,9 +6113,13 @@ static JSValue node_get_namespace_uri(JSContext *ctx, JSValueConst this_val)
 		 * HTML's */
 		if (dom_node_get_node_type(node, &type) == DOM_NO_ERR &&
 		    type == DOM_ELEMENT_NODE) {
-			return JS_NewString(ctx, "http://www.w3.org/1999/xhtml");
+			return html_ns_result(ctx);
 		}
 		return JS_NULL;
+	}
+	if (ser_is_html(s)) {
+		dom_string_unref(s);
+		return html_ns_result(ctx);
 	}
 	/* where "" says that an element is in none */
 	if (dom_string_byte_length(s) == 0) {
@@ -21910,6 +22029,354 @@ static JSValue win_vita_ce_state(JSContext *ctx, JSValueConst this_val,
 	return JS_UNDEFINED;
 }
 
+/* hasAttributes(), which had made the whole attributes map to answer */
+static JSValue node_has_attributes(JSContext *ctx, JSValueConst this_val,
+				   int argc, JSValueConst *argv)
+{
+	C_WHERE;
+	struct dom_node *n = this_node(ctx, this_val);
+	dom_namednodemap *map = NULL;
+	dom_ulong count = 0;
+
+	(void)argc; (void)argv;
+	if (n == NULL) return JS_EXCEPTION;
+	if (dom_node_get_attributes(n, &map) == DOM_NO_ERR && map != NULL) {
+		dom_namednodemap_get_length(map, &count);
+		dom_namednodemap_unref(map);
+	}
+	return JS_NewBool(ctx, count > 0);
+}
+
+/*
+ * __vitaFilledHosts(list): those of a list of shadow hosts that are in the
+ * page and have children of their own to be slotted: elements or texts. Most
+ * have none, and each had been asked all this by the prelude before every
+ * read of a box after a change.
+ */
+static JSValue win_vita_filled_hosts(JSContext *ctx, JSValueConst this_val,
+				     int argc, JSValueConst *argv)
+{
+	C_WHERE;
+	jsthread *thread = JS_GetContextOpaque(ctx);
+	JSValue out = JS_NewArray(ctx), v;
+	uint32_t i, k = 0, n = 0;
+
+	(void)this_val;
+	if (argc < 1 || thread == NULL) return out;
+	v = JS_GetPropertyStr(ctx, argv[0], "length");
+	JS_ToUint32(ctx, &n, v);
+	JS_FreeValue(ctx, v);
+	for (i = 0; i < n; i++) {
+		struct dom_node *host, *c = NULL;
+		bool filled = false;
+
+		v = JS_GetPropertyUint32(ctx, argv[0], i);
+		host = JS_GetOpaque(v, node_class_id);
+		if (host != NULL) {
+			dom_node_get_first_child(host, &c);
+		}
+		while (c != NULL && !filled) {
+			struct dom_node *next = NULL;
+			dom_node_type type = DOM_COMMENT_NODE;
+
+			dom_node_get_node_type(c, &type);
+			filled = type == DOM_ELEMENT_NODE ||
+				type == DOM_TEXT_NODE;
+			dom_node_get_next_sibling(c, &next);
+			dom_node_unref(c);
+			c = next;
+		}
+		if (c != NULL) dom_node_unref(c);
+		if (filled && node_in_page(thread, host)) {
+			JS_SetPropertyUint32(ctx, out, k++, v);
+		} else {
+			JS_FreeValue(ctx, v);
+		}
+	}
+	return out;
+}
+
+static JSValue own_string(JSContext *ctx, dom_string *s)
+{
+	return s == NULL ? JS_NULL :
+		JS_NewStringLen(ctx, dom_string_data(s),
+				dom_string_byte_length(s));
+}
+
+/*
+ * __vitaAttrsFill(map, element, nodes, make, gen): put an element's
+ * attributes in its NamedNodeMap, by index and by name, in place of what it
+ * had, and say how many there are (VitaSurf). nodes has the Attr made for
+ * each, by namespace and local name; make(element, name, value, namespace,
+ * local name, prefix) makes one. The prelude had done this from a list of
+ * objects made for it, and Polymer asks for the attributes of every element
+ * of every template.
+ */
+static JSValue win_vita_attrs_fill(JSContext *ctx, JSValueConst this_val,
+				   int argc, JSValueConst *argv)
+{
+	C_WHERE;
+	struct dom_node *el;
+	dom_namednodemap *map = NULL;
+	JSPropertyEnum *names = NULL;
+	dom_ulong count = 0, i;
+	uint32_t n = 0, k = 0;
+
+	(void)this_val;
+	if (argc < 5 || !JS_IsObject(argv[0]) || !JS_IsObject(argv[2]) ||
+	    (el = JS_GetOpaque(argv[1], node_class_id)) == NULL) {
+		return JS_NewInt32(ctx, 0);
+	}
+	if (JS_GetOwnPropertyNames(ctx, &names, &n, argv[0],
+				   JS_GPN_STRING_MASK) == 0) {
+		for (i = 0; i < n; i++) {
+			JS_DeleteProperty(ctx, argv[0], names[i].atom, 0);
+			JS_FreeAtom(ctx, names[i].atom);
+		}
+		js_free(ctx, names);
+	}
+	if (dom_node_get_attributes(el, &map) != DOM_NO_ERR || map == NULL) {
+		return JS_NewInt32(ctx, 0);
+	}
+	dom_namednodemap_get_length(map, &count);
+	vitasurf_js_attr_maps++;
+	vitasurf_js_attr_map_items += count;
+	for (i = 0; i < count; i++) {
+		struct dom_node *attr = NULL;
+		dom_string *name = NULL, *val = NULL, *ns = NULL;
+		dom_string *local = NULL, *prefix = NULL, *key;
+		size_t nl, ll;
+		char small_[96], *buf = small_;
+		JSAtom ka, na;
+		JSValue a;
+
+		if (dom_namednodemap_item(map, i, (void *)&attr) !=
+		    DOM_NO_ERR || attr == NULL) {
+			continue;
+		}
+		dom_node_get_node_name(attr, &name);
+		dom_node_get_node_value(attr, &val);
+		dom_node_get_namespace(attr, &ns);
+		if (ns != NULL) {
+			dom_node_get_local_name(attr, &local);
+			dom_node_get_prefix(attr, &prefix);
+		}
+		key = local != NULL ? local : name;
+		nl = ns != NULL ? dom_string_byte_length(ns) : 0;
+		ll = key != NULL ? dom_string_byte_length(key) : 0;
+		if (nl + ll + 1 > sizeof(small_)) {
+			buf = malloc(nl + ll + 1);
+		}
+		if (name == NULL || buf == NULL) {
+			goto next;
+		}
+		if (nl > 0) memcpy(buf, dom_string_data(ns), nl);
+		buf[nl] = '|';
+		memcpy(buf + nl + 1, dom_string_data(key), ll);
+		ka = JS_NewAtomLen(ctx, buf, nl + ll + 1);
+		a = JS_GetProperty(ctx, argv[2], ka);
+		if (JS_IsObject(a)) {
+			JS_SetPropertyStr(ctx, a, OWN_NAME("_v"),
+					  val != NULL ? own_string(ctx, val) :
+					  JS_NewString(ctx, ""));
+			JS_SetPropertyStr(ctx, a, OWN_NAME("_g"),
+					  JS_DupValue(ctx, argv[4]));
+		} else {
+			JSValue args[7];
+			int j;
+
+			JS_FreeValue(ctx, a);
+			args[0] = JS_DupValue(ctx, argv[1]);
+			args[1] = own_string(ctx, name);
+			args[2] = val != NULL ? own_string(ctx, val) :
+				JS_NewString(ctx, "");
+			args[3] = own_string(ctx, ns);
+			args[4] = own_string(ctx, key);
+			args[5] = own_string(ctx, prefix);
+			args[6] = JS_DupValue(ctx, argv[4]);
+			a = JS_Call(ctx, argv[3], JS_UNDEFINED, 7,
+				    (JSValueConst *)args);
+			for (j = 0; j < 7; j++) JS_FreeValue(ctx, args[j]);
+			if (JS_IsException(a)) {
+				JS_FreeAtom(ctx, ka);
+				if (buf != small_) free(buf);
+				dom_string_unref(name);
+				if (val != NULL) dom_string_unref(val);
+				if (ns != NULL) dom_string_unref(ns);
+				if (local != NULL) dom_string_unref(local);
+				if (prefix != NULL) dom_string_unref(prefix);
+				dom_node_unref(attr);
+				dom_namednodemap_unref(map);
+				return a;
+			}
+			JS_SetProperty(ctx, argv[2], ka, JS_DupValue(ctx, a));
+		}
+		JS_FreeAtom(ctx, ka);
+		JS_DefinePropertyValueUint32(ctx, argv[0], k++,
+				JS_DupValue(ctx, a),
+				JS_PROP_ENUMERABLE | JS_PROP_CONFIGURABLE);
+		na = JS_NewAtomLen(ctx, dom_string_data(name),
+				   dom_string_byte_length(name));
+		/* the map's own members (length, item) are not hidden by an
+		 * attribute of their name */
+		if (JS_HasProperty(ctx, argv[0], na) == 0) {
+			JS_DefinePropertyValue(ctx, argv[0], na, a,
+					       JS_PROP_CONFIGURABLE);
+		} else {
+			JS_FreeValue(ctx, a);
+		}
+		JS_FreeAtom(ctx, na);
+next:
+		if (buf != small_) free(buf);
+		if (name != NULL) dom_string_unref(name);
+		if (val != NULL) dom_string_unref(val);
+		if (ns != NULL) dom_string_unref(ns);
+		if (local != NULL) dom_string_unref(local);
+		if (prefix != NULL) dom_string_unref(prefix);
+		dom_node_unref(attr);
+	}
+	dom_namednodemap_unref(map);
+	return JS_NewUint32(ctx, k);
+}
+
+/*
+ * __vitaCanInsert(parent, node, child): true where an insertion is plainly
+ * allowed: an element, a text or a fragment going into an element or a
+ * fragment, not into itself or what it holds, before a child of that parent
+ * or none. The prelude works out what is wrong with any other.
+ */
+static JSValue win_vita_can_insert(JSContext *ctx, JSValueConst this_val,
+				   int argc, JSValueConst *argv)
+{
+	C_WHERE;
+	struct dom_node *parent, *node, *up = NULL;
+	dom_node_type pt = 0, nt = 0;
+	unsigned depth = 0;
+
+	(void)this_val;
+	if (argc < 2) return JS_FALSE;
+	parent = JS_GetOpaque(argv[0], node_class_id);
+	node = JS_GetOpaque(argv[1], node_class_id);
+	if (parent == NULL || node == NULL || parent == node) return JS_FALSE;
+	dom_node_get_node_type(parent, &pt);
+	dom_node_get_node_type(node, &nt);
+	if ((pt != DOM_ELEMENT_NODE && pt != DOM_DOCUMENT_FRAGMENT_NODE) ||
+	    (nt != DOM_ELEMENT_NODE && nt != DOM_TEXT_NODE &&
+	     nt != DOM_COMMENT_NODE && nt != DOM_DOCUMENT_FRAGMENT_NODE)) {
+		return JS_FALSE;
+	}
+	if (argc > 2 && !JS_IsNull(argv[2]) && !JS_IsUndefined(argv[2])) {
+		struct dom_node *child = JS_GetOpaque(argv[2], node_class_id);
+
+		if (child == NULL ||
+		    dom_node_get_parent_node(child, &up) != DOM_NO_ERR ||
+		    up == NULL) {
+			return JS_FALSE;
+		}
+		dom_node_unref(up);
+		if (up != parent) return JS_FALSE;
+		up = NULL;
+	}
+	if (nt == DOM_TEXT_NODE || nt == DOM_COMMENT_NODE) return JS_TRUE;
+	dom_node_get_first_child(node, &up);
+	if (up == NULL) return JS_TRUE;
+	dom_node_unref(up);
+	/* what has children may hold the parent */
+	parent = dom_node_ref(parent);
+	while (parent != NULL && depth++ < 100000) {
+		up = NULL;
+		dom_node_get_parent_node(parent, &up);
+		dom_node_unref(parent);
+		if (up == node) {
+			dom_node_unref(up);
+			return JS_FALSE;
+		}
+		parent = up;
+	}
+	if (parent != NULL) {
+		dom_node_unref(parent);
+		return JS_FALSE;
+	}
+	return JS_TRUE;
+}
+
+static void slot_host_add(JSContext *ctx, JSValue *out, uint32_t *k,
+			  struct dom_node *n)
+{
+	struct dom_node *sr = shadow_root_of(n), *up;
+
+	if (JS_IsNull(*out) && sr != NULL) *out = JS_NewArray(ctx);
+	if (sr != NULL) {
+		JS_SetPropertyUint32(ctx, *out, (*k)++, wrap_node(ctx, n));
+		dom_node_unref(sr);
+	}
+	n = dom_node_ref(n);
+	for (;;) {
+		up = NULL;
+		dom_node_get_parent_node(n, &up);
+		if (up == NULL) break;
+		dom_node_unref(n);
+		n = up;
+	}
+	up = shadow_host_of(n);
+	dom_node_unref(n);
+	if (up != NULL) {
+		if (JS_IsNull(*out)) *out = JS_NewArray(ctx);
+		JS_SetPropertyUint32(ctx, *out, (*k)++, wrap_node(ctx, up));
+		dom_node_unref(up);
+	}
+}
+
+/*
+ * __vitaSlotHosts(parent, node): the shadow hosts whose slots a change under
+ * parent, and where node is now, may fill or empty: each if it is a host, and
+ * the host of the shadow tree it is in; null for none, as mostly.
+ */
+static JSValue win_vita_slot_hosts(JSContext *ctx, JSValueConst this_val,
+				   int argc, JSValueConst *argv)
+{
+	C_WHERE;
+	struct dom_node *p, *n, *from = NULL;
+	JSValue out = JS_NULL;
+	uint32_t k = 0;
+
+	(void)this_val;
+	p = argc > 0 ? JS_GetOpaque(argv[0], node_class_id) : NULL;
+	n = argc > 1 ? JS_GetOpaque(argv[1], node_class_id) : NULL;
+	/* a node leaves where it is before it goes in */
+	if (n != NULL) dom_node_get_parent_node(n, &from);
+	if (from != NULL) {
+		if (from != p) slot_host_add(ctx, &out, &k, from);
+		dom_node_unref(from);
+	}
+	if (p != NULL) slot_host_add(ctx, &out, &k, p);
+	return out;
+}
+
+/*
+ * __vitaTakeContent(template, fragment): a template's children, which its
+ * content is, into the fragment for it. libdom's parser leaves them in the
+ * element; nothing of them shows, and no page is told, as in a browser they
+ * were never the element's.
+ */
+static JSValue win_vita_take_content(JSContext *ctx, JSValueConst this_val,
+				     int argc, JSValueConst *argv)
+{
+	C_WHERE;
+	struct dom_node *t, *f;
+
+	(void)this_val;
+	t = argc > 1 ? JS_GetOpaque(argv[0], node_class_id) : NULL;
+	f = argc > 1 ? JS_GetOpaque(argv[1], node_class_id) : NULL;
+	if (t != NULL && f != NULL) {
+		move_children(t, f);
+		vita_dom_gen++;
+		vita_tree_gen++;
+		vita_id_gen++;
+	}
+	return JS_UNDEFINED;
+}
+
 static JSValue win_vita_is_constructor(JSContext *ctx, JSValueConst this_val,
 				       int argc, JSValueConst *argv)
 {
@@ -36444,6 +36911,24 @@ static bool setup_globals(jsthread *thread)
 	JS_SetPropertyStr(ctx, global, "__vitaCEMade",
 			  JS_NewCFunction(ctx, win_vita_ce_made,
 					  "__vitaCEMade", 1));
+	JS_SetPropertyStr(ctx, global, "__vitaAttrsFill",
+			  JS_NewCFunction(ctx, win_vita_attrs_fill,
+					  "__vitaAttrsFill", 5));
+	JS_SetPropertyStr(ctx, global, "__vitaCanInsert",
+			  JS_NewCFunction(ctx, win_vita_can_insert,
+					  "__vitaCanInsert", 3));
+	JS_SetPropertyStr(ctx, global, "__vitaSlotHosts",
+			  JS_NewCFunction(ctx, win_vita_slot_hosts,
+					  "__vitaSlotHosts", 2));
+	JS_SetPropertyStr(ctx, global, "__vitaTakeContent",
+			  JS_NewCFunction(ctx, win_vita_take_content,
+					  "__vitaTakeContent", 2));
+	JS_SetPropertyStr(ctx, global, "__vitaHasAttributes",
+			  JS_NewCFunction(ctx, node_has_attributes,
+					  "hasAttributes", 0));
+	JS_SetPropertyStr(ctx, global, "__vitaFilledHosts",
+			  JS_NewCFunction(ctx, win_vita_filled_hosts,
+					  "__vitaFilledHosts", 1));
 	JS_SetPropertyStr(ctx, global, "__vitaCEState",
 			  JS_NewCFunction(ctx, win_vita_ce_state,
 					  "__vitaCEState", 2));
@@ -37275,7 +37760,7 @@ void js_initialise(void)
 	dom_vita_set_named_gain(named_gained);
 	/* each script fetched is compiled on another core as it arrives
 	   (precompile.c) */
-	vitasurf_script_fetched = precompile_offer;
+	vitasurf_script_fetched = script_arrived;
 	vita_log("qjs: QuickJS compiled as %s code",
 		 JS_InterpreterInstructionSet());
 	/* the native harness's way to the interpreter check */
@@ -37720,6 +38205,7 @@ void js_destroyheap(jsheap *heap)
 			qjs_memory_rt = NULL;
 		qjs_miss_drop(heap->rt);
 		heap_drop_functions(heap);
+		names_drop(heap);
 		JS_FreeRuntime(heap->rt);
 		qjs_jit_detach(heap->rt);
 		qjs_pool_destroy(heap->pool);
@@ -38245,8 +38731,12 @@ static bool any_page_loading(void)
 	return false;
 }
 
-/* below this much of the heap free, a retired runtime goes at once */
-#define RETIRED_FREE_MIN_KB (48 * 1024)
+/* below this much of the heap free, a retired runtime goes at once: more
+ * while a large script wants room (script_wants_room) */
+#define RETIRED_FREE_BASE_KB (48u * 1024)
+static unsigned int heap_wanted_kb;
+#define RETIRED_FREE_MIN_KB (heap_wanted_kb > RETIRED_FREE_BASE_KB ? \
+			     heap_wanted_kb : RETIRED_FREE_BASE_KB)
 
 /* retired runtimes being freed a slice at a time (VitaSurf) */
 static jsheap *freeing_heaps;
@@ -38428,6 +38918,71 @@ static void heap_retired_squeeze(jsheap *except)
 	while (freeing_heaps != NULL) {
 		heap_free_now(freeing_heaps);
 	}
+}
+
+/*
+ * A script of len bytes is to be compiled, or is on its way (VitaSurf). The
+ * page being left stays on the screen until the next can be drawn, with all it
+ * holds: one YouTube page and the next do not both fit, and the second's
+ * 9.5 MB script ran out of memory halfway. With too little of the heap free
+ * for such a script, that page goes now and the window shows nothing until the
+ * next is ready.
+ */
+#define ROOM_MIN_SCRIPT (256u * 1024)
+
+static size_t room_wanted_len;
+static void script_wants_room_cb(void *p);
+
+static void script_wants_room(size_t len, bool scheduled)
+{
+	jsthread *t, *next;
+	/* as precompile.c's heap_has_room, and the page's own use of it */
+	unsigned int want = 64u * 1024 + (unsigned int)(len / 128);
+	unsigned int before;
+	bool dropped = false;
+
+	if (len < ROOM_MIN_SCRIPT || (before = vita_heap_free_kb()) >= want) {
+		return;
+	}
+	for (t = all_threads; t != NULL && !dropped; t = next) {
+		next = t->all_next;
+		/* a closed thread's window may be gone */
+		if (!t->closed && t->win != NULL) {
+			dropped = browser_window_drop_left(t->win);
+		}
+	}
+	if (!dropped && !scheduled && retired_heaps == NULL &&
+	    freeing_heaps == NULL) {
+		return;
+	}
+	if (!scheduled) {
+		/* what it held goes with its content, which not every caller
+		 * may destroy: at once if this one is let back to the
+		 * scheduler before the script runs */
+		room_wanted_len = len;
+		guit->misc->schedule(0, script_wants_room_cb, NULL);
+	} else {
+		hlcache_clean_now();
+	}
+	heap_wanted_kb = want;
+	heap_retired_squeeze(NULL);
+	heap_wanted_kb = 0;
+	vita_log("qjs: %s for a script of %u KB: %u MB of the heap free, "
+		 "%u MB before",
+		 dropped ? "the page being left was let go of" :
+			   "what closed pages left was freed",
+		 (unsigned)(len / 1024), vita_heap_free_kb() / 1024,
+		 before / 1024);
+}
+
+/* from the scheduler, as a script arrives in the middle of the caches' work */
+static void script_wants_room_cb(void *p)
+{
+	size_t len = room_wanted_len;
+
+	(void)p;
+	room_wanted_len = 0;
+	script_wants_room(len, true);
 }
 
 /*
@@ -39171,6 +39726,44 @@ static void bc_index_make_room(uint32_t bytes)
 }
 
 /**
+ * A script is here whole, fetched or from the cache (the low-level cache's
+ * vitasurf_script_fetched): compiled on a compile thread, unless the card has
+ * it compiled, by its address and length (its text is checked as it is read).
+ */
+static void script_arrived(const char *url, const uint8_t *data, size_t len)
+{
+	size_t n = len;
+
+	while (n > 0 && data[n - 1] == '\0') {
+		n--;
+	}
+	if (n >= ROOM_MIN_SCRIPT && n > room_wanted_len) {
+		room_wanted_len = n;
+		guit->misc->schedule(0, script_wants_room_cb, NULL);
+	}
+	if (n >= BC_MIN_SRC && !urldb_is_private() &&
+	    !vitasurf_cache_disabled()) {
+		char path[256];
+		struct bc_header h;
+		FILE *f;
+		bool has = false;
+
+		bc_path(path, sizeof(path), url);
+		f = fopen(path, "rb");
+		if (f != NULL) {
+			has = fread(&h, 1, sizeof(h), f) == sizeof(h) &&
+				h.magic == BC_MAGIC &&
+				h.src_len == (uint32_t)n;
+			fclose(f);
+		}
+		if (has) {
+			return;
+		}
+	}
+	precompile_offer(url, data, len);
+}
+
+/**
  * The compiled form of this source, or JS_UNDEFINED if it is not cached.
  *
  * The file is named after the URL and carries the length and hash of the
@@ -39343,6 +39936,10 @@ static JSValue bc_load_kind(JSContext *ctx, const char *url,
 #define BC_QUEUE_BUDGET   (24u * 1024 * 1024)
 #define BC_QUIET_MS       1000
 #define BC_FIRST_WAIT_MS  2000
+/* quiet or not, an entry goes to the card this long after its script was
+ * compiled: a page that plays a video runs script all the while, and none of
+ * YouTube's 10 MB was ever written */
+#define BC_LATEST_MS      45000
 
 struct bc_pending {
 	struct bc_pending *next;
@@ -39355,6 +39952,7 @@ struct bc_pending {
 	 * in its page's context */
 	JSContext *ctx;
 	JSValue val;
+	uint64_t queued_ms;
 };
 
 static struct bc_pending *bc_queue, **bc_queue_tail = &bc_queue;
@@ -39365,25 +39963,50 @@ static void bc_flush_callback(void *p);
 static bool bc_pending_serialise(struct bc_pending *q);
 
 /** Write one serialised entry to the card, beside the index. */
-static void bc_write_entry(const char *path, const struct bc_header *h,
-			   const uint8_t *out, size_t out_len, bool module)
+/** Before an entry of this many bytes is written: the one it replaces goes,
+ * and the oldest until it fits. False if there is no place for it. */
+static bool bc_write_begin(const char *path, size_t out_len)
 {
-	char tmp[264], nm[24];
-	FILE *f;
+	char nm[24];
 	struct bc_entry *e;
-	uint64_t t0 = now_ms();
 
 	snprintf(nm, sizeof(nm), "%s", strrchr(path, '/') + 1);
 	bc_index_load();
 	e = bc_index_find(nm);
 	if (e != NULL) {			/* replacing our own entry */
-		unsigned i = (unsigned)(e - bc_index);
-		bc_index_drop(i);
+		bc_index_drop((unsigned)(e - bc_index));
 	}
 	bc_index_make_room((uint32_t)out_len);
+	return bc_index_n < BC_MAX_ENTRIES;
+}
+
+/** Once it is there: its place in the index. */
+static void bc_write_end(const char *path, size_t out_len, bool module,
+			 unsigned ms)
+{
+	char nm[24];
+
+	snprintf(nm, sizeof(nm), "%s", strrchr(path, '/') + 1);
 	if (bc_index_n >= BC_MAX_ENTRIES) {
 		return;
 	}
+	snprintf(bc_index[bc_index_n].name, sizeof(bc_index[0].name), "%s", nm);
+	bc_index[bc_index_n].bytes = (uint32_t)out_len;
+	bc_index[bc_index_n].stamp = ++bc_stamp;
+	bc_index_n++;
+	bc_index_save();
+	vita_log("qjs: wrote %u KB of %s bytecode to the card in %u ms",
+		 (unsigned)(out_len / 1024), module ? "module" : "script", ms);
+}
+
+/** Write an entry here, where no compile thread will. */
+static void bc_write_entry(const char *path, const struct bc_header *h,
+			   const uint8_t *out, size_t out_len, bool module)
+{
+	char tmp[264];
+	FILE *f;
+	uint64_t t0 = now_ms();
+
 	/*
 	 * Written beside the entry and renamed over it, so a battery that
 	 * runs out mid-write leaves the old entry or no entry, never half
@@ -39407,14 +40030,7 @@ static void bc_write_entry(const char *path, const struct bc_header *h,
 		remove(tmp);
 		return;
 	}
-	snprintf(bc_index[bc_index_n].name, sizeof(bc_index[0].name), "%s", nm);
-	bc_index[bc_index_n].bytes = (uint32_t)out_len;
-	bc_index[bc_index_n].stamp = ++bc_stamp;
-	bc_index_n++;
-	bc_index_save();
-	vita_log("qjs: wrote %u KB of %s bytecode to the card in %u ms",
-		 (unsigned)(out_len / 1024), module ? "module" : "script",
-		 (unsigned)(now_ms() - t0));
+	bc_write_end(path, out_len, module, (unsigned)(now_ms() - t0));
 }
 
 /**
@@ -39422,15 +40038,34 @@ static void bc_write_entry(const char *path, const struct bc_header *h,
  */
 static void bc_flush_callback(void *p)
 {
+	/* the entry a compile thread is writing */
+	static char path[256];
+	static size_t writing;
+	static bool writing_module;
 	struct bc_pending *q;
 	uint64_t now = now_ms();
 
 	(void)p;
 	bc_flush_scheduled = false;
+	if (writing != 0) {
+		unsigned ms = 0;
+		int r = precompile_write_result(&ms);
+
+		if (r == 0) {
+			bc_flush_scheduled = true;
+			guit->misc->schedule(100, bc_flush_callback, NULL);
+			return;
+		}
+		if (r > 0) {
+			bc_write_end(path, writing, writing_module, ms);
+		}
+		writing = 0;
+	}
 	if (bc_queue == NULL) {
 		return;
 	}
-	if (now - bc_last_activity_ms < BC_QUIET_MS) {
+	if (now - bc_last_activity_ms < BC_QUIET_MS &&
+	    now - bc_queue->queued_ms < BC_LATEST_MS) {
 		bc_flush_scheduled = true;
 		guit->misc->schedule(BC_QUIET_MS / 2, bc_flush_callback, NULL);
 		return;
@@ -39445,12 +40080,21 @@ static void bc_flush_callback(void *p)
 		goto next;
 	}
 	bc_queue_bytes -= q->out_len;
-	bc_write_entry(q->path, &q->h, q->out, q->out_len,
-		       q->h.format == BC_FORMAT_MODULE);
-	free(q->out);
+	if (!bc_write_begin(q->path, q->out_len)) {
+		free(q->out);
+	} else if (precompile_write_file(q->path, &q->h, sizeof(q->h), q->out,
+					 q->out_len)) {
+		snprintf(path, sizeof(path), "%s", q->path);
+		writing = q->out_len;
+		writing_module = q->h.format == BC_FORMAT_MODULE;
+	} else {
+		bc_write_entry(q->path, &q->h, q->out, q->out_len,
+			       q->h.format == BC_FORMAT_MODULE);
+		free(q->out);
+	}
 	free(q);
 next:
-	if (bc_queue != NULL) {
+	if (bc_queue != NULL || writing != 0) {
 		bc_flush_scheduled = true;
 		guit->misc->schedule(20, bc_flush_callback, NULL);
 	}
@@ -39554,6 +40198,7 @@ static void bc_store_kind(JSContext *ctx, const char *url,
 	 * compile them again.
 	 */
 	q->ctx = ctx;
+	q->queued_ms = now_ms();
 	q->val = JS_DupValue(ctx, fn);
 	if (!later && !bc_pending_serialise(q)) {
 		free(q);
@@ -42395,6 +43040,7 @@ bool js_exec(jsthread *thread, const uint8_t *txt, size_t txtlen, const char *na
 			 name != NULL ? name : "<script>");
 		return false;
 	}
+	script_wants_room(txtlen, false);
 	/*
 	 * Give the prelude a moment before each script. It uses this to
 	 * empty any <template> the parser has read since the last one:
