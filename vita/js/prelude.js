@@ -1048,14 +1048,6 @@ function attrList(el){
  for(i=0;i<m.length;i++)a.push(m[i]);
  return a;}
 P.hasAttributes=function(){return this.attributes.length>0;};
-/* attributes, and every node list here, is a plain array from qjs.c, so
- * the NamedNodeMap and NodeList calls go on the array prototype. They
- * must be non-enumerable: an enumerable one would appear in every
- * for..in over an array on the page. */
-[['item',function(i){return this[i]===undefined?null:this[i];}],
- ['getNamedItem',function(n){n=String(n).toLowerCase();for(var i=0;i<this.length;i++)if(this[i]&&String(this[i].name).toLowerCase()===n)return this[i];return null;}],
- ['namedItem',function(n){n=String(n);for(var i=0;i<this.length;i++){var e=this[i];if(e&&(e.id===n||e.name===n))return e;}return null;}]
-].forEach(function(p){if(!(p[0] in Array.prototype))Object.defineProperty(Array.prototype,p[0],{value:p[1],writable:true,configurable:true,enumerable:false});});
 P.getAttributeNode=function(n){var v=OWN_GET.call(this,n);return v===null?null:{name:String(n),value:v,specified:true};};
 /* getAttributeNS and the rest of the namespaced set come from the C
    side now, which asks libdom for the namespace it was given. */
@@ -3903,7 +3895,9 @@ function UIEventC(type,init){Event.call(this,type,init);init=init||{};
 UIEventC.prototype=Object.create(Event.prototype);
 /* The fields these declare, so an interface built on one inherits them
    -- a FocusEvent has view and detail, and had neither. */
-UIEventC.__vitaFields={view:null,detail:0,which:0};
+/* the fields an event class has, for the classes made from it */
+var FIELDS_OF=new WeakMap();
+FIELDS_OF.set(UIEventC,{view:null,detail:0,which:0});
 UIEventC.prototype.initUIEvent=function(t,b,c,v,d){
  if(evInit(this,arguments.length,'initUIEvent','UIEvent',t,b,c)){this.view=v||null;this.detail=d|0;}};
 function MouseEventC(type,init){UIEventC.call(this,type,init);init=init||{};
@@ -3918,10 +3912,10 @@ function MouseEventC(type,init){UIEventC.call(this,type,init);init=init||{};
  this.altKey=!!init.altKey;this.metaKey=!!init.metaKey;
  this.relatedTarget=init.relatedTarget||null;}
 MouseEventC.prototype=Object.create(UIEventC.prototype);
-MouseEventC.__vitaFields={view:null,detail:0,which:0,
+FIELDS_OF.set(MouseEventC,{view:null,detail:0,which:0,
  screenX:0,screenY:0,clientX:0,clientY:0,movementX:0,movementY:0,
  button:0,buttons:0,relatedTarget:null,
- ctrlKey:false,shiftKey:false,altKey:false,metaKey:false};
+ ctrlKey:false,shiftKey:false,altKey:false,metaKey:false});
 MouseEventC.prototype.getModifierState=function(k){
  return k==='Control'?this.ctrlKey:k==='Shift'?this.shiftKey:
         k==='Alt'?this.altKey:k==='Meta'?this.metaKey:false;};
@@ -3937,10 +3931,10 @@ function KeyboardEventC(type,init){UIEventC.call(this,type,init);init=init||{};
  this.ctrlKey=!!init.ctrlKey;this.shiftKey=!!init.shiftKey;
  this.altKey=!!init.altKey;this.metaKey=!!init.metaKey;}
 KeyboardEventC.prototype=Object.create(UIEventC.prototype);
-KeyboardEventC.__vitaFields={view:null,detail:0,which:0,
+FIELDS_OF.set(KeyboardEventC,{view:null,detail:0,which:0,
  key:'',code:'',keyCode:0,charCode:0,location:0,repeat:false,
  isComposing:false,
- ctrlKey:false,shiftKey:false,altKey:false,metaKey:false};
+ ctrlKey:false,shiftKey:false,altKey:false,metaKey:false});
 KeyboardEventC.prototype.getModifierState=MouseEventC.prototype.getModifierState;
 KeyboardEventC.prototype.initKeyboardEvent=function(t,b,c,v,key,loc,ctrl,alt,shift,meta){
  if(!evInit(this,arguments.length,'initKeyboardEvent','KeyboardEvent',t,b,c))return;
@@ -12116,8 +12110,8 @@ W.NamedNodeMap=NamedNodeMap;
 var EVENT_FIELDS={};
 function eventClass(name,fields,base){
  var all={},k;
- if(base&&base.__vitaFields)
-  for(k in base.__vitaFields)if(HAS.call(base.__vitaFields,k))all[k]=base.__vitaFields[k];
+ var from=base&&FIELDS_OF.get(base);
+ for(k in from)if(HAS.call(from,k))all[k]=from[k];
  for(k in fields)if(HAS.call(fields,k))all[k]=fields[k];
  var C=function(type,init){
   init=(init===undefined||init===null)?{}:init;
@@ -12132,7 +12126,7 @@ function eventClass(name,fields,base){
  C.prototype.constructor=C;
  /* what Object.prototype.toString calls it, as a browser's are named */
  Object.defineProperty(C.prototype,Symbol.toStringTag,{configurable:true,value:name});
- C.__vitaFields=all;
+ FIELDS_OF.set(C,all);
  EVENT_FIELDS[name]=all;
  W[name]=C;
  return C;}
@@ -12259,7 +12253,7 @@ eventSlots(Event.prototype,['_phase','__vsOrigin','__vitaPassive','__stopNow','_
  '__cancelBubble','__vitaRaw'],false);
 eventSlots(CustomEvent.prototype,['detail'],true);
 [UIEventC,MouseEventC,KeyboardEventC].forEach(function(C){
- eventSlots(C.prototype,Object.keys(C.__vitaFields),true);});
+ eventSlots(C.prototype,Object.keys(FIELDS_OF.get(C)),true);});
 eventSlots(MouseEventC.prototype,['pageX','pageY','offsetX','offsetY',
  'layerX','layerY','x','y'],true);
 Object.keys(EVENT_FIELDS).forEach(function(n){

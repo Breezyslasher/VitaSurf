@@ -1,0 +1,180 @@
+diff --git a/quickjs.c b/quickjs.c
+index 7a4f6c8..aa0f66a 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -13359,38 +13359,136 @@ void JS_SetExoticObject(JSValueConst obj, bool on)
+         JS_VALUE_GET_OBJ(obj)->is_exotic = on;
+ }
+ 
+-void JS_NameMembers(JSContext *ctx, JSValueConst obj)
++/* VitaSurf: name f, when it has no name or an accessor's bare `get` or
++ * `set`, for the property that holds it, after prefix */
++static int js_name_member(JSContext *ctx, JSValueConst f, JSAtom atom,
++                          const char *prefix)
++{
++    JSShapeProperty *prs;
++    JSProperty *pr;
++    JSString *n;
++    JSValue v;
++
++    prs = find_own_property(&pr, JS_VALUE_GET_OBJ(f), JS_ATOM_name);
++    if (!prs || (prs->flags & JS_PROP_TMASK) != JS_PROP_NORMAL ||
++        JS_VALUE_GET_TAG(pr->u.value) != JS_TAG_STRING ||
++        JS_AtomGetKind(ctx, atom) != JS_ATOM_KIND_STRING)
++        return 0;
++    n = JS_VALUE_GET_STRING(pr->u.value);
++    if (n->len != 0 &&
++        (!prefix[0] || n->len != 3 || n->is_wide_char ||
++         memcmp(str8(n), prefix, 3) != 0))
++        return 0;
++    v = JS_AtomToString(ctx, atom);
++    if (!JS_IsException(v) && prefix[0]) {
++        v = JS_ConcatString3(ctx, prefix, v, "");
++        if (!JS_IsException(v)) {
++            /* one string for every realm that has the member */
++            atom = JS_ValueToAtom(ctx, v);
++            JS_FreeValue(ctx, v);
++            v = atom == JS_ATOM_NULL ? JS_EXCEPTION :
++                JS_AtomToString(ctx, atom);
++            JS_FreeAtom(ctx, atom);
++        }
++    }
++    if (JS_IsException(v)) {
++        JS_FreeValue(ctx, JS_GetException(ctx));
++        return -1;
++    }
++    set_value(ctx, &pr->u.value, v);
++    return 0;
++}
++
++/* VitaSurf: f, a function of script nobody has used as a constructor yet,
++ * as a method is: with no prototype, and nothing `new` takes. Its layout
++ * becomes the one a method's closure is made with (js_func_shape). */
++static void js_make_method(JSContext *ctx, JSValueConst f)
++{
++    JSObject *p = JS_VALUE_GET_OBJ(f);
++    JSContext *realm;
++    JSShape *sh;
++
++    if (p->class_id != JS_CLASS_BYTECODE_FUNCTION || !p->is_constructor)
++        return;
++    realm = p->u.func.function_bytecode->realm;
++    sh = p->shape;
++    if (!realm || sh != realm->closure_shape[1] ||
++        js_func_shape(realm, 0, realm->function_proto) ||
++        realm->closure_shape[0]->proto != sh->proto)
++        return;
++    js_autoinit_free(ctx->rt, &p->prop[2]);
++    p->shape = js_dup_shape(realm->closure_shape[0]);
++    js_free_shape(ctx->rt, sh);
++    p->is_constructor = false;
++}
++
++void JS_NameMembers(JSContext *ctx, JSValueConst obj, bool global)
+ {
+     JSObject *p;
+-    int i;
++    JSAtom shown[4];
++    int i, nshown = 0;
+ 
+     if (JS_VALUE_GET_TAG(obj) != JS_TAG_OBJECT)
+         return;
+     p = JS_VALUE_GET_OBJ(obj);
+     for (i = 0; i < p->shape->prop_count; i++) {
+-        JSShapeProperty *prs = &p->shape->prop[i], *fprs;
+-        JSProperty *fpr;
++        JSShapeProperty *prs = &p->shape->prop[i];
++        JSAtom atom = prs->atom;
+         JSValue v;
+ 
+-        if (prs->atom == JS_ATOM_NULL || prs->atom == JS_ATOM_constructor ||
+-            (prs->flags & JS_PROP_TMASK) != JS_PROP_NORMAL)
++        if (atom == JS_ATOM_NULL || atom == JS_ATOM_constructor ||
++            atom == JS_ATOM_prototype)
++            continue;
++        if (global) {
++            /* the global's own: its interfaces are constructors */
++            JSAtomStruct *a;
++
++            if (__JS_AtomIsTaggedInt(atom))
++                continue;
++            a = ctx->rt->atom_array[atom];
++            if (a->atom_type != JS_ATOM_TYPE_STRING || a->is_wide_char ||
++                a->len == 0 || str8(a)[0] < 'a' || str8(a)[0] > 'z')
++                continue;
++        }
++        if ((prs->flags & JS_PROP_TMASK) == JS_PROP_GETSET) {
++            JSObject *g = p->prop[i].u.getset.getter;
++            JSObject *t = p->prop[i].u.getset.setter;
++
++            if (g && g->class_id != JS_CLASS_PROXY) {
++                js_make_method(ctx, JS_MKPTR(JS_TAG_OBJECT, g));
++                if (js_name_member(ctx, JS_MKPTR(JS_TAG_OBJECT, g), atom,
++                                   "get "))
++                    return;
++            }
++            if (t && t->class_id != JS_CLASS_PROXY) {
++                js_make_method(ctx, JS_MKPTR(JS_TAG_OBJECT, t));
++                if (js_name_member(ctx, JS_MKPTR(JS_TAG_OBJECT, t), atom,
++                                   "set "))
++                    return;
++            }
++            continue;
++        }
++        if ((prs->flags & JS_PROP_TMASK) != JS_PROP_NORMAL)
+             continue;
+         v = p->prop[i].u.value;
+         if (!JS_IsFunction(ctx, v) ||
+             JS_VALUE_GET_OBJ(v)->class_id == JS_CLASS_PROXY)
+             continue;
+-        fprs = find_own_property(&fpr, JS_VALUE_GET_OBJ(v), JS_ATOM_name);
+-        if (!fprs || (fprs->flags & JS_PROP_TMASK) != JS_PROP_NORMAL ||
+-            JS_VALUE_GET_TAG(fpr->u.value) != JS_TAG_STRING ||
+-            JS_VALUE_GET_STRING(fpr->u.value)->len != 0 ||
+-            JS_AtomGetKind(ctx, prs->atom) != JS_ATOM_KIND_STRING)
+-            continue;
+-        v = JS_AtomToString(ctx, prs->atom);
+-        if (JS_IsException(v)) {
+-            JS_FreeValue(ctx, JS_GetException(ctx));
++        js_make_method(ctx, v);
++        if (js_name_member(ctx, v, atom, ""))
+             return;
+-        }
+-        set_value(ctx, &fpr->u.value, v);
++        /* an iterator is not enumerable, as every other member is */
++        if ((prs->flags & JS_PROP_ENUMERABLE) &&
++            (prs->flags & JS_PROP_CONFIGURABLE) &&
++            (atom == JS_ATOM_Symbol_iterator ||
++             atom == JS_ATOM_Symbol_asyncIterator) &&
++            nshown < countof(shown))
++            shown[nshown++] = atom;
++    }
++    for (i = 0; i < nshown; i++) {
++        if (JS_DefineProperty(ctx, obj, shown[i], JS_UNDEFINED, JS_UNDEFINED,
++                              JS_UNDEFINED, JS_PROP_HAS_ENUMERABLE) < 0)
++            JS_FreeValue(ctx, JS_GetException(ctx));
+     }
+ }
+ 
+diff --git a/quickjs.h b/quickjs.h
+index 7cb8e7f..39f82d5 100644
+--- a/quickjs.h
++++ b/quickjs.h
+@@ -1273,10 +1273,13 @@ JS_EXTERN bool JS_IsLazyProperty(JSContext *ctx, JSValueConst obj,
+    named properties turns it off for those, which then take the ordinary
+    paths */
+ JS_EXTERN void JS_SetExoticObject(JSValueConst obj, bool on);
+-/* VitaSurf: each function an object has as a plain property and that has
+-   an empty name is named for the property, as a method written in place
+-   would have been */
+-JS_EXTERN void JS_NameMembers(JSContext *ctx, JSValueConst obj);
++/* VitaSurf: the functions an object's properties hold, accessors' too, made
++   what WebIDL has a member be: with no prototype and nothing `new` takes,
++   named for the property where they have no name of their own (`get x` and
++   `set x` for an accessor), an iterator not enumerable. global: only those
++   whose names begin with a small letter, a global's others being its
++   interfaces. A function already used as a constructor is left alone. */
++JS_EXTERN void JS_NameMembers(JSContext *ctx, JSValueConst obj, bool global);
+ /* VitaSurf: whether an atom is an array index held in the atom itself */
+ JS_EXTERN bool JS_AtomIsIndex(JSAtom atom, uint32_t *index);
+ /* VitaSurf: the file name of the innermost function on the stack that has

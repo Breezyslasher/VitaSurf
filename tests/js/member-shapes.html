@@ -1,0 +1,52 @@
+<!doctype html>
+<title>Members are methods and accessors, not constructors</title>
+<body><script>
+/* What WebIDL makes of an interface's operations and attributes: a function
+   with no prototype that `new` refuses, an attribute's getter and setter
+   named for it, an iterator that is not enumerable, and nothing on the
+   language's own prototypes. Every answer Chrome's. */
+function t(name, got, want) {
+  console.log((got === want ? 'PASS ' : 'FAIL ') + name + (got === want ? '' : ': ' + got + ', not ' + want));
+}
+function ctor(f) { try { Reflect.construct(Object, [], f); return true; } catch (e) { return false; } }
+function get(o, k) { return Object.getOwnPropertyDescriptor(o, k); }
+[['fetch', fetch], ['setTimeout', setTimeout], ['requestAnimationFrame', requestAnimationFrame],
+ ['matchMedia', matchMedia], ['getComputedStyle', getComputedStyle],
+ ['AbortController abort', AbortController.prototype.abort],
+ ['AbortSignal.timeout', AbortSignal.timeout],
+ ['Element getAttribute', Element.prototype.getAttribute],
+ ['Element closest', Element.prototype.closest],
+ ['Node appendChild', Node.prototype.appendChild],
+ ['Document createElement', Document.prototype.createElement],
+ ['Animation play', Animation.prototype.play],
+ ['Headers get', Headers.prototype.get],
+ ['URLSearchParams get', URLSearchParams.prototype.get]].forEach(function (p) {
+  t(p[0] + ' has no prototype', 'prototype' in p[1], false);
+  t(p[0] + ' is no constructor', ctor(p[1]), false);
+});
+[[AbortController.prototype, 'signal'], [AbortSignal.prototype, 'aborted'], [Range.prototype, 'commonAncestorContainer'],
+ [Event.prototype, 'type'], [Animation.prototype, 'finished']].forEach(function (p) {
+  var d = get(p[0], p[1]);
+  t(p[1] + ' getter name', d.get.name, 'get ' + p[1]);
+  t(p[1] + ' getter has no prototype', 'prototype' in d.get, false);
+});
+t('a setter is named', get(Animation.prototype, 'currentTime').set.name, 'set currentTime');
+t('an iterator is not enumerable', [NodeList, HTMLCollection, FormData, DOMTokenList].map(function (C) {
+  return get(C.prototype, Symbol.iterator).enumerable;
+}).join(), 'false,false,false,false');
+t('nothing added to arrays', ['item', 'namedItem', 'getNamedItem'].filter(function (k) { return k in []; }).join(), '');
+t('nothing of ours on an interface', Object.getOwnPropertyNames(window).filter(function (k) {
+  var v; try { v = get(window, k).value; } catch (e) {}
+  return typeof v === 'function' && Object.getOwnPropertyNames(v).some(function (m) { return m.indexOf('__vita') === 0; });
+}).join(), '');
+[[setTimeout, 1], [Document.prototype.createElement, 1], [Element.prototype.remove, 0], [Node.prototype.cloneNode, 0],
+ [XMLHttpRequest.prototype.open, 2], [AbortController.prototype.abort, 0], [URL.canParse, 1],
+ [CSSStyleDeclaration.prototype.setProperty, 2], [History.prototype.pushState, 2]].forEach(function (p) {
+  t(p[0].name + " length", p[0].length, p[1]);
+});
+/* a class of the page's own over one still works, and interfaces are made */
+t('new AbortController', new AbortController().signal.aborted, false);
+t('a class over EventTarget', new (class extends EventTarget {})() instanceof EventTarget, true);
+t('attributes still answer', (function () { var d = document.createElement('p'); d.id = 'x';
+  return d.attributes.getNamedItem('id').value + d.attributes.item(0).name + document.forms.namedItem('no'); })(), 'xidnull');
+</script></body>
