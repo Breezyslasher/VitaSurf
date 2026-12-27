@@ -418,6 +418,16 @@ static void *pa_malloc(void *opaque, size_t size)
 	return obj;
 }
 
+/* pa_malloc, saying how large the block came out */
+static void *pa_malloc_sized(void *opaque, size_t size, size_t *usable)
+{
+	void *p = pa_malloc(opaque, size);
+
+	if (p != NULL)
+		*usable = memo_size;
+	return p;
+}
+
 static void pa_free(void *opaque, void *ptr)
 {
 	struct pa_page *p;
@@ -525,12 +535,42 @@ static void *pa_realloc(void *opaque, void *ptr, size_t size)
 	return n;
 }
 
+/* pa_free, saying how large the block was */
+static size_t pa_free_sized(void *opaque, void *ptr)
+{
+	size_t size;
+
+	(void) opaque;
+	if (memo_ptr != ptr && ours(ptr)) {
+		/* most: made a while ago, and small */
+		struct pa_page *p = page_of(ptr);
+
+		size = pa.classes[p->cls].size;
+		*(void **) ptr = p->free;
+		p->free = ptr;
+		p->live--;
+		pa.stats.frees++;
+		if (!p->listed) {
+			list_push(&pa.classes[p->cls].avail, p);
+			p->listed = 1;
+		}
+		if (p->live == 0)
+			page_release(p);
+		return size;
+	}
+	size = pa_usable_size(ptr);
+	pa_free(opaque, ptr);
+	return size;
+}
+
 static const JSMallocFunctions pa_functions = {
 	pa_calloc,
 	pa_malloc,
 	pa_free,
 	pa_realloc,
 	pa_usable_size,
+	pa_malloc_sized,
+	pa_free_sized,
 };
 
 /* --- the interface ------------------------------------------------------- */

@@ -144,6 +144,10 @@ What obfuscated and older bundled script does most outside arithmetic, found in 
 
 The check itself is some 12.7 s of script on the build machine and 140 s on the Vita, spread over the whole interpreter with no one place to fix; what a minute more or less of it means is in `input.md`.
 
+## Objects and their properties (patch 1039)
+
+An object's first properties are in its own block, right after it, where its shape has room for eight or fewer (`prop_inline`, `js_grow_props`): each array, function, arguments object and small object had cost one more allocation and free, and one more place for the collector to visit. `p->prop` points at them as at any, so only what makes, grows or frees them knows; an object that outgrows them has its properties in a block of their own from then on, and keeps the room it had. `JSMallocFunctions` has `js_malloc_sized` and `js_free_sized`, which give the size counted for a block as it is made and freed, where it was asked for in a call of its own (`qjs_alloc.c`; NULL for an allocator without them). Counted on x86-64 for 200,000 turns of a loop, with VitaSurf's allocator: `[i, 1, 2]` 212 to 177 million instructions, `{a: i, b: x}` 225 to 195, a closure 275 to 243. Cloudflare's check makes some 20 million small blocks in its first minute and a half on the Vita, a third of them for array literals. Not timed on a Vita yet.
+
 ## Function.prototype.caller and arguments
 
 `func.caller` and `func.arguments` of a sloppy function that is running are as V8 has them (`js_function_proto_caller`, patch 0973): the caller is null when it is strict, native, another realm's or a script's own code, and a function with no source, which is the prelude's, counts as native, so that nothing of the browser's own is reached through a callback. They are accessors of their own, as in Chrome, where the standard has them one with %ThrowTypeError%: three test262 cases fail for it (`Function/prototype/caller/prop-desc.js`, `arguments/prop-desc.js`, `caller-arguments/accessor-properties.js`). Both had been undefined, and widgets that try themselves again through `arguments.callee.caller` threw. `tests/js/function-caller.html`.

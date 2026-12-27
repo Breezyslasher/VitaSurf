@@ -1,0 +1,205 @@
+diff --git a/quickjs.c b/quickjs.c
+index 0789f31..7a4f6c8 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -1997,12 +1997,19 @@ void *js_malloc_rt(JSRuntime *rt, size_t size)
+         !js_limit_raised(rt, size))
+         return NULL;
+ 
+-    ptr = rt->mf.js_malloc(s->opaque, size);
+-    if (!ptr)
+-        return NULL;
++    if (likely(rt->mf.js_malloc_sized)) {
++        ptr = rt->mf.js_malloc_sized(s->opaque, size, &size);
++        if (!ptr)
++            return NULL;
++    } else {
++        ptr = rt->mf.js_malloc(s->opaque, size);
++        if (!ptr)
++            return NULL;
++        size = rt->mf.js_malloc_usable_size(ptr);
++    }
+ 
+     s->malloc_count++;
+-    s->malloc_size += rt->mf.js_malloc_usable_size(ptr) + MALLOC_OVERHEAD;
++    s->malloc_size += size + MALLOC_OVERHEAD;
+     return ptr;
+ }
+ 
+@@ -2014,6 +2021,11 @@ void js_free_rt(JSRuntime *rt, void *ptr)
+         return;
+ 
+     s = &rt->malloc_state;
++    if (likely(rt->mf.js_free_sized)) {
++        s->malloc_count--;
++        s->malloc_size -= rt->mf.js_free_sized(s->opaque, ptr) + MALLOC_OVERHEAD;
++        return;
++    }
+     size_t free_size = rt->mf.js_malloc_usable_size(ptr) + MALLOC_OVERHEAD;
+     if (unlikely(free_size > s->malloc_size)) {
+         printf("js_free_rt: malloc_size underflow: freeing %zu but only %zu tracked\n", free_size, s->malloc_size);
+@@ -6089,6 +6101,50 @@ static void js_free_shape_null(JSRuntime *rt, JSShape *sh)
+         js_free_shape(rt, sh);
+ }
+ 
++/*
++ * An object's first properties are in its own block, right after it
++ * (VitaSurf): with a block of their own, each array, function, arguments
++ * object and small object cost one more allocation and free, and one more
++ * place for the collector to visit. p->prop points at them as at any, so
++ * only what makes, grows or frees them has to know.
++ */
++#define JS_PROP_INLINE_MAX 8
++
++static inline JSProperty *prop_inline(JSObject *p)
++{
++    return (JSProperty *)(p + 1);
++}
++
++/* give p room for new_size properties, of which the first count are its */
++static int js_grow_props(JSContext *ctx, JSObject *p, uint32_t count,
++                         uint32_t new_size)
++{
++    JSProperty *new_prop;
++
++    if (p->prop != prop_inline(p)) {
++        new_prop = js_realloc(ctx, p->prop, sizeof(new_prop[0]) * new_size);
++        if (unlikely(!new_prop))
++            return -1;
++    } else {
++        if (sizeof(*p) + sizeof(new_prop[0]) * new_size <=
++            js_malloc_usable_size(ctx, p))
++            return 0;
++        new_prop = js_malloc(ctx, sizeof(new_prop[0]) * new_size);
++        if (unlikely(!new_prop))
++            return -1;
++        memcpy(new_prop, p->prop, sizeof(new_prop[0]) * count);
++    }
++    p->prop = new_prop;
++    return 0;
++}
++
++/* the bytes there are for p's properties */
++static size_t js_props_room(JSContext *ctx, JSObject *p)
++{
++    return p->prop != prop_inline(p) ? js_malloc_usable_size(ctx, p->prop) :
++        js_malloc_usable_size(ctx, p) - sizeof(*p);
++}
++
+ /* make space to hold at least 'count' properties */
+ static no_inline int resize_properties(JSContext *ctx, JSShape **psh,
+                                        JSObject *p, uint32_t count)
+@@ -6103,13 +6159,8 @@ static no_inline int resize_properties(JSContext *ctx, JSShape **psh,
+     new_size = max_int(count, sh->prop_size * 3 / 2);
+     /* Reallocate prop array first to avoid crash or size inconsistency
+        in case of memory allocation failure */
+-    if (p) {
+-        JSProperty *new_prop;
+-        new_prop = js_realloc(ctx, p->prop, sizeof(new_prop[0]) * new_size);
+-        if (unlikely(!new_prop))
+-            return -1;
+-        p->prop = new_prop;
+-    }
++    if (p && js_grow_props(ctx, p, sh->prop_count, new_size))
++        return -1;
+     new_hash_size = sh->prop_hash_mask + 1;
+     while (new_hash_size < new_size)
+         new_hash_size = 2 * new_hash_size;
+@@ -6218,6 +6269,8 @@ static int compact_properties(JSContext *ctx, JSObject *p)
+     js_free(ctx, get_alloc_from_shape(old_sh));
+ 
+     /* reduce the size of the object properties */
++    if (p->prop == prop_inline(p))
++        return 0;
+     new_prop = js_realloc(ctx, p->prop, sizeof(new_prop[0]) * new_size);
+     if (new_prop)
+         p->prop = new_prop;
+@@ -6372,8 +6425,12 @@ static JSValue JS_NewObjectFromShape(JSContext *ctx, JSShape *sh, JSClassID clas
+     JSObject *p;
+     int i;
+ 
+-    js_trigger_gc(ctx->rt, sizeof(JSObject));
+-    p = js_malloc(ctx, sizeof(JSObject));
++    size_t size = sizeof(JSObject);
++
++    if (sh->prop_size <= JS_PROP_INLINE_MAX)
++        size += sizeof(JSProperty) * sh->prop_size;
++    js_trigger_gc(ctx->rt, size);
++    p = js_malloc(ctx, size);
+     if (unlikely(!p))
+         goto fail;
+     p->class_id = class_id;
+@@ -6389,7 +6446,8 @@ static JSValue JS_NewObjectFromShape(JSContext *ctx, JSShape *sh, JSClassID clas
+     p->first_weak_ref = NULL;
+     p->u.opaque = NULL;
+     p->shape = sh;
+-    p->prop = js_malloc(ctx, sizeof(JSProperty) * sh->prop_size);
++    p->prop = size != sizeof(JSObject) ? prop_inline(p) :
++        js_malloc(ctx, sizeof(JSProperty) * sh->prop_size);
+     if (unlikely(!p->prop)) {
+         js_free(ctx, p);
+     fail:
+@@ -6673,13 +6731,16 @@ JSValue JS_NewArrayFrom(JSContext *ctx, int count, const JSValue *values)
+         goto exception;
+     if (count > 0) {
+         p = JS_VALUE_GET_OBJ(obj);
+-        if (expand_fast_array(ctx, p, count)) {
++        p->u.array.u.values = js_malloc(ctx, count * sizeof(*values));
++        if (unlikely(!p->u.array.u.values)) {
+             JS_FreeValue(ctx, obj);
+             goto exception;
+         }
++        p->u.array.u1.size = count;
+         p->u.array.count = count;
+         p->prop[0].u.value = js_int32(count);
+-        memcpy(p->u.array.u.values, values, count * sizeof(*values));
++        for (i = 0; i < count; i++)
++            p->u.array.u.values[i] = values[i];
+     }
+     return obj;
+ exception:
+@@ -7478,7 +7539,8 @@ static void free_object(JSRuntime *rt, JSObject *p)
+         free_property(rt, &p->prop[i], pr->flags);
+         pr++;
+     }
+-    js_free_rt(rt, p->prop);
++    if (p->prop != prop_inline(p))
++        js_free_rt(rt, p->prop);
+     /* as an optimization we destroy the shape immediately without
+        putting it in gc_zero_ref_count_list */
+     js_free_shape(rt, sh);
+@@ -11116,17 +11178,14 @@ static JSProperty *add_property(JSContext *ctx,
+                every property added, smaller or larger; a block grown
+                here is given a power of two, so the steps after it fit */
+             if (new_sh->prop_size > sh->prop_size &&
+-                js_malloc_usable_size(ctx, p->prop) <
++                js_props_room(ctx, p) <
+                 sizeof(p->prop[0]) * new_sh->prop_size) {
+-                JSProperty *new_prop;
+                 uint32_t n = 4;
+ 
+                 while (n < new_sh->prop_size)
+                     n *= 2;
+-                new_prop = js_realloc(ctx, p->prop, sizeof(p->prop[0]) * n);
+-                if (!new_prop)
++                if (js_grow_props(ctx, p, sh->prop_count, n))
+                     return NULL;
+-                p->prop = new_prop;
+             }
+             p->shape = js_dup_shape(new_sh);
+             js_free_shape(ctx->rt, sh);
+diff --git a/quickjs.h b/quickjs.h
+index b0b2cea..7cb8e7f 100644
+--- a/quickjs.h
++++ b/quickjs.h
+@@ -485,6 +485,10 @@ typedef struct JSMallocFunctions {
+     void (*js_free)(void *opaque, void *ptr);
+     void *(*js_realloc)(void *opaque, void *ptr, size_t size);
+     size_t (*js_malloc_usable_size)(const void *ptr);
++    /* the first two with the block's usable size as well, which is counted
++       as each is made and freed; NULL to have it asked for (VitaSurf) */
++    void *(*js_malloc_sized)(void *opaque, size_t size, size_t *usable);
++    size_t (*js_free_sized)(void *opaque, void *ptr);
+ } JSMallocFunctions;
+ 
+ // Debug trace system: the debug output will be produced to the dump stream (currently
