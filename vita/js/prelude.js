@@ -752,8 +752,7 @@ function pseudoOk(el,p){
  case 'focus':return focusIn(el,false);
  case 'focus-within':return focusIn(el,true);
  case 'focus-visible':
-  return focusIn(el,false)&&focused===el&&(el.tagName==='TEXTAREA'||
-   (el.tagName==='INPUT'&&!/^(button|submit|reset|checkbox|radio|image|file|range|color)$/i.test(el.type||'')));
+  return focusIn(el,false)&&focused===el&&focusSeen;
  /* Nothing here has a pointer or a history. */
  case 'indeterminate':
   if(el.tagName==='PROGRESS')return !OWN_HAS.call(el,'value');
@@ -14053,12 +14052,22 @@ function hasCaret(el){return !!el&&(el.tagName==='INPUT'||el.tagName==='TEXTAREA
 NV.__vitaFocusMoved=function(was,now){
  if(now){if(focused!==now)moveFocus(now,false);}
  else if(was&&focused===was)moveFocus(null,false);};
-function moveFocus(el,caret){
+/* Whether what has focus matches :focus-visible, as Chrome has it: a field
+   that takes typing always, anything else unless the last the user did was
+   to press on the page, whoever moved the focus; and as focus() is told. */
+var focusSeen=false,pressedLast=false;
+function takesTyping(el){
+ return el.tagName==='TEXTAREA'||el.isContentEditable||(el.tagName==='INPUT'&&
+  !/^(button|submit|reset|checkbox|radio|image|file|range|color)$/i.test(el.type||''));}
+W.addEventListener('pointerdown',function(e){if(e.isTrusted)pressedLast=true;},true);
+W.addEventListener('keydown',function(e){if(e.isTrusted)pressedLast=false;},true);
+function moveFocus(el,caret,seen){
  var prev=focused;
  if(prev===el)return;
  focused=el;
+ focusSeen=!!el&&(seen!==undefined?seen:!pressedLast||takesTyping(el));
  /* :focus, :focus-within and :focus-visible in the style sheets */
- if(NV.__vitaSetFocus)try{NV.__vitaSetFocus(el||null);}catch(x){}
+ if(NV.__vitaSetFocus)try{NV.__vitaSetFocus(el||null,focusSeen);}catch(x){}
  if(prev&&ceInDoc(prev)){
   focusEvent(prev,'blur',false,el);focusEvent(prev,'focusout',true,el);}
  /* a handler may have moved it on */
@@ -14077,7 +14086,7 @@ P.focus=function(o){
   if(!el)return;}
  if(focusable(el)&&ceInDoc(el)){
   var had=focused===el;
-  moveFocus(el,true);
+  moveFocus(el,true,o&&o.focusVisible!==undefined?!!o.focusVisible:undefined);
   /* and into view, unless it is there or it was asked not to be */
   if(!had&&focused===el&&!(o&&o.preventScroll))intoView(el,'nearest','nearest',ivPage());}};
 P.blur=function(){if(focused===this)moveFocus(null,false);};

@@ -23007,18 +23007,29 @@ static void sm_counters(JSContext *ctx, JSValue obj, const char *name,
 	sm_set(ctx, obj, name, buf[0] != '\0' ? buf : "none");
 }
 
-/** A place from the text libcss keeps a gradient as: "500+12p". */
-static const char *sm_gradient_place(const char *p, char *out, size_t len)
+/** A place from the text libcss keeps a gradient as: "500+12p-250v". */
+static const char *sm_gradient_place(const char *p, char *out, size_t len,
+		const css_unit_ctx *units)
 {
 	char *end;
-	long pos = strtol(p, &end, 10), px = 0;
-	char part[16];
+	long pos = strtol(p, &end, 10);
+	double px = 0;
+	char part[16], add[24];
 
-	if ((*end == '+' || *end == '-') && strtol(end, NULL, 10) != 0) {
-		px = strtol(end, &end, 10);
+	while (*end == '+' || *end == '-') {
+		long n = strtol(end, &end, 10);
+
 		if (*end == 'p')
-			end++;
+			px += n;
+		else if (*end == 'v')
+			px += n * FIXTOFLT(units->viewport_width) / 10000;
+		else if (*end == 'u')
+			px += n * FIXTOFLT(units->viewport_height) / 10000;
+		else
+			break;
+		end++;
 	}
+	snprintf(add, sizeof(add), "%gpx", fabs(px));
 	if (pos % 10 != 0)
 		snprintf(part, sizeof(part), "%s%d.%d%%", pos < 0 ? "-" : "",
 				(int) labs(pos / 10), (int) labs(pos % 10));
@@ -23027,10 +23038,10 @@ static const char *sm_gradient_place(const char *p, char *out, size_t len)
 	if (px == 0)
 		snprintf(out, len, "%s", part);
 	else if (pos == 0)
-		snprintf(out, len, "%dpx", (int) px);
+		snprintf(out, len, "%s%s", px < 0 ? "-" : "", add);
 	else
-		snprintf(out, len, "calc(%s %c %dpx)", part,
-				px < 0 ? '-' : '+', (int) labs(px));
+		snprintf(out, len, "calc(%s %c %s)", part,
+				px < 0 ? '-' : '+', add);
 	return end;
 }
 
@@ -23042,7 +23053,8 @@ static const char *sm_gradient_place(const char *p, char *out, size_t len)
  *
  * \return whether it could be read, and fitted
  */
-static bool sm_gradient(char *out, size_t len, const char *spec)
+static bool sm_gradient(char *out, size_t len, const char *spec,
+		const css_unit_ctx *units)
 {
 	static const char *const corner[] = { "left top", "right top",
 		"right bottom", "left bottom" };
@@ -23066,10 +23078,14 @@ static bool sm_gradient(char *out, size_t len, const char *spec)
 		case 'o': circle = true; break;
 		case 't': to = (unsigned int) (*p++ - '0'); break;
 		case 's': extent = (unsigned int) (*p++ - '0'); break;
-		case 'w': p = sm_gradient_place(p, rx, sizeof(rx)); break;
-		case 'h': p = sm_gradient_place(p, ry, sizeof(ry)); break;
-		case 'x': p = sm_gradient_place(p, x, sizeof(x)); break;
-		case 'y': p = sm_gradient_place(p, y, sizeof(y)); break;
+		case 'w': p = sm_gradient_place(p, rx, sizeof(rx),
+				units); break;
+		case 'h': p = sm_gradient_place(p, ry, sizeof(ry),
+				units); break;
+		case 'x': p = sm_gradient_place(p, x, sizeof(x),
+				units); break;
+		case 'y': p = sm_gradient_place(p, y, sizeof(y),
+				units); break;
 		default: return false;
 		}
 	}
@@ -23077,7 +23093,7 @@ static bool sm_gradient(char *out, size_t len, const char *spec)
 	for (p = spec; *p != '\0'; p++) {
 		if (*p == ',')
 			stops++;
-		else if (*p == 'p')
+		else if (*p == 'p' || *p == 'v' || *p == 'u')
 			even = false;
 	}
 	for (p = spec, i = 0; even && i < stops && p != NULL; i++) {
@@ -23133,7 +23149,8 @@ static bool sm_gradient(char *out, size_t len, const char *spec)
 			return false;
 		pos = strtol(end + 1, NULL, 10);
 		at[0] = ' ';
-		next = sm_gradient_place(end + 1, at + 1, sizeof(at) - 1);
+		next = sm_gradient_place(end + 1, at + 1, sizeof(at) - 1,
+				units);
 		sm_colour(colour, sizeof(colour), (css_color) argb);
 		/* the ends as they are when nothing says where */
 		if (even || (strchr(at, 'x') == NULL && ((i == 0 && pos == 0 &&
@@ -23155,7 +23172,8 @@ static bool sm_gradient(char *out, size_t len, const char *spec)
 }
 
 /** One image as a property has it, in memory to free, or NULL. */
-static char *sm_one_image(const char *url, size_t length)
+static char *sm_one_image(const char *url, size_t length,
+		const css_unit_ctx *units)
 {
 	size_t len = length + 8;
 	char *buf;
@@ -23171,7 +23189,7 @@ static char *sm_one_image(const char *url, size_t length)
 		}
 		memcpy(spec, url + 9, length - 9);
 		spec[length - 9] = '\0';
-		if (!sm_gradient(buf, len, spec))
+		if (!sm_gradient(buf, len, spec, units))
 			strcpy(buf, "none");
 		return buf;
 	}
@@ -23191,6 +23209,8 @@ static char *sm_one_image(const char *url, size_t length)
 static void sm_url(JSContext *ctx, JSValue obj, const char *name,
 		lwc_string *url)
 {
+	static const css_unit_ctx none;
+	const jsthread *thread = JS_GetContextOpaque(ctx);
 	const char *p, *next;
 	char *all = NULL;
 
@@ -23212,7 +23232,9 @@ static void sm_url(JSContext *ctx, JSValue obj, const char *name,
 
 		next = strchr(p, '\n');
 		one = sm_one_image(p, next != NULL ? (size_t) (next - p) :
-				strlen(p));
+				strlen(p), thread != NULL &&
+				thread->htmlc != NULL ?
+				&thread->htmlc->unit_len_ctx : &none);
 		if (next != NULL)
 			next++;
 		if (one == NULL)
@@ -26182,9 +26204,8 @@ static JSValue win_vita_sheet_state(JSContext *ctx, JSValueConst this_val,
 }
 
 /*
- * __vitaSetFocus(node or null): the element that matches :focus in the
- * style sheets (VitaSurf). focus() from script moves it as a tap does;
- * a field that takes typing also matches :focus-visible, as in Chrome.
+ * __vitaSetFocus(node or null, seen): the element that matches :focus in
+ * the style sheets, and whether it matches :focus-visible (VitaSurf).
  */
 /*
  * __vitaShadowTemplates(): how many <template shadowrootmode> elements
@@ -26223,7 +26244,6 @@ static JSValue win_vita_set_focus(JSContext *ctx, JSValueConst this_val,
 	C_WHERE;
 	jsthread *thread = JS_GetContextOpaque(ctx);
 	struct dom_node *node = NULL;
-	bool text = false;
 
 	(void)this_val;
 	if (thread == NULL || thread->htmlc == NULL) {
@@ -26235,19 +26255,8 @@ static JSValue win_vita_set_focus(JSContext *ctx, JSValueConst this_val,
 			return JS_UNDEFINED;
 		}
 	}
-	if (node != NULL) {
-		dom_string *name = NULL;
-
-		if (dom_node_get_node_name(node, &name) == DOM_NO_ERR &&
-		    name != NULL) {
-			text = strcasecmp(dom_string_data(name),
-					  "textarea") == 0 ||
-			       strcasecmp(dom_string_data(name),
-					  "input") == 0;
-			dom_string_unref(name);
-		}
-	}
-	html_set_dynamic(thread->htmlc, NSCSS_FOCUS, node, text);
+	html_set_dynamic(thread->htmlc, NSCSS_FOCUS, node,
+			 argc > 1 && JS_ToBool(ctx, argv[1]) > 0);
 	/* :focus matches elsewhere now, for styles kept for reads */
 	vita_dom_gen++;
 	return JS_UNDEFINED;
@@ -35462,7 +35471,7 @@ static bool setup_globals(jsthread *thread)
 					  "__vitaParsedTemplates", 0));
 	JS_SetPropertyStr(ctx, global, "__vitaSetFocus",
 			  JS_NewCFunction(ctx, win_vita_set_focus,
-					  "__vitaSetFocus", 1));
+					  "__vitaSetFocus", 2));
 	JS_SetPropertyStr(ctx, global, "__vitaWatchMisses",
 			  JS_NewCFunction(ctx, win_vita_watch_misses,
 					  "__vitaWatchMisses", 2));

@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<!--
+  :focus-visible where script moves the focus (VitaSurf): it matches unless
+  the last the user did was to press on the page, always in a field that takes
+  typing, and as focus()'s focusVisible says. Only the fields had matched, so
+  a dialog a page opened showed no ring on its button (hubspot.com). The
+  answers are Chrome's.
+-->
+<html><head><meta charset="utf-8"><title>focus-visible</title>
+<style>:focus-visible { color: rgb(1, 2, 3) }</style></head>
+<body><button id="a">a</button><div id="d" tabindex="-1">d</div><input id="i"><input id="c" type="checkbox">
+<dialog id="g"><button id="x">x</button></dialog><div id="sh"></div>
+<script>
+function ok(name, got, want) { console.log((got === want ? 'PASS ' : 'FAIL ') + name + (got === want ? '' : ': ' + got + ', want ' + want)); }
+function seen(e) { return e.matches(':focus') + ' ' + e.matches(':focus-visible'); }
+function run() {
+	a.focus(); ok('a button', seen(a), 'true true');
+	ok('and its style', getComputedStyle(a).color, 'rgb(1, 2, 3)');
+	d.focus(); ok('an element with a tabindex', seen(d), 'true true');
+	i.focus(); ok('a field', seen(i), 'true true');
+	c.focus(); ok('a checkbox', seen(c), 'true true');
+	g.showModal(); ok('what a dialog focuses', seen(x), 'true true');
+	g.close(); ok('what has it back', seen(c), 'true true');
+	a.focus({ focusVisible: false }); ok('told not to', seen(a), 'true false');
+	ok('and its style', getComputedStyle(a).color === 'rgb(1, 2, 3)', false);
+	a.blur(); ok('none without focus', seen(a), 'false false');
+	a.focus({ focusVisible: true }); ok('told to', seen(a), 'true true');
+	var r = sh.attachShadow({ mode: 'open' });
+	r.innerHTML = '<button>s</button>';
+	r.firstChild.focus(); ok('in a shadow tree', seen(r.firstChild), 'true true');
+	document.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+	a.focus(); ok('a script\'s own pointerdown counts for nothing', seen(a), 'true true');
+}
+onload = function () { setTimeout(run, 100); };
+</script>
+</body></html>
