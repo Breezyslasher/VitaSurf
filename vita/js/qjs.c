@@ -197,6 +197,8 @@ struct jsheap {
 	/* pages closed since the runtime was last collected (VitaSurf):
 	 * heap_collect_cb runs once for all of them */
 	unsigned int closed_uncollected;
+	/* what each left, by the last collection for them; 0 before one */
+	unsigned int left_each_kb;
 	/* said once that it waits for the next page (heap_collect_cb) */
 	bool collect_left_said;
 	/* when the first of them closed, and how many collections the
@@ -38699,13 +38701,17 @@ static bool heap_has_open_thread(const jsheap *heap)
 	return false;
 }
 
+/* what a closed frame is taken to have left before one was measured */
+#define REALM_LEFT_KB 2500u
+
 static void heap_collect_cb(void *p)
 {
 	jsheap *heap = p;
 	uint64_t t0 = now_ms();
-	unsigned int before = runtime_kb(heap->rt), ms;
+	unsigned int before = runtime_kb(heap->rt), after, ms;
 	uint32_t runs = 0;
 	uint64_t gc_ns = 0;
+	bool open;
 
 	/*
 	 * A retired runtime is freed whole once its last thread goes,
@@ -38757,15 +38763,42 @@ static void heap_collect_cb(void *p)
 		guit->misc->schedule(250, heap_collect_cb, heap);
 		return;
 	}
+	/*
+	 * Nor while a page is still open in the runtime (VitaSurf), until
+	 * what its closed frames left is an eighth of what there is to walk:
+	 * YouTube removes a frame after another as its video plays, and each
+	 * held the main thread some 2.4 s on a Vita, a runtime of 104 MB,
+	 * for 0.2 to 7 MB. How much one leaves is taken from the collection
+	 * before. Waiting for the runtime's own collection each time let
+	 * Cloudflare's check, a small page that makes frames all along,
+	 * double its memory. A heap short of room has it now.
+	 */
+	open = heap_has_open_thread(heap);
+	if (open && (uint64_t)heap->closed_uncollected *
+			(heap->left_each_kb != 0 ? heap->left_each_kb :
+			 REALM_LEFT_KB) < before / 8 &&
+	    vita_heap_free_kb() >= RETIRED_FREE_MIN_KB) {
+		if (!heap->collect_left_said) {
+			heap->collect_left_said = true;
+			vita_log("qjs: what %u closed frames left is not yet "
+				 "worth a collection of %u KB",
+				 heap->closed_uncollected, before);
+		}
+		guit->misc->schedule(5000, heap_collect_cb, heap);
+		return;
+	}
 	JS_RunGC(heap->rt);
 	ms = (unsigned int)(now_ms() - t0);
 	vitasurf_ms_teardown += ms;
+	after = runtime_kb(heap->rt);
+	heap->left_each_kb = after < before && heap->closed_uncollected > 0 ?
+			(before - after) / heap->closed_uncollected + 1 : 1;
 	vita_log("qjs: collected what %u closed pages left in %u ms, "
 		 "runtime memory %u KB, was %u KB; %u ms after they closed, "
 		 "%s of its pages and frames still open",
-		 heap->closed_uncollected, ms, runtime_kb(heap->rt), before,
+		 heap->closed_uncollected, ms, after, before,
 		 (unsigned int)(t0 - heap->closed_at),
-		 heap_has_open_thread(heap) ? "some" : "none");
+		 open ? "some" : "none");
 	heap->closed_uncollected = 0;
 }
 
@@ -38985,8 +39018,8 @@ nserror js_closethread(jsthread *thread)
 		thread->heap->closed_at = now_ms();
 		JS_GetGCStats(thread->heap->rt, &thread->heap->closed_gc_runs,
 			      &gc_ns);
-		guit->misc->schedule(0, heap_collect_cb, thread->heap);
 	}
+	guit->misc->schedule(0, heap_collect_cb, thread->heap);
 	t1 = now_ms();
 	vitasurf_ms_teardown += (unsigned)(t1 - t0);
 	gap_report();
