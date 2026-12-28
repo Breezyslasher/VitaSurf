@@ -1,0 +1,82 @@
+diff --git a/content/handlers/html/css.c b/content/handlers/html/css.c
+index 55be6fc..6304e29 100644
+--- a/content/handlers/html/css.c
++++ b/content/handlers/html/css.c
+@@ -2989,7 +2989,10 @@ html_css_build_selection_context(html_content *c,
+ 		css_error ierr;
+ 
+ 		nsu_getmonotonic_ms(&t0);
+-		ierr = css_select_ctx_build_index(select_ctx, &sheets,
++		/* most of its sheets were in the one before */
++		ierr = css_select_ctx_build_index(select_ctx,
++				c->early_select_ctx != NULL ?
++				c->early_select_ctx : c->select_ctx, &sheets,
+ 				&entries, &bytes);
+ 		nsu_getmonotonic_ms(&t1);
+ 		vitasurf_css_index_builds++;
+diff --git a/content/handlers/html/html.c b/content/handlers/html/html.c
+index 1dd1c69..f669893 100644
+--- a/content/handlers/html/html.c
++++ b/content/handlers/html/html.c
+@@ -759,12 +759,8 @@ void html_media_ready(html_content *c)
+ }
+ 
+ /** Drop the early selection context and the sheets parsed for it. */
+-static void html_drop_early_select_ctx(html_content *c)
++static void html_drop_early_sheets(html_content *c)
+ {
+-	if (c->early_select_ctx != NULL) {
+-		css_select_ctx_destroy(c->early_select_ctx);
+-		c->early_select_ctx = NULL;
+-	}
+ 	if (c->early_owned != NULL) {
+ 		html_css_free_owned(c->early_owned, c->early_n_owned);
+ 		c->early_owned = NULL;
+@@ -776,6 +772,15 @@ static void html_drop_early_select_ctx(html_content *c)
+ 	c->early_all_trees = false;
+ }
+ 
++static void html_drop_early_select_ctx(html_content *c)
++{
++	if (c->early_select_ctx != NULL) {
++		css_select_ctx_destroy(c->early_select_ctx);
++		c->early_select_ctx = NULL;
++	}
++	html_drop_early_sheets(c);
++}
++
+ /* exported function documented in html/private.h */
+ css_select_ctx *html_select_ctx_early(html_content *c)
+ {
+@@ -816,7 +821,9 @@ css_select_ctx *html_select_ctx_for(html_content *c, void *const *scopes,
+ 		unsigned int n_scopes)
+ {
+ 	unsigned int done = 0, i, n_want = 0;
++	css_select_ctx *was, *fresh = NULL;
+ 	void **want = NULL;
++	nserror error;
+ 	bool same;
+ 
+ 	/* this also takes out the sheets whose elements have gone */
+@@ -860,11 +867,17 @@ css_select_ctx *html_select_ctx_for(html_content *c, void *const *scopes,
+ 	 * which conversion sets; set them now if it has not */
+ 	if (c->unit_len_ctx.device_dpi == 0)
+ 		html_get_dimensions(c);
+-	html_drop_early_select_ctx(c);
+-	if (html_css_early_selection_context(c, &c->early_select_ctx,
++	/* the one before outlives its sheets, for what it merged of those
++	 * that stay (css_select_ctx_build_index) */
++	was = c->early_select_ctx;
++	html_drop_early_sheets(c);
++	error = html_css_early_selection_context(c, &fresh,
+ 			&c->early_owned, &c->early_n_owned,
+-			scopes != NULL ? want : NULL, n_want) != NSERROR_OK) {
+-		c->early_select_ctx = NULL;
++			scopes != NULL ? want : NULL, n_want);
++	if (was != NULL)
++		css_select_ctx_destroy(was);
++	c->early_select_ctx = error == NSERROR_OK ? fresh : NULL;
++	if (error != NSERROR_OK) {
+ 		free(want);
+ 		return NULL;
+ 	}

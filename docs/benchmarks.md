@@ -76,7 +76,10 @@ where the browser's own time went; they overlap and leave out waiting for the ne
   being styled and built, some 5 seconds of work that nobody would see, on the one thread
   the search needed. A page being left now waits (after this build).
 - **old.reddit, NPR, The Washington Post, Twitch and Spotify** are 4 to 15 seconds slower
-  than on 24 December. old.reddit ran 11.3 seconds of script, from 3.1. Not explained yet.
+  than on 24 December. old.reddit, which now goes to a sign-in page, ran 11.3 seconds of
+  script, from 3.1: 3.0 of them set up the frames and workers it makes, and 1.8 went
+  through all the page's style rules again for each component it added. The second is put
+  right after this build. The others are not explained yet.
 - **Script** is still the largest part of nearly every site over 20 seconds.
 
 ## Over time

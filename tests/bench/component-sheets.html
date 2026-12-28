@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<title>Components with a style sheet each, read as they are made</title>
+<!-- reddit.com's sign-in page in small: each component added a sheet of a few
+     rules in its shadow tree and read a style, and the index of the page's
+     9,500 rules was built again for each. -->
+<style id=big></style>
+<body><script>
+var css = '', i;
+for ( i = 0; i < 9500; i++ ) css += '.c' + i % 6000 + ( i % 3 ? '' : ' .d' + i % 97 ) + '{margin:' + i % 7 + 'px}\n';
+document.getElementById( 'big' ).textContent = css;
+getComputedStyle( document.body ).color;
+customElements.define( 'x-part', class extends HTMLElement {
+	connectedCallback() {
+		this.attachShadow( { mode: 'open' } ).innerHTML = '<style>:host{display:block}.p{margin:' + ( this.id % 9 ) + 'px}</style><p class=p>a</p>';
+		sum += parseInt( getComputedStyle( this.shadowRoot.lastChild ).marginTop );
+	}
+} );
+var sum = 0, t = performance.now();
+for ( i = 0; i < 80; i++ ) {
+	var e = document.createElement( 'x-part' );
+	e.id = i;
+	document.body.append( e );
+}
+console.log( 'QQ ' + sum + ' in ' + Math.round( performance.now() - t ) + ' ms' );
+</script>
