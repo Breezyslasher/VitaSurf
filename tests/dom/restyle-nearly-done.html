@@ -1,0 +1,14 @@
+<!DOCTYPE html>
+<title>Many changes restyled in place, about as long as the page takes to build</title>
+<body><script>
+var css = '', h = '', i, j;
+for ( i = 0; i < 900; i++ ) css += '[data-a' + i + '] *{color:#' + ( 100 + i ) + '}';
+css += '.on{color:#123456}.on b{padding-left:3px}';
+var st = document.createElement( 'style' ); st.textContent = css; document.head.append( st );
+for ( i = 0; i < 60; i++ ) { h += '<div class=s>'; for ( j = 0; j < ( i < 30 ? 4 : 16 ); j++ ) h += '<p><b>a</b></p>'; h += '</div>' }
+document.body.insertAdjacentHTML( 'beforeend', h );
+addEventListener( 'load', function(){ setTimeout( function(){
+  document.querySelectorAll( '.s' ).forEach( function( e ){ e.className = 'on' } );
+  setTimeout( function(){ console.log( 'restyle-nearly-done: ' + getComputedStyle( document.querySelector( '.on:last-child b' ) ).paddingLeft ) }, 600 );
+}, 900 ) } );
+</script>

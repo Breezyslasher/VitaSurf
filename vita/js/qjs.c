@@ -23580,8 +23580,13 @@ static void sm_len_prop(JSContext *ctx, JSValue obj, const char *name,
  * The results belong to the memo; the caller must not destroy them,
  * and must not run script while it holds them.
  */
-#define STYLE_MEMO_MAX 384u          /* entries, then all are dropped */
-#define STYLE_MEMO_SLOTS 1024u       /* a power of two, over twice MAX */
+/* entries, then all are dropped: more than an ordinary page has elements, as
+   a script that reads text section by section, and of each section inside
+   those, selected the same elements over and over with 384. A result is some
+   hundred bytes, its styles shared with those like them */
+#define STYLE_MEMO_MAX 2048u
+#define STYLE_MEMO_BITS 12
+#define STYLE_MEMO_SLOTS (1u << STYLE_MEMO_BITS) /* over MAX by half or more */
 #define STYLE_MEMO_CHAIN 64          /* the deepest chain selected */
 
 struct style_memo {
@@ -23611,7 +23616,7 @@ static uint32_t style_memo_hash(const struct dom_node *node)
 
 	h ^= h >> 4;
 	h *= 2654435761u;
-	return h >> 22;	/* ten bits, STYLE_MEMO_SLOTS */
+	return h >> (32 - STYLE_MEMO_BITS);
 }
 
 static struct style_memo *style_memo_find(jsthread *thread,
