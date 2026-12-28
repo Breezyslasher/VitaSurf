@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<title>document.body set, and names the browser's own members have</title>
+<!-- Setting document.body had done nothing on the page's own document, whose
+     getter alone was on Document.prototype. An event's isTrusted getter was
+     called by the prelude's own name for it, and document.all an
+     HTMLCollection. Expected values are Chrome's. -->
+<body id=first><p>one
+<script>
+var bad = 0;
+function is(what, got, want) {
+	if (got !== want) bad++;
+	console.log((got === want ? 'PASS ' : 'FAIL ') + what +
+		(got === want ? '' : ': ' + got + ', not ' + want));
+}
+function named(f) { try { f(); return 'none'; } catch (e) { return e.name; } }
+var d = Object.getOwnPropertyDescriptor(Document.prototype, 'body');
+is('its getter', d.get.name, 'get body');
+is('its setter', d.set && d.set.name, 'set body');
+var was = document.body, now = document.createElement('body');
+now.id = 'second';
+document.body = now;
+is('the body', document.body, now);
+is('in the root', now.parentNode, document.documentElement);
+is('the one before', was.parentNode, null);
+is('one of each', document.documentElement.children.length, 2);
+document.body = now;
+is('the same again', document.body, now);
+is('a paragraph', named(function () {
+	document.body = document.createElement('p'); }), 'HierarchyRequestError');
+is('null', named(function () { document.body = null; }),
+	'HierarchyRequestError');
+var other = new DOMParser().parseFromString('<p>x', 'text/html'),
+	mine = other.createElement('body');
+other.body = mine;
+is('another document', other.body, mine);
+is('and this one still', document.body, now);
+var t = Object.getOwnPropertyDescriptor(new Event('x'), 'isTrusted');
+is('isTrusted', t.get.name + ' ' + t.set + ' ' + t.configurable,
+	'get isTrusted undefined false');
+var heard;
+now.onclick = function (e) { heard = e.isTrusted; };
+now.click();
+is('a click of script', heard, false);
+is('document.all', Object.prototype.toString.call(document.all),
+	'[object HTMLAllCollection]');
+is('its length', document.all.length, document.getElementsByTagName('*').length);
+is('its first', document.all[0], document.documentElement);
+is('by its name', document.all.second, now);
+console.log(bad ? 'FAIL ' + bad + ' cases' : 'PASS all');
+</script>

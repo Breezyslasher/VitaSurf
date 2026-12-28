@@ -319,9 +319,10 @@ var TRUSTED=new WeakSet();
 function uaEvent(e){try{TRUSTED.add(e);}catch(x){}return e;}
 /* each event's own, and not to be redefined, as [LegacyUnforgeable] has
    it: a page cannot make its own event claim to be the browser's */
-function trustedGet(){return TRUSTED.has(this);}
+var TRUST_GET=Object.getOwnPropertyDescriptor({get isTrusted(){
+ return TRUSTED.has(this);}},'isTrusted').get;
 function ownTrust(e){
- try{Object.defineProperty(e,'isTrusted',{get:trustedGet,enumerable:true,
+ try{Object.defineProperty(e,'isTrusted',{get:TRUST_GET,enumerable:true,
   configurable:false});}catch(x){}}
 
 var FORM_CONTROLS=' BUTTON INPUT SELECT TEXTAREA FIELDSET OPTGROUP OPTION ';
@@ -9982,7 +9983,8 @@ var DOC_LISTS={};   /* these collections, each one object (VitaSurf) */
 Object.defineProperty(D,'all',{configurable:true,get:function(){
  if(all===null){
   ALL_OF=liveCollection(function(){return listOf(D.getElementsByTagName('*'));},null,true);
-  all=ALL_P=NV.__vitaHTMLDDA(new Proxy(ALL_OF,{}));}
+  all=ALL_P=NV.__vitaHTMLDDA(new Proxy(ALL_OF,{get:function(t,k){
+   return k===Symbol.toStringTag?'HTMLAllCollection':t[k];}}));}
  return all;}});})();
 Object.defineProperty(D,'timeline',{configurable:true,enumerable:true,
  get:function(){return webAnim().timeline;}});
@@ -12768,13 +12770,20 @@ function docOverride(name,get,set){
     {configurable:true,writable:true,enumerable:true,value:v});}});}
 docOverride('documentElement',function(){return docElement(this);});
 docOverride('head',function(){return docChild(this,'HEAD');});
-docOverride('body',function(){
- return docChild(this,'BODY')||docChild(this,'FRAMESET');},function(b){
+function bodySet(b){
  var was=this.body,h=docElement(this);
  if(!b||!/^(BODY|FRAMESET)$/.test(b.tagName))throw new REAL.DOMException(
   "Failed to set the 'body' property on 'Document': The new body element is of type '"+(b&&b.tagName)+"'. It must be either a 'BODY' or 'FRAMESET' element.",'HierarchyRequestError');
  if(was===b||!h)return;
- if(was)h.replaceChild(b,was);else h.appendChild(b);});
+ if(was)h.replaceChild(b,was);else h.appendChild(b);}
+docOverride('body',function(){
+ return docChild(this,'BODY')||docChild(this,'FRAMESET');},bodySet);
+/* and the page's own document, whose body is C's to give: one set there was
+   dropped without a word */
+(function(p){for(var d;p&&p!==P;p=Object.getPrototypeOf(p))
+ if((d=Object.getOwnPropertyDescriptor(p,'body'))&&d.get)
+  return Object.defineProperty(p,'body',{configurable:true,enumerable:true,
+   get:d.get,set:function(b){bodySet.call(this,b);}});})(D);
 /* document.title as the HTML standard has it (VitaSurf): the first HTML
    title element in the document, its text stripped and collapsed; set,
    that element's text, made in the head if there is none. The page's own
