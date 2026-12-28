@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<title>Variables on every element</title>
+<!-- A rule that gives every element 180 variables, as nytimes.com's and
+     yahoo.com's sheets do, on trees twelve deep whose elements read some of
+     them: the time to style the page, by restyling all of it. -->
+<style id=vars></style>
+<style>
+p { padding: var(--v3) var(--root-pad); margin: var(--v7) }
+b { padding: var(--v9) var(--root-pad); margin: var(--v11) }
+</style>
+<div id=out></div>
+<script>
+var rule = [], html = '', i, k;
+for (i = 0; i < 180; i++) rule.push('--v' + i + ':' + (i % 5) + 'px');
+vars.textContent = ':root{--root-pad:1px} *,::before,::after{' + rule.join(';') + '}';
+for (i = 0; i < 100; i++) {
+	for (k = 0; k < 12; k++) html += k % 3 ? '<div class=c' + k + '>' : '<section>';
+	html += '<p>text <b>bold</b></p><p>more <b>bold</b></p>';
+	for (k = 11; k >= 0; k--) html += k % 3 ? '</div>' : '</section>';
+}
+out.innerHTML = html;
+var t = performance.now(), n = 4, x = 0;
+for (i = 0; i < n; i++) {
+	vars.textContent = vars.textContent.replace(/--root-pad:\d+/, '--root-pad:' + (i + 2));
+	out.querySelectorAll('b').forEach(function (b) {
+		x += parseInt(getComputedStyle(b).paddingRight);
+	});
+}
+console.log('variables-on-everything: ' + n + ' restyles of ' +
+	document.querySelectorAll('*').length + ' elements in ' +
+	Math.round(performance.now() - t) + ' ms' + (x === 2800 ? '' : ' WRONG ' + x));
+</script>

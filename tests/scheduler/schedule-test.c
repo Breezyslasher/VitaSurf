@@ -34,7 +34,8 @@ const char *vitasurf_phase;
 unsigned int vitasurf_ms_script, vitasurf_ms_js_jobs, vitasurf_ms_css, vitasurf_css_parsed,
   vitasurf_ms_inline_style, vitasurf_ms_boxes, vitasurf_ms_layout, vitasurf_layout_runs,
   vitasurf_ms_image, vitasurf_ms_draw, vitasurf_ms_css_index, vitasurf_sched_calls,
-  vitasurf_ms_sched, vitasurf_ms_sched_max, vitasurf_ms_html_parse;
+  vitasurf_ms_sched, vitasurf_ms_sched_max, vitasurf_ms_html_parse,
+  vitasurf_ms_prelude;
 unsigned int vitasurf_since(unsigned int a, unsigned int b) { return a - b; }
 
 static int order[100000], n_order;
