@@ -979,3 +979,64 @@ browser's own time went; they overlap and leave out waiting for the network.
   they sent, as they have between earlier runs.
 - With the cache on, each script over 16 KB seen for the first time cost about 0.1
   seconds of looking for files that were not there. Fixed after this run.
+
+## The site test, build a1d68be (hardware, 28 December 2026, second run)
+
+Build `a1d68be`, 27 sites one after the other, 60 seconds each at most.
+
+| Loaded | Median | Within 20 s | Did not finish in 60 s |
+|:---:|:---:|:---:|:---:|
+| **26 of 27** | **19.1 s** | **13** | **1** |
+
+Four more sites load than in the run before, all of them slow ones, which is why the
+median is higher. Over the 22 sites that loaded both times it is where it was, 16.1
+seconds then and 16.3 now: 17 of the 22 are faster, and three are much slower.
+
+**Settings:** the same as the run it is set beside: cache on, "Ask for mobile sites" on,
+JIT on, verbose log on.
+
+Seconds, fastest first. "Before" is build `bd281e8`, the same day. Each block of a
+bar is 4 seconds, so five blocks is the goal. The last five columns are where the
+browser's own time went; they overlap and leave out waiting for the network.
+
+| Site | Load (s) | | Before (s) | Change | Script | Styles | Layout | CSS | Drawing |
+|:---|---:|:---|---:|---:|---:|---:|---:|---:|---:|
+| stackoverflow.com | **1.6** | `█` | 1.7 | -0.1 | 0.0 | 0.4 | 0.0 | 0.0 | 0.0 |
+| fandom.com | **1.9** | `█` | 1.4 | +0.5 | 0.5 | 0.2 | 0.0 | 0.0 | 0.1 |
+| x.com | **3.3** | `█` | 4.2 | -0.9 | 0.3 | 0.4 | 0.0 | 0.5 | 0.3 |
+| espn.com | **8.1** | `██` | 10.7 | -2.6 | 2.5 | 0.4 | 0.4 | 1.6 | 0.4 |
+| apple.com | **8.9** | `██` | 10.8 | -1.9 | 4.7 | 0.8 | 0.3 | 0.7 | 0.5 |
+| youtube.com | **9.1** | `██` | 11.0 | -1.9 | 2.4 | 0.4 | 0.0 | 0.7 | 0.2 |
+| wikipedia.org | **10.6** | `███` | 10.9 | -0.3 | 1.2 | 3.3 | 1.6 | 0.1 | 0.1 |
+| target.com | **12.5** | `███` | 15.1 | -2.5 | 2.1 | 1.3 | 0.4 | 0.4 | 0.5 |
+| amazon.com | **13.4** | `███` | 15.5 | -2.1 | 7.5 | 1.8 | 0.4 | 1.0 | 1.1 |
+| github.com | **14.5** | `████` | 17.2 | -2.7 | 4.2 | 1.6 | 0.3 | 1.2 | 0.1 |
+| duckduckgo.com | **15.2** | `████` | 16.7 | -1.5 | 9.3 | 1.6 | 1.0 | 0.2 | 0.8 |
+| yahoo.com | **17.3** | `████` | 23.3 | -6.1 | 6.0 | 1.1 | 0.8 | 0.8 | 1.4 |
+| open.spotify.com | **17.5** | `████` | 14.8 | +2.8 | 8.5 | 1.0 | 0.4 | 0.2 | 0.4 |
+| old.reddit.com | **20.6** | `█████` | 37.1 | -16.5 | 8.0 | 1.1 | 0.2 | 1.2 | 0.5 |
+| washingtonpost.com | **21.3** | `█████` | no answer |  | 9.0 | 1.2 | 0.4 | 0.3 | 0.5 |
+| pinterest.com | **26.8** | `███████` | 33.8 | -7.0 | 17.0 | 0.6 | 0.2 | 0.8 | 0.2 |
+| reddit.com | **26.9** | `███████` | 29.6 | -2.6 | 13.7 | 3.7 | 0.3 | 1.1 | 0.6 |
+| theguardian.com | **30.0** | `███████` | 37.0 | -7.0 | 13.1 | 5.5 | 3.1 | 1.4 | 0.6 |
+| nytimes.com | **31.5** | `████████` | 42.3 | -10.9 | 9.6 | 3.8 | 1.3 | 1.1 | 0.3 |
+| theverge.com | **35.9** | `█████████` | over 60 |  | 18.9 | 1.3 | 0.6 | 0.3 | 1.5 |
+| npr.org | **39.8** | `██████████` | 50.7 | -10.9 | 21.0 | 3.6 | 1.5 | 1.5 | 0.4 |
+| medium.com | **46.1** | `████████████` | over 60 |  | 15.6 | 0.6 | 0.1 | 0.3 | 0.1 |
+| ebay.com | **48.7** | `████████████` | 26.3 | +22.4 | 34.9 | 4.0 | 2.0 | 0.8 | 2.2 |
+| bbc.com | **50.2** | `█████████████` | 37.1 | +13.1 | 36.1 | 0.8 | 1.3 | 0.5 | 0.3 |
+| twitch.tv | **53.5** | `█████████████` | over 60 |  | 23.0 | 0.3 | 0.1 | 0.3 | 0.5 |
+| weather.com | **59.1** | `███████████████` | 11.0 | +48.2 | 21.8 | 3.3 | 1.2 | 0.7 | 1.6 |
+| cnn.com | over 60 | `███████████████` | over 60 |  |  |  |  |  |  |
+
+**What stands out**
+
+- **Compiled scripts** are no longer looked for on the memory card when they are not
+  there: stops after a script arrived went from 21.7 to 4.5 seconds over the whole
+  test, and the same look-up as each script ran is gone too.
+- **The New York Times** spends 3.8 seconds on styles, from 8.4: a rule's variables
+  are taken as one now.
+- **weather.com, eBay and BBC** are slower. They sent more this time: weather.com
+  4.2 MB of script over 122 requests, from 2.9 MB over 72; eBay 1.3 MB of script
+  from 0.9; BBC 5.5 MB from 4.7. Whether that is all of it is not known.
+- **Script** is the largest part of nearly every site over 20 seconds.
