@@ -897,6 +897,10 @@ page built again 6 times where it had been 30, and no collection of 2.4 s for a
 frame that closed where there had been three. 747 of 769 pictures were shown
 (627 of 654). The video stopped at 0:26.
 
+The same with 4f4ab49, the same day: loaded in 28.1 s, longest freeze 15.8 s, the
+main thread busy 63% of the time the video played (78 with 998000c). The video
+stopped at 0:23; see `notes/media.md` for what the server said.
+
 ## What a load reports
 
 A finished page logs its total, then where the time went:
