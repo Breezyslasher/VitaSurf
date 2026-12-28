@@ -892,6 +892,11 @@ column above: loaded in 27.2 s, longest freeze 17.5 s (18.5 with fcec1ff). After
 the video stopped the main thread was busy 21% of the time, where it had been
 66%. The video still stopped, at 0:29, some 160 s after the page opened.
 
+The same with 998000c, the same day: loaded in 27.4 s, longest freeze 17.2 s, the
+page built again 6 times where it had been 30, and no collection of 2.4 s for a
+frame that closed where there had been three. 747 of 769 pictures were shown
+(627 of 654). The video stopped at 0:26.
+
 ## What a load reports
 
 A finished page logs its total, then where the time went:
