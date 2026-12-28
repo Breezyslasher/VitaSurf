@@ -6239,6 +6239,31 @@ static JSValue win_vita_create_in(JSContext *ctx, JSValueConst this_val,
 	return r;
 }
 
+/*
+ * Give a parser the text a script has. The parser takes a U+FEFF its bytes
+ * begin with for their byte order mark, which a script's text has none of: the
+ * character is the page's. The Verge's headlines begin with one, and React,
+ * which sets their markup to compare it, built the page again.
+ */
+static dom_hubbub_error parse_text(dom_hubbub_parser *parser, const char *text,
+				   size_t len)
+{
+	dom_hubbub_error err;
+	uint8_t *marked;
+
+	if (len < 3 || len > SIZE_MAX - 3 || memcmp(text, "\xef\xbb\xbf", 3) != 0)
+		return dom_hubbub_parser_parse_chunk(parser,
+						     (const uint8_t *)text, len);
+	marked = malloc(len + 3);
+	if (marked == NULL)
+		return DOM_HUBBUB_NOMEM;
+	memcpy(marked, text, 3);
+	memcpy(marked + 3, text, len);
+	err = dom_hubbub_parser_parse_chunk(parser, marked, len + 3);
+	free(marked);
+	return err;
+}
+
 static JSValue win_vita_parse_document(JSContext *ctx, JSValueConst this_val,
 				       int argc, JSValueConst *argv)
 {
@@ -6270,8 +6295,7 @@ static JSValue win_vita_parse_document(JSContext *ctx, JSValueConst this_val,
 		return JS_NULL;
 	}
 	if (len > 0) {
-		err = dom_hubbub_parser_parse_chunk(parser,
-						    (const uint8_t *)html, len);
+		err = parse_text(parser, html, len);
 	}
 	JS_FreeCString(ctx, html);
 	if (err == DOM_HUBBUB_OK) {
@@ -7238,8 +7262,7 @@ static struct dom_document_fragment *parse_fragment(struct dom_node *context,
 	dom_document_quiet_mutations(doc, +1);
 	ok = dom_hubbub_fragment_parser_create(&params, doc, &parser,
 					       &fragment) == DOM_HUBBUB_OK &&
-		(len == 0 || dom_hubbub_parser_parse_chunk(parser,
-				(const uint8_t *)html, len) ==
+		(len == 0 || parse_text(parser, html, len) ==
 				DOM_HUBBUB_OK) &&
 		dom_hubbub_parser_completed(parser) == DOM_HUBBUB_OK;
 	dom_document_quiet_mutations(doc, -1);
