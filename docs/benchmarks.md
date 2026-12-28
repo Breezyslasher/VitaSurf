@@ -914,6 +914,10 @@ from the address being opened:
 | Pictures shown | 329 of 337 | 1854 of 1859 |
 | Video stopped at | 0:22 at most | 1:02 |
 
+With e39e79f, 28 December 2026, the phone page with "Ask for mobile sites" on, much
+of it from the cache: loaded in 10.2 s, the token asked for after 32 s, 1626 of
+1644 pictures shown, the video stopped at 1:02.
+
 ## What a load reports
 
 A finished page logs its total, then where the time went:
