@@ -467,6 +467,8 @@ struct jsthread {
 	uint64_t load_deferred_ms;
 	struct dom_document *load_doc;
 	bool frame_cap_said;      /**< the frame cap has been logged */
+	bool not_shown;		/**< its frame's element is not displayed */
+	uint32_t shown_gen;	/**< as of when (frame_not_shown) */
 	uint64_t deadline_ms;     /**< when the running script must stop */
 	/*
 	 * How the running script's overrun has been reported. QuickJS
@@ -29717,6 +29719,7 @@ struct js_media {
 	bool started;
 	int fetch_error;
 	struct mplayer_status st;
+	unsigned time_gen;	/* the script entry st's time was read for */
 	int bw, bh;		/* the picture's size the bitmap was made for, or 0 */
 	int dw, dh;		/* the size it was last drawn at, or 0 */
 	int cw, ch;		/* the bitmap's own size, or 0 */
@@ -32192,7 +32195,24 @@ static JSValue win_vita_media_caption(JSContext *ctx, JSValueConst this_val,
 	return JS_UNDEFINED;
 }
 
-/* __vitaMediaTime(id) -> currentTime, from the player now */
+/* what makes currentTime be read afresh: a script entered, or, once one has
+ * read it, the promise jobs after that script (media_time_job) */
+static unsigned media_time_gen;
+
+static JSValue media_time_job(JSContext *ctx, int argc, JSValueConst *argv)
+{
+	(void)ctx; (void)argc; (void)argv;
+	media_time_gen++;
+	return JS_UNDEFINED;
+}
+
+/*
+ * __vitaMediaTime(id) -> currentTime: the player's as it is first asked for,
+ * and the same until that script ends, as the standard and Chrome have it. The
+ * player goes on by itself, and its time was the last tick's, which waits for
+ * every promise job too: YouTube's ran three seconds on end, all told the time
+ * the video had before them.
+ */
 static JSValue win_vita_media_time(JSContext *ctx, JSValueConst this_val,
 				   int argc, JSValueConst *argv)
 {
@@ -32201,6 +32221,13 @@ static JSValue win_vita_media_time(JSContext *ctx, JSValueConst this_val,
 	(void)this_val;
 	if (m == NULL) {
 		return JS_NewFloat64(ctx, 0);
+	}
+	if (m->time_gen != vita_entry_gen + media_time_gen &&
+	    m->player != NULL) {
+		m->time_gen = vita_entry_gen + media_time_gen;
+		m->st.current_time = mplayer_time(m->player);
+		if (JS_EnqueueJob(ctx, media_time_job, 0, NULL) < 0)
+			JS_FreeValue(ctx, JS_GetException(ctx));
 	}
 	return JS_NewFloat64(ctx, m->st.current_time);
 }
@@ -35660,6 +35687,69 @@ static JSValue win_vita_quirks(JSContext *ctx, JSValueConst this_val,
 	return JS_NewBool(ctx, mode == DOM_DOCUMENT_QUIRKS_MODE_FULL);
 }
 
+/**
+ * Whether a frame's element is not displayed, or in one that is not, and has not
+ * been: its page has a viewport of nothing, as in Chrome, where it had an
+ * iframe's default 300 by 150. One hidden later keeps the size it had. Said by the layout where that is as the page is now, and by the
+ * styles where it is not, once for each script entered.
+ */
+static bool frame_not_shown(jsthread *thread)
+{
+	struct dom_node *node, *up;
+	jsthread *around;
+
+	if (thread->win->parent == NULL || thread->win->frame_node == NULL ||
+	    thread->win->frame_placed)
+		return false;
+	if (thread->shown_gen == vita_entry_gen + vita_dom_gen + 1)
+		return thread->not_shown;
+	around = window_thread(thread->win->parent);
+	if (around == NULL || around->htmlc == NULL || around->closed)
+		return false;
+	{
+		/* the page it is in, not one its window is loading next */
+		struct dom_document *doc = NULL;
+
+		dom_node_get_owner_document(thread->win->frame_node, &doc);
+		if (doc != NULL)
+			dom_node_unref(doc);
+		if ((const void *)doc != (const void *)around->htmlc->document)
+			return false;
+	}
+	thread->shown_gen = vita_entry_gen + vita_dom_gen + 1;
+	thread->not_shown = false;
+	if (layout_current(around) && !style_stale(around) &&
+	    !around->htmlc->layout_provisional) {
+		thread->not_shown =
+			box_for_node(thread->win->frame_node) == NULL;
+		return thread->not_shown;
+	}
+	style_settle(around, thread->win->frame_node);
+	node = dom_node_ref(thread->win->frame_node);
+	while (node != NULL && !thread->not_shown) {
+		dom_node_type type = DOM_NODE_TYPE_COUNT;
+
+		if (dom_node_get_node_type(node, &type) == DOM_NO_ERR &&
+		    type == DOM_ELEMENT_NODE) {
+			const css_select_results *sel =
+					select_without_box(around, node);
+
+			thread->not_shown = sel != NULL &&
+				sel->styles[CSS_PSEUDO_ELEMENT_NONE] != NULL &&
+				css_computed_display(sel->styles[
+					CSS_PSEUDO_ELEMENT_NONE], false) ==
+				CSS_DISPLAY_NONE;
+		}
+		up = NULL;
+		dom_node_get_parent_node(node, &up);
+		dom_node_unref(node);
+		node = up;
+	}
+	if (node != NULL)
+		dom_node_unref(node);
+	return thread->not_shown;
+}
+
 /** A page's viewport as its window is now, in CSS pixels; gives the scale the
  * page is laid out at. An iframe has no window of its own: its browser window
  * has the size. A page being loaded is laid out at its own scale (VitaSurf). */
@@ -35673,6 +35763,8 @@ static float thread_viewport(jsthread *thread, int *w, int *h)
 	} else {
 		*w = thread->win->width;
 		*h = thread->win->height;
+		if (frame_not_shown(thread))
+			*w = *h = 0;
 	}
 	scale = browser_window_get_scale_for(thread->win,
 			thread->htmlc != NULL ? &thread->htmlc->base : NULL);

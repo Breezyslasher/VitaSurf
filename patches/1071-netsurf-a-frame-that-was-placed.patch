@@ -1,0 +1,25 @@
+diff --git a/desktop/browser_private.h b/desktop/browser_private.h
+index fb5ffda..6878e1e 100644
+--- a/desktop/browser_private.h
++++ b/desktop/browser_private.h
+@@ -292,6 +292,8 @@ struct browser_window {
+ 	 * for the same element (VitaSurf) */
+ 	struct dom_node *frame_node;
+ 	struct nsurl *frame_src;
++	/** it has had a box: hidden since, it keeps the size it had */
++	bool frame_placed;
+ 	/** the next window of a frame that left while script ran */
+ 	struct browser_window *next_going;
+ 
+diff --git a/desktop/frames.c b/desktop/frames.c
+index 8cbcdb6..f1463ff 100644
+--- a/desktop/frames.c
++++ b/desktop/frames.c
+@@ -521,6 +521,7 @@ nserror browser_window_rebuild_iframes(struct browser_window *bw)
+ 		j = window->width;
+ 		k = window->height;
+ 		iframe_window_place(window, cur);
++		window->frame_placed = true;
+ 		if ((window->width != j || window->height != k) &&
+ 				window->current_content != NULL) {
+ 			resized[n] = true;

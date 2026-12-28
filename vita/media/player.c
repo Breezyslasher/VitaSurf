@@ -1654,6 +1654,19 @@ void mplayer_status(struct mplayer *p, struct mplayer_status *st)
 	media_unlock(&p->lock);
 }
 
+double mplayer_time(struct mplayer *p)
+{
+	int64_t t;
+
+	media_lock(&p->lock);
+	if (!p->seeking && p->st == PS_READY) {
+		clock_advance_locked(p, media_now_us());
+	}
+	t = p->now_us;
+	media_unlock(&p->lock);
+	return t / 1e6;
+}
+
 bool mplayer_frame_waiting(struct mplayer *p)
 {
 	bool r;
