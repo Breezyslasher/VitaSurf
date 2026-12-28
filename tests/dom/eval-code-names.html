@@ -10,7 +10,7 @@ function same( name, got, want ){ done++; if ( got !== want ) { fails++; console
 /* the first frame's place, without the page's address */
 function place( e ){
   var l = e.stack.split( '\n' )[ 1 ], m = /\((.*)\)$/.exec( l );
-  return ( m ? m[ 1 ] : l.replace( /^ *at /, '' ) ).replace( /http[^ ]*\/eval-code-names\.html:\d+:/g, 'page:' );
+  return ( m ? m[ 1 ] : l.replace( /^ *at /, '' ) ).replace( /(?:http|file)[^ ]*\/eval-code-names\.html:\d+:/g, 'page:' );
 }
 function T( name, want, f ){ var r; try { r = f() } catch( e ){ r = e } same( name, place( r ), want ) }
 T('indirect', 'eval at <anonymous> (page:95), <anonymous>:1:1', function(){ return ( 0, eval )( 'nope(1)' ) });
