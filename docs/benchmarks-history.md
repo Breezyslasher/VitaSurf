@@ -920,3 +920,62 @@ from the address being opened:
 With e39e79f, 28 December 2026, the phone page with "Ask for mobile sites" on, much
 of it from the cache: loaded in 10.2 s, the token asked for after 32 s, 1626 of
 1644 pictures shown, the video stopped at 1:02.
+
+## The site test, build bd281e8 (hardware, 28 December 2026, first run)
+
+Build `bd281e8`, 27 sites one after the other, 60 seconds each at most.
+
+| Loaded | Median | Within 20 s | Did not finish in 60 s |
+|:---:|:---:|:---:|:---:|
+| **22 of 27** | **16.1 s** | **13** | **4** |
+
+**Settings:** cache on, "Ask for mobile sites" on, JIT on, verbose log on. The run it is
+set beside had the cache and the JIT off and asked for desktop sites, so some sites
+sent a different page and the two are not like for like.
+
+Seconds, fastest first. "Before" is build `8581789` on 24 December. Each block of a
+bar is 4 seconds, so five blocks is the goal. The last five columns are where the
+browser's own time went; they overlap and leave out waiting for the network.
+
+| Site | Load (s) | | Before (s) | Change | Script | Styles | Layout | CSS | Drawing |
+|:---|---:|:---|---:|---:|---:|---:|---:|---:|---:|
+| fandom.com | **1.4** | `█` | 2.6 | -1.2 | 0.0 | 0.2 | 0.0 | 0.0 | 0.1 |
+| stackoverflow.com | **1.7** | `█` | 1.3 | +0.4 | 0.0 | 0.4 | 0.0 | 0.0 | 0.0 |
+| x.com | **4.2** | `█` | 2.5 | +1.7 | 0.8 | 0.6 | 0.1 | 0.5 | 0.2 |
+| espn.com | **10.7** | `███` | 9.4 | +1.3 | 3.3 | 0.5 | 0.5 | 1.7 | 0.3 |
+| apple.com | **10.8** | `███` | 8.7 | +2.1 | 5.3 | 0.8 | 0.3 | 0.8 | 0.8 |
+| wikipedia.org | **10.9** | `███` | 11.7 | -0.8 | 1.4 | 3.5 | 1.7 | 0.1 | 0.1 |
+| youtube.com | **11.0** | `███` | 8.3 | +2.7 | 3.3 | 0.6 | 0.0 | 0.3 | 0.1 |
+| weather.com | **11.0** | `███` | 24.3 | -13.3 | 5.6 | 0.5 | 0.2 | 0.6 | 0.6 |
+| open.spotify.com | **14.8** | `████` | 16.5 | -1.7 | 7.0 | 0.4 | 0.1 | 0.2 | 0.1 |
+| target.com | **15.1** | `████` | 11.8 | +3.3 | 4.5 | 1.3 | 0.4 | 0.5 | 0.5 |
+| amazon.com | **15.5** | `████` | 10.6 | +4.9 | 9.9 | 1.9 | 0.4 | 0.8 | 1.2 |
+| duckduckgo.com | **16.7** | `████` | 14.9 | +1.8 | 6.5 | 1.6 | 1.0 | 0.2 | 0.8 |
+| github.com | **17.2** | `████` | 14.7 | +2.5 | 4.9 | 1.5 | 0.3 | 1.0 | 0.1 |
+| yahoo.com | **23.3** | `██████` | 55.3 | -32.0 | 11.7 | 1.6 | 0.8 | 0.8 | 0.8 |
+| ebay.com | **26.3** | `███████` | 38.6 | -12.3 | 14.5 | 1.8 | 1.6 | 0.6 | 1.1 |
+| reddit.com | **29.6** | `███████` | 51.4 | -21.8 | 15.0 | 3.7 | 0.3 | 1.1 | 0.6 |
+| pinterest.com | **33.8** | `████████` | 27.4 | +6.4 | 21.9 | 0.6 | 0.2 | 0.8 | 0.2 |
+| theguardian.com | **37.0** | `█████████` | 26.1 | +10.9 | 16.7 | 2.9 | 2.4 | 0.7 | 0.6 |
+| old.reddit.com | **37.1** | `█████████` | 8.0 | +29.1 | 11.9 | 1.1 | 0.1 | 1.1 | 0.5 |
+| bbc.com | **37.1** | `█████████` | 46.3 | -9.2 | 22.3 | 0.8 | 1.2 | 0.3 | 0.3 |
+| nytimes.com | **42.3** | `███████████` | 30.1 | +12.2 | 15.5 | 8.4 | 2.2 | 0.8 | 0.2 |
+| npr.org | **50.7** | `█████████████` | 50.6 | +0.1 | 27.9 | 3.5 | 1.4 | 2.0 | 0.3 |
+| cnn.com | over 60 | `███████████████` | 55.0 |  |  |  |  |  |  |
+| theverge.com | over 60 | `███████████████` | 26.9 |  |  |  |  |  |  |
+| washingtonpost.com | no answer | ` ` | 14.2 |  |  |  |  |  |  |
+| medium.com | over 60 | `███████████████` | 12.5 |  |  |  |  |  |  |
+| twitch.tv | over 60 | `███████████████` | 15.4 |  |  |  |  |  |  |
+
+**What stands out**
+
+- **Medium** ran one library's data store (Apollo) for 18 seconds without a break.
+  Its site is a new version since the last run.
+- **old.reddit.com** sends the login page of the new site now, with its scripts and
+  its check that a person is there.
+- **The Washington Post** could not be reached; its last time was 14.2 seconds.
+- **Script** is the largest part of every site over 20 seconds.
+- **weather.com, Yahoo and reddit.com** differ mostly by which adverts and checks
+  they sent, as they have between earlier runs.
+- With the cache on, each script over 16 KB seen for the first time cost about 0.1
+  seconds of looking for files that were not there. Fixed after this run.
