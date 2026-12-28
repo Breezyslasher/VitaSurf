@@ -16577,6 +16577,14 @@ try{
 }catch(e){}
 /* a stack frame's place, "(url:line:col)" or "at url:line:col" */
 var STACK_AT=/(?:\(|\bat )([^()\s]*):(\d+):(\d+)/;
+/* the same of eval's code, "(eval at f (url:line:col), <anonymous>:line:col)" */
+var STACK_EVAL=/^\(eval at [^\n]*, <anonymous>:(\d+):(\d+)\)(?:\n|$)/;
+/* [file, line, column] of an exception's first frame that has them, the file
+   "" for code in none, as Chrome has it; null of one that has no stack */
+function stackAt(err){
+ var s=String(err&&err.stack||''),i=s.indexOf('(eval at '),m=STACK_AT.exec(s),e;
+ if(i>=0&&m&&m.index>i&&(e=STACK_EVAL.exec(s.slice(i))))return ['',Number(e[1])||0,Number(e[2])||0];
+ return m&&[m[1]==='<anonymous>'?'':m[1],Number(m[2])||0,Number(m[3])||0];}
 /* what an exception is: an Error's name and message, as its toString gives
    them, a DOMException's too, and any other value as a string */
 function describeError(e){
@@ -16594,8 +16602,8 @@ NV.__vitaReportError=function(err,where){
     syntax error, which has no function, "  at url:line:col"; the first
     frame with a position is the one the page wants */
  try{
-  var m=STACK_AT.exec(String(err&&err.stack||''));
-  if(m){file=m[1];line=Number(m[2])||0;col=Number(m[3])||0;}
+  var m=stackAt(err);
+  if(m){file=m[0];line=m[1];col=m[2];}
  }catch(e2){}
  var ev;
  try{ev=new REAL.ErrorEvent('error',{message:msg,filename:file,lineno:line,
@@ -17663,8 +17671,8 @@ W.HTMLCollection=HTMLCollection;W.NodeList=NodeList;
   try{msg=(err&&err.message!==undefined)?String(err.message):String(err);}
   catch(e){msg='Script error.';}
   if(err&&err.name&&msg.indexOf(err.name)!==0)msg=err.name+': '+msg;
-  try{m=STACK_AT.exec(String(err&&err.stack||''));
-   if(m){file=m[1];line=Number(m[2])||0;col=Number(m[3])||0;}}catch(e){}
+  try{m=stackAt(err);
+   if(m){file=m[0];line=m[1];col=m[2];}}catch(e){}
   return {message:'Uncaught '+msg,filename:file,lineno:line,colno:col};}
 
  /* the page's side */

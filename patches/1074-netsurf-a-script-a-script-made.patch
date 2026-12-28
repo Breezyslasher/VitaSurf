@@ -1,0 +1,15 @@
+diff --git a/content/handlers/html/script.c b/content/handlers/html/script.c
+index ad753ed..224ff73 100644
+--- a/content/handlers/html/script.c
++++ b/content/handlers/html/script.c
+@@ -1798,7 +1798,9 @@ exec_inline_script(html_content *c, dom_node *node, dom_string *mimetype)
+ 		script_handler(c->jsthread,
+ 			       (const uint8_t *)dom_string_data(script),
+ 			       dom_string_byte_length(script),
+-			       "?inline script?");
++			       /* one a script made is in no file */
++			       this_from_parser || is_module ?
++			       "?inline script?" : "<anonymous>");
+ 		vitasurf_js_module_hint = false;
+ 		running_script = outer;
+ 	}

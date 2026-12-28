@@ -17022,13 +17022,16 @@ static void timer_callback(void *p)
 			size_t len = 0;
 			const char *src = JS_ToCStringLen(ctx, &len, t->func);
 
-			char why[256];
+			char why[256], named[512];
 
 			/* one the page's policy refuses does nothing */
 			ret = src == NULL ? JS_EXCEPTION :
 				!policy_eval_gate(ctx, src, len, why,
 						  sizeof(why)) ? JS_UNDEFINED :
-				JS_Eval(ctx, src, len, "<timer string>",
+				JS_Eval(ctx, src, len,
+					JS_GetSourceURL(src, len, named,
+							sizeof(named)) ?
+					named : "<anonymous>",
 					JS_EVAL_TYPE_GLOBAL);
 			if (src != NULL) {
 				JS_FreeCString(ctx, src);
@@ -42983,6 +42986,7 @@ bool js_exec(jsthread *thread, const uint8_t *txt, size_t txtlen, const char *na
 	bool ok;
 	char *src;
 	uint64_t t_after0 = 0;	/* when the script's run ended (VitaSurf) */
+	char named[512];
 
 	if (thread == NULL || txt == NULL || txtlen == 0) {
 		return false;
@@ -43064,6 +43068,12 @@ bool js_exec(jsthread *thread, const uint8_t *txt, size_t txtlen, const char *na
 	}
 	begin_script(thread, SCRIPT_PAGE);
 	thread->current_script = name;
+	/* a script in the page may name itself, for what it shows */
+	if ((name[0] == '?' || strcmp(name, "<anonymous>") == 0) &&
+	    !vitasurf_js_module_hint &&
+	    JS_GetSourceURL(src, txtlen, named, sizeof(named))) {
+		name = named;
+	}
 	/* a page's inline scripts are its own address's in what it sees */
 	if (!thread->page_named && !thread->is_worker &&
 	    thread->htmlc != NULL) {
