@@ -39474,7 +39474,9 @@ static void script_arrived(const char *url, const uint8_t *data, size_t len)
 		bool has = false;
 
 		bc_path(path, sizeof(path), url);
-		f = fopen(path, "rb");
+		bc_index_load();
+		f = bc_index_find(strrchr(path, '/') + 1) != NULL ?
+			fopen(path, "rb") : NULL;
 		if (f != NULL) {
 			has = fread(&h, 1, sizeof(h), f) == sizeof(h) &&
 				h.magic == BC_MAGIC &&
@@ -39521,6 +39523,13 @@ static JSValue bc_load_kind(JSContext *ctx, const char *url,
 		return JS_UNDEFINED;
 	}
 	bc_path(path, sizeof(path), url);
+	/* what is not in the index is not there: a script of a page seen for
+	 * the first time asked the card for two files, some 100 ms on the
+	 * Vita while the fetch cache writes to it */
+	bc_index_load();
+	if (bc_index_find(strrchr(path, '/') + 1) == NULL) {
+		return JS_UNDEFINED;
+	}
 	f = fopen(path, "rb");
 	if (f == NULL) {
 		return JS_UNDEFINED;
@@ -39624,12 +39633,8 @@ static JSValue bc_load_kind(JSContext *ctx, const char *url,
 		return JS_UNDEFINED;
 	}
 	{
-		char nm[24];
-		struct bc_entry *e;
+		struct bc_entry *e = bc_index_find(strrchr(path, '/') + 1);
 
-		snprintf(nm, sizeof(nm), "%s", strrchr(path, '/') + 1);
-		bc_index_load();
-		e = bc_index_find(nm);
 		if (e != NULL) {
 			/*
 			 * Written out later, once: forty module hits a

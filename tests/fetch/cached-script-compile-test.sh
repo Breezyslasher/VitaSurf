@@ -2,7 +2,9 @@
 # A script from the cache is compiled on a compile thread, and one compiled is
 # written to the card and read from there (VitaSurf;
 # cached-script-compile-server.py). The first run asks for the second page
-# before the script is written, the second after.
+# before the script is written, the second after. The third has the files the
+# second wrote and no index of them: what the index does not name is not asked
+# of the card.
 # Usage: cached-script-compile-test.sh path/to/nsmonkey
 bin=$(cd "$(dirname "${1:?usage: cached-script-compile-test.sh nsmonkey}")" && pwd)/$(basename "$1")
 here=$(cd "$(dirname "$0")" && pwd)
@@ -38,6 +40,9 @@ run one "ran 2600 at /one" &
 one=$!
 run saved "wrote 6[0-9][0-9] KB of script" &
 wait $one $!
+mkdir -p "$work/unlisted/ux0/data/VitaSurf/jscache"
+cp "$work"/saved/ux0/data/VitaSurf/jscache/*.bc "$work/unlisted/ux0/data/VitaSurf/jscache/"
+run unlisted "ran 2600 at /unlisted"
 bad=0
 if grep -q "compiled by compile thread" "$work/one.last"; then
 	echo "PASS a script from the cache is compiled on a compile thread"
@@ -48,5 +53,10 @@ if grep -q "read from cache" "$work/saved.last"; then
 	echo "PASS once written to the card it is read from there"
 else
 	echo "FAIL once written: $(cat "$work/saved.last")"; bad=1
+fi
+if grep -q "cache entry" "$work/unlisted.txt"; then
+	echo "FAIL one the index does not name was asked for"; bad=1
+else
+	echo "PASS one the index does not name is not asked for"
 fi
 exit $bad
