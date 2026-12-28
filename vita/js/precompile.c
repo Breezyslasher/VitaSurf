@@ -711,47 +711,81 @@ static struct {
 	size_t head_len;
 	uint8_t *data;
 	size_t len;
+	char *drop;		/* files to remove first, one a line */
+	char index_path[PC_WRITE_PATH];
+	char *index;
 	uint32_t ms;
 } pc_write;
 
-/* on a worker, which has set the state to PW_RUNNING */
-static void worker_write_file(void)
+/* the entry itself, beside its place and renamed over it when whole */
+static bool worker_write_entry(void)
 {
 	char tmp[PC_WRITE_PATH + 8];
-	uint32_t t0 = pc_now();
 	size_t at = 0;
 	bool ok;
 	FILE *f;
 
-	/* as bc_write_entry: beside it, and renamed over it when whole */
 	snprintf(tmp, sizeof(tmp), "%s.new", pc_write.path);
 	f = fopen(tmp, "wb");
-	ok = f != NULL;
-	if (f != NULL) {
-		/* the pieces are large, so no buffer between */
-		setvbuf(f, NULL, _IONBF, 0);
-		ok = fwrite(pc_write.head, 1, pc_write.head_len, f) ==
-			pc_write.head_len;
-		while (ok && at < pc_write.len) {
-			size_t n = pc_write.len - at;
+	if (f == NULL)
+		return false;
+	/* the pieces are large, so no buffer between */
+	setvbuf(f, NULL, _IONBF, 0);
+	ok = fwrite(pc_write.head, 1, pc_write.head_len, f) ==
+		pc_write.head_len;
+	while (ok && at < pc_write.len) {
+		size_t n = pc_write.len - at;
 
-			if (n > PC_WRITE_STEP)
-				n = PC_WRITE_STEP;
-			ok = fwrite(pc_write.data + at, 1, n, f) == n;
-			at += n;
+		if (n > PC_WRITE_STEP)
+			n = PC_WRITE_STEP;
+		ok = fwrite(pc_write.data + at, 1, n, f) == n;
+		at += n;
+	}
+	if (fclose(f) != 0)
+		ok = false;
+	if (ok) {
+		remove(pc_write.path);
+		ok = rename(tmp, pc_write.path) == 0;
+	}
+	if (!ok)
+		remove(tmp);
+	return ok;
+}
+
+/* on a worker, which has set the state to PW_RUNNING */
+static void worker_write_file(void)
+{
+	uint32_t t0 = pc_now();
+	bool ok = true;
+	char *at, *end;
+	FILE *f;
+
+	for (at = pc_write.drop; at != NULL && *at != '\0'; at = end) {
+		end = strchr(at, '\n');
+		if (end != NULL)
+			*end++ = '\0';
+		remove(at);
+	}
+	if (pc_write.path[0] != '\0')
+		ok = worker_write_entry();
+	if (ok && pc_write.index != NULL) {
+		size_t n = strlen(pc_write.index);
+
+		f = fopen(pc_write.index_path, "wb");
+		if (f != NULL) {
+			setvbuf(f, NULL, _IONBF, 0);
+			/* one cut short ends where it was cut */
+			fwrite(pc_write.index, 1, n, f);
+			fclose(f);
 		}
-		if (fclose(f) != 0)
-			ok = false;
-		if (ok) {
-			remove(pc_write.path);
-			ok = rename(tmp, pc_write.path) == 0;
-		}
-		if (!ok)
-			remove(tmp);
 	}
 	free(pc_write.data);
+	free(pc_write.drop);
+	free(pc_write.index);
 	pc_lock();
 	pc_write.data = NULL;
+	pc_write.drop = NULL;
+	pc_write.index = NULL;
 	pc_write.ms = pc_now() - t0;
 	pc_write.state = ok ? PW_DONE : PW_FAILED;
 	pc_unlock();
@@ -918,20 +952,29 @@ static bool worker_start(void)
 
 /* exported interface documented in precompile.h */
 bool precompile_write_file(const char *path, const void *head, size_t head_len,
-			   uint8_t *data, size_t len)
+			   uint8_t *data, size_t len, char *drop,
+			   const char *index_path, char *index)
 {
 	bool taken = false;
 
+	if (path == NULL)
+		path = "";
 	if (strlen(path) >= PC_WRITE_PATH || head_len > PC_WRITE_HEAD ||
+	    (index != NULL && strlen(index_path) >= PC_WRITE_PATH) ||
 	    getenv("VITASURF_NO_PRECOMPILE") != NULL || !worker_start())
 		return false;
 	pc_lock();
 	if (pc_write.state == PW_NONE) {
 		strcpy(pc_write.path, path);
-		memcpy(pc_write.head, head, head_len);
+		if (head_len > 0)
+			memcpy(pc_write.head, head, head_len);
 		pc_write.head_len = head_len;
 		pc_write.data = data;
 		pc_write.len = len;
+		pc_write.drop = drop;
+		pc_write.index = index;
+		if (index != NULL)
+			strcpy(pc_write.index_path, index_path);
 		pc_write.state = PW_QUEUED;
 		taken = true;
 	}

@@ -36020,7 +36020,6 @@ static JSValue bc_load_module(JSContext *ctx, const char *url,
 			      const char *src, size_t srclen);
 static void bc_store_module(JSContext *ctx, const char *url,
 			    const char *src, size_t srclen, JSValueConst fn);
-static void bc_index_flush(void);
 
 /*
  * The prelude's compiled form without its source text (VitaSurf). The
@@ -39333,6 +39332,7 @@ struct bc_entry {
 	char name[24];
 	uint32_t bytes;
 	uint32_t stamp;		/* use order; a counter, not a clock */
+	uint32_t src_len;	/* its script's length, 0 if not known */
 };
 
 static struct bc_entry bc_index[BC_MAX_ENTRIES];
@@ -39340,10 +39340,13 @@ static unsigned bc_index_n;
 static uint32_t bc_stamp;
 static bool bc_index_read;
 static bool bc_index_dirty;
+/* the files of the entries dropped, one a line, for the thread that writes the
+ * next: removing one took the page's thread some 60 ms on the Vita */
+static char *bc_drops;
 
 static void bc_index_load(void)
 {
-	char path[256];
+	char path[256], line[96];
 	FILE *f;
 
 	if (bc_index_read) {
@@ -39355,15 +39358,18 @@ static void bc_index_load(void)
 	if (f == NULL) {
 		return;
 	}
-	while (bc_index_n < BC_MAX_ENTRIES) {
+	while (bc_index_n < BC_MAX_ENTRIES &&
+	       fgets(line, sizeof(line), f) != NULL) {
 		struct bc_entry *e = &bc_index[bc_index_n];
-		unsigned bytes = 0, stamp = 0;
+		unsigned bytes = 0, stamp = 0, src_len = 0;
 
-		if (fscanf(f, "%23s %u %u", e->name, &bytes, &stamp) != 3) {
+		if (sscanf(line, "%23s %u %u %u", e->name, &bytes, &stamp,
+			   &src_len) < 3) {
 			break;
 		}
 		e->bytes = bytes;
 		e->stamp = stamp;
+		e->src_len = src_len;
 		if (stamp > bc_stamp) {
 			bc_stamp = stamp;
 		}
@@ -39372,32 +39378,65 @@ static void bc_index_load(void)
 	fclose(f);
 }
 
+/** The index as it is on the card, with one more entry if that is given;
+ * NULL when there is no memory for it. */
+static char *bc_index_text(const struct bc_entry *more)
+{
+	size_t room = (bc_index_n + 1) * 64 + 1, at = 0;
+	char *text = malloc(room);
+	unsigned i;
+
+	if (text == NULL) {
+		return NULL;
+	}
+	text[0] = '\0';
+	for (i = 0; i <= bc_index_n; i++) {
+		const struct bc_entry *e = i < bc_index_n ? &bc_index[i] : more;
+
+		if (e != NULL) {
+			at += snprintf(text + at, room - at, "%s %u %u %u\n",
+				       e->name, (unsigned)e->bytes,
+				       (unsigned)e->stamp,
+				       (unsigned)e->src_len);
+		}
+	}
+	return text;
+}
+
+static void bc_index_path(char *path, size_t n)
+{
+	snprintf(path, n, "%s/index", VITASURF_JSCACHE_DIR);
+}
+
+/** Remove what was dropped and write the index here, where no compile thread
+ * will. */
 static void bc_index_save(void)
 {
 	char path[256];
+	char *text = bc_index_text(NULL), *at, *end;
 	FILE *f;
-	unsigned i;
 
-	snprintf(path, sizeof(path), "%s/index", VITASURF_JSCACHE_DIR);
-	f = fopen(path, "wb");
-	if (f == NULL) {
+	for (at = bc_drops; at != NULL && *at != '\0'; at = end) {
+		end = strchr(at, '\n');
+		if (end != NULL) {
+			*end++ = '\0';
+		}
+		remove(at);
+	}
+	free(bc_drops);
+	bc_drops = NULL;
+	if (text == NULL) {
 		return;
 	}
-	for (i = 0; i < bc_index_n; i++) {
-		fprintf(f, "%s %u %u\n", bc_index[i].name,
-			(unsigned)bc_index[i].bytes,
-			(unsigned)bc_index[i].stamp);
+	bc_index_path(path, sizeof(path));
+	f = fopen(path, "wb");
+	if (f != NULL) {
+		setvbuf(f, NULL, _IONBF, 0);
+		fwrite(text, 1, strlen(text), f);
+		fclose(f);
 	}
-	fclose(f);
-}
-
-/** Write the index if a hit has changed its use order (VitaSurf). */
-static void bc_index_flush(void)
-{
-	if (bc_index_dirty) {
-		bc_index_dirty = false;
-		bc_index_save();
-	}
+	free(text);
+	bc_index_dirty = false;
 }
 
 static struct bc_entry *bc_index_find(const char *name)
@@ -39415,10 +39454,18 @@ static struct bc_entry *bc_index_find(const char *name)
 static void bc_index_drop(unsigned i)
 {
 	char path[256];
+	size_t had = bc_drops != NULL ? strlen(bc_drops) : 0;
+	char *more;
 
 	snprintf(path, sizeof(path), "%s/%s", VITASURF_JSCACHE_DIR,
 		 bc_index[i].name);
-	remove(path);
+	more = realloc(bc_drops, had + strlen(path) + 2);
+	if (more != NULL) {
+		sprintf(more + had, "%s\n", path);
+		bc_drops = more;
+	} else {
+		remove(path);
+	}
 	memmove(&bc_index[i], &bc_index[i + 1],
 		(bc_index_n - i - 1) * sizeof(bc_index[0]));
 	bc_index_n--;
@@ -39469,21 +39516,12 @@ static void script_arrived(const char *url, const uint8_t *data, size_t len)
 	if (n >= BC_MIN_SRC && !urldb_is_private() &&
 	    !vitasurf_cache_disabled()) {
 		char path[256];
-		struct bc_header h;
-		FILE *f;
-		bool has = false;
+		struct bc_entry *e;
 
 		bc_path(path, sizeof(path), url);
 		bc_index_load();
-		f = bc_index_find(strrchr(path, '/') + 1) != NULL ?
-			fopen(path, "rb") : NULL;
-		if (f != NULL) {
-			has = fread(&h, 1, sizeof(h), f) == sizeof(h) &&
-				h.magic == BC_MAGIC &&
-				h.src_len == (uint32_t)n;
-			fclose(f);
-		}
-		if (has) {
+		e = bc_index_find(strrchr(path, '/') + 1);
+		if (e != NULL && e->src_len == (uint32_t)n) {
 			return;
 		}
 	}
@@ -39515,6 +39553,7 @@ static JSValue bc_load_kind(JSContext *ctx, const char *url,
 	JSValue fn;
 	uint64_t hash;
 	uint64_t t_read0 = 0, t_read1 = 0, t_decode = 0;
+	struct bc_entry *at;
 
 	if (srclen < (module ? BC_MIN_MODULE_SRC : BC_MIN_SRC) ||
 	    url == NULL || url[0] == '<' ||
@@ -39527,7 +39566,9 @@ static JSValue bc_load_kind(JSContext *ctx, const char *url,
 	 * the first time asked the card for two files, some 100 ms on the
 	 * Vita while the fetch cache writes to it */
 	bc_index_load();
-	if (bc_index_find(strrchr(path, '/') + 1) == NULL) {
+	at = bc_index_find(strrchr(path, '/') + 1);
+	if (at == NULL ||
+	    (at->src_len != 0 && at->src_len != (uint32_t)srclen)) {
 		return JS_UNDEFINED;
 	}
 	f = fopen(path, "rb");
@@ -39642,6 +39683,7 @@ static JSValue bc_load_kind(JSContext *ctx, const char *url,
 			 * more than the hits save (VitaSurf).
 			 */
 			e->stamp = ++bc_stamp;
+			e->src_len = (uint32_t)srclen;
 			bc_index_dirty = true;
 		}
 	}
@@ -39692,46 +39734,42 @@ static bool bc_flush_scheduled;
 static void bc_flush_callback(void *p);
 static bool bc_pending_serialise(struct bc_pending *q);
 
-/** Write one serialised entry to the card, beside the index. */
 /** Before an entry of this many bytes is written: the one it replaces goes,
- * and the oldest until it fits. False if there is no place for it. */
-static bool bc_write_begin(const char *path, size_t out_len)
+ * and the oldest until it fits. False if there is no place for it; e is its
+ * line of the index, for when it is there. */
+static bool bc_write_begin(const char *path, const struct bc_header *h,
+			   size_t out_len, struct bc_entry *e)
 {
-	char nm[24];
-	struct bc_entry *e;
+	struct bc_entry *old;
 
-	snprintf(nm, sizeof(nm), "%s", strrchr(path, '/') + 1);
+	snprintf(e->name, sizeof(e->name), "%s", strrchr(path, '/') + 1);
 	bc_index_load();
-	e = bc_index_find(nm);
-	if (e != NULL) {			/* replacing our own entry */
-		bc_index_drop((unsigned)(e - bc_index));
+	old = bc_index_find(e->name);
+	if (old != NULL) {			/* replacing our own entry */
+		bc_index_drop((unsigned)(old - bc_index));
 	}
 	bc_index_make_room((uint32_t)out_len);
+	e->bytes = (uint32_t)out_len;
+	e->src_len = h->src_len;
+	e->stamp = ++bc_stamp;
 	return bc_index_n < BC_MAX_ENTRIES;
 }
 
 /** Once it is there: its place in the index. */
-static void bc_write_end(const char *path, size_t out_len, bool module,
-			 unsigned ms)
+static void bc_write_end(const struct bc_entry *e, bool module, unsigned ms)
 {
-	char nm[24];
-
-	snprintf(nm, sizeof(nm), "%s", strrchr(path, '/') + 1);
 	if (bc_index_n >= BC_MAX_ENTRIES) {
 		return;
 	}
-	snprintf(bc_index[bc_index_n].name, sizeof(bc_index[0].name), "%s", nm);
-	bc_index[bc_index_n].bytes = (uint32_t)out_len;
-	bc_index[bc_index_n].stamp = ++bc_stamp;
-	bc_index_n++;
-	bc_index_save();
+	bc_index[bc_index_n++] = *e;
 	vita_log("qjs: wrote %u KB of %s bytecode to the card in %u ms",
-		 (unsigned)(out_len / 1024), module ? "module" : "script", ms);
+		 (unsigned)(e->bytes / 1024), module ? "module" : "script", ms);
 }
 
 /** Write an entry here, where no compile thread will. */
 static void bc_write_entry(const char *path, const struct bc_header *h,
-			   const uint8_t *out, size_t out_len, bool module)
+			   const uint8_t *out, size_t out_len,
+			   const struct bc_entry *e)
 {
 	char tmp[264];
 	FILE *f;
@@ -39760,7 +39798,8 @@ static void bc_write_entry(const char *path, const struct bc_header *h,
 		remove(tmp);
 		return;
 	}
-	bc_write_end(path, out_len, module, (unsigned)(now_ms() - t0));
+	bc_write_end(e, h->format == BC_FORMAT_MODULE,
+		     (unsigned)(now_ms() - t0));
 }
 
 /**
@@ -39768,16 +39807,19 @@ static void bc_write_entry(const char *path, const struct bc_header *h,
  */
 static void bc_flush_callback(void *p)
 {
-	/* the entry a compile thread is writing */
-	static char path[256];
-	static size_t writing;
+	/* what a compile thread is writing: an entry and the index with it, or
+	 * the index alone */
+	static enum { BC_IDLE, BC_ENTRY, BC_INDEX } writing;
+	static struct bc_entry entry;
 	static bool writing_module;
 	struct bc_pending *q;
+	char index_path[256], *text;
 	uint64_t now = now_ms();
 
 	(void)p;
 	bc_flush_scheduled = false;
-	if (writing != 0) {
+	bc_index_path(index_path, sizeof(index_path));
+	if (writing != BC_IDLE) {
 		unsigned ms = 0;
 		int r = precompile_write_result(&ms);
 
@@ -39786,12 +39828,30 @@ static void bc_flush_callback(void *p)
 			guit->misc->schedule(100, bc_flush_callback, NULL);
 			return;
 		}
-		if (r > 0) {
-			bc_write_end(path, writing, writing_module, ms);
+		if (writing == BC_ENTRY && r > 0) {
+			bc_write_end(&entry, writing_module, ms);
+		} else if (writing == BC_ENTRY) {
+			/* the index went unwritten too */
+			bc_index_dirty = true;
 		}
-		writing = 0;
+		writing = BC_IDLE;
 	}
 	if (bc_queue == NULL) {
+		if (!bc_index_dirty) {
+			return;
+		}
+		/* a use has changed the order (VitaSurf) */
+		text = bc_index_text(NULL);
+		if (text != NULL &&
+		    precompile_write_file(NULL, NULL, 0, NULL, 0, bc_drops,
+					  index_path, text)) {
+			bc_drops = NULL;
+			bc_index_dirty = false;
+			writing = BC_INDEX;
+			goto next;
+		}
+		free(text);
+		bc_index_save();
 		return;
 	}
 	if (now - bc_last_activity_ms < BC_QUIET_MS &&
@@ -39810,21 +39870,29 @@ static void bc_flush_callback(void *p)
 		goto next;
 	}
 	bc_queue_bytes -= q->out_len;
-	if (!bc_write_begin(q->path, q->out_len)) {
+	if (!bc_write_begin(q->path, &q->h, q->out_len, &entry)) {
 		free(q->out);
-	} else if (precompile_write_file(q->path, &q->h, sizeof(q->h), q->out,
-					 q->out_len)) {
-		snprintf(path, sizeof(path), "%s", q->path);
-		writing = q->out_len;
+		free(q);
+		bc_index_dirty = true;
+		goto next;
+	}
+	text = bc_index_text(&entry);
+	if (text != NULL &&
+	    precompile_write_file(q->path, &q->h, sizeof(q->h), q->out,
+				  q->out_len, bc_drops, index_path, text)) {
+		bc_drops = NULL;
+		bc_index_dirty = false;
+		writing = BC_ENTRY;
 		writing_module = q->h.format == BC_FORMAT_MODULE;
 	} else {
-		bc_write_entry(q->path, &q->h, q->out, q->out_len,
-			       q->h.format == BC_FORMAT_MODULE);
+		free(text);
+		bc_write_entry(q->path, &q->h, q->out, q->out_len, &entry);
+		bc_index_save();
 		free(q->out);
 	}
 	free(q);
 next:
-	if (bc_queue != NULL || writing != 0) {
+	if (bc_queue != NULL || writing != BC_IDLE || bc_index_dirty) {
 		bc_flush_scheduled = true;
 		guit->misc->schedule(20, bc_flush_callback, NULL);
 	}
@@ -43593,7 +43661,11 @@ static bool fire_event(jsthread *thread, const char *type,
 	if (strcmp(type, "load") == 0 && !catch_up) {
 		uint32_t lazy_n, lazy_ms;
 
-		bc_index_flush();
+		if (bc_index_dirty && !bc_flush_scheduled) {
+			bc_flush_scheduled = true;
+			guit->misc->schedule(BC_FIRST_WAIT_MS,
+					     bc_flush_callback, NULL);
+		}
 		if (vitasurf_load_event != NULL && thread->win != NULL &&
 		    thread->win->parent == NULL)
 			vitasurf_load_event();
