@@ -886,6 +886,12 @@ The second read its three large scripts compiled from the card: 3.4 MB in 1.0 s
 before it was let go of for them, 67 MB of the heap free becoming 130, and
 nothing ran out of memory. One run each.
 
+With e3a790f, whose idle callbacks have one wake-up at a time, one load of the
+first video on 27 December 2026, its scripts from the card as in the second
+column above: loaded in 27.2 s, longest freeze 17.5 s (18.5 with fcec1ff). After
+the video stopped the main thread was busy 21% of the time, where it had been
+66%. The video still stopped, at 0:29, some 160 s after the page opened.
+
 ## What a load reports
 
 A finished page logs its total, then where the time went:
