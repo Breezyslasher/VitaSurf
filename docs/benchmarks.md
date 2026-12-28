@@ -20,8 +20,8 @@ Build `f5856f8`, 27 sites one after the other, 60 seconds each at most.
 | **26 of 27** | **17.1 s** | **15** | **1** |
 
 Ten of the 26 sites that loaded are more than half a second faster than in the run
-before and nine are slower. Two that took far longer then, weather.com and Medium,
-make most of the difference to the median.
+before and nine are slower. The better median is two sites, weather.com and Medium, which
+took far longer then: with their times of that run it would be 20.7 seconds.
 
 **Settings:** the cache was off, where the run it is set beside had it on, so the two are
 not like for like: with it off every file is fetched and every script compiled again.
@@ -114,10 +114,9 @@ xychart-beta
 | 1 | 762 | 17 Oct | 19 | 23.5 | 6 |
 
 One run says little about one site: what a site sends, and in what order, changes
-from run to run. Runs 18 and 19 had the cache and the JIT on and 20 the JIT alone; the rest had
-both off, and two builds were run
-a second time with the JIT on, which made no page faster beyond what runs differ by
-(see the history). The medians are of the sites that loaded.
+from run to run. Runs 18 and 19 had the cache and the JIT on, 20 the JIT alone and the
+rest neither; two builds were run a second time with the JIT on, which made no page
+faster beyond what runs differ by (see the history). The medians are of the sites that loaded.
 
 ## Site by site
 
