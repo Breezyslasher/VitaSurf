@@ -873,8 +873,46 @@ with the same build and the cache on, the second from the cache:
 
 The second compiled every script itself, as only fetched ones went to the
 compile threads, and a third ran out of memory in the 9.5 MB one with the page
-before it still held. fcec1ff is to change both; it is not measured on a Vita
-yet.
+before it still held. With fcec1ff, one video after the other, the second again
+from the cache:
+
+| | first | second |
+|---|---:|---:|
+| Loaded (s) | 20.1 | 29.0 |
+| Scripts compiled or read on the page's thread (s) | not read | 5.3 |
+
+The second read its three large scripts compiled from the card: 3.4 MB in 1.0 s
+(3.3 compiling), 1.2 MB in 0.4 (1.3) and 9.5 MB in 2.5 (7.1 to 10.7). The page
+before it was let go of for them, 67 MB of the heap free becoming 130, and
+nothing ran out of memory. One run each.
+
+With e3a790f, whose idle callbacks have one wake-up at a time, one load of the
+first video on 27 December 2026, its scripts from the card as in the second
+column above: loaded in 27.2 s, longest freeze 17.5 s (18.5 with fcec1ff). After
+the video stopped the main thread was busy 21% of the time, where it had been
+66%. The video still stopped, at 0:29, some 160 s after the page opened.
+
+The same with 998000c, the same day: loaded in 27.4 s, longest freeze 17.2 s, the
+page built again 6 times where it had been 30, and no collection of 2.4 s for a
+frame that closed where there had been three. 747 of 769 pictures were shown
+(627 of 654). The video stopped at 0:26.
+
+The same with 4f4ab49, the same day: loaded in 28.1 s, longest freeze 15.8 s, the
+main thread busy 63% of the time the video played (78 with 998000c). The video
+stopped at 0:23; see `notes/media.md` for what the server said.
+
+With 1d7d742, the same day, the desktop page and then the mobile one (`app=m`),
+one load each in one run of the browser, so the mobile page's connections and
+some of its files were already there. "Token" is YouTube's proof-of-origin token,
+from the address being opened:
+
+| | desktop | mobile |
+|---|---:|---:|
+| Loaded (s) | 28.3 | 26.0 |
+| Longest freeze (s) | 17.9 | 4.9 |
+| Token made (s) | 124 | 48 |
+| Pictures shown | 329 of 337 | 1854 of 1859 |
+| Video stopped at | 0:22 at most | 1:02 |
 
 ## What a load reports
 

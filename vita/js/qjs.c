@@ -198,6 +198,8 @@ struct jsheap {
 	/* pages closed since the runtime was last collected (VitaSurf):
 	 * heap_collect_cb runs once for all of them */
 	unsigned int closed_uncollected;
+	/* what each left, by the last collection for them; 0 before one */
+	unsigned int left_each_kb;
 	/* said once that it waits for the next page (heap_collect_cb) */
 	bool collect_left_said;
 	/* when the first of them closed, and how many collections the
@@ -785,6 +787,7 @@ struct js_timer {
 	int handle;
 	int level;            /**< the HTML standard's timer nesting level */
 	bool task;            /**< a task of the prelude's: no clamp, no level */
+	bool idle;            /**< a task for the page's idle callbacks */
 	bool running;         /**< its callback is on the stack */
 	bool dead;
 };
@@ -13658,6 +13661,18 @@ static JSValue win_vita_idle_ms(JSContext *ctx, JSValueConst this_val,
 			vitasurf_schedule_free_ms() : 50);
 }
 
+/* __vitaScriptNo(): the number of the task this script is part of, for
+ * requestIdleCallback to know its own (VitaSurf) */
+static uint32_t script_no;
+static JSValue win_vita_script_no(JSContext *ctx, JSValueConst this_val,
+				  int argc, JSValueConst *argv)
+{
+	(void)this_val;
+	(void)argc;
+	(void)argv;
+	return JS_NewInt32(ctx, (int32_t)(script_no & 0x3fffffff));
+}
+
 /* __vitaIsNode(v): whether v is a node wrapper (VitaSurf) */
 static JSValue win_vita_is_node(JSContext *ctx, JSValueConst this_val,
 				int argc, JSValueConst *argv)
@@ -13911,6 +13926,11 @@ static int timer_level_now;
 #define TIMER_HEAVY_MS 20
 #define TIMER_REST_MAX_MS 500
 static uint64_t timers_rest_until;
+/* the same for an idle callback that took so long, by the page's own idle
+ * callbacks: a light one runs while the timers rest, which is when nothing
+ * else is due. YouTube's check for the token its video needs runs in
+ * thousands of them, 7 ms each, and had waited with the timers. */
+static uint64_t idle_rest_until;
 static bool media_playing_now(void);
 
 /* how long a timer of this level, asked for this delay, waits */
@@ -14098,6 +14118,7 @@ static JSValue win_vita_queue_task(JSContext *ctx, JSValueConst this_val,
 	C_WHERE;
 	jsthread *thread = JS_GetContextOpaque(ctx);
 	struct js_timer *t;
+	int32_t ms = 0;
 
 	(void)this_val;
 	if (thread == NULL || argc < 1 || !JS_IsFunction(ctx, argv[0])) {
@@ -14112,10 +14133,19 @@ static JSValue win_vita_queue_task(JSContext *ctx, JSValueConst this_val,
 	t->args = JS_UNDEFINED;
 	t->task = true;
 	t->handle = -1;
+	/* with a delay it is requestIdleCallback's look, taken back by the
+	   number given (VitaSurf) */
+	if (argc > 1) {
+		if (JS_ToInt32(ctx, &ms, argv[1]) < 0 || ms < 0) {
+			ms = 0;
+		}
+		t->idle = true;
+		t->handle = next_timer_handle++;
+	}
 	t->next = thread->timers;
 	thread->timers = t;
-	guit->misc->schedule(0, timer_callback, t);
-	return JS_UNDEFINED;
+	guit->misc->schedule(ms, timer_callback, t);
+	return t->idle ? JS_NewInt32(ctx, t->handle) : JS_UNDEFINED;
 }
 
 static JSValue win_set_timeout(JSContext *ctx, JSValueConst this_val,
@@ -14465,6 +14495,9 @@ static void begin_script(jsthread *thread, enum script_why why)
 		return;
 	}
 	script_why = why;
+	/* one more each time script is entered with none running: a task's
+	   scripts and their promise jobs have one number */
+	script_no++;
 	thread->entry_safe = why != SCRIPT_EVENT || next_event_safe;
 	thread->flush_ms = 0;
 	/* for the busy sampling: what the frames are spent in (VitaSurf) */
@@ -16909,18 +16942,23 @@ static void timer_callback(void *p)
 	/* nor do a frame's that was taken out of its page, until it is let go
 	 * or put back */
 	if (thread_frozen(thread, FROZEN_TIMER) ||
-	    (!t->task && frame_gone(thread->win))) {
+	    ((!t->task || t->idle) && frame_gone(thread->win))) {
 		guit->misc->schedule(FROZEN_POLL_MS, timer_callback, t);
 		return;
 	}
 	t0 = now_ms();
-	if (!t->task && timers_rest_until > t0) {
-		if (media_playing_now()) {
-			guit->misc->schedule((int)(timers_rest_until - t0),
-					     timer_callback, t);
-			return;
+	if (!t->task || t->idle) {
+		uint64_t *until = t->idle ? &idle_rest_until :
+				&timers_rest_until;
+
+		if (*until > t0) {
+			if (media_playing_now()) {
+				guit->misc->schedule((int)(*until - t0),
+						     timer_callback, t);
+				return;
+			}
+			*until = 0;
 		}
-		timers_rest_until = 0;
 	}
 	ctx = thread->ctx;
 	t->running = true;
@@ -17016,11 +17054,12 @@ static void timer_callback(void *p)
 	JS_FreeValue(ctx, ret);
 	JS_FreeValue(ctx, global);
 	end_script(thread);
-	if (!t->task) {
+	if (!t->task || t->idle) {
 		uint64_t now = now_ms(), took = now - t0;
 
 		if (took >= TIMER_HEAVY_MS && media_playing_now())
-			timers_rest_until = now + (took * 3 < TIMER_REST_MAX_MS ?
+			*(t->idle ? &idle_rest_until : &timers_rest_until) =
+				now + (took * 3 < TIMER_REST_MAX_MS ?
 					took * 3 : TIMER_REST_MAX_MS);
 	}
 	timer_level_now = level_was;
@@ -37042,6 +37081,9 @@ static bool setup_globals(jsthread *thread)
 	JS_SetPropertyStr(ctx, global, "__vitaImageState",
 			  JS_NewCFunction(ctx, win_vita_image_state,
 					  "__vitaImageState", 1));
+	JS_SetPropertyStr(ctx, global, "__vitaScriptNo",
+			  JS_NewCFunction(ctx, win_vita_script_no,
+					  "__vitaScriptNo", 0));
 	JS_SetPropertyStr(ctx, global, "__vitaIdleMs",
 			  JS_NewCFunction(ctx, win_vita_idle_ms,
 					  "__vitaIdleMs", 0));
@@ -39056,13 +39098,17 @@ static bool heap_has_open_thread(const jsheap *heap)
 	return false;
 }
 
+/* what a closed frame is taken to have left before one was measured */
+#define REALM_LEFT_KB 2500u
+
 static void heap_collect_cb(void *p)
 {
 	jsheap *heap = p;
 	uint64_t t0 = now_ms();
-	unsigned int before = runtime_kb(heap->rt), ms;
+	unsigned int before = runtime_kb(heap->rt), after, ms;
 	uint32_t runs = 0;
 	uint64_t gc_ns = 0;
+	bool open;
 
 	/*
 	 * A retired runtime is freed whole once its last thread goes,
@@ -39114,15 +39160,42 @@ static void heap_collect_cb(void *p)
 		guit->misc->schedule(250, heap_collect_cb, heap);
 		return;
 	}
+	/*
+	 * Nor while a page is still open in the runtime (VitaSurf), until
+	 * what its closed frames left is an eighth of what there is to walk:
+	 * YouTube removes a frame after another as its video plays, and each
+	 * held the main thread some 2.4 s on a Vita, a runtime of 104 MB,
+	 * for 0.2 to 7 MB. How much one leaves is taken from the collection
+	 * before. Waiting for the runtime's own collection each time let
+	 * Cloudflare's check, a small page that makes frames all along,
+	 * double its memory. A heap short of room has it now.
+	 */
+	open = heap_has_open_thread(heap);
+	if (open && (uint64_t)heap->closed_uncollected *
+			(heap->left_each_kb != 0 ? heap->left_each_kb :
+			 REALM_LEFT_KB) < before / 8 &&
+	    vita_heap_free_kb() >= RETIRED_FREE_MIN_KB) {
+		if (!heap->collect_left_said) {
+			heap->collect_left_said = true;
+			vita_log("qjs: what %u closed frames left is not yet "
+				 "worth a collection of %u KB",
+				 heap->closed_uncollected, before);
+		}
+		guit->misc->schedule(5000, heap_collect_cb, heap);
+		return;
+	}
 	JS_RunGC(heap->rt);
 	ms = (unsigned int)(now_ms() - t0);
 	vitasurf_ms_teardown += ms;
+	after = runtime_kb(heap->rt);
+	heap->left_each_kb = after < before && heap->closed_uncollected > 0 ?
+			(before - after) / heap->closed_uncollected + 1 : 1;
 	vita_log("qjs: collected what %u closed pages left in %u ms, "
 		 "runtime memory %u KB, was %u KB; %u ms after they closed, "
 		 "%s of its pages and frames still open",
-		 heap->closed_uncollected, ms, runtime_kb(heap->rt), before,
+		 heap->closed_uncollected, ms, after, before,
 		 (unsigned int)(t0 - heap->closed_at),
-		 heap_has_open_thread(heap) ? "some" : "none");
+		 open ? "some" : "none");
 	heap->closed_uncollected = 0;
 }
 
@@ -39342,8 +39415,8 @@ nserror js_closethread(jsthread *thread)
 		thread->heap->closed_at = now_ms();
 		JS_GetGCStats(thread->heap->rt, &thread->heap->closed_gc_runs,
 			      &gc_ns);
-		guit->misc->schedule(0, heap_collect_cb, thread->heap);
 	}
+	guit->misc->schedule(0, heap_collect_cb, thread->heap);
 	t1 = now_ms();
 	vitasurf_ms_teardown += (unsigned)(t1 - t0);
 	gap_report();
@@ -41780,11 +41853,14 @@ static JSValue win_vita_source_excerpt(JSContext *ctx, JSValueConst this_val,
 	if (src == NULL || len == 0) {
 		return JS_NewString(ctx, "");
 	}
-	for (i = 0; i < len && line > 1; i++) {
-		if (src[i] == '\n') {
-			line--;
-			start = i + 1;
+	while (line > 1 && start < len) {
+		const uint8_t *nl = memchr(src + start, '\n', len - start);
+
+		if (nl == NULL) {
+			break;
 		}
+		line--;
+		start = (size_t)(nl - src) + 1;
 	}
 	if (line > 1) {
 		return JS_NewString(ctx, "");

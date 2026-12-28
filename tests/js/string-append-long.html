@@ -1,0 +1,84 @@
+<!DOCTYPE html>
+<!--
+  Strings built a piece at a time past what the script allocator's blocks hold
+  (VitaSurf): the string has room put after it, and one past 8 KB, kept in
+  pieces, takes the next on the end of its last. What else holds the string,
+  or a piece of it, keeps what it had. Random appends are checked against the
+  same text joined from a list.
+-->
+<html><head><meta charset="utf-8"><title>Long strings built in place</title></head>
+<body>
+<script>
+function ok(name, got, what) { console.log((got ? 'PASS ' : 'FAIL ') + name + (got ? '' : ': ' + what)); }
+var seed = 7;
+function rnd(n) { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return (seed >> 8) % n; }
+var A = 'abcdefghijklmnopqrstuvwxyz0123456789';
+function piece(wide) {
+	var n = rnd(20) === 0 ? rnd(700) : rnd(4) === 0 ? rnd(30) : 1, s = '';
+	for (var i = 0; i < n; i++) s += wide && rnd(40) === 0 ? '\u4e2d' : A.charAt(rnd(36));
+	return s;
+}
+function same(s, list) { var w = list.join(''); return s.length === w.length && s === w; }
+function build(wide, steps) {
+	var s = '', list = [], held = [], bad = 0, p;
+	for (var i = 0; i < steps; i++) {
+		p = piece(wide);
+		s += p; list.push(p);
+		if (rnd(97) === 0) held.push([s, list.length]);
+		if (rnd(211) === 0) { s = s + s.slice(-3); list.push(list.join('').slice(-3)); }
+		if (rnd(301) === 0 && !same(s, list)) bad++;
+		if (rnd(401) === 0) s.charCodeAt(s.length >> 1);
+	}
+	if (!same(s, list)) bad++;
+	held.forEach(function (h) { if (!same(h[0], list.slice(0, h[1]))) bad++; });
+	return bad;
+}
+var bad = 0, i;
+for (i = 0; i < 8; i++) bad += build(false, 3000);
+ok('8 random strings of Latin letters, and what else held them', bad === 0, bad);
+for (bad = 0, i = 0; i < 8; i++) bad += build(true, 3000);
+ok('8 with others among them', bad === 0, bad);
+/* two that part from one long string */
+(function () {
+	var a = '', b, c, i;
+	for (i = 0; i < 20000; i++) a += A.charAt(i % 36);
+	b = a; c = [a];
+	a += 'X'; b += 'Y'; b += 'Z'; c[0] += 'W';
+	ok('two that part', a.length === 20001 && a.slice(-3) === 'jkl'.replace(/.*/, a.substr(19998, 2)) + 'X' &&
+		b.slice(-2) === 'YZ' && b.length === 20002 && c[0].slice(-1) === 'W' && c[0].length === 20001, [a.slice(-4), b.slice(-4), c[0].slice(-4)].join());
+	b = a; b += b; ok('one put after itself', b.length === 40002 && b.slice(0, 20001) === a && b.slice(20001) === a, b.length);
+})();
+/* a closure's variable, an argument, a property, an element */
+(function (arg) {
+	var v = '', o = { s: '' }, e = [''], i, c, w = [];
+	function add(c) { v += c; }
+	for (i = 0; i < 12000; i++) { c = A.charAt(i * 7 % 36); w.push(c); add(c); arg += c; o.s += c; e[0] = e[0] + c; }
+	w = w.join('');
+	ok('a closure, an argument, a property, an element', v === w && arg === w && o.s === w && e[0] === w, [v.length, arg.length].join());
+	ok('numbers and others put on the end', (v += 5, v += null, v += 1.5, v.slice(-8)) === '5null1.5', v.slice(-9));
+})('');
+/* the text of a property's name, held by nothing else, then added to */
+(function () {
+	var bad = 0, i, k, long = new Array(600).join('n'), o, n;
+	for (i = 0; i < 300; i++) {
+		o = {}; o[(i % 2 ? long : 'name') + i] = 1;
+		for (k in o) break;
+		n = (i % 2 ? long : 'name') + i;
+		o = null;
+		k += '!';
+		if (k !== n + '!') bad++;
+		o = {}; o[n] = 2; o[k] = 3;
+		if (o[(i % 2 ? long : 'name') + i] !== 2 || Object.keys(o).length !== 2 || o[n + '!'] !== 3) bad++;
+	}
+	ok('names added to stay found', bad === 0, bad);
+})();
+/* a cut of a long string, added to */
+(function () {
+	var t = new Array(3000).join('0123456789'), c = t.slice(5, 9000), d = c;
+	c += '#'; c += '#';
+	ok('a cut added to leaves what it was cut from', t.length === 29990 && t.charAt(9000) === '0' && t.charAt(9001) === '1' &&
+		d.length === 8995 && c === d + '##', c.length);
+})();
+console.log('PASS end');
+</script>
+</body></html>

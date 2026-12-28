@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<!--
+  What next() gives (VitaSurf): an object of its own each time, {value, done}
+  as if written so, now made from a shape kept for it rather than with two
+  properties defined on an empty one. Every answer is Chrome's.
+-->
+<html><head><meta charset="utf-8"><title>Iterator results</title></head>
+<body>
+<script>
+function is(name, got, want) {
+	got = JSON.stringify(got); want = JSON.stringify(want);
+	console.log((got === want ? 'PASS ' : 'FAIL ') + name + (got === want ? '' : ': ' + got + ', not ' + want));
+}
+var heard = 0;
+/* defined, not set: what a page puts on Object.prototype is not asked */
+Object.defineProperty(Object.prototype, 'done', { configurable: true, set: function () { heard++; }, get: function () { return 'inherited'; } });
+var makers = {
+	array: function () { return ['x'][Symbol.iterator](); },
+	keys: function () { return ['x'].keys(); },
+	entries: function () { return ['x'].entries(); },
+	string: function () { return 'x'[Symbol.iterator](); },
+	map: function () { return new Map([['k', 'x']]).entries(); },
+	set: function () { return new Set(['x']).values(); },
+	matchAll: function () { return 'x'.matchAll(/x/g); },
+	generator: function () { return (function* () { yield 'x'; return 'r'; })(); },
+	from: function () { return Iterator.from({ next: function () { return { value: 'x', done: false }; } }).map(function (v) { return v + v; }); }
+};
+var first = { array: 'x', keys: 0, entries: [0, 'x'], string: 'x', map: ['k', 'x'], set: 'x', matchAll: ['x'], generator: 'x', from: 'xx' };
+var last = { generator: 'r' };
+Object.keys(makers).forEach(function (k) {
+	var it = makers[k](), a = it.next(), b, d;
+	d = Object.getOwnPropertyDescriptors(a);
+	is(k + ': first', [Object.keys(a), a.value, a.done], [['value', 'done'], first[k], false]);
+	is(k + ': plain', [d.value.writable, d.value.enumerable, d.value.configurable, d.done.writable, d.done.enumerable,
+		d.done.configurable, Object.getPrototypeOf(a) === Object.prototype, Object.isExtensible(a)], [true, true, true, true, true, true, true, true]);
+	if (k === 'from') return;
+	/* what is done to one shows on no other */
+	a.more = 1; delete a.value; a.done = 'mine'; Object.freeze(a);
+	b = it.next();
+	is(k + ': last', [Object.keys(b), b.value === undefined ? 'undefined' : b.value, b.done, a === b],
+		[['value', 'done'], last[k] || 'undefined', true, false]);
+	is(k + ': kept', [Object.keys(a), a.done], [['done', 'more'], 'mine']);
+});
+(function () {
+	var n = 0, it = Array.from({ length: 5000 }, function (v, i) { return { i: i }; })[Symbol.iterator](), kept = [], c;
+	for (c = it.next(); !c.done; c = it.next()) { n += c.value.i; if (c.value.i % 100 === 0) kept.push(c); }
+	is('a loop over 5000', [n, kept.length, kept[49].value.i, kept[0] === kept[1]], [12497500, 50, 4900, false]);
+})();
+is('nothing was set', heard, 0);
+(async function () {
+	var it = (async function* () { yield 1; })(), a = await it.next(), b = await it.next();
+	is('async generator', [Object.keys(a), a.value, a.done, Object.keys(b), b.done], [['value', 'done'], 1, false, ['value', 'done'], true]);
+	delete Object.prototype.done;
+	console.log('PASS end');
+})();
+</script>
+</body></html>

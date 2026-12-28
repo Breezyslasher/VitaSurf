@@ -1,0 +1,166 @@
+diff --git a/quickjs.c b/quickjs.c
+index 37c577f..ada5f36 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -42,6 +42,9 @@
+ #include <time.h>
+ #include <math.h>
+ 
++#if defined(__NEWLIB__)
++#include <malloc.h> /* js_string_room (VitaSurf) */
++#endif
+ #include "cutils.h"
+ #include "list.h"
+ #include "quickjs.h"
+@@ -5673,19 +5676,43 @@ static void copy_str16(uint16_t *dst, JSString *p, int offset, int len)
+     }
+ }
+ 
++/*
++ * The bytes a string's block has (VitaSurf). A block straight from newlib's
++ * malloc is one js_malloc_usable_size cannot size, and has it say 0, so no
++ * string past the pool's 512 bytes was ever added to in place on the Vita;
++ * it stays out of the runtime's count of its memory.
++ */
++static inline size_t js_string_room(JSContext *ctx, JSString *p)
++{
++    size_t n = js_malloc_usable_size(ctx, p);
++#if defined(__NEWLIB__)
++    if (n == 0)
++        n = malloc_usable_size(p);
++#endif
++    return n;
++}
++
+ static JSValue JS_ConcatString1(JSContext *ctx, JSString *p1, JSString *p2)
+ {
+     JSString *p;
+-    uint32_t len;
++    uint32_t len, room;
+     int is_wide_char;
+ 
+     len = p1->len + p2->len;
+     if (len > JS_STRING_LEN_MAX)
+         return JS_ThrowRangeError(ctx, "invalid string length");
+     is_wide_char = p1->is_wide_char | p2->is_wide_char;
+-    p = js_alloc_string(ctx, len, is_wide_char);
++    /* a long string with little put after it is likely one being built:
++       it is given a quarter more room (VitaSurf), or adding to it a
++       character at a time copies it each time */
++    room = len;
++    if (len >= 256 && p2->len < p1->len / 4 &&
++        p1->len <= JS_STRING_ROPE_SHORT2_LEN)
++        room += len / 4;
++    p = js_alloc_string(ctx, room, is_wide_char);
+     if (!p)
+         return JS_EXCEPTION;
++    p->len = len;
+     if (!is_wide_char) {
+         memcpy(str8(p), str8(p1), p1->len);
+         memcpy(str8(p) + p1->len, str8(p2), p2->len);
+@@ -5710,10 +5737,13 @@ static JSValue JS_ConcatString2(JSContext *ctx, JSValue op1, JSValue op2)
+     if (p2->len == 0) {
+         goto ret_op1;
+     }
++    /* not an atom's string, which the atom table finds by its text, nor a
++       slice of another (VitaSurf) */
+     if (p1->header.ref_count == 1 && p1->is_wide_char == p2->is_wide_char
+-    &&  js_malloc_usable_size(ctx, p1) >= sizeof(*p1) + ((p1->len + p2->len) << p2->is_wide_char) + 1 - p1->is_wide_char) {
++    &&  p1->atom_type == 0 && p1->kind == JS_STRING_KIND_NORMAL
++    &&  js_string_room(ctx, p1) >= sizeof(*p1) + ((p1->len + p2->len) << p2->is_wide_char) + 1 - p1->is_wide_char) {
+         /* Concatenate in place in available space at the end of p1 */
+-        if (p1->atom_type == 0 && p1->hash_next) {
++        if (p1->hash_next) {
+             /* its cached atom is for what it held before */
+             JS_FreeAtomRT(ctx->rt, p1->hash_next);
+             p1->hash_next = 0;
+@@ -5740,7 +5770,9 @@ static JSValue JS_ConcatString2(JSContext *ctx, JSValue op1, JSValue op2)
+  * Appends op2 to op1 in place when op1's string can take it, as
+  * JS_ConcatString2 does, for a caller that knows the refs references
+  * to it are all ones the result replaces (VitaSurf): a flat, short
+- * string, not an atom, with room in its block. Nothing is freed; false
++ * string, not an atom, with room in its block. A rope takes it on the end
++ * of its last piece, when nothing else holds that: past 8 KB each character
++ * added had a copy of the piece and a rope made. op2 is not freed; false
+  * leaves both as they were.
+  */
+ static bool js_concat_in_place(JSContext *ctx, JSValueConst op1,
+@@ -5748,8 +5780,45 @@ static bool js_concat_in_place(JSContext *ctx, JSValueConst op1,
+ {
+     JSString *p1, *p2;
+ 
+-    if (JS_VALUE_GET_TAG(op1) != JS_TAG_STRING ||
+-        JS_VALUE_GET_TAG(op2) != JS_TAG_STRING)
++    if (JS_VALUE_GET_TAG(op2) != JS_TAG_STRING)
++        return false;
++    if (JS_VALUE_GET_TAG(op1) == JS_TAG_STRING_ROPE) {
++        JSStringRope *r1 = JS_VALUE_GET_STRING_ROPE(op1);
++
++        if (r1->header.ref_count != refs ||
++            JS_VALUE_GET_TAG(r1->right) != JS_TAG_STRING)
++            return false;
++        p1 = JS_VALUE_GET_STRING(r1->right);
++        p2 = JS_VALUE_GET_STRING(op2);
++        if (p1->len + p2->len > JS_STRING_ROPE_SHORT_LEN ||
++            r1->len + p2->len > JS_STRING_LEN_MAX ||
++            p1->is_wide_char < p2->is_wide_char)
++            return false;
++        if (!js_concat_in_place(ctx, r1->right, op2, 1)) {
++            /* a piece with room for as much again takes its place */
++            uint32_t len = p1->len + p2->len;
++            int wide = p1->is_wide_char;
++            JSString *p = js_alloc_string_rt(ctx->rt,
++                    min_int(len * 2, JS_STRING_ROPE_SHORT_LEN), wide);
++
++            if (!p)
++                return false;
++            p->len = len;
++            if (wide) {
++                copy_str16(str16(p), p1, 0, p1->len);
++                copy_str16(str16(p) + p1->len, p2, 0, p2->len);
++            } else {
++                memcpy(str8(p), str8(p1), p1->len);
++                memcpy(str8(p) + p1->len, str8(p2), p2->len);
++                str8(p)[len] = '\0';
++            }
++            JS_FreeValue(ctx, r1->right);
++            r1->right = JS_MKPTR(JS_TAG_STRING, p);
++        }
++        r1->len += p2->len;
++        return true;
++    }
++    if (JS_VALUE_GET_TAG(op1) != JS_TAG_STRING)
+         return false;
+     p1 = JS_VALUE_GET_STRING(op1);
+     p2 = JS_VALUE_GET_STRING(op2);
+@@ -5758,7 +5827,7 @@ static bool js_concat_in_place(JSContext *ctx, JSValueConst op1,
+         p1->is_wide_char != p2->is_wide_char ||
+         p1->len > JS_STRING_ROPE_SHORT2_LEN ||
+         p2->len > JS_STRING_ROPE_SHORT_LEN ||
+-        js_malloc_usable_size(ctx, p1) < sizeof(*p1) +
++        js_string_room(ctx, p1) < sizeof(*p1) +
+         ((p1->len + p2->len) << p2->is_wide_char) + 1 - p1->is_wide_char)
+         return false;
+     if (p1->hash_next) {
+@@ -22813,9 +22882,10 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
+                                         JS_VALUE_GET_FLOAT64(op2));
+                     JS_X87_FPCW_RESTORE(fpcw);
+                     sp--;
+-                } else if (JS_VALUE_GET_TAG(op1) == JS_TAG_STRING &&
++                } else if (tag_is_string(JS_VALUE_GET_TAG(op1)) &&
+                            JS_VALUE_GET_TAG(op2) == JS_TAG_STRING &&
+-                           JS_VALUE_GET_STRING(op1)->header.ref_count == 2 &&
++                           ((JSRefCountHeader *)
++                            JS_VALUE_GET_PTR(op1))->ref_count == 2 &&
+                            js_add_stores_over(pc, var_buf, arg_buf,
+                                               var_refs, op1) &&
+                            js_concat_in_place(ctx, op1, op2, 2)) {
+@@ -22857,7 +22927,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
+                     else
+                         *pv = js_int32(r);
+                     sp--;
+-                } else if (JS_VALUE_GET_TAG(*pv) == JS_TAG_STRING &&
++                } else if (tag_is_string(JS_VALUE_GET_TAG(*pv)) &&
+                            JS_VALUE_GET_TAG(sp[-1]) != JS_TAG_OBJECT) {
+                     JSValue op1;
+                     op1 = sp[-1];

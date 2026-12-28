@@ -1,0 +1,296 @@
+diff --git a/content/handlers/html/box_construct.c b/content/handlers/html/box_construct.c
+index 87a8310..7ba60fc 100644
+--- a/content/handlers/html/box_construct.c
++++ b/content/handlers/html/box_construct.c
+@@ -4505,6 +4505,8 @@ static dom_node *next_node_within(dom_node *n, dom_node *root,
+ 
+ /** Why box_show_element last could not build in place, for the log. */
+ static const char *show_why = "?";
++/** Whether show_place found inline content after an element (VitaSurf). */
++static bool show_follows;
+ /** The most elements built in place at once: any number is fewer than the
+  * page has, and 2000 left out the references of a Wikipedia article. */
+ #define BLOCK_ELEMENTS_MAX 8000
+@@ -4720,6 +4722,7 @@ static bool show_place(html_content *c, dom_node *n, struct box *pb,
+ 	struct box *b, *next_box = NULL;
+ 	dom_node *sib = NULL;
+ 
++	show_follows = false;
+ 	if (composed_next_sibling(c, n, &sib) != DOM_NO_ERR) {
+ 		show_why = "its next sibling could not be found";
+ 		return false;
+@@ -4764,6 +4767,7 @@ static bool show_place(html_content *c, dom_node *n, struct box *pb,
+ 		dom_node_unref(sib);
+ 		if (next_box == NULL) {
+ 			show_why = "inline content follows it";
++			show_follows = true;
+ 			return false;
+ 		}
+ 	} else if (pb->styles != NULL && pseudo_generates(
+@@ -4790,7 +4794,9 @@ static bool show_place(html_content *c, dom_node *n, struct box *pb,
+ }
+ 
+ static bool box_show_in_inline(html_content *c, dom_node *n,
+-		const css_select_results *fresh, struct box *pinl);
++		const css_select_results *fresh, struct box *pinl,
++		struct box *pb);
++static bool show_space_follows(html_content *c, dom_node *n);
+ static bool show_text_collapses(dom_node *t, const css_computed_style *ps);
+ 
+ /**
+@@ -4905,7 +4911,7 @@ static bool box_show_element(html_content *c, dom_node *n,
+ 	if (b != NULL && b != pb && b->type == BOX_INLINE) {
+ 		line_end = show_after_line(c, n, style, b, pb);
+ 		if (line_end == NULL)
+-			return box_show_in_inline(c, n, fresh, b);
++			return box_show_in_inline(c, n, fresh, b, NULL);
+ 	} else if (b != pb) {
+ 		return false;
+ 	}
+@@ -4949,8 +4955,12 @@ static bool box_show_element(html_content *c, dom_node *n,
+ 
+ 	if (line_end != NULL)
+ 		next_box = line_end->next;
+-	else if (!show_place(c, n, pb, &next_box))
+-		return false;
++	else if (!show_place(c, n, pb, &next_box)) {
++		/* before other inline content of the block's own: into the
++		 * line that is in (VitaSurf) */
++		return inline_level && show_follows &&
++				box_show_in_inline(c, n, fresh, NULL, pb);
++	}
+ 	if (inline_level) {
+ 		/* or it would join a line that positioned blocks are after,
+ 		 * which go into it */
+@@ -4979,6 +4989,11 @@ static bool box_show_element(html_content *c, dom_node *n,
+ 				pb->last->type == BOX_INLINE_CONTAINER) {
+ 			line = pb->last;
+ 			line_last = line->last;
++			/* a space after it is on the box before it */
++			show_why = "a space goes with its place";
++			if (line_last != NULL && line_last->space != 0 &&
++					show_space_follows(c, n))
++				return false;
+ 		}
+ 	}
+ 	/* one positioned in the flow's place does not part the lines */
+@@ -5191,6 +5206,79 @@ static bool show_text_collapses(dom_node *t, const css_computed_style *ps)
+ 	return blank;
+ }
+ 
++/** Whether a node's text starts with white space: 1 if so, 0 if with
++ * something else, -1 if it has none (VitaSurf). */
++static int show_starts_with_space(dom_node *n)
++{
++	dom_node_type type = DOM_COMMENT_NODE;
++	dom_string *data = NULL;
++	int space = -1;
++
++	dom_node_get_node_type(n, &type);
++	if ((type == DOM_TEXT_NODE || type == DOM_ELEMENT_NODE) &&
++			dom_node_get_text_content(n, &data) == DOM_NO_ERR &&
++			data != NULL) {
++		if (dom_string_byte_length(data) > 0)
++			space = ascii_is_space(dom_string_data(data)[0]) != 0;
++		dom_string_unref(data);
++	}
++	return space;
++}
++
++/** Whether what follows an element in its line starts with white space
++ * (VitaSurf). Box construction drops such a space at a line's start and
++ * notes any other on the box before it, which would be another box with
++ * the element there. What has no box, or is out of the flow, is passed
++ * over. */
++static bool show_space_follows(html_content *c, dom_node *n)
++{
++	dom_node *at, *next;
++	int space;
++	unsigned steps;
++
++	at = dom_node_ref(n);
++	for (space = -1, steps = 0; at != NULL && space < 0; steps++) {
++		struct box *b;
++
++		if (steps > 200) {
++			space = 1;	/* not looked for further */
++			break;
++		}
++		next = NULL;
++		if (dom_node_get_next_sibling(at, &next) != DOM_NO_ERR)
++			next = NULL;
++		if (next != NULL) {
++			dom_node_type type = DOM_COMMENT_NODE;
++
++			dom_node_get_node_type(next, &type);
++			if (type == DOM_TEXT_NODE)
++				space = show_starts_with_space(next);
++			else if (type == DOM_ELEMENT_NODE &&
++					(b = box_for_node(next)) != NULL &&
++					(b->style == NULL ||
++					 (css_computed_position(b->style) !=
++						CSS_POSITION_ABSOLUTE &&
++					  css_computed_position(b->style) !=
++						CSS_POSITION_FIXED)))
++				space = b->type == BOX_INLINE ?
++					show_starts_with_space(next) : 0;
++		} else if (composed_parent(c, at, &next) != DOM_NO_ERR ||
++				next == NULL ||
++				(b = box_for_node(next)) == NULL ||
++				b->type != BOX_INLINE) {
++			/* out of the inlines, and so of the line */
++			if (next != NULL)
++				dom_node_unref(next);
++			next = NULL;
++		}
++		dom_node_unref(at);
++		at = next;
++	}
++	if (at != NULL)
++		dom_node_unref(at);
++	return space == 1;
++}
++
+ /*
+  * Build an inline-level element put into an inline, in the middle of the
+  * line that inline is in (VitaSurf): its boxes are built into a line that
+@@ -5204,12 +5292,22 @@ static bool show_text_collapses(dom_node *t, const css_computed_style *ps)
+  * nothing changed, where its place cannot be found: text before it, a
+  * ::before of the inline's, an inline split by a block, a float, or a
+  * block inside what was built.
++ *
++ * Or, with pinl NULL, one put into a block, pb, before inline content that
++ * is in a line of the block's own: after its previous sibling there, or at
++ * that line's start. A script on YouTube's watch page puts one word after
++ * another at the front of a positioned span as the video plays, and each
++ * had the page built again, 740 ms on the Vita, and drawn again whole.
+  */
+ static bool box_show_in_inline(html_content *c, dom_node *n,
+-		const css_select_results *fresh, struct box *pinl)
++		const css_select_results *fresh, struct box *pinl,
++		struct box *pb)
+ {
+ 	const css_computed_style *style = fresh->styles[CSS_PSEUDO_ELEMENT_NONE];
+-	struct box *line = pinl->parent, *cb, *anchor = NULL, *old_last;
++	const css_computed_style *pstyle = pinl != NULL ? pinl->style :
++			pb->style;
++	struct box *line = pinl != NULL ? pinl->parent : NULL;
++	struct box *cb = pb, *anchor = NULL, *old_last;
+ 	struct box holder, *first, *last, *b;
+ 	struct box_construct_ctx ctx;
+ 	enum css_display_e display;
+@@ -5226,12 +5324,13 @@ static bool box_show_in_inline(html_content *c, dom_node *n,
+ 	 * its first child comes: Next.js appends an empty
+ 	 * <next-route-announcer> to the body and renders into it, and The
+ 	 * Verge's page was built again for it (VitaSurf) */
+-	if (line == NULL || line->type != BOX_INLINE_CONTAINER ||
++	if (pinl != NULL && (line == NULL ||
++			line->type != BOX_INLINE_CONTAINER ||
+ 			(pinl->inline_end == NULL &&
+ 			 (pinl->type != BOX_INLINE ||
+ 			  (pinl->flags & CONVERT_CHILDREN) == 0)) ||
+ 			(pinl->flags & DISPLAY_CONTENTS) != 0 ||
+-			(cb = line->parent) == NULL)
++			(cb = line->parent) == NULL))
+ 		return false;
+ 	position = css_computed_position(style);
+ 	/* as box construction reads it: before an absolutely positioned
+@@ -5262,6 +5361,14 @@ static bool box_show_in_inline(html_content *c, dom_node *n,
+ 	if (dparent != parent)
+ 		return false;
+ 
++	/* a space beside it goes with the text before or after it, which
++	 * was made without it there */
++	show_why = "a space goes with its place";
++	if (pstyle == NULL || (css_computed_white_space(pstyle) !=
++			CSS_WHITE_SPACE_PRE && (show_starts_with_space(n) == 1 ||
++			show_space_follows(c, n))))
++		return false;
++
+ 	/* where its boxes go: after its previous sibling's last */
+ 	show_why = "it follows text in its parent";
+ 	if (dom_node_get_previous_sibling(n, &sib) != DOM_NO_ERR)
+@@ -5281,7 +5388,7 @@ static bool box_show_in_inline(html_content *c, dom_node *n,
+ 			break;
+ 		}
+ 		if (t == DOM_TEXT_NODE && !show_text_collapses(sib,
+-				pinl->style)) {
++				pstyle)) {
+ 			dom_node_unref(sib);
+ 			return false;
+ 		}
+@@ -5291,7 +5398,28 @@ static bool box_show_in_inline(html_content *c, dom_node *n,
+ 		dom_node_unref(sib);
+ 		sib = prev;
+ 	}
+-	if (anchor == NULL) {
++	if (pinl == NULL) {
++		/* in a line of the block's: the one its previous sibling is
++		 * in, or the one that comes next, which it goes at the start
++		 * of */
++		show_why = "its place is not in a line of its parent's";
++		if (anchor != NULL && anchor->parent != pb) {
++			line = anchor->parent;
++			if (anchor->type == BOX_FLOAT_LEFT ||
++					anchor->type == BOX_FLOAT_RIGHT)
++				return false;
++		} else {
++			if (anchor == NULL && pb->styles != NULL &&
++					pseudo_generates(pb->styles->styles[
++						CSS_PSEUDO_ELEMENT_BEFORE]))
++				return false;
++			line = anchor != NULL ? anchor->next : pb->children;
++			anchor = NULL;
++		}
++		if (line == NULL || line->type != BOX_INLINE_CONTAINER ||
++				line->parent != pb || line->children == NULL)
++			return false;
++	} else if (anchor == NULL) {
+ 		/* the first child: after the inline's own box and its
+ 		 * ::before, whose boxes have no element and the pseudo
+ 		 * element's style (box_construct_generate), where a text
+@@ -5309,7 +5437,7 @@ static bool box_show_in_inline(html_content *c, dom_node *n,
+ 		}
+ 	}
+ 	show_why = "its place is not in its parent's line";
+-	if (anchor->parent != line)
++	if (anchor != NULL && anchor->parent != line)
+ 		return false;
+ 	if (show_subtree_unsafe(c, n))
+ 		return false;
+@@ -5410,7 +5538,7 @@ static bool box_show_in_inline(html_content *c, dom_node *n,
+ 	/* the inline's end, after what is built in it, where it had none:
+ 	 * nothing of the inline's was in the line after it, as it was
+ 	 * last there (VitaSurf) */
+-	if (pinl->inline_end == NULL) {
++	if (pinl != NULL && pinl->inline_end == NULL) {
+ 		struct box *ie;
+ 
+ 		show_why = "its parent's end could not be made";
+@@ -5438,15 +5566,21 @@ static bool box_show_in_inline(html_content *c, dom_node *n,
+ 	/* into the line after its place, and the line normalised */
+ 	for (b = first; b != NULL; b = b->next)
+ 		b->parent = line;
+-	last->next = anchor->next;
+-	if (anchor->next != NULL)
+-		anchor->next->prev = last;
++	last->next = anchor != NULL ? anchor->next : line->children;
++	if (last->next != NULL)
++		last->next->prev = last;
+ 	else
+ 		line->last = last;
+-	anchor->next = first;
++	if (anchor != NULL)
++		anchor->next = first;
++	else
++		line->children = first;
+ 	first->prev = anchor;
+ 	if (!box_normalise_inline_container_vita(line, c->layout, c)) {
+-		anchor->next = last->next;
++		if (anchor != NULL)
++			anchor->next = last->next;
++		else
++			line->children = last->next;
+ 		if (last->next != NULL)
+ 			last->next->prev = anchor;
+ 		else

@@ -1,0 +1,43 @@
+diff --git a/content/handlers/html/html.c b/content/handlers/html/html.c
+index 6d68ddc..f97119e 100644
+--- a/content/handlers/html/html.c
++++ b/content/handlers/html/html.c
+@@ -7966,7 +7966,12 @@ static bool html_child_has_hit(html_content *c, struct has_cache *hc,
+  * Restyle what a :has() in the subject's compound can answer
+  * differently for a change to an element (VitaSurf): its ancestors,
+  * and with an argument that looks at later siblings its earlier ones,
+- * each alone, with what inherits a style that changed.
++ * each alone, with what inherits a style that changed. Only those a :has()
++ * was tried on: one never tried decides no style there. A rule of
++ * YouTube's, .ytp-volume-area:has(> .ytp-mute-button[style*="..."]), had
++ * each style attribute its player sets select every element above it
++ * again, the root and its 680 custom properties among them: 126 ms on the
++ * Vita for the seven changes of a second of playing.
+  */
+ static enum box_restyle html_restyle_has(html_content *c, dom_node *n,
+ 		bool sibling, unsigned *budget)
+@@ -7980,7 +7985,8 @@ static enum box_restyle html_restyle_has(html_content *c, dom_node *n,
+ 			return BOX_RESTYLE_LAYOUT;
+ 		while (at != NULL && result != BOX_RESTYLE_LAYOUT) {
+ 			if (dom_node_get_node_type(at, &type) == DOM_NO_ERR &&
+-					type == DOM_ELEMENT_NODE) {
++					type == DOM_ELEMENT_NODE &&
++					nscss_has_subject(at)) {
+ 				r = box_restyle(c, at, false, budget);
+ 				if (r > result)
+ 					result = r;
+@@ -8001,9 +8007,11 @@ static enum box_restyle html_restyle_has(html_content *c, dom_node *n,
+ 		if (dom_node_get_node_type(at, &type) != DOM_NO_ERR ||
+ 				type != DOM_ELEMENT_NODE)
+ 			break;
+-		r = box_restyle(c, at, false, budget);
+-		if (r > result)
+-			result = r;
++		if (nscss_has_subject(at)) {
++			r = box_restyle(c, at, false, budget);
++			if (r > result)
++				result = r;
++		}
+ 		if (dom_node_get_parent_node(at, &next) != DOM_NO_ERR)
+ 			next = NULL;
+ 		dom_node_unref(at);

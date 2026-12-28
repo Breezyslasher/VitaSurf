@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<!--
+  Inline content put into the middle of a line (VitaSurf): the boxes made for
+  it in place come out where the same content comes out built whole. Random
+  pieces go into random places of blocks, inlines and inline-blocks, and each
+  result is measured beside a copy built from its markup. A space beside the
+  new piece had stayed with the piece it was beside before, some 60 of 1500.
+-->
+<html><head><meta charset="utf-8"><title>Inline content put into a line</title></head>
+<style>.b{display:inline-block}.p{padding:0 3px;border-left:2px solid red}.a{position:absolute}.r{position:relative}.x::before{content:"<"}.h{display:none}#h,#g{font:16px sans-serif;width:260px;margin:0;position:relative}</style><body><div id=h></div><div id=g></div><script>
+var seed=1,N=900;
+function rnd(n){seed=(seed*1103515245+12345)&0x7fffffff;return (seed>>8)%n;}
+var W=['<div id=t style="position:absolute;left:5px;top:0">#</div>','<span id=t style="position:absolute;left:0">#</span>','<div>aa <span id=t class=b>#</span> zz</div>','<div id=t>#</div>','<div>aa <span id=t>#</span> zz</div>','<div><b id=t class=p>#</b></div>','<div id=t class=x>#</div>','<div>q<i><u id=t>#</u></i></div>'];
+var F=['<span>one</span>','<b class=p>two</b>','<i class=b>three</i>','<span></span>',' ','text',' lead','trail ','<span> sp</span>','<span>sp </span>','<img width=9 height=9 alt="">','<br>','<span class=h>hid</span>','<span class=a>ab</span>','<div>blk</div>','<span class=x>gen</span>','<!--c-->','<span>long words that go on to the next line of it</span>','<em><b>n</b><i>m</i></em>','<button>k</button>'];
+var I=[0,1,2,3,8,9,11,12,13,15,17,18,18,0,1];
+function sig(id){var r=document.getElementById(id).firstElementChild,o=r.getBoundingClientRect(),s=[];
+ function R(e){var c=e.getClientRects(),q=[];for(var i=0;i<c.length;i++)q.push([c[i].left-o.left,c[i].top-o.top,c[i].width,c[i].height].map(function(v){return Math.round(v*10)/10}).join(','));return e.tagName+':'+q.join('|');}
+ s.push(Math.round(o.width)+'x'+Math.round(o.height));[].forEach.call(r.querySelectorAll('*'),function(e){s.push(R(e));});return s.join(' ');}
+var k=0,bad=0;
+function step(){
+ if(k++>=N){console.log((bad?'FAIL ':'PASS ')+N+' pieces put into lines, '+bad+' not where a copy has them');console.log('PASS end');return;}
+ var inner='',n=1+rnd(5),i;for(i=0;i<n;i++)inner+=F[rnd(F.length)];
+ var html=W[rnd(W.length)].replace('#',inner);h.innerHTML=html;h.offsetHeight;
+ var c=document.createElement('div');c.innerHTML=F[I[rnd(I.length)]];var e=c.firstChild,at=rnd(t.childNodes.length+1);
+ var where=t.childNodes[at]||null;t.insertBefore(e,where);
+ var a=sig('h');var out=h.innerHTML;h.innerHTML='';g.innerHTML=out;var b=sig('g');g.innerHTML='';
+ if(a!==b&&bad++<5)console.log('differs: '+out+' AT '+at+' WAS '+html+'; in place '+a+'; afresh  '+b);
+ if(k%20)step();else setTimeout(step,0);}
+onload=function(){setTimeout(step,200);};
+</script>
+</body></html>
