@@ -901,6 +901,19 @@ The same with 4f4ab49, the same day: loaded in 28.1 s, longest freeze 15.8 s, th
 main thread busy 63% of the time the video played (78 with 998000c). The video
 stopped at 0:23; see `notes/media.md` for what the server said.
 
+With 1d7d742, the same day, the desktop page and then the mobile one (`app=m`),
+one load each in one run of the browser, so the mobile page's connections and
+some of its files were already there. "Token" is YouTube's proof-of-origin token,
+from the address being opened:
+
+| | desktop | mobile |
+|---|---:|---:|
+| Loaded (s) | 28.3 | 26.0 |
+| Longest freeze (s) | 17.9 | 4.9 |
+| Token made (s) | 124 | 48 |
+| Pictures shown | 329 of 337 | 1854 of 1859 |
+| Video stopped at | 0:22 at most | 1:02 |
+
 ## What a load reports
 
 A finished page logs its total, then where the time went:
