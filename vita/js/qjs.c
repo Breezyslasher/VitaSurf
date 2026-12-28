@@ -41423,11 +41423,14 @@ static JSValue win_vita_source_excerpt(JSContext *ctx, JSValueConst this_val,
 	if (src == NULL || len == 0) {
 		return JS_NewString(ctx, "");
 	}
-	for (i = 0; i < len && line > 1; i++) {
-		if (src[i] == '\n') {
-			line--;
-			start = i + 1;
+	while (line > 1 && start < len) {
+		const uint8_t *nl = memchr(src + start, '\n', len - start);
+
+		if (nl == NULL) {
+			break;
 		}
+		line--;
+		start = (size_t)(nl - src) + 1;
 	}
 	if (line > 1) {
 		return JS_NewString(ctx, "");
