@@ -291,3 +291,9 @@ An argument of `:is()` or `:where()` may hold another (patch 1014): the parts of
 `inherit` and `unset` of `text-wrap`, `text-wrap-mode` or `white-space-collapse` take that half from the parent whatever the element was given before (`WHITE_SPACE_PARENT_WRAP` and `_COLLAPSE`), and so does a `var()` that comes to no value: it had been `wrap` or `collapse`. framer.com sets `text-wrap: var(--x)`, `none` there, on every text, and its buttons' text could wrap and was cut (`tests/css/text-wrap-unset.html`). `break-spaces` is still read back as `pre-wrap`.
 
 A `<style>` with nothing in it has an empty sheet (`html_stylesheet_from_domnode`, patch 1053). It had none, and when a script put one in as the page was parsed, after a script from a file, nothing told the page it could go on: no DOMContentLoaded and no load. One emptied by script kept its old rules. `tests/css/empty-style-load.html`.
+
+## Filing a sheet's rules
+
+The rules with one key are a chain, sorted by specificity and then by place in the sheet, and each run of one specificity knows its last entry (`tail` in `hash_entry`, `_insert_into_chain`, patch 1076): a rule is put at the end of its run, the runs before it passed in a step each. Going to the chain's end first helped only while specificity never fell, and any other rule was looked for a place from the start. cnn.com has 3 MB of style sheet in the page, 48,771 rules by libcss's count, and an `innerText` read during its parse took 8.9 s on the Vita for parsing them (a1d68be's log). Natively that page went from 1979M to 1492M instructions, the 500M gone being steps along a list, each a wait for memory on the Vita. Looking for `</style` at every character of it was another 180M (`find_ci` in `preload.c`, patch 1077).
+
+`tests/bench/mixed-specificity.html`, 20,000 rules ending in `span`, went from 1241 to 41 ms natively.

@@ -1,0 +1,11 @@
+<!DOCTYPE html>
+<title>A sheet of rules with one key and mixed specificity</title>
+<!-- cnn.com's sheet in small: each rule was looked for a place among all those
+     with its key, from the first, unless its specificity was the highest yet. -->
+<body><p class=x><span>x</span></p><script>
+var css = '', i;
+for ( i = 0; i < 20000; i++ ) css += ( i % 3 ? '.a' + i % 97 + ' ' : '' ) + ( i % 2 ? '.b' + i % 89 + ' ' : '' ) + 'span{margin:' + i % 7 + 'px}';
+var t = performance.now(), s = document.createElement( 'style' ); s.textContent = css; document.head.append( s );
+var m = getComputedStyle( document.querySelector( 'span' ) ).marginTop;
+console.log( 'QQ ' + m + ' in ' + Math.round( performance.now() - t ) + ' ms' );
+</script>

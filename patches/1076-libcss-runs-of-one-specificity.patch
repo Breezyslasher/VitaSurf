@@ -1,0 +1,164 @@
+diff --git a/src/select/hash.c b/src/select/hash.c
+index 3112f6d..644ab84 100644
+--- a/src/select/hash.c
++++ b/src/select/hash.c
+@@ -33,8 +33,10 @@ typedef struct hash_entry {
+ 	 * (VitaSurf) */
+ 	css_attr_bloom needs_attrs;
+ 	struct hash_entry *next;
+-	/* in a chain's head, its last entry, or NULL when not known: a
+-	 * sheet's rules come in order, so most go at the end (VitaSurf) */
++	/* in the first entry of a chain's run of one specificity, the run's
++	 * last entry, and NULL in the others; NULL in the chain's head when
++	 * it is not known for any: a sheet's rules come in order, so most go
++	 * at the end of theirs (VitaSurf) */
+ 	struct hash_entry *tail;
+ 	/* the caseless form of the name the rule is filed by -- its id,
+ 	 * else its class, else its element name -- so a walk can pass a
+@@ -1497,6 +1499,21 @@ static void print_chain_bloom_details(css_bloom bloom[CSS_BLOOM_SIZE])
+ }
+ #endif
+ 
++/** Note where each run of one specificity in a chain ends (VitaSurf). */
++static void _chain_find_runs(hash_entry *head)
++{
++	hash_entry *first = head, *e;
++
++	head->tail = head;
++	for (e = head->next; e != NULL; e = e->next) {
++		if (e->sel->specificity != first->sel->specificity)
++			first = e;
++		else
++			e->tail = NULL;
++		first->tail = e;
++	}
++}
++
+ /**
+  * Insert a selector into a hash chain
+  *
+@@ -1527,11 +1544,11 @@ css_error _insert_into_chain(css_selector_hash *ctx, hash_entry *head,
+ 		print_chain_bloom_details(head->sel_chain_bloom);
+ #endif
+ 	} else {
+-		hash_entry *search = head;
++		hash_entry *run = head;
+ 		hash_entry *prev = NULL;
+-		hash_entry *last = head->tail;
+ 		const lwc_string *key = _selector_key(selector);
+ 		hash_entry *entry;
++		bool same;
+ 
+ 		if (key == NULL)
+ 			return CSS_NOMEM;
+@@ -1540,57 +1557,61 @@ css_error _insert_into_chain(css_selector_hash *ctx, hash_entry *head,
+ 			return CSS_NOMEM;
+ 
+ 		/*
+-		 * At the end when it sorts after the last entry, which is
+-		 * every rule of a sheet being read in order (VitaSurf).
+-		 * The search from the head made a sheet's rules with one
+-		 * key quadratic: 5000 rules ending in "span" spent most
+-		 * of their parse here.
++		 * By ascending specificity and, in a run of one, ascending
++		 * rule index (VitaSurf). A run is passed in one step, and a
++		 * rule of a sheet being read in order goes at the end of
++		 * its own: a search through the entries made a sheet's
++		 * rules with one key quadratic, 5000 ending in "span" most
++		 * of their parse, and going to the chain's end first
++		 * helped only where their specificity never fell, not
++		 * cnn.com's 48,000 rules, a quarter of whose parse it was.
+ 		 */
+-		if (last == NULL) {
+-			for (last = head; last->next != NULL;
+-					last = last->next)
+-				;
+-			head->tail = last;
++		if (head->tail == NULL)
++			_chain_find_runs(head);
++		while (run != NULL && run->sel->specificity <
++				selector->specificity) {
++			prev = run->tail;
++			run = prev->next;
++		}
++		same = run != NULL && run->sel->specificity ==
++				selector->specificity;
++		if (same && run->tail->sel->rule->index <=
++				selector->rule->index) {
++			prev = run->tail;
++		} else if (same) {
++			hash_entry *e = run;
++
++			while (e->sel->rule->index <= selector->rule->index) {
++				prev = e;
++				e = e->next;
++			}
+ 		}
+-		if (last->sel->specificity < selector->specificity ||
+-				(last->sel->specificity ==
+-					selector->specificity &&
+-				 last->sel->rule->index <=
+-					selector->rule->index)) {
+-			prev = last;
+-			search = NULL;
+-		} else
+-		/* Find place to insert entry */
+-		do {
+-			/* Sort by ascending specificity */
+-			if (search->sel->specificity > selector->specificity)
+-				break;
+-
+-			/* Sort by ascending rule index */
+-			if (search->sel->specificity == selector->specificity &&
+-					search->sel->rule->index >
+-					selector->rule->index)
+-				break;
+-
+-			prev = search;
+-			search = search->next;
+-		} while (search != NULL);
+ 
+ 		if (prev == NULL) {
++			/* the old head moves into the new entry */
+ 			*entry = *head;
+-			entry->tail = NULL;
++			if (entry->tail == head)
++				entry->tail = entry;
+ 			head->next = entry;
+-			/* the old head moved into the new entry */
+-			if (head->tail == head)
+-				head->tail = entry;
++			head->tail = same ? entry->tail : head;
++			if (same)
++				entry->tail = NULL;
+ 
+ 			entry = head;
+ 		} else {
+ 			entry->next = prev->next;
+-			entry->tail = NULL;
+ 			prev->next = entry;
+-			if (entry->next == NULL)
+-				head->tail = entry;
++			if (!same) {
++				entry->tail = entry;
++			} else if (entry->next == run) {
++				/* the first of its run now */
++				entry->tail = run->tail;
++				run->tail = NULL;
++			} else {
++				entry->tail = NULL;
++				if (prev == run->tail)
++					run->tail = entry;
++			}
+ 		}
+ 
+ 		entry->sel = selector;
+@@ -1638,7 +1659,7 @@ css_error _remove_from_chain(css_selector_hash *ctx, hash_entry *head,
+ 	if (search == NULL)
+ 		return CSS_INVALID;
+ 
+-	/* the tail is found again by the next insertion (VitaSurf) */
++	/* the runs are found again by the next insertion (VitaSurf) */
+ 	head->tail = NULL;
+ 
+ 	if (prev == NULL) {
