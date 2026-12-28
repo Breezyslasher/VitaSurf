@@ -62,7 +62,7 @@ CFLAGS_ALL="-O1 -g -std=gnu99 -Wno-format-truncation
 }
 
 SRC="qjs qjs_alloc qjs_jit canvas wasm websocket intl url ifaces precompile worklet xmldoc blobfetch subtle
-    zstream precompile_alloc precompile2_alloc"
+    zstream timezone precompile_alloc precompile2_alloc"
 MEDIA="avif mp4 audio_demux webm ogg demux yuv codec codec_soft codec_native audio_out bytestore player
     media_fetch h264 mse cenc webaudio"
 files=()

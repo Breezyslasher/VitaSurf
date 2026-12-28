@@ -1,0 +1,107 @@
+diff --git a/quickjs.c b/quickjs.c
+index 23c0fe6..6fde693 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -56710,7 +56710,24 @@ static const JSCFunctionListEntry js_math_obj[] = {
+ 
+ /* OS dependent. d = argv[0] is in ms from 1970. Return the difference
+    between UTC time and local time 'd' in minutes */
++/* VitaSurf: see JS_SetTimeZone */
++static int (*zone_offset)(int64_t t);
++static const char *(*zone_called)(int64_t t);
++
++void JS_SetTimeZone(int (*offset)(int64_t t), const char *(*called)(int64_t t))
++{
++    zone_offset = offset;
++    zone_called = called;
++}
++
++static int64_t floor_seconds(int64_t ms)
++{
++    return ms >= 0 ? ms / 1000 : -((999 - ms) / 1000);
++}
++
+ static int getTimezoneOffset(int64_t time) {
++    if (zone_offset)
++        return -zone_offset(floor_seconds(time));
+ #if defined(_WIN32)
+     DWORD r;
+     TIME_ZONE_INFORMATION t;
+@@ -64991,7 +65008,21 @@ static double set_date_fields(double fields[minimum_length(7)], int is_local) {
+     /* adjust for local time and clip */
+     if (is_local) {
+         int64_t ti = tv < INT64_MIN ? INT64_MIN : tv >= 0x1p63 ? INT64_MAX : (int64_t)tv;
+-        tv += getTimezoneOffset(ti) * 60000;
++        /* VitaSurf: the offset is the one there is at the time it comes to.
++           What a clock shows twice as it is put back is the first of them,
++           and what it leaves out as it is put on goes by what it was. */
++        if (ti > INT64_MIN + 172800000 && ti < INT64_MAX - 172800000) {
++            int before = getTimezoneOffset(ti - 86400000);
++            int after = getTimezoneOffset(ti + 86400000);
++
++            if (before != after &&
++                getTimezoneOffset(ti + before * (int64_t)60000) != before &&
++                getTimezoneOffset(ti + after * (int64_t)60000) == after)
++                before = after;
++            tv += before * (double)60000;
++        } else {
++            tv += getTimezoneOffset(ti) * 60000;
++        }
+     }
+     d = time_clip(tv);
+ out:
+@@ -65068,7 +65099,7 @@ static JSValue get_date_string(JSContext *ctx, JSValueConst this_val,
+                                int argc, JSValueConst *argv, int magic)
+ {
+     // _string(obj, fmt, part)
+-    char buf[64];
++    char buf[128];
+     double fields[9];
+     int res, fmt, part, pos;
+     int y, mon, d, h, m, s, ms, wd, tz;
+@@ -65154,7 +65185,18 @@ static JSValue get_date_string(JSContext *ctx, JSValueConst this_val,
+             /* tz is >= 0, can use % */
+             pos += snprintf(buf + pos, sizeof(buf) - pos,
+                             "%02d%02d", tz / 60, tz % 60);
+-            /* XXX: tack the time zone code? */
++            /* what the zone is called, as every browser has it (VitaSurf) */
++            if (zone_called) {
++                const char *is;
++                double v = 0;
++
++                JS_ToFloat64(ctx, &v,
++                             JS_VALUE_GET_OBJ(this_val)->u.object_data);
++                is = zone_called(floor_seconds((int64_t)v));
++                if (is)
++                    pos += snprintf(buf + pos, sizeof(buf) - pos, " (%s Time)",
++                                    is);
++            }
+             break;
+         case 2:
+             pos += snprintf(buf + pos, sizeof(buf) - pos,
+@@ -65171,7 +65213,7 @@ static JSValue get_date_string(JSContext *ctx, JSValueConst this_val,
+         // XXX: should throw exception?
+         return js_empty_string(ctx->rt);
+     }
+-    return js_new_string8_len(ctx, buf, pos);
++    return JS_NewStringLen(ctx, buf, pos); /* a name may not be ASCII */
+ }
+ 
+ /* OS dependent: return the UTC time in ms since 1970. */
+diff --git a/quickjs.h b/quickjs.h
+index a639f0a..fb9f011 100644
+--- a/quickjs.h
++++ b/quickjs.h
+@@ -1293,6 +1293,12 @@ JS_EXTERN void JS_SetOwnSetter(JSContext *ctx, JSValueConst func);
+ /* VitaSurf: the address of the page a realm is for, which its inline scripts
+    ("?inline script?" here and in the log) are from in the stacks it sees */
+ JS_EXTERN void JS_SetPageName(JSContext *ctx, const char *name);
++/* VitaSurf: the time zone Date works in, where the system's own localtime does
++   not know it: what it is ahead of UTC at a time, in minutes, and what it is
++   called then ("Eastern Standard Time"), which a date's text ends with and is
++   NULL for none. NULL for either is as it was. */
++JS_EXTERN void JS_SetTimeZone(int (*offset)(int64_t t),
++                              const char *(*called)(int64_t t));
+ /* VitaSurf: func, a method of the browser's, needs n arguments, which is its
+    `length`: a page's script calling it with fewer is given WebIDL's
+    TypeError. n is 0 for one, and every closure of its code, that is not to. */

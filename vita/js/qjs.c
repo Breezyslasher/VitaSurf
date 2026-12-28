@@ -105,6 +105,7 @@
 #include "ifaces.h"
 #include "xmldoc.h"
 #include "precompile.h"
+#include "timezone.h"
 
 /* JavaScript's share of the C stack: see js_newheap. */
 #define JS_STACK_DEFAULT (1024 * 1024)
@@ -37443,8 +37444,50 @@ bool js_blob_policy(struct nsurl *url, struct csp **csp)
 	return false;
 }
 
+/** The time zone Date and Intl work in (timezone.h). */
+static void time_zone_find(void)
+{
+	time_t now = time(NULL);
+	struct tm local, utc;
+	const char *name = NULL;
+	int offset, day;
+
+	localtime_r(&now, &local);
+	gmtime_r(&now, &utc);
+	day = local.tm_year != utc.tm_year ? local.tm_year - utc.tm_year :
+			local.tm_yday - utc.tm_yday;
+	offset = (day * 24 + local.tm_hour - utc.tm_hour) * 60 +
+			local.tm_min - utc.tm_min;
+#ifndef __vita__
+	{
+		/* the harness is where the machine is said to be */
+		static char path[256];
+		const char *tz = getenv("TZ");
+		ssize_t n;
+
+		if (tz != NULL && tz[0] != '\0') {
+			name = tz[0] == ':' ? tz + 1 : tz;
+		} else {
+			n = readlink("/etc/localtime", path, sizeof(path) - 1);
+			path[n > 0 ? n : 0] = '\0';
+			name = strstr(path, "zoneinfo/");
+			name = name != NULL ? name + 9 : offset == 0 ? "UTC" :
+					"";
+		}
+	}
+#endif
+	vita_zone_find(name, now, offset, vitasurf_languages != NULL ?
+			vitasurf_languages() : NULL);
+	if (vita_zone_name() != NULL)
+		JS_SetTimeZone(vita_zone_offset, vita_zone_called);
+	vita_log("time zone: %s, %d minutes ahead of UTC now",
+		 vita_zone_name() != NULL ? vita_zone_name() : "not known",
+		 offset);
+}
+
 void js_initialise(void)
 {
+	time_zone_find();
 	if (vitasurf_schedule_page_callback != NULL)
 		vitasurf_schedule_page_callback(timer_callback);
 	nserror err;

@@ -24,6 +24,7 @@
 
 #include <zlib.h>
 
+#include "timezone.h"
 #include "intl.h"
 #include "vita_platform.h"
 
@@ -399,7 +400,19 @@ static JSValue js_make_locale_compare(JSContext *ctx, JSValueConst this_val,
 				   kind == 1, 2, data);
 }
 
+/* zone(): the zone Date works in, or null where it is not known */
+static JSValue js_zone(JSContext *ctx, JSValueConst this_val, int argc,
+		       JSValueConst *argv)
+{
+	(void) this_val;
+	(void) argc;
+	(void) argv;
+	return vita_zone_name() != NULL ?
+			JS_NewString(ctx, vita_zone_name()) : JS_NULL;
+}
+
 static const JSCFunctionListEntry intl_funcs[] = {
+	JS_CFUNC_DEF("zone", 0, js_zone),
 	JS_CFUNC_DEF("pak", 1, js_pak),
 	JS_CFUNC_DEF("has", 1, js_pak_has),
 	JS_CFUNC_DEF("collate", 4, js_collate),

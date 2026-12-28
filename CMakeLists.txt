@@ -276,7 +276,7 @@ if(VITASURF_JS_ENGINE STREQUAL "quickjs")
         vita/js/canvas.c vita/js/subtle.c vita/js/wasm.c vita/js/websocket.c
         vita/js/intl.c vita/js/url.c vita/js/ifaces.c vita/js/precompile.c
         vita/js/worklet.c vita/js/xmldoc.c
-        vita/js/blobfetch.c vita/js/zstream.c
+        vita/js/blobfetch.c vita/js/zstream.c vita/js/timezone.c
         vita/js/precompile_alloc.c
         vita/js/precompile2_alloc.c)
     # audio and video: containers, the system's decoders, the mixer and
