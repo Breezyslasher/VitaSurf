@@ -953,7 +953,8 @@ IDBFactory.prototype = {
    var sym = NV.__vitaSlot(k), d = props[k];
    Object.defineProperty(Ctor.prototype, k, { configurable: true, enumerable: true,
     get: function(){ return sym in this ? this[sym] : d; },
-    set: function(v){ this[sym] = v; } });
+    set: k === 'name' && Ctor !== IDBDatabase ? function(v){ this[sym] = v; } :
+     NV.__vitaOwnSetter(function(v){ this[sym] = v; }) });
   });
  }
  NV.__vitaHideSlots(IDBKeyRange, ['lower', 'upper', 'lowerOpen', 'upperOpen']);

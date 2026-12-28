@@ -1179,10 +1179,11 @@ function parseInContext(host,html){
 /* A method of several steps: the reactions of the custom elements it moves
    run once it is done, in the order they came up (VitaSurf) */
 function held(f){
- function h(){
+ /* in a list, so that it takes no name but its member's */
+ var h=[function(){
   if(!CEn)return f.apply(this,arguments);
   CEhold++;
-  try{return f.apply(this,arguments);}finally{ceClose();}}
+  try{return f.apply(this,arguments);}finally{ceClose();}}][0];
  if(f.length)Object.defineProperty(h,'length',{configurable:true,value:f.length});
  return h;}
 P.insertAdjacentHTML=held(function(where,html){
@@ -1837,7 +1838,16 @@ D.implementation={
   return d||scratchDocument('');},
  hasFeature:function(){return true;}};
 D.characterSet=D.charset='UTF-8';D.referrer='';D.domain='';
-window.NodeFilter={FILTER_ACCEPT:1,FILTER_REJECT:2,FILTER_SKIP:3,SHOW_ALL:0xFFFFFFFF,SHOW_ELEMENT:1,SHOW_TEXT:4,SHOW_COMMENT:128,SHOW_DOCUMENT:256};
+/* a legacy callback interface object: a function that is no constructor and
+   has no prototype, with its constants fixed on it */
+window.NodeFilter={NodeFilter(){throw new TypeError('Illegal constructor');}}.NodeFilter;
+('FILTER_ACCEPT:1,FILTER_REJECT:2,FILTER_SKIP:3,SHOW_ALL:4294967295,SHOW_ELEMENT:1,SHOW_ATTRIBUTE:2,'+
+ 'SHOW_TEXT:4,SHOW_CDATA_SECTION:8,SHOW_ENTITY_REFERENCE:16,SHOW_ENTITY:32,'+
+ 'SHOW_PROCESSING_INSTRUCTION:64,SHOW_COMMENT:128,SHOW_DOCUMENT:256,SHOW_DOCUMENT_TYPE:512,'+
+ 'SHOW_DOCUMENT_FRAGMENT:1024,SHOW_NOTATION:2048').split(',').forEach(function(c){
+ c=c.split(':');
+ Object.defineProperty(window.NodeFilter,c[0],{value:+c[1],enumerable:true});});
+Object.defineProperty(window,'NodeFilter',{enumerable:false});
 /* TreeWalker and NodeIterator, as the DOM standard has them (VitaSurf):
  * interfaces whose attributes and methods are on their prototypes, their
  * state out of sight, and the standard's algorithms for filtering and
@@ -3657,8 +3667,8 @@ W.DataTransfer=function(){DT.set(this,{d:[],files:[],list:null});};
  function meth(k,f){Object.defineProperty(p,k,{configurable:true,enumerable:true,writable:true,value:f});}
  /* no drag ever begins here, and a DataTransfer outside one keeps none
     for both, as Chrome's made by its constructor does */
- acc('dropEffect',function(){st(this);return 'none';},function(){st(this);});
- acc('effectAllowed',function(){st(this);return 'none';},function(){st(this);});
+ acc('dropEffect',function(){st(this);return 'none';},function(v){st(this);});
+ acc('effectAllowed',function(){st(this);return 'none';},function(v){st(this);});
  acc('items',function(){var x=st(this);return x.items||(x.items=dtItems(x));});
  acc('types',function(){return Object.freeze(st(this).d.map(function(e){return e[0];}));});
  acc('files',function(){var x=st(this);return x.list||(x.list=fileList(x.files));});
@@ -4024,7 +4034,7 @@ KeyboardEventC.prototype.initKeyboardEvent=function(t,b,c,v,key,loc,ctrl,alt,shi
    AT_TARGET always, so an untouched event claimed to be mid-dispatch. */
 Object.defineProperty(Event.prototype,'eventPhase',{configurable:true,enumerable:true,
  get:function(){return this._phase===undefined?0:this._phase;},
- set:function(v){this._phase=v|0;}});
+ set:NV.__vitaOwnSetter(function(v){this._phase=v|0;})});
 Object.defineProperty(Event.prototype,'isTrusted',{configurable:true,
  get:function(){return TRUSTED.has(this);}});
 /* one a script made says what it was made with; the browser's own
@@ -4838,15 +4848,15 @@ W.XMLHttpRequest=XMLHttpRequest;W.XMLHttpRequestUpload=function(){};W.XMLHttpReq
   var C=TYPES[kind];
   ['toString','toJSON'].forEach(function(m){
    Object.defineProperty(C.prototype,m,{configurable:true,writable:true,
-    value:function(){
+    value:[function(){
      if(KIND.get(this)!==kind)throw new TypeError('Illegal invocation');
-     return VAL.get(this);}});});});
+     return VAL.get(this);}][0]});});});
  var MEMBER={TrustedHTML:'createHTML',TrustedScript:'createScript',
   TrustedScriptURL:'createScriptURL'};
  Object.keys(MEMBER).forEach(function(kind){
   var m=MEMBER[kind];
   Object.defineProperty(TrustedTypePolicy.prototype,m,{configurable:true,
-   writable:true,enumerable:true,value:function(input){
+   writable:true,enumerable:true,value:[function(input){
     var p=POL.get(this);
     if(!p)throw new TypeError('Illegal invocation');
     var f=p.options[m];
@@ -4855,7 +4865,7 @@ W.XMLHttpRequest=XMLHttpRequest;W.XMLHttpRequestUpload=function(){};W.XMLHttpReq
      "did not specify a '"+m+"' member.");
     var args=[String(input)].concat(Array.prototype.slice.call(arguments,1)),
      v=f.apply(undefined,args);
-    return make(kind,v===null||v===undefined?'':String(v));}});});
+    return make(kind,v===null||v===undefined?'':String(v));}][0]});});
  Object.defineProperty(TrustedTypePolicy.prototype,'name',{configurable:true,
   enumerable:true,get:function(){
    var p=POL.get(this);
@@ -7248,7 +7258,12 @@ function DOMException(message,name){
  var e=new Error();
  e._message=message===undefined?'':String(message);
  e._name=name===undefined?'Error':String(name);
- Object.setPrototypeOf(e,DOMException.prototype);
+ /* a page's class of them has its own */
+ Object.setPrototypeOf(e,new.target&&new.target.prototype||DOMException.prototype);
+ /* made before it had a name, which its stack begins with */
+ var st=e.stack;
+ if(typeof st==='string'&&st.slice(0,5)==='Error')
+  e.stack=e._name+(e._message?': '+e._message:'')+st.slice(5);
  return e;}
 DOMException.prototype=Object.create(Error.prototype);
 DOMException.prototype.constructor=DOMException;
@@ -7445,10 +7460,11 @@ TokenList.prototype.supports=function(token){
  if(set===null)throw new TypeError(
   'supports() is not supported for this attribute.');
  return set.indexOf(String(token).toLowerCase())>=0;};
-TokenList.prototype.forEach=function(f,th){this._t().forEach(function(v,i){f.call(th,v,i,this);},this);};
-TokenList.prototype.keys=function(){return this._t().map(function(_,i){return i;})[Symbol.iterator]();};
-TokenList.prototype.values=function(){return this._t()[Symbol.iterator]();};
-TokenList.prototype.entries=function(){return this._t().map(function(v,i){return [i,v];})[Symbol.iterator]();};
+/* a list's are Array's own, as WebIDL has them */
+TokenList.prototype.forEach=AP.forEach;
+TokenList.prototype.keys=AP.keys;
+TokenList.prototype.values=AP.values;
+TokenList.prototype.entries=AP.entries;
 TokenList.prototype[Symbol.iterator]=TokenList.prototype.values;
 TokenList.prototype.toString=function(){return this.value;};
 Object.defineProperty(TokenList.prototype,'value',{configurable:true,
@@ -10134,7 +10150,9 @@ D.caretRangeFromPoint=function(x,y){
  D[k]=P[k]=function(p){return p;};});
 P.getBoxQuads=function(){return [this.getBoundingClientRect()];};
 P.getHTML=function(){return this.innerHTML;};
-P.setHTML=function(h){this.innerHTML=String(h);};
+/* setHTML and Document.parseHTML, which take out what could run script, are
+   not here: the text went in as it was, where a page that finds neither
+   filters it itself */
 P.setHTMLUnsafe=function(h){this.innerHTML=String(h);declarativeShadows(this);};
 P.moveBefore=function(n,ref){return OWN_INSERT.call(this,n,ref||null);};
 /* An attribute node, which getAttributeNode used to fake with an object
@@ -10182,9 +10200,9 @@ W.Attr=Attr;
    them. */
 var rawAttrs=null;
 function attrMap(el){
- var m=el.__vitaAttrs;
+ var m=el._attrs;
  if(!m){m=Object.create(null);
-  Object.defineProperty(el,'__vitaAttrs',{value:m,configurable:true});}
+  Object.defineProperty(el,'_attrs',{value:m,configurable:true});}
  return m;}
 function attrKeyOf(ns,local){return (ns===null||ns===undefined?'':ns)+'|'+local;}
 function attrNodeFor(el,raw,g){
@@ -10200,7 +10218,7 @@ function attrNodeFor(el,raw,g){
 /* Removing the attribute leaves the node behind with the value it had
    and no owner, which is what the node's own removal means. */
 function detachAttr(el,ns,local){
- var m=el.__vitaAttrs,k=attrKeyOf(ns,local),a=m&&m[k];
+ var m=el._attrs,k=attrKeyOf(ns,local),a=m&&m[k];
  if(a&&a._e===el){a._v=a.value;a._e=null;delete m[k];}}
 /* An HTML element's attribute names are lower case however they were
    written, so the node for Foo and for foo is the one node. */
@@ -10308,7 +10326,7 @@ P.setAttributeNode=function(a){
  return old||null;};
 (function(set){P.setAttributeNodeNS=function(a){return set.call(this,a);};})(P.setAttributeNode);
 /* what a page holds of its attributes has one less */
-function attrGone(el){var c=el.__vitaAttrMap;if(c)nnmFresh(c.m);}
+function attrGone(el){var c=el._attrMap;if(c)nnmFresh(c.m);}
 P.removeAttributeNode=function(a){
  needArgs(arguments.length,1,'removeAttributeNode');
  if(!a||a.nodeType!==2)throw new TypeError("Failed to execute 'removeAttributeNode' on 'Element': parameter 1 is not of type 'Attr'.");
@@ -10326,7 +10344,7 @@ P.removeAttributeNode=function(a){
  P.removeAttribute=function(n){
   needArgs(arguments.length,1,'removeAttribute');
   n=domString(n,'removeAttribute');
-  var m=this.__vitaAttrs,c=this.__vitaAttrMap,st=c?NV.__vitaAttrStamp.call(this):0,raw,k;
+  var m=this._attrs,c=this._attrMap,st=c?NV.__vitaAttrStamp.call(this):0,raw,k;
   if(c&&c.s!==st)st=-2;
   /* only where the page has the attribute's node: every attribute had been
      listed, twice, for each that Polymer takes off its templates */
@@ -10520,7 +10538,9 @@ W.originAgentCluster=false;
 W.clientInformation=navigator;
 ['screenX','screenLeft'].forEach(function(k){W[k]=0;});
 ['screenY','screenTop'].forEach(function(k){W[k]=0;});
-function BarProp(){this.visible=true;}
+function BarProp(){}
+Object.defineProperty(BarProp.prototype,'visible',{configurable:true,enumerable:true,
+ get:function(){return true;}});
 W.BarProp=BarProp;
 ['locationbar','menubar','personalbar','scrollbars','statusbar','toolbar'].forEach(function(k){
  W[k]=new BarProp();});
@@ -10534,7 +10554,8 @@ W.moveBy=function(){};W.moveTo=function(){};W.resizeBy=function(){};W.resizeTo=f
 W.captureEvents=function(){};W.releaseEvents=function(){};
 W.fetchLater=function(){return {activated:false};};
 /* older names of things, and what a page of one window never has */
-W.offscreenBuffering=true;W.onappinstalled=W.onbeforeinstallprompt=null;
+Object.defineProperty(W,'offscreenBuffering',{value:true,writable:true,configurable:true});
+defineHandlers(W,['appinstalled','beforeinstallprompt']);
 W.webkitRequestAnimationFrame={webkitRequestAnimationFrame:function(f){return requestAnimationFrame(f);}}.webkitRequestAnimationFrame;
 W.webkitCancelAnimationFrame={webkitCancelAnimationFrame:function(n){cancelAnimationFrame(n);}}.webkitCancelAnimationFrame;
 [['webkitHidden','hidden'],['webkitVisibilityState','visibilityState']].forEach(function(k){
@@ -10560,7 +10581,11 @@ Object.defineProperty(location,'ancestorOrigins',{configurable:true,get:function
 navigator.oscpu='';
 navigator.vendorSub='';
 navigator.pdfViewerEnabled=false;
-navigator.userActivation=Object.create(null,{hasBeenActive:{enumerable:true,get:function(){return !!NV.__vitaUserActs&&NV.__vitaUserActs()>0;}},isActive:{enumerable:true,get:function(){return !!NV.__vitaUserActive&&NV.__vitaUserActive('transient');}}});
+W.UserActivation=function(){};
+Object.defineProperties(W.UserActivation.prototype,{
+ hasBeenActive:{configurable:true,enumerable:true,get:function(){return !!NV.__vitaUserActs&&NV.__vitaUserActs()>0;}},
+ isActive:{configurable:true,enumerable:true,get:function(){return !!NV.__vitaUserActive&&NV.__vitaUserActive('transient');}}});
+navigator.userActivation=Object.create(W.UserActivation.prototype);
 navigator.registerProtocolHandler=GAP('navigator.registerProtocolHandler');
 navigator.unregisterProtocolHandler=GAP('navigator.unregisterProtocolHandler');
 navigator.taintEnabled=function(){return false;};
@@ -11583,11 +11608,13 @@ CSSRule.FONT_FEATURE_VALUES_RULE=14;
 ['COUNTER_STYLE_RULE','FONT_FEATURE_VALUES_RULE','STYLE_RULE','CHARSET_RULE','IMPORT_RULE','MEDIA_RULE','FONT_FACE_RULE','PAGE_RULE','KEYFRAMES_RULE',
  'KEYFRAME_RULE','NAMESPACE_RULE','SUPPORTS_RULE'].forEach(function(k){CSSRule.prototype[k]=CSSRule[k];});
 /* The kinds of rule, each an interface under another (VitaSurf). */
-CSSRule.prototype.type=0;
+CSSRule.prototype._kind=0;
+Object.defineProperty(CSSRule.prototype,'type',{configurable:true,enumerable:true,
+ get:function(){return this._kind;}});
 function ruleKind(name,base,type){
  var C=W[name]=function(){};
  C.prototype=Object.create(base.prototype,{constructor:{value:C,writable:true,configurable:true}});
- if(type)C.prototype.type=type;
+ if(type)C.prototype._kind=type;
  return C;}
 var CSSStyleRule=ruleKind('CSSStyleRule',CSSRule,1),CSSGroupingRule=ruleKind('CSSGroupingRule',CSSRule),
  CSSConditionRule=ruleKind('CSSConditionRule',CSSGroupingRule),CSSKeyframesRule=ruleKind('CSSKeyframesRule',CSSRule,7),
@@ -11786,7 +11813,7 @@ function ruleBlock(head,l){
  return head+' {\n'+l.map(function(x){return '  '+x+'\n';}).join('')+'}';}
 function textAll(l){return AP.map.call(l,function(x){return x.cssText;});}
 Object.defineProperty(CSSRule.prototype,'cssText',{configurable:true,enumerable:true,
- set:function(){},get:function(){return ruleText(this);}});
+ set:function(v){},get:function(){return ruleText(this);}});
 function ruleText(r){
  var b,l,st=r._st,h;
  if(r instanceof CSSStyleRule){
@@ -11883,13 +11910,15 @@ member(RULE_DESCS.property,'name',function(){return this._cond;});
   member(RULE_DESCS[k[0]],d.replace(/-(.)/g,function(m,c){return c.toUpperCase();}),function(){
    var v=this._dt.getPropertyValue(d);
    return d==='syntax'?v.replace(/^["']|["']$/g,''):d==='inherits'?v.toLowerCase()==='true':
-    d==='initial-value'?v||null:d==='types'?v&&v!=='none'?v.split(/\s+/):[]:v;});});});
-member(RULE_DESCS['counter-style'],'name',function(){return this._cond;});
+    d==='initial-value'?v||null:d==='types'?v&&v!=='none'?v.split(/\s+/):[]:v;},
+   /* a counter style's may be written; its style tells the sheet */
+   k[0]==='counter-style'?function(v){this._dt.setProperty(d,String(v));}:undefined);});});
+member(RULE_DESCS['counter-style'],'name',function(){return this._cond;},function(v){this._cond=String(v);sheetDirty(this);});
 member(RULE_DESCS['font-palette-values'],'name',function(){return this._cond;});
-member(RULE_DESCS['font-feature-values'],'fontFamily',function(){return this._cond;});
+member(RULE_DESCS['font-feature-values'],'fontFamily',function(){return this._cond;},function(v){this._cond=String(v);sheetDirty(this);});
 member(CSSLayerStatementRule,'nameList',function(){return this._names;});
 ['href','layerName','supportsText','media'].forEach(function(k,i){
- member(CSSImportRule,k,function(){return this._imp[i];});});
+ member(CSSImportRule,k,function(){return this._imp[i];},k==='media'?function(v){this._imp[i].mediaText=v;}:undefined);});
 /* the sheet it has come to, or null (VitaSurf) */
 member(CSSImportRule,'styleSheet',function(){
  var s=this.parentStyleSheet,top=s,u;
@@ -12310,7 +12339,7 @@ function nnmDrop(map,name){
   for(j=0;j<n-1;j++){b=map[j];
    if(b.name===name){Object.defineProperty(map,name,{value:b,enumerable:false,configurable:true});break;}}}}
 function nnmFresh(map){
- var el=map[NNM_OWNER],c=el&&el.__vitaAttrMap,st;
+ var el=map[NNM_OWNER],c=el&&el._attrMap,st;
  if(!el)throw new TypeError('Illegal invocation');
  if(!c||c.m!==map)return;
  st=NV.__vitaAttrStamp.call(el);
@@ -12342,7 +12371,7 @@ W.NamedNodeMap=NamedNodeMap;
  if(!d||!d.get)return;
  rawAttrs=d.get;
  Object.defineProperty(P,'attributes',{configurable:true,get:function(){
-  var el=this,c=el.__vitaAttrMap,map,
+  var el=this,c=el._attrMap,map,
       st=NV.__vitaAttrStamp?NV.__vitaAttrStamp.call(el):-1;
   /* The same map while nothing has written this element's attributes
      since (VitaSurf): el.attributes===el.attributes, as in a browser,
@@ -12354,7 +12383,7 @@ W.NamedNodeMap=NamedNodeMap;
    return c.m;}
   map=new NamedNodeMap(el);
   nnmFill(map,el);
-  if(st>=0)Object.defineProperty(el,'__vitaAttrMap',{value:{s:st,m:map},configurable:true});
+  if(st>=0)Object.defineProperty(el,'_attrMap',{value:{s:st,m:map},configurable:true});
   return map;}});
 })();
 
@@ -12388,7 +12417,9 @@ function eventClass(name,fields,base){
  FIELDS_OF.set(C,all);
  EVENT_FIELDS[name]=all;
  W[name]=C;
+ if(EVENT_SLOTS)eventSlots(C.prototype,Object.keys(fields),true);
  return C;}
+var EVENT_SLOTS=false;
 var ERROR_EVENT=eventClass('ErrorEvent',{message:'',filename:'',lineno:0,colno:0,error:null});
 eventClass('ProgressEvent',{lengthComputable:false,loaded:0,total:0});
 eventClass('MessageEvent',{data:null,origin:'',lastEventId:'',source:null,ports:[]})
@@ -12501,7 +12532,7 @@ function eventSlots(proto,names,shown){
   /* a page may write three of them; the rest have no setter it can find */
   Object.defineProperty(proto,n,{configurable:true,enumerable:shown,
    get:function(){return this[k];},
-   set:n==='responseType'||n==='timeout'||n==='withCredentials'?
+   set:n==='responseType'||n==='timeout'||n==='withCredentials'||/^on[a-z]/.test(n)?
     function(v){this[k]=v;}:NV.__vitaOwnSetter(function(v){this[k]=v;})});});}
 Object.defineProperty(NV,'__vitaEventSlots',{value:eventSlots});
 eventSlots(Event.prototype,['type','bubbles','cancelable','defaultPrevented',
@@ -12520,6 +12551,9 @@ Object.keys(EVENT_FIELDS).forEach(function(n){
  var C=W[n];
  if(typeof C==='function'&&C.prototype)
   eventSlots(C.prototype,Object.keys(EVENT_FIELDS[n]),true);});
+/* and one made from here on, as it is made (eventClass) */
+EVENT_SLOTS=true;
+eventClass('ContentVisibilityAutoStateChangeEvent',{skipped:false});
 /* Touch itself gains the fields a handler reads off one. */
 (function(){var T=REAL.Touch;if(!T)return;
  var old=T;W.Touch=function(init){old.call(this,init);init=init||{};
@@ -13016,7 +13050,7 @@ REAL.DOMParser.prototype.parseFromString=function(str,type){
  if(!d)return scratchDocument('');
  NV.__vitaDocKind(d,1,true);
  return d;};
-REAL.Document.parseHTML=REAL.Document.parseHTMLUnsafe=function(str){
+REAL.Document.parseHTMLUnsafe=function(str){
  return new REAL.DOMParser().parseFromString(String(str),'text/html');};
 
 /* --- character data ----------------------------------------------------- */
@@ -13323,10 +13357,10 @@ P.assignedElements=function(o){return this.assignedNodes(o).filter(function(n){r
  function rateOf(s){return s.rate;}
  function MediaErr(code,msg){
   var e=Object.create(REAL.MediaError.prototype);
-  Object.defineProperty(e,'code',{value:code,enumerable:true});
-  Object.defineProperty(e,'message',{value:msg||'',enumerable:true});
+  e.code=code;e.message=msg||'';
   return e;}
  W.MediaError=function MediaError(){throw new TypeError('Illegal constructor');};
+ eventSlots(REAL.MediaError.prototype,['code','message'],true);
  [['MEDIA_ERR_ABORTED',1],['MEDIA_ERR_NETWORK',2],['MEDIA_ERR_DECODE',3],
   ['MEDIA_ERR_SRC_NOT_SUPPORTED',4]].forEach(function(c){
   REAL.MediaError[c[0]]=c[1];REAL.MediaError.prototype[c[0]]=c[1];});
@@ -13851,7 +13885,7 @@ P.assignedElements=function(o){return this.assignedNodes(o).filter(function(n){r
  Object.defineProperty(SourceBufferList.prototype,'length',{configurable:true,
   get:function(){return this.__l.length;}});
  handlers(SourceBufferList.prototype,['addsourcebuffer','removesourcebuffer']);
- SourceBufferList.prototype[Symbol.iterator]=function(){return this.__l[Symbol.iterator]();};
+ SourceBufferList.prototype[Symbol.iterator]=AP.values;
  function listSync(l){
   var i;
   for(i=0;i<l.__l.length;i++)l[i]=l.__l[i];
@@ -13878,7 +13912,7 @@ P.assignedElements=function(o){return this.assignedNodes(o).filter(function(n){r
   if(arguments.length<1)throw new TypeError("Failed to execute 'isTypeSupported' "+
    "on 'MediaSource': 1 argument required, but only 0 present.");
   return NV.__vitaMediaCanPlay(String(type),true)===2;};
- MediaSource.canConstructInDedicatedWorker=false;
+ constants(MediaSource,{canConstructInDedicatedWorker:false});
  ['readyState','sourceBuffers','activeSourceBuffers'].forEach(function(k){
   Object.defineProperty(MediaSource.prototype,k,{configurable:true,enumerable:true,
    get:function(){var m=this.__m;
@@ -15615,6 +15649,12 @@ P.getElementById=function(id){
  if(this.nodeType===9||this.nodeType===11)return docById(this,id);
  return null;};
 
+/* attributes that are always the same here, as the accessors with no setter
+   WebIDL has them be */
+function constants(o,vals){
+ Object.keys(vals).forEach(function(k){
+  Object.defineProperty(o,k,{configurable:true,enumerable:true,
+   get:function(){return vals[k];}});});}
 /* --- the interfaces a feature-patching loop reads ----------------------- */
 W.XMLSerializer=function(){};
 REAL.XMLSerializer.prototype.serializeToString=function(n){
@@ -15631,12 +15671,10 @@ REAL.Notification.prototype=Object.create(EventTarget.prototype,
 REAL.Notification.prototype.close=function(){};
 handlersOn(REAL.Notification.prototype,'click show error close');
 eventSlots(REAL.Notification.prototype,['title','body','icon','tag','data'],true);
-REAL.Notification.permission='denied';
-REAL.Notification.maxActions=0;
+constants(REAL.Notification,{permission:'denied',maxActions:0});
 REAL.Notification.requestPermission=function(cb){
  if(typeof cb==='function')cb('denied');
  return Promise.resolve('denied');};
-W.UserActivation=function(){this.hasBeenActive=true;this.isActive=false;};
 W.External=function(){};
 W.VisualViewport=function(){};
 W.MediaQueryList=MediaQueryList;
@@ -15653,15 +15691,16 @@ W.TouchList=function(){};
  p.item=function(i){i=i>>>0;return i<this.length?this[i]:null;};
  p[Symbol.iterator]=AP.values;
  Object.defineProperty(p,Symbol.toStringTag,{configurable:true,value:n});});
-REAL.CSSStyleRule.prototype.styleMap=null;
+constants(REAL.CSSStyleRule.prototype,{styleMap:null});
 ['MimeType','MimeTypeArray','Plugin','PluginArray','AudioTrack','AudioTrackList','VideoTrack','VideoTrackList',
  'ElementInternals','CustomElementRegistry', 'IntersectionObserverEntry','ResizeObserverEntry','ResizeObserverSize','CaretPosition',
  'CSSGroupingRule','CSSImportRule','CSSPageRule','CSSNamespaceRule','StylePropertyMap',
  'StylePropertyMapReadOnly','XPathExpression',
  'XPathNSResolver','DataTransferItem','DataTransferItemList','NavigationHistoryEntry']
  .forEach(function(n){if(W[n]===undefined)W[n]=function(){};});
-['CommandEvent','PageRevealEvent','PageSwapEvent','TextEvent'].forEach(function(n){
- if(W[n]===undefined)eventClass(n,{});});
+[['CommandEvent',{command:'',source:null}],['PageRevealEvent',{viewTransition:null}],
+ ['PageSwapEvent',{viewTransition:null,activation:null}],['TextEvent',{data:''}]].forEach(function(n){
+ if(W[n[0]]===undefined)eventClass(n[0],n[1]);});
 if(REAL.TrackEvent===undefined)eventClass('TrackEvent',{track:null});
 REAL.CompositionEvent.prototype.initCompositionEvent=function(t,b,c,v,d){
  if(!evInit(this,arguments.length,'initCompositionEvent','CompositionEvent',t,b,c))return;
@@ -15705,6 +15744,8 @@ Object.defineProperty(REAL.RadioNodeList.prototype,'value',{configurable:true,
    return OWN_HAS.call(r,'value')?OWN_GET.call(r,'value')===v:v==='on';});
   if(e)e.checked=true;}});
 if(!W.CSS)W.CSS={};
+Object.defineProperty(W,'CSS',{enumerable:false});
+Object.defineProperty(W.CSS,Symbol.toStringTag,{configurable:true,value:'CSS'});
 W.CSS.escape=W.CSS.escape||function(s){return String(s).replace(/([^\w-])/g,'\\$1');};
 /* CSS.supports(property, value) and CSS.supports(condition), answered
    by the same parser that judges @supports in a style sheet (VitaSurf).
@@ -15723,6 +15764,7 @@ W.CSS.supports=function(a,b){
 if(D)W.CSS.registerProperty=function registerProperty(definition){
  if(!arguments.length)throw new TypeError("Failed to execute 'registerProperty' on 'CSS': 1 argument required, but only 0 present.");
  cssProps().register(definition);};
+NV.__vitaMembers(W.CSS,{supports:1});
 /* sendBeacon: a POST nobody waits for, of 64 KB at the most */
 var beaconFetch=W.fetch;
 function beacon(url,data){
@@ -15751,7 +15793,10 @@ function iface(name,proto){
  var C=W[name];
  if(typeof C!=='function')C=W[name]=function(){};
  Object.keys(proto).forEach(function(k){
-  if(!(k in C.prototype))C.prototype[k]=proto[k];});
+  if(k in C.prototype)return;
+  var one={};one[k]=proto[k];
+  if(typeof proto[k]==='function')C.prototype[k]=proto[k];
+  else constants(C.prototype,one);});
  return C;}
 function trackList(){return {onaddtrack:null,onchange:null,onremovetrack:null,
  getTrackById:function(){return null;},item:function(i){return this[i]||null;}};}
@@ -15760,14 +15805,16 @@ iface('VideoTrack',{id:'',kind:'',label:'',language:'',selected:false});
 iface('AudioTrackList',trackList());
 iface('VideoTrackList',(function(){var t=trackList();t.selectedIndex=-1;return t;})());
 iface('MimeType',{type:'',description:'',suffixes:'',enabledPlugin:null});
-iface('MimeTypeArray',{item:function(i){return this[i]||null;},
+iface('MimeTypeArray',{length:0,item:function(i){return this[i]||null;},
  namedItem:function(){return null;}});
 iface('Plugin',{name:'',description:'',filename:'',length:0,
  item:function(i){return this[i]||null;},namedItem:function(){return null;}});
-iface('PluginArray',{item:function(i){return this[i]||null;},
+iface('PluginArray',{length:0,item:function(i){return this[i]||null;},
  namedItem:function(){return null;},refresh:function(){}});
-navigator.mimeTypes=NV.__vitaStaticList([],REAL.MimeTypeArray.prototype);
-navigator.plugins=NV.__vitaStaticList([],REAL.PluginArray.prototype);
+['MimeTypeArray','PluginArray'].forEach(function(n){
+ Object.defineProperty(W[n].prototype,Symbol.iterator,{configurable:true,writable:true,value:AP.values});});
+navigator.mimeTypes=Object.create(REAL.MimeTypeArray.prototype);
+navigator.plugins=Object.create(REAL.PluginArray.prototype);
 iface('ElementInternals',{form:null,labels:[],shadowRoot:null,states:null,
  validity:null,validationMessage:'',willValidate:false,
  checkValidity:function(){return true;},reportValidity:function(){return true;},
@@ -15782,14 +15829,10 @@ iface('StylePropertyMap',{set:function(){},append:function(){},clear:function(){
  'delete':function(){}});
 iface('XPathExpression',{evaluate:function(ctx,type){return new XPathResult([],type);}});
 iface('XPathNSResolver',{lookupNamespaceURI:function(){return null;}});
-iface('CommandEvent',{command:'',source:null});
-iface('TextEvent',{data:'',initTextEvent:function(t,b,c,v,d){this.type=t;this.bubbles=!!b;
+iface('TextEvent',{initTextEvent:function(t,b,c,v,d){this.type=t;this.bubbles=!!b;
  this.cancelable=!!c;this.view=v;this.data=d||'';}});
-iface('PageRevealEvent',{viewTransition:null});
-iface('PageSwapEvent',{viewTransition:null,activation:null});
 iface('NavigationHistoryEntry',{url:null,key:'',id:'',index:-1,sameDocument:true,
  ondispose:null,getState:function(){return undefined;}});
-W.NodeFilter.acceptNode=function(){return 1;};
 /* customElements is the one instance of its interface, so name it. */
 W.CustomElementRegistry=function(){};
 if(W.customElements&&!W.customElements.initialize)W.customElements.initialize=function(){};
@@ -15825,6 +15868,9 @@ if(W.customElements)Object.setPrototypeOf(W.customElements,REAL.CustomElementReg
     label, which the console standard converts as a browser does. */
  var log=C.log,now=Date.now;
  function def(n,f){if(typeof C[n]!=='function')C[n]=f;}
+ /* a namespace object, under a prototype of its own */
+ Object.setPrototypeOf(C,{});
+ Object.defineProperty(C,Symbol.toStringTag,{configurable:true,value:'console'});
  def('groupEnd',function(){});
  var timers=Object.create(null),counts=Object.create(null);
  function key(label){return label===undefined?'default':`${label}`;}
@@ -15847,6 +15893,7 @@ if(W.customElements)Object.setPrototypeOf(W.customElements,REAL.CustomElementReg
  def('timeStamp',function(){});
  def('profile',function(){});
  def('profileEnd',function(){});
+ NV.__vitaMembers(C,{time:0,timeLog:0,timeEnd:0,count:0,countReset:0});
 })();
 /* --- font loading, fullscreen, storage (VitaSurf) ------------------------
  * The first batch of what the spec surface list says is missing. None of
@@ -15964,7 +16011,9 @@ NV.__vitaPageFetch=W.fetch;
  var n=W.navigator;
  if(!n)return;
  /* StorageManager: an estimate a page can read, and no persistence. */
- if(!n.storage)n.storage={
+ if(n.storage||W.isSecureContext===false)return;
+ W.StorageManager=function(){};
+ Object.assign(W.StorageManager.prototype,{
   estimate:function(){if(NV.__vitaOpaque)return Promise.reject(new TypeError("Failed to execute "+
    "'estimate' on 'StorageManager': The operation is not supported in this context."));
    return Promise.resolve({quota:0,usage:0,
@@ -15972,7 +16021,8 @@ NV.__vitaPageFetch=W.fetch;
   persist:function(){return Promise.resolve(false);},
   persisted:function(){return Promise.resolve(false);},
   getDirectory:function(){return Promise.reject(new DOMException(
-   'No origin private file system here.','SecurityError'));}};
+   'No origin private file system here.','SecurityError'));}});
+ n.storage=Object.create(W.StorageManager.prototype);
 })();
 /* --- the clipboard and permissions (VitaSurf) ---------------------------
  * The Async Clipboard API over the browser's clipboard, which copying a
@@ -16213,8 +16263,8 @@ NV.__vitaPageFetch=W.fetch;
   catch(e){}}
 })();
 (function(){var N=REAL.Notification;if(!N)return;var p=N.prototype;
- p.actions=[];p.badge='';p.dir='auto';p.image='';p.lang='';p.navigate='';
- p.renotify=false;p.requireInteraction=false;p.silent=null;p.timestamp=0;p.vibrate=[];})();
+ constants(p,{actions:Object.freeze([]),badge:'',dir:'auto',image:'',lang:'',
+  renotify:false,requireInteraction:false,silent:null,timestamp:0,vibrate:Object.freeze([])});})();
 
 /* --- serialising the tree ------------------------------------------------
  * innerHTML read back as an empty string and outerHTML always did, so
@@ -16438,7 +16488,7 @@ var TYPE_SAID={TEXTAREA:'textarea',OUTPUT:'output',FIELDSET:'fieldset'};
  * the memory card, and none of them a problem. */
 (function(){
  var real=JSON.parse,said=0;
- JSON.parse=function(text,reviver){
+ JSON.parse={parse(text,reviver){
   try{return real(text,reviver);}
   catch(e){
    try{
@@ -16455,7 +16505,7 @@ var TYPE_SAID={TEXTAREA:'textarea',OUTPUT:'output',FIELDSET:'fieldset'};
       ', bytes '+hex+', text '+JSON.stringify(s.slice(at,at+40))+
       (said===3?' (further ones not logged)':''));}
    }catch(x){}
-   throw e;}};})();
+   throw e;}}}.parse;})();
 /* What was thrown, in one line: a message and the first stack frame.
    String(err) on a plain object is "[object Object]", which says
    nothing, so the name and message are pulled out by hand. */
@@ -16468,12 +16518,10 @@ function describeThrown(v){
    out=(name&&msg)?name+': '+msg:(name||msg);
    if(!out){try{out=JSON.stringify(v).slice(0,200);}catch(e){out=String(v);}}
    if(v.stack){
-    /* the first frames: one alone often names only a helper. A stack
-       QuickJS made has no "Name: message" line ahead of them, and
-       skipping one there lost the frame that threw. */
+    /* the first frames: one alone often names only a helper. Ahead of them
+       is the name and message, of as many lines as it has. */
     var fr=String(v.stack).split('\n');
-    if(fr.length&&!/^\s*at /.test(fr[0]))fr=fr.slice(1);
-    fr=fr.filter(function(f){return f.trim();});
+    fr=fr.filter(function(f){return /^\s*at /.test(f);});
     /* and past the prelude's own frames to the page's: a DOM call that
        threw is three frames of the prelude before the code that made it */
     var shown=fr.slice(0,3),page=0,i;

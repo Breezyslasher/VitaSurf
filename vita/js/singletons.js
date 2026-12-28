@@ -130,8 +130,12 @@ if(W.location&&typeof W.location==='object'){
    enumerable:false,configurable:true});
  Object.getOwnPropertyNames(loc).forEach(function(k){
   var d=Object.getOwnPropertyDescriptor(loc,k);
-  if(d.configurable&&!d.enumerable&&k!=='valueOf'){
-   d.enumerable=true;define(loc,k,d);}});}
+  /* [LegacyUnforgeable]: no script changes them */
+  if(!d.configurable)return;
+  d.enumerable=k!=='valueOf';d.configurable=false;
+  if('value' in d)d.writable=false;
+  define(loc,k,d);});
+ define(loc,Symbol.toPrimitive,{value:undefined});}
 
 /* crypto */
 /* subtle.js makes it a Crypto already, its members on the prototype,

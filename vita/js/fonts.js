@@ -232,7 +232,8 @@ Object.keys(DESC).forEach(function(k){
   if (s.given) { take(this); give(this); }
  });
 });
-Object.defineProperty(FontFace.prototype, 'width', Object.getOwnPropertyDescriptor(FontFace.prototype, 'stretch'));
+Object.defineProperty(FontFace.prototype, 'width', { configurable: true, enumerable: true,
+ get: function(){ return this.stretch; }, set: function(v){ this.stretch = v; } });
 attribute(FontFace, 'status', function(){ var s = own(this); if (s.key !== undefined) refresh(); return s.status; });
 attribute(FontFace, 'loaded', function(){ return own(this).loaded; });
 method(FontFace, 'load', { load: function(){

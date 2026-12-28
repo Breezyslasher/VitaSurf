@@ -148,9 +148,7 @@ ReadableStream.prototype = {
  },
  values: function(opts){ return streamAsyncIterator(this, opts || {}); }
 };
-ReadableStream.prototype[Symbol.asyncIterator] = function(opts){
- return streamAsyncIterator(this, opts || {});
-};
+ReadableStream.prototype[Symbol.asyncIterator] = ReadableStream.prototype.values;
 
 /* Reading an async iterable, or anything with a Symbol.iterator, as a
    stream. Sites use this to adapt a generator into fetch(). */

@@ -261,10 +261,10 @@ static char *exception_text(JSContext *ctx)
 		const char *ss = JS_IsString(st) ? JS_ToCString(ctx, st) : NULL;
 
 		if (ss != NULL && out != NULL) {
-			char *both = malloc(strlen(out) + strlen(ss) + 4);
+			/* which begins with what it was */
+			char *both = strdup(ss);
 
 			if (both != NULL) {
-				sprintf(both, "%s | %s", out, ss);
 				free(out);
 				out = both;
 			}

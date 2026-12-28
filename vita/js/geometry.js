@@ -82,7 +82,7 @@ function rectFrom(C,o){
 var LIST=new WeakMap();
 function DOMRectList(){throw new TypeError('Illegal constructor');}
 Object.defineProperties(DOMRectList.prototype,{
- length:{enumerable:true,configurable:true,get:function length(){
+ length:{enumerable:true,configurable:true,get:function(){
   var l=LIST.get(this);
   if(!l)throw new TypeError("Failed to read the 'length' property from 'DOMRectList': Illegal invocation");
   return l.length;}},
@@ -96,7 +96,7 @@ function rectList(rects){
  var o=Object.create(DOMRectList.prototype),i;
  LIST.set(o,rects);
  for(i=0;i<rects.length;i++)
-  Object.defineProperty(o,i,{value:rects[i],enumerable:true});
+  Object.defineProperty(o,i,{value:rects[i],enumerable:true,configurable:true});
  return o;}
 
 /* --- quads ---------------------------------------------------------- */

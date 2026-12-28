@@ -55,7 +55,7 @@ Object.defineProperties(MessagePort.prototype,{
  [Symbol.toStringTag]:{value:'MessagePort',configurable:true}});
 
 function report(e){
- try{log(2,e&&e.stack?String(e)+'\n'+e.stack:String(e));}catch(x){}}
+ try{log(2,e&&e.stack?String(e.stack):String(e));}catch(x){}}
 
 function AudioWorkletProcessor(){
  if(!new.target)throw new TypeError("Failed to construct 'AudioWorkletProcessor': Please use the 'new' operator.");

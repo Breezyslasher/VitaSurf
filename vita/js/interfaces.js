@@ -43,6 +43,8 @@ AbortSignal|EventTarget|i|0|1|
 EventSource|EventTarget|r|1|1|CONNECTING=0,OPEN=1,CLOSED=2
 AbstractRange|Object|i|0|1|
 Animation|EventTarget|c|0|1|
+CSSAnimation|Animation|i|0|1|
+CSSTransition|Animation|i|0|1|
 AnimationEffect|Object|i|0|1|
 AnimationTimeline|Object|i|0|1|
 Event|Object|r|1|1|NONE=0,CAPTURING_PHASE=1,AT_TARGET=2,BUBBLING_PHASE=3
@@ -224,6 +226,8 @@ HashChangeEvent|Event|r|1|1|
 Headers|Object|c|0|1|
 History|Object|i|0|1|
 Crypto|Object|i|0|1|
+CryptoKey|Object|i|0|1|
+SubtleCrypto|Object|i|0|1|
 IDBCursor|Object|i|0|1|
 IDBCursorWithValue|IDBCursor|i|0|1|
 IDBDatabase|EventTarget|i|0|1|
@@ -401,7 +405,7 @@ SVGStopElement|SVGElement|i|0|1|
 SVGStringList|Object|i|0|1|
 SVGStyleElement|SVGElement|i|0|1|
 SVGSwitchElement|SVGGraphicsElement|i|0|1|
-SVGSymbolElement|SVGElement|i|0|1|
+SVGSymbolElement|SVGGraphicsElement|i|0|1|
 SVGTextContentElement|SVGGraphicsElement|i|0|1|LENGTHADJUST_UNKNOWN=0,LENGTHADJUST_SPACING=1,LENGTHADJUST_SPACINGANDGLYPHS=2
 SVGTextPathElement|SVGTextContentElement|i|0|1|TEXTPATH_METHODTYPE_UNKNOWN=0,TEXTPATH_METHODTYPE_ALIGN=1,TEXTPATH_METHODTYPE_STRETCH=2,TEXTPATH_SPACINGTYPE_UNKNOWN=0,TEXTPATH_SPACINGTYPE_AUTO=1,TEXTPATH_SPACINGTYPE_EXACT=2
 SVGTextPositioningElement|SVGTextContentElement|i|0|1|
@@ -537,7 +541,13 @@ FontFaceSet|EventTarget|i|0|1|
 FontFaceSetLoadEvent|Event|r|1|1|
 MediaSource|EventTarget|r|0|1|
 SourceBuffer|EventTarget|i|0|1|
-SourceBufferList|EventTarget|i|0|1|`;
+SourceBufferList|EventTarget|i|0|1|
+SharedWorker|EventTarget|r|1|1|
+StorageManager|Object|i|0|1|
+MediaCapabilities|Object|i|0|1|
+IdleDeadline|Object|i|0|1|
+Gamepad|Object|i|0|1|
+GamepadButton|Object|i|0|1|`;
 var NODEP=W.Node&&W.Node.prototype;
 var fromPrelude=NV.__vitaFromPrelude||function(){return false;};
 var SHAPE=NV.__vitaShapeInterfaces;
@@ -604,6 +614,16 @@ if(W.HTMLScriptElement)W.HTMLScriptElement.supports=function(type){
  type=String(type);
  return type==='classic'||type==='module'||type==='importmap';};
 SHAPE(TABLE,ST);
+/* Audio, Image and Option are functions that make an element, under no
+   interface; and a window is an EventTarget */
+['Audio','Image','Option'].forEach(function(n){
+ if(W[n])Object.setPrototypeOf(W[n],Function.prototype);});
+if(W.Window&&W.EventTarget)Object.setPrototypeOf(W.Window,W.EventTarget);
+/* what every kind of sheet has is StyleSheet's */
+if(W.StyleSheet&&W.CSSStyleSheet)['type','href','ownerNode','parentStyleSheet','title','media',
+ 'disabled'].forEach(function(k){
+ var P=W.CSSStyleSheet.prototype,d=Object.getOwnPropertyDescriptor(P,k);
+ if(d&&delete P[k])define(W.StyleSheet.prototype,k,d);});
 /* the interfaces of a unit that has run since (lazy.js) */
 if(Object.keys(ST.later).length)
  Object.defineProperty(NV,'__vitaShapeLater',{value:function(){
@@ -677,6 +697,10 @@ if(W.XMLDocument)define(W.XMLDocument,Symbol.hasInstance,{configurable:true,
    back when it becomes a worker (__vitaBecomeWorker) */
 if(W.FileReaderSync)ORIG.FileReaderSync=W.FileReaderSync;
 try{delete W.FileReaderSync;}catch(e){}
+/* the engine's own: an error only it throws, and where a function is written */
+try{delete W.InternalError;}catch(e){}
+['fileName','lineNumber','columnNumber'].forEach(function(k){
+ try{delete Function.prototype[k];}catch(e){}});
 if(!W.crossOriginIsolated)try{delete W.SharedArrayBuffer;}catch(e){}
 /* the prototype every el.dataset is made with (prelude.js) */
 if(W.DOMStringMap)NV.__vitaDatasetProto=W.DOMStringMap.prototype;
@@ -695,7 +719,7 @@ ownMethods();
  /* 0 read only; 1 replaced by what a page puts there; 2 kept from it */
  var HOW={__proto__:null,document:2,window:2,top:2,navigator:0,history:0,customElements:0,crypto:0,
   indexedDB:0,clientInformation:1,crossOriginIsolated:0,originAgentCluster:0,
-  self:1,frames:1,screen:1,external:1,screenX:1,screenY:1,screenLeft:1,screenTop:1,
+  self:1,frames:1,screen:1,external:1,screenX:1,screenY:1,offscreenBuffering:1,screenLeft:1,screenTop:1,
   locationbar:1,menubar:1,personalbar:1,scrollbars:1,statusbar:1,toolbar:1};
  var WAS={__proto__:null},made={__proto__:null},within=false,k;
  for(k in HOW)if(HOW[k]!==2&&k!=='indexedDB')WAS[k]=W[k];

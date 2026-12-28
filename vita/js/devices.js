@@ -44,7 +44,7 @@ function state(o){
  return s;
 }
 function getters(proto, names){
- names.split(' ').forEach(function(k){
+ names.split(' ').filter(Boolean).forEach(function(k){
   Object.defineProperty(proto, k, { configurable: true, enumerable: true, get: function(){ return state(this)[k]; } });
  });
 }

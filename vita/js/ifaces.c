@@ -1680,6 +1680,61 @@ static JSValue win_copy_props(JSContext *ctx, JSValueConst this_val,
 	return JS_TRUE;
 }
 
+/*
+ * __vitaMembers(o, lengths, global): make the functions o holds what an
+ * interface's are, for an object that is no interface's: console, CSS, Intl's
+ * constructors, WebAssembly. lengths names those whose own count is not what a
+ * browser says; with global, a name beginning with a capital is a constructor
+ * and left one. None is made to need its arguments: these check their own.
+ */
+static JSValue win_members(JSContext *ctx, JSValueConst this_val,
+			   int argc, JSValueConst *argv)
+{
+	struct shape_state s;
+	JSPropertyEnum *tab = NULL;
+	uint32_t n = 0, i;
+
+	(void)this_val;
+	if (argc < 1 || !JS_IsObject(argv[0])) {
+		return JS_UNDEFINED;
+	}
+	memset(&s, 0, sizeof(s));
+	s.ctx = ctx;
+	JS_NameMembers(ctx, argv[0], argc > 2 && JS_ToBool(ctx, argv[2]) > 0);
+	if (JS_GetOwnPropertyNames(ctx, &tab, &n, argv[0], JS_GPN_STRING_MASK |
+				   JS_GPN_SYMBOL_MASK) < 0) {
+		return JS_EXCEPTION;
+	}
+	for (i = 0; i < n; i++) {
+		JS_RequireArgsOf(ctx, argv[0], tab[i].atom, 0);
+	}
+	JS_FreePropertyEnum(ctx, tab, n);
+	if (argc < 2 || !JS_IsObject(argv[1])) {
+		return JS_UNDEFINED;
+	}
+	if (JS_GetOwnPropertyNames(ctx, &tab, &n, argv[1],
+				   JS_GPN_STRING_MASK) < 0) {
+		return JS_EXCEPTION;
+	}
+	s.a_length = JS_NewAtom(ctx, "length");
+	for (i = 0; i < n; i++) {
+		JSValue v = JS_GetProperty(ctx, argv[1], tab[i].atom);
+		size_t len;
+		const char *name = JS_AtomToCStringLen(ctx, &len, tab[i].atom);
+		int32_t want = 0;
+
+		swallow(ctx, JS_ToInt32(ctx, &want, v));
+		JS_FreeValue(ctx, v);
+		if (name != NULL) {
+			set_member_length(&s, argv[0], name, len, want);
+			JS_FreeCString(ctx, name);
+		}
+	}
+	JS_FreeAtom(ctx, s.a_length);
+	JS_FreePropertyEnum(ctx, tab, n);
+	return JS_UNDEFINED;
+}
+
 void ifaces_register(JSContext *ctx, JSValueConst obj)
 {
 	JS_SetPropertyStr(ctx, obj, "__vitaShapeInterfaces",
@@ -1694,4 +1749,7 @@ void ifaces_register(JSContext *ctx, JSValueConst obj)
 	JS_SetPropertyStr(ctx, obj, "__vitaCopyProps",
 			  JS_NewCFunction(ctx, win_copy_props,
 					  "__vitaCopyProps", 2));
+	JS_SetPropertyStr(ctx, obj, "__vitaMembers",
+			  JS_NewCFunction(ctx, win_members,
+					  "__vitaMembers", 3));
 }

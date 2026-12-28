@@ -1951,6 +1951,19 @@ static unsigned runtime_kb(JSRuntime *rt)
 	return (unsigned)(JS_GetMallocSize(rt) / 1024);
 }
 
+/* an error's stack past its first line or lines, which are its message:
+ * its frames, or NULL */
+static const char *stack_frames(const char *stack)
+{
+	const char *p;
+
+	if (stack == NULL || strncmp(stack, "    at ", 7) == 0) {
+		return stack;
+	}
+	p = strstr(stack, "\n    at ");
+	return p != NULL ? p + 1 : NULL;
+}
+
 /**
  * Log the source around the position the stack trace names, so a log from
  * hardware shows which call failed without the page source at hand.
@@ -2088,7 +2101,9 @@ static void qjs_report_exception_src(JSContext *ctx, const char *name,
 		if (!JS_IsUndefined(stack)) {
 			const char *s = JS_ToCString(ctx, stack);
 			if (s != NULL) {
-				vita_log("qjs:   %s", s);
+				const char *f = stack_frames(s);
+
+				vita_log("qjs:   %s", f != NULL ? f : "");
 				if (name != NULL && src != NULL) {
 					log_source_excerpt(s, name, src, len);
 				}
@@ -27783,7 +27798,7 @@ static void inspect_value(JSContext *ctx, struct inspect_buf *b,
 		if (msg != NULL) ib_str(b, msg);
 		if (stack != NULL) {
 			/* the first frame, where it was made */
-			const char *l = strstr(stack, "at ");
+			const char *l = stack_frames(stack);
 			const char *e;
 
 			if (l != NULL) {
@@ -28187,7 +28202,7 @@ static void qjs_throw_hook(JSContext *ctx, JSValueConst error)
 	}
 	/* the first three frames of the stack, on one line */
 	where[0] = '\0';
-	for (p = stack; p != NULL && *p != '\0' && lines < 3; lines++) {
+	for (p = stack_frames(stack); p != NULL && *p != '\0' && lines < 3; lines++) {
 		const char *e = strchr(p, '\n');
 		size_t len = e != NULL ? (size_t)(e - p) : strlen(p);
 
