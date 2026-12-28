@@ -1,0 +1,34 @@
+diff --git a/frontends/framebuffer/schedule.c b/frontends/framebuffer/schedule.c
+index 80808b1..028c769 100644
+--- a/frontends/framebuffer/schedule.c
++++ b/frontends/framebuffer/schedule.c
+@@ -543,7 +543,10 @@ int schedule_run(void)
+ 		return -1; /* no more callbacks scheduled */
+ 	}
+ 
+-	/* return next event time in milliseconds (24days max wait) */
++	/* return next event time in milliseconds (24days max wait), from now:
++	 * from when the round began, what its callbacks asked for was waited
++	 * for as long again as they had taken (VitaSurf) */
++	now = sched_now_us();
+ 	wait = unlnk_nscb->due > now ? unlnk_nscb->due - now : 0;
+ 	NSLOG(schedule, DEBUG, "returning time to next event as %ums",
+ 	      (unsigned int)(wait / 1000));
+diff --git a/frontends/monkey/schedule.c b/frontends/monkey/schedule.c
+index 76b1827..8beecd8 100644
+--- a/frontends/monkey/schedule.c
++++ b/frontends/monkey/schedule.c
+@@ -229,7 +229,12 @@ int monkey_schedule_run(void)
+ 		}
+ 	}
+ 
+-	/* make rettime relative to now */
++	/* make rettime relative to now, not to when the run began: what its
++	 * callbacks asked for was waited for as long again as they had taken
++	 * (VitaSurf) */
++	gettimeofday(&tv, NULL);
++	if (timercmp(&nexttime, &tv, <))
++		return 0;
+ 	timersub(&nexttime, &tv, &rettime);
+ 
+ 	NSLOG(schedule, DEBUG, "returning time to next event as %ldms",

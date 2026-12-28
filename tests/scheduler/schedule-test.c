@@ -15,7 +15,8 @@
  * each run once; and a round stops once its callbacks have taken 50 ms,
  * so input and drawing get a turn. A page's timers (patch 0829) run after
  * the rest that is due, in their own order, but wait no longer than a
- * quarter of a second. It must print "all passed".
+ * quarter of a second. The wait a round gives is from its end. It must
+ * print "all passed".
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -43,6 +44,9 @@ static int fails;
 #define CHECK(c, ...) do { if (!(c)) { fails++; printf("FAIL " __VA_ARGS__); printf("\n"); } } while (0)
 static void drain(void) { int t; for (int i = 0; i < 1000; i++) { t = schedule_run(); if (t < 0) return; if (t > 0) usleep(t * 1000 + 1000); } }
 static void slow(void *p) { (void)p; order[n_order++] = 7; usleep(20000); }
+
+/* asks for the next, then goes on for 20 ms */
+static void chain(void *p) { framebuffer_schedule((int)(intptr_t)p, rec, (void *)50); usleep(20000); }
 
 static void timer(void *p) { order[n_order++] = 1000 + (int)(intptr_t)p; usleep(20000); }
 int main(void)
@@ -126,6 +130,18 @@ int main(void)
 	{ int at1 = -1, at2 = -1;
 	  for (int i = 0; i < n_order; i++) { if (order[i] == 1001) at1 = i; if (order[i] == 1002) at2 = i; }
 	  CHECK(at1 >= 8 && at1 < 20 && at2 > at1 + 8 && at2 < 40 && n_order == 42, "held off: ran at %d and %d of %d", at1, at2, n_order); }
+	/* what a callback asks for is waited for from when the round ends,
+	 * not for as long again as the callback took */
+	n_order = 0;
+	framebuffer_schedule(0, chain, (void *)30);
+	usleep(1000);
+	{ int t = schedule_run(); CHECK(t >= 5 && t <= 10, "a wait of 30 ms asked for 20 ms ago: %d", t); }
+	drain();
+	framebuffer_schedule(0, chain, NULL);
+	usleep(1000);
+	{ int t = schedule_run(); CHECK(t == 0, "one of none: %d", t); }
+	drain();
+	CHECK(n_order == 2, "the chain went on %d", n_order);
 	CHECK(schedule_run() == -1, "empty");
 	printf("%s\n", fails ? "FAILED" : "all passed");
 	return fails != 0;

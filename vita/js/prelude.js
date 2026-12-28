@@ -2417,7 +2417,11 @@ function scrollGo(el,x,y,how){
    the next period; one asked for by anything else may have this one, unless
    the page is drawing frames, when there is one period to a frame. One
    whose timeout has passed runs with didTimeout true though nothing is
-   idle.
+   idle. A period lasts no longer than to the first timeout of those
+   waiting, which is something due as well, so one that works on past its
+   timeout and asks again is followed by the next at once, as in Chrome:
+   work cut into pieces with a timeout of 4 ms, as bot checks cut theirs,
+   had idled a third of the time.
    There is one wake-up pending at a time, the soonest any of them wants.
    Each pump used to set a timer and a task without looking whether another
    had: a page that asks again from its callback had one more every few
@@ -2452,8 +2456,8 @@ function scrollGo(el,x,y,how){
   var t=now();
   if(wait===1||wait===2&&at>t&&at>=wakeAt)return;
   if(wait===2)clearTimeout(timer);
-  if(at<=t){wait=1;NV.__vitaQueueTask(pump);return;}
-  wait=2;wakeAt=at;timer=setTimeout(pump,Math.ceil(at-t));}
+  if(at<=t){wait=1;NV.__vitaQueueTask(pump,0);return;}
+  wait=2;wakeAt=at;timer=NV.__vitaQueueTask(pump,Math.ceil(at-t));}
  function pump(){
   var i,c,t=now(),free,at=Infinity,w;
   wait=0;
@@ -2461,7 +2465,9 @@ function scrollGo(el,x,y,how){
   for(i=0;i<IDLE.length&&IDLE[i].after>t;)i++;
   if(i<IDLE.length&&t>=end){
    free=typeof NV.__vitaIdleMs==='function'?NV.__vitaIdleMs():50;
-   if(free>=1){end=t+Math.min(50,free);notYet=0;tried=false;}
+   if(free>=1){
+    end=t+Math.min(50,free);notYet=0;tried=false;
+    for(w=0;w<IDLE.length;w++)if(IDLE[w].due<end)end=IDLE[w].due;}
    /* Looked for again as a task, which comes after what is due now: a look
       in step with a page's own timers, or with frames, comes always as one
       is due, however idle it is between them, and on the Vita all that

@@ -786,6 +786,7 @@ struct js_timer {
 	int handle;
 	int level;            /**< the HTML standard's timer nesting level */
 	bool task;            /**< a task of the prelude's: no clamp, no level */
+	bool idle;            /**< a task for the page's idle callbacks */
 	bool running;         /**< its callback is on the stack */
 	bool dead;
 };
@@ -13924,6 +13925,11 @@ static int timer_level_now;
 #define TIMER_HEAVY_MS 20
 #define TIMER_REST_MAX_MS 500
 static uint64_t timers_rest_until;
+/* the same for an idle callback that took so long, by the page's own idle
+ * callbacks: a light one runs while the timers rest, which is when nothing
+ * else is due. YouTube's check for the token its video needs runs in
+ * thousands of them, 7 ms each, and had waited with the timers. */
+static uint64_t idle_rest_until;
 static bool media_playing_now(void);
 
 /* how long a timer of this level, asked for this delay, waits */
@@ -14111,6 +14117,7 @@ static JSValue win_vita_queue_task(JSContext *ctx, JSValueConst this_val,
 	C_WHERE;
 	jsthread *thread = JS_GetContextOpaque(ctx);
 	struct js_timer *t;
+	int32_t ms = 0;
 
 	(void)this_val;
 	if (thread == NULL || argc < 1 || !JS_IsFunction(ctx, argv[0])) {
@@ -14125,10 +14132,19 @@ static JSValue win_vita_queue_task(JSContext *ctx, JSValueConst this_val,
 	t->args = JS_UNDEFINED;
 	t->task = true;
 	t->handle = -1;
+	/* with a delay it is requestIdleCallback's look, taken back by the
+	   number given (VitaSurf) */
+	if (argc > 1) {
+		if (JS_ToInt32(ctx, &ms, argv[1]) < 0 || ms < 0) {
+			ms = 0;
+		}
+		t->idle = true;
+		t->handle = next_timer_handle++;
+	}
 	t->next = thread->timers;
 	thread->timers = t;
-	guit->misc->schedule(0, timer_callback, t);
-	return JS_UNDEFINED;
+	guit->misc->schedule(ms, timer_callback, t);
+	return t->idle ? JS_NewInt32(ctx, t->handle) : JS_UNDEFINED;
 }
 
 static JSValue win_set_timeout(JSContext *ctx, JSValueConst this_val,
@@ -16925,18 +16941,23 @@ static void timer_callback(void *p)
 	/* nor do a frame's that was taken out of its page, until it is let go
 	 * or put back */
 	if (thread_frozen(thread, FROZEN_TIMER) ||
-	    (!t->task && frame_gone(thread->win))) {
+	    ((!t->task || t->idle) && frame_gone(thread->win))) {
 		guit->misc->schedule(FROZEN_POLL_MS, timer_callback, t);
 		return;
 	}
 	t0 = now_ms();
-	if (!t->task && timers_rest_until > t0) {
-		if (media_playing_now()) {
-			guit->misc->schedule((int)(timers_rest_until - t0),
-					     timer_callback, t);
-			return;
+	if (!t->task || t->idle) {
+		uint64_t *until = t->idle ? &idle_rest_until :
+				&timers_rest_until;
+
+		if (*until > t0) {
+			if (media_playing_now()) {
+				guit->misc->schedule((int)(*until - t0),
+						     timer_callback, t);
+				return;
+			}
+			*until = 0;
 		}
-		timers_rest_until = 0;
 	}
 	ctx = thread->ctx;
 	t->running = true;
@@ -17032,11 +17053,12 @@ static void timer_callback(void *p)
 	JS_FreeValue(ctx, ret);
 	JS_FreeValue(ctx, global);
 	end_script(thread);
-	if (!t->task) {
+	if (!t->task || t->idle) {
 		uint64_t now = now_ms(), took = now - t0;
 
 		if (took >= TIMER_HEAVY_MS && media_playing_now())
-			timers_rest_until = now + (took * 3 < TIMER_REST_MAX_MS ?
+			*(t->idle ? &idle_rest_until : &timers_rest_until) =
+				now + (took * 3 < TIMER_REST_MAX_MS ?
 					took * 3 : TIMER_REST_MAX_MS);
 	}
 	timer_level_now = level_was;
