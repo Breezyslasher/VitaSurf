@@ -18637,10 +18637,11 @@ static JSValue ev_prevent_default(JSContext *ctx, JSValueConst this_val,
 
 /*
  * What the dispatch keeps of an event, and what it reads back of it
- * (VitaSurf). A page may have put an accessor of its own in the place of
- * any of these, on the event or on Event.prototype: one with no setter is
- * left as it is, where the refusal had stayed pending, and one named
- * cancelBubble says nothing of whether the event was stopped.
+ * (VitaSurf), by the prelude's own names for them: a page may have put an
+ * accessor of its own in the place of any attribute, on the event or on
+ * Event.prototype, as the web components polyfill does while a listener
+ * runs, and one named cancelBubble says nothing of whether the event was
+ * stopped.
  */
 static void event_put(JSContext *ctx, JSValueConst ev, const char *name,
 		      JSValue v)
@@ -18648,6 +18649,15 @@ static void event_put(JSContext *ctx, JSValueConst ev, const char *name,
 	if (JS_SetPropertyStr(ctx, ev, name, v) < 0) {
 		JS_FreeValue(ctx, JS_GetException(ctx));
 	}
+}
+
+/* own is the prelude's name; an object that is no Event of its has name */
+static JSValue event_get(JSContext *ctx, JSValueConst ev, const char *own,
+			 const char *name)
+{
+	JSValue v = JS_GetPropertyStr(ctx, ev, own);
+
+	return JS_IsUndefined(v) ? JS_GetPropertyStr(ctx, ev, name) : v;
 }
 
 static bool event_stopped(JSContext *ctx, JSValueConst ev)
@@ -19333,8 +19343,8 @@ static void listener_trampoline(struct dom_event *evt, void *pw)
 		event_obj = JS_DupValue(ctx, d->obj);
 		if (dom_event_get_target(evt, &target) == DOM_NO_ERR &&
 		    target != NULL) {
-			JS_SetPropertyStr(ctx, event_obj, "target",
-					  wrap_node(ctx, (struct dom_node *)target));
+			event_put(ctx, event_obj, OWN_NAME("_target"),
+				  wrap_node(ctx, (struct dom_node *)target));
 			dom_node_unref((struct dom_node *)target);
 		}
 		if (d->legacy) {
@@ -19343,7 +19353,7 @@ static void listener_trampoline(struct dom_event *evt, void *pw)
 
 			if (dom_event_get_type(evt, &type) == DOM_NO_ERR &&
 			    type != NULL) {
-				event_put(ctx, event_obj, "type",
+				event_put(ctx, event_obj, OWN_NAME("_type"),
 					JS_NewStringLen(ctx,
 						dom_string_data(type),
 						dom_string_byte_length(type)));
@@ -19356,7 +19366,7 @@ static void listener_trampoline(struct dom_event *evt, void *pw)
 	/* the node or window whose listener this is (VitaSurf): an event
 	 * the browser sends is one object for all its listeners, and
 	 * kept the currentTarget it was made with, null, at every one */
-	event_put(ctx, event_obj, "currentTarget",
+	event_put(ctx, event_obj, OWN_NAME("_currentTarget"),
 			  JS_DupValue(ctx, global));
 	/* the node it was sent to, which composedPath starts from when the
 	 * target this listener sees is a shadow host */
@@ -19373,13 +19383,13 @@ static void listener_trampoline(struct dom_event *evt, void *pw)
 	/* which phase the listener is being called in, which an event out
 	 * of dispatch does not have at all */
 	if (l->on_window && thread->window_phase != 0) {
-		event_put(ctx, event_obj, "eventPhase",
+		event_put(ctx, event_obj, OWN_NAME("_phase"),
 				  JS_NewInt32(ctx, thread->window_phase));
 	} else {
 		dom_event_flow_phase phase = DOM_AT_TARGET;
 
 		if (dom_event_get_event_phase(evt, &phase) == DOM_NO_ERR) {
-			event_put(ctx, event_obj, "eventPhase",
+			event_put(ctx, event_obj, OWN_NAME("_phase"),
 					  JS_NewInt32(ctx, (int)phase));
 		}
 	}
@@ -19424,17 +19434,18 @@ static void listener_trampoline(struct dom_event *evt, void *pw)
 	}
 	/* and none once the listener is done, as after a dispatch */
 	if (d == NULL) {
-		event_put(ctx, event_obj, "currentTarget", JS_NULL);
+		event_put(ctx, event_obj, OWN_NAME("_currentTarget"), JS_NULL);
 	}
 	JS_FreeValue(ctx, ret);
 	/* carry the listener's decisions back into the DOM dispatch */
-	flag = JS_GetPropertyStr(ctx, event_obj, "defaultPrevented");
+	flag = event_get(ctx, event_obj, OWN_NAME("_defaultPrevented"),
+			 "defaultPrevented");
 	if (JS_ToBool(ctx, flag) == 1) {
 		if (l->passive) {
 			/* a passive listener does not get to cancel: put
 			 * the flag back so the page keeps scrolling */
-			JS_SetPropertyStr(ctx, event_obj, "defaultPrevented",
-					  JS_FALSE);
+			event_put(ctx, event_obj,
+				  OWN_NAME("_defaultPrevented"), JS_FALSE);
 		} else {
 			dom_event_prevent_default(evt);
 		}
@@ -35784,7 +35795,7 @@ static JSValue win_vita_dispatch(JSContext *ctx, JSValueConst this_val,
 			}
 		}
 	}
-	type_v = JS_GetPropertyStr(ctx, argv[1], "type");
+	type_v = event_get(ctx, argv[1], OWN_NAME("_type"), "type");
 	type = JS_ToCString(ctx, type_v);
 	if (type == NULL) {
 		JS_FreeValue(ctx, type_v);
@@ -35796,10 +35807,10 @@ static JSValue win_vita_dispatch(JSContext *ctx, JSValueConst this_val,
 		JS_FreeValue(ctx, type_v);
 		return JS_TRUE;
 	}
-	v = JS_GetPropertyStr(ctx, argv[1], "bubbles");
+	v = event_get(ctx, argv[1], OWN_NAME("_bubbles"), "bubbles");
 	bubbles = JS_ToBool(ctx, v) == 1;
 	JS_FreeValue(ctx, v);
-	v = JS_GetPropertyStr(ctx, argv[1], "cancelable");
+	v = event_get(ctx, argv[1], OWN_NAME("_cancelable"), "cancelable");
 	cancelable = JS_ToBool(ctx, v) == 1;
 	JS_FreeValue(ctx, v);
 	/* whether it leaves a shadow tree: a script's event only when it
@@ -35871,16 +35882,16 @@ static JSValue win_vita_dispatch(JSContext *ctx, JSValueConst this_val,
 		if (cleared) {
 			JSAtom rel = JS_NewAtom(ctx, "relatedTarget");
 
-			event_put(ctx, argv[1], "target", JS_NULL);
+			event_put(ctx, argv[1], OWN_NAME("_target"), JS_NULL);
 			if (JS_HasProperty(ctx, argv[1], rel) > 0) {
 				JS_SetProperty(ctx, argv[1], rel, JS_NULL);
 			}
 			JS_FreeAtom(ctx, rel);
 		} else if (at == node) {
-			event_put(ctx, argv[1], "target",
+			event_put(ctx, argv[1], OWN_NAME("_target"),
 					  JS_DupValue(ctx, argv[0]));
 		} else {
-			event_put(ctx, argv[1], "target",
+			event_put(ctx, argv[1], OWN_NAME("_target"),
 					  wrap_node(ctx, at));
 		}
 		dom_node_unref(at);
@@ -35890,7 +35901,7 @@ static JSValue win_vita_dispatch(JSContext *ctx, JSValueConst this_val,
 		JSValue global = JS_GetGlobalObject(ctx);
 		int was = thread->window_phase;
 
-		event_put(ctx, argv[1], "target",
+		event_put(ctx, argv[1], OWN_NAME("_target"),
 				  JS_DupValue(ctx, global));
 		JS_FreeValue(ctx, global);
 		thread->window_phase = 2;
@@ -35904,17 +35915,18 @@ static JSValue win_vita_dispatch(JSContext *ctx, JSValueConst this_val,
 	JS_FreeValue(ctx, d.obj);
 	dom_event_unref(evt);
 	/* as it is out of a dispatch, ready to be sent again */
-	event_put(ctx, argv[1], "currentTarget", JS_NULL);
+	event_put(ctx, argv[1], OWN_NAME("_currentTarget"), JS_NULL);
 	JS_SetPropertyStr(ctx, argv[1], OWN_NAME("_phase"), JS_NewInt32(ctx, 0));
 	JS_SetPropertyStr(ctx, argv[1], OWN_NAME("__cancelBubble"), JS_FALSE);
 	JS_SetPropertyStr(ctx, argv[1], OWN_NAME("__stopNow"), JS_FALSE);
 	if (d.legacy) {
-		event_put(ctx, argv[1], "type",
+		event_put(ctx, argv[1], OWN_NAME("_type"),
 				  JS_DupValue(ctx, type_v));
 	}
 	JS_FreeValue(ctx, type_v);
 
-	v = JS_GetPropertyStr(ctx, argv[1], "defaultPrevented");
+	v = event_get(ctx, argv[1], OWN_NAME("_defaultPrevented"),
+		      "defaultPrevented");
 	prevented = JS_ToBool(ctx, v) == 1;
 	JS_FreeValue(ctx, v);
 	return JS_NewBool(ctx, !prevented);
@@ -43635,7 +43647,7 @@ static bool fire_event(jsthread *thread, const char *type,
 		JS_FreeValue(ctx, ctor);
 		JS_FreeValue(ctx, real);
 		if (JS_IsObject(obj)) {
-			JS_SetPropertyStr(ctx, obj, "target",
+			event_put(ctx, obj, OWN_NAME("_target"),
 				JS_GetPropertyStr(ctx, global, "document"));
 			d.evt = evt;
 			d.obj = obj;

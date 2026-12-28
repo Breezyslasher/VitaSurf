@@ -1505,13 +1505,13 @@ P.dispatchEvent=function(e){
  r=NV.__vitaDispatch(this,e);
  /* dispatchEvent answers false when the event was cancelled, which is
     how requestSubmit and every other caller learns it was. */
- if(e&&e.cancelable&&e.defaultPrevented)r=false;
+ if(e&&e._cancelable&&e._defaultPrevented)r=false;
  if(act&&(act.kind==='checkbox'||act.kind==='radio')){
   /* a cancelled click puts the control back, which is what the
      specification calls legacy-canceled-activation behaviour */
-  if(e.defaultPrevented)cancelActivate(act);
+  if(e._defaultPrevented)cancelActivate(act);
   else fireAfterActivate(act);}
- else if(act&&!e.defaultPrevented)runActivation(act);
+ else if(act&&!e._defaultPrevented)runActivation(act);
  return r;};
 /* Where a tap was, as a pointer or mouse event's fields (VitaSurf): x
    and y come in document coordinates, and the client ones are taken
@@ -1624,7 +1624,7 @@ Object.defineProperty(NV,'__vitaNativeEvent',{configurable:true,
    e=new REAL.TouchEvent(t,{bubbles:true,cancelable:t!=='touchcancel',
     composed:true,view:W,detail:0,touches:touchList(held),
     targetTouches:touchList(held.slice()),changedTouches:touchList([one])});
-   if(p.target)e.target=p.target;
+   if(p.target)e._target=p.target;
    e.timeStamp=evNow();
    return uaEvent(e);}
   if(q&&(NATIVE_POINTER.indexOf(k)>=0||NATIVE_MOUSE.indexOf(k)>=0)){
@@ -1661,7 +1661,7 @@ Object.defineProperty(NV,'__vitaNativeEvent',{configurable:true,
      dictionary does not take */
   if(NATIVE_KEY.indexOf(k)>=0&&p.which!==undefined){
    try{e.which=init.which;}catch(err){}}
-  if(p.target)e.target=p.target;
+  if(p.target)e._target=p.target;
   /* a mutation event's own fields, as DOM Level 3 Events has them */
   if(p.__vsMutation){f=p.__vsMutation;
    for(i in f)if(HAS.call(f,i))Object.defineProperty(e,i,{value:f[i],enumerable:true,configurable:true});}
@@ -1722,8 +1722,8 @@ D.createEvent=function(t){
   "The provided event type ('"+String(t)+"') is invalid.",'NotSupportedError');
  ev=new C('');
  /* an event made this way is uninitialised until initEvent is called */
- ev.type='';ev.target=null;ev.currentTarget=null;ev.eventPhase=0;
- ev.bubbles=false;ev.cancelable=false;ev.defaultPrevented=false;ev.__vsRaw=true;
+ ev._type='';ev._target=null;ev._currentTarget=null;ev._phase=0;
+ ev._bubbles=false;ev._cancelable=false;ev._defaultPrevented=false;ev.__vsRaw=true;
  return ev;};D.dispatchEvent=function(e){return NV.__vitaDispatch(D,e);};
 D.hasFocus=function(){return true;};
 /* The qualified name has to satisfy the same namespace rules as an
@@ -3502,7 +3502,11 @@ var HR_NOW=NV.__vitaNow,HR_0=NV.__vitaHr0||0;
 function evNow(){return typeof HR_NOW==='function'?
  Math.max(0,Math.round((HR_NOW()-HR_0)*10)/10):Date.now();}
 var COMPOSED=NV.__vitaSlot('composed');
-function Event(type,init){ownTrust(this);this.type=String(type);this.bubbles=!!(init&&init.bubbles);this.cancelable=!!(init&&init.cancelable);this.defaultPrevented=false;this.target=null;this.currentTarget=null;this.timeStamp=evNow();
+/* What the browser keeps of an event it reads and writes by names of its own,
+   never by the attributes' (VitaSurf): the web components polyfill puts a
+   currentTarget and an eventPhase of its own on an event while a listener
+   runs, with no setter, and a cancelled event was sent as if it were not. */
+function Event(type,init){ownTrust(this);this._type=String(type);this._bubbles=!!(init&&init.bubbles);this._cancelable=!!(init&&init.cancelable);this._defaultPrevented=false;this._target=null;this._currentTarget=null;this.timeStamp=evNow();
  /* whether it leaves a shadow tree for the host (VitaSurf) */
  this[COMPOSED]=!!(init&&init.composed);}
 /* A passive listener cannot cancel: preventDefault from inside one does
@@ -3510,8 +3514,8 @@ function Event(type,init){ownTrust(this);this.type=String(type);this.bubbles=!!(
    The dispatch marks the event while a passive listener is on it. */
 Event.prototype.preventDefault=function(){
  if(this.__vsPassive)return;
- if(this.cancelable===false)return;
- this.defaultPrevented=true;};/* The C side reads cancelBubble back after a listener returns and stops
+ if(this._cancelable===false)return;
+ this._defaultPrevented=true;};/* The C side reads cancelBubble back after a listener returns and stops
  * libdom's propagation with it, so this is what makes stopPropagation
  * stop anything. */
 Event.prototype.stopPropagation=function(){this.__cancelBubble=true;};
@@ -3522,8 +3526,8 @@ function evInit(e,n,name,on,t,b,c){
  needArgs(n,1,name,on);
  e.__vsRaw=false;
  if(e._phase)return false;
- e.type=String(t);e.bubbles=!!b;e.cancelable=!!c;
- e.defaultPrevented=false;e.__cancelBubble=false;e.__stopNow=false;e.target=null;
+ e._type=String(t);e._bubbles=!!b;e._cancelable=!!c;
+ e._defaultPrevented=false;e.__cancelBubble=false;e.__stopNow=false;e._target=null;
  TRUSTED.delete(e);
  return true;}
 Event.prototype.initEvent=function(t,b,c){evInit(this,arguments.length,'initEvent','Event',t,b,c);};
@@ -3574,14 +3578,14 @@ EventTarget.prototype.removeEventListener=function(type,fn,opts){
    target, for null, both as they were added, as Chrome has them for what
    is no node; what the first one to throw threw is out[0] */
 function etRun(t,e,cap,out){
- var m=ETL.get(t),l=m&&m[e.type],i,x,h,was;
+ var m=ETL.get(t),l=m&&m[e._type],i,x,h,was;
  if(!l||!l.length)return;
  l=l.slice();
- e.currentTarget=t;
+ e._currentTarget=t;
  for(i=0;i<l.length&&!e.__stopNow;i++){
   x=l[i];
   if(x.gone||cap!==null&&x.cap!==cap)continue;
-  if(x.once)etDrop(t,e.type,x);
+  if(x.once)etDrop(t,e._type,x);
   if(x.passive)e.__vsPassive=true;
   was=CUR_EVENT(e);
   try{
@@ -3601,15 +3605,15 @@ function etFire(t,e,out){
  var up=[],p=t,i;
  out=out||[];
  while((p=ETUP.get(p)))up.push(p);
- e.target=t;
+ e._target=t;
  e._phase=1;
  for(i=up.length-1;i>=0&&!e.__cancelBubble;i--)etRun(up[i],e,true,out);
  e._phase=2;
  if(!e.__cancelBubble)etRun(t,e,null,out);
  e._phase=3;
- if(e.bubbles)for(i=0;i<up.length&&!e.__cancelBubble;i++)etRun(up[i],e,false,out);
- e._phase=0;e.currentTarget=null;
- return !(e.cancelable&&e.defaultPrevented);}
+ if(e._bubbles)for(i=0;i<up.length&&!e.__cancelBubble;i++)etRun(up[i],e,false,out);
+ e._phase=0;e._currentTarget=null;
+ return !(e._cancelable&&e._defaultPrevented);}
 /* what dispatchEvent takes, whatever it is called on */
 function sendable(n,e){
  needArgs(n,1,'dispatchEvent','EventTarget');
@@ -4043,7 +4047,7 @@ Object.defineProperty(Event.prototype,'composed',{configurable:true,get:function
  var c=this[COMPOSED];return c!==undefined?c:true;}});
 Object.defineProperty(Event.prototype,'srcElement',{configurable:true,get:function(){return this.target;}});
 Object.defineProperty(Event.prototype,'returnValue',{configurable:true,
- get:function(){return !this.defaultPrevented;},set:function(v){if(!v)this.preventDefault();}});
+ get:function(){return !this._defaultPrevented;},set:function(v){if(!v)this.preventDefault();}});
 /* A real flag, not a constant false: the C side reads it back after each
  * listener and stops libdom's propagation with it, so a stub here is
  * what made stopPropagation do nothing. Setting it false does not
@@ -4055,7 +4059,7 @@ Object.defineProperty(Event.prototype,'cancelBubble',{configurable:true,
    shadow tree sees as the host, out through the shadow roots it leaves.
    A closed tree's nodes are left out for a listener outside it. */
 Event.prototype.composedPath=function(){
- var out=[],n=this.__vsOrigin||this.target,ct=this.currentTarget,h,x;
+ var out=[],n=this.__vsOrigin||this._target,ct=this._currentTarget,h,x;
  if(ct===null)return out;	/* no dispatch is on */
  function inside(c,r){for(;c;c=c.parentNode||shadowHost(c))if(c===r)return true;return false;}
  while(n){
@@ -12404,10 +12408,10 @@ function eventClass(name,fields,base){
  var C=function(type,init){
   init=(init===undefined||init===null)?{}:init;
   ownTrust(this);
-  this.type=String(type);
-  this.bubbles=!!init.bubbles;this.cancelable=!!init.cancelable;
+  this._type=String(type);
+  this._bubbles=!!init.bubbles;this._cancelable=!!init.cancelable;
   this[COMPOSED]=!!init.composed;
-  this.defaultPrevented=false;this.target=init.target||null;this.currentTarget=null;
+  this._defaultPrevented=false;this._target=init.target||null;this._currentTarget=null;
   Object.keys(all).forEach(function(kk){
    this[kk]=init[kk]!==undefined?init[kk]:all[kk];},this);};
  C.prototype=Object.create((base||Event).prototype);
@@ -12535,8 +12539,15 @@ function eventSlots(proto,names,shown){
    set:n==='responseType'||n==='timeout'||n==='withCredentials'||/^on[a-z]/.test(n)?
     function(v){this[k]=v;}:NV.__vitaOwnSetter(function(v){this[k]=v;})});});}
 Object.defineProperty(NV,'__vitaEventSlots',{value:eventSlots});
-eventSlots(Event.prototype,['type','bubbles','cancelable','defaultPrevented',
- 'target','currentTarget'],true);
+[['type',function(){return this._type;},function(v){this._type=v;}],
+ ['bubbles',function(){return this._bubbles;},function(v){this._bubbles=v;}],
+ ['cancelable',function(){return this._cancelable;},function(v){this._cancelable=v;}],
+ ['defaultPrevented',function(){return this._defaultPrevented;},function(v){this._defaultPrevented=v;}],
+ ['target',function(){return this._target;},function(v){this._target=v;}],
+ ['currentTarget',function(){return this._currentTarget;},function(v){this._currentTarget=v;}]].forEach(function(a){
+ SLOTTED.set(a[0],[Event.prototype]);
+ Object.defineProperty(Event.prototype,a[0],{configurable:true,enumerable:true,
+  get:a[1],set:NV.__vitaOwnSetter(a[2])});});
 /* an event a constructor did not stamp is stamped when first read */
 (function(){var TS=NV.__vitaSlot('timeStamp');
  Object.defineProperty(Event.prototype,'timeStamp',{configurable:true,enumerable:true,
