@@ -31,6 +31,20 @@ for (var m of ['Performance.now', 'Element.getBoundingClientRect', 'Node.cloneNo
 is('a primitive', err(() => id.call('a')), 'TypeError');
 is('a text node', err(() => getter(HTMLElement.prototype, 'title').call(document.createTextNode(''))), 'TypeError');
 
+// a window's own are for windows, no window at all being this one
+for (var w of ['innerWidth', 'length', 'name', 'onclick', 'onload', 'devicePixelRatio', 'localStorage', 'event', 'location', 'document'])
+  is('window.' + w, [{}, 1, undefined, null, window].map(x => err(() => getter(window, w).call(x))),
+    ['TypeError', 'TypeError', 'none', 'none', 'none']);
+is('window.onclick set', err(() => Object.getOwnPropertyDescriptor(window, 'onclick').set.call({}, null)), 'TypeError');
+for (w of [['getComputedStyle', document.body], ['matchMedia', 'all'], ['btoa', 'a'], ['structuredClone', 1], ['getSelection'], ['cancelAnimationFrame', 1]])
+  is(w[0], [{}, document.createElement('p'), undefined, window].map(x => err(() => window[w[0]].call(x, w[1]))),
+    ['TypeError', 'TypeError', 'none', 'none']);
+is('one kept', (() => { var g = getComputedStyle; return typeof g(document.body).display; })(), 'string');
+is('onmouseenter lets it be', [err(() => getter(window, 'onmouseenter').call({})), getter(HTMLElement.prototype, 'onmouseenter').call({})], ['none', undefined]);
+for (w of ['href', 'search', 'origin', 'assign', 'replace'])
+  is('location.' + w, err(() => { var p = Object.getOwnPropertyDescriptor(location, w); (p.get || p.value).call({}, '#q'); }), 'TypeError');
+is("location's own", getter(location, 'href').call(location) === location.href, true);
+
 // and takes all that are
 is('an element', id.call(d), 'd');
 is('a member kept, then replaced', (() => {
@@ -52,6 +66,8 @@ var f = document.createElement('iframe'), W;
 document.body.append(f); W = f.contentWindow;
 is("another window's element", id.call(Object.assign(W.document.body, {id: 'b'})), 'b');
 is("another window's member", getter(W.Element.prototype, 'id').call(d), 'd');
+is("another window's functions", [typeof W.getComputedStyle.call(window, d).color,
+  getter(location, 'href').call(W.location)], ['string', 'about:blank']);
 var other = document.implementation.createHTMLDocument('t');
 is('a document with no window', getter(Document.prototype, 'title').call(other), 't');
 is('its member', Document.prototype.createElement.call(other, 'p').tagName, 'P');
@@ -69,8 +85,8 @@ is('RegExp.prototype.source', RegExp.prototype.source, '(?:)');
 // a member that gives a promise gives one that failed
 Promise.allSettled([Response.prototype.text.call({}), Blob.prototype.text.call({}),
   HTMLMediaElement.prototype.play.call({}), CacheStorage.prototype.keys.call({}),
-  getter(Animation.prototype, 'finished').call({})]).then(l => {
-  is('promises', l.map(p => p.status + ' ' + (p.reason && p.reason.name)), Array(5).fill('rejected TypeError'));
+  getter(Animation.prototype, 'finished').call({}), fetch.call({}, 'about:blank')]).then(l => {
+  is('promises', l.map(p => p.status + ' ' + (p.reason && p.reason.name)), Array(6).fill('rejected TypeError'));
   f.remove();
 });
 

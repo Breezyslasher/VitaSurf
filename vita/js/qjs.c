@@ -11539,7 +11539,47 @@ static lwc_string *page_fragment(jsthread *thread)
 	return bw->frag_id;
 }
 
-static JSValue loc_get_href(JSContext *ctx, JSValueConst this_val)
+/** Whether a value is a page's location, this one's or a frame's. */
+static bool is_location(JSContext *ctx, JSValueConst v)
+{
+	jsthread *t = JS_GetContextOpaque(ctx);
+
+	if (!JS_IsObject(v))
+		return false;
+	/* one being made is not among the threads yet */
+	if (t != NULL && (!JS_IsObject(t->location_obj) ||
+	    JS_VALUE_GET_PTR(t->location_obj) == JS_VALUE_GET_PTR(v)))
+		return true;
+	for (t = all_threads; t != NULL; t = t->all_next) {
+		if (JS_IsObject(t->location_obj) &&
+		    JS_VALUE_GET_PTR(t->location_obj) == JS_VALUE_GET_PTR(v))
+			return true;
+	}
+	/* a removed frame's, which has no thread */
+	return JS_GetContextOpaque(ctx) == NULL ||
+		JS_GetOpaque(v, left_class_id) != NULL;
+}
+
+/** Whether a value has a location: a window, none being this one, or a
+ * document. */
+static bool has_location(JSContext *ctx, JSValueConst v)
+{
+	jsthread *t = JS_GetContextOpaque(ctx);
+
+	if (!JS_IsObject(v))
+		return JS_IsUndefined(v) || JS_IsNull(v);
+	if (JS_IsWindow(ctx, v) || (t != NULL && (t->doc_obj == NULL ||
+	    t->doc_obj == JS_VALUE_GET_PTR(v))))
+		return true;
+	for (t = all_threads; t != NULL; t = t->all_next) {
+		if (t->doc_obj == JS_VALUE_GET_PTR(v))
+			return true;
+	}
+	return JS_GetContextOpaque(ctx) == NULL;
+}
+
+/** The page's address, as its location has it. */
+static JSValue page_href(JSContext *ctx)
 {
 	C_WHERE;
 	jsthread *thread = JS_GetContextOpaque(ctx);
@@ -11547,7 +11587,6 @@ static JSValue loc_get_href(JSContext *ctx, JSValueConst this_val)
 	nsurl *url = NULL;
 	JSValue r;
 
-	(void)this_val;
 	if (page != NULL) {
 		lwc_string *frag = page_fragment(thread);
 		nsurl *with = NULL;
@@ -11589,14 +11628,23 @@ static JSValue loc_get_href(JSContext *ctx, JSValueConst this_val)
 	return r;
 }
 
+static JSValue loc_get_href(JSContext *ctx, JSValueConst this_val)
+{
+	if (!is_location(ctx, this_val))
+		return JS_ThrowTypeError(ctx, "Illegal invocation");
+	return page_href(ctx);
+}
+
 static JSValue loc_set_href(JSContext *ctx, JSValueConst this_val, JSValueConst v)
 {
 	C_WHERE;
 	jsthread *thread = JS_GetContextOpaque(ctx);
-	const char *s = JS_ToCString(ctx, v);
+	const char *s;
 	JSValue r;
 
-	(void)this_val;
+	if (!is_location(ctx, this_val))
+		return JS_ThrowTypeError(ctx, "Illegal invocation");
+	s = JS_ToCString(ctx, v);
 	r = win_navigate(ctx, thread, s);
 	if (s) JS_FreeCString(ctx, s);
 	return r;
@@ -11619,7 +11667,8 @@ static JSValue win_get_location(JSContext *ctx, JSValueConst this_val)
 	C_WHERE;
 	jsthread *thread = JS_GetContextOpaque(ctx);
 
-	(void)this_val;
+	if (!has_location(ctx, this_val))
+		return JS_ThrowTypeError(ctx, "Illegal invocation");
 	if (thread == NULL) {
 		/* a removed iframe's window still has its location */
 		return JS_GetClassProto(ctx, left_class_id);
@@ -13830,7 +13879,8 @@ static JSValue win_set_location(JSContext *ctx, JSValueConst this_val,
 	const char *s;
 	JSValue r;
 
-	(void)this_val;
+	if (!has_location(ctx, this_val))
+		return JS_ThrowTypeError(ctx, "Illegal invocation");
 	/*
 	 * An object is what the page gets back from the getter, so
 	 * "location = location" must not be read as a URL.
@@ -13873,7 +13923,8 @@ static JSValue loc_assign(JSContext *ctx, JSValueConst this_val,
 	const char *s;
 	JSValue r;
 
-	(void)this_val;
+	if (!is_location(ctx, this_val))
+		return JS_ThrowTypeError(ctx, "Illegal invocation");
 	if (argc < 1) return JS_UNDEFINED;
 	s = JS_ToCString(ctx, argv[0]);
 	r = win_navigate(ctx, thread, s);
@@ -19572,7 +19623,9 @@ static JSValue win_get_event(JSContext *ctx, JSValueConst this_val)
 {
 	jsthread *thread = JS_GetContextOpaque(ctx);
 
-	(void)this_val;
+	if (JS_IsObject(this_val) ? !JS_IsWindow(ctx, this_val) :
+	    !JS_IsUndefined(this_val) && !JS_IsNull(this_val))
+		return JS_ThrowTypeError(ctx, "Illegal invocation");
 	return thread != NULL ? JS_DupValue(ctx, thread->cur_event) :
 			JS_UNDEFINED;
 }
@@ -19582,7 +19635,9 @@ static JSValue win_set_event(JSContext *ctx, JSValueConst this_val,
 {
 	JSValue global = JS_GetGlobalObject(ctx);
 
-	(void)this_val;
+	if (JS_IsObject(this_val) ? !JS_IsWindow(ctx, this_val) :
+	    !JS_IsUndefined(this_val) && !JS_IsNull(this_val))
+		return JS_ThrowTypeError(ctx, "Illegal invocation");
 	JS_DefinePropertyValueStr(ctx, global, "event", JS_DupValue(ctx, v),
 				  JS_PROP_C_W_E);
 	JS_FreeValue(ctx, global);
@@ -39321,7 +39376,7 @@ static void leave_location(jsthread *thread)
 	v = JS_GetPropertyStr(ctx, thread->natives, "__vitaHref");
 	if (!JS_IsString(v)) {
 		JS_SetPropertyStr(ctx, thread->natives, "__vitaHref",
-				  loc_get_href(ctx, JS_UNDEFINED));
+				  page_href(ctx));
 	}
 	JS_FreeValue(ctx, v);
 	JS_SetPropertyStr(ctx, thread->natives, "__vitaGone",

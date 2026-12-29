@@ -1404,8 +1404,13 @@ function hashChanged(from,to){
  if(!d||!d.get)d=Object.getOwnPropertyDescriptor(
   Object.getPrototypeOf(location)||{},'href');
  if(!d||!d.get||!d.set)return;
+ /* another window's location, whose own answers for it */
+ function elsewhere(o){
+  if(o===location)return false;
+  if(!o||typeof o!=='object'||Object.prototype.toString.call(o)!=='[object Location]')throw new TypeError('Illegal invocation');
+  return true;}
  Object.defineProperty(location,'href',{configurable:true,
-  get:function(){return NV.__vitaHref||d.get.call(location);},
+  get:function(){return elsewhere(this)?this.href:NV.__vitaHref||d.get.call(location);},
   set:function(v){
    var abs;
    try{abs=new URL(String(v),NV.__vitaHref||d.get.call(location)).href;}
@@ -1417,6 +1422,7 @@ function hashChanged(from,to){
   var f=location[k];
   if(typeof f!=='function')return;
   Object.defineProperty(location,k,{configurable:true,writable:true,value:function(v){
+   if(elsewhere(this))return this[k](v);
    var abs,h=location.href;
    try{abs=new URL(docQuery(v),D.baseURI||h).href;}catch(e){abs='';}
    if(abs&&sameDocFragment(h,abs)){goTo(abs,k==='replace');return;}
@@ -9147,7 +9153,7 @@ Object.defineProperty(P,'sheet',{configurable:true,get:function(){return null;}}
  Object.defineProperties(W,{
   /* a frame taken out of its document has nothing around it, from that
      moment on */
-  closed:{configurable:true,enumerable:true,get:frameGone},
+  closed:{configurable:true,enumerable:true,get:function(){return frameGone();}},
   parent:{configurable:true,enumerable:true,get:function(){
    if(frameGone())return null;
    var p=call(NP);return p?view(p):W;},
