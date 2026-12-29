@@ -9752,6 +9752,7 @@ static JSValue win_vita_fetch_sync(JSContext *ctx, JSValueConst this_val,
 	jsthread *thread = JS_GetContextOpaque(ctx);
 	struct sync_body body = { NULL, 0, 0, false };
 	const char *url;
+	nsurl *at = NULL;
 	CURL *c;
 	CURLcode rc;
 	long status = 0;
@@ -9776,6 +9777,8 @@ static JSValue win_vita_fetch_sync(JSContext *ctx, JSValueConst this_val,
 		return JS_NULL;
 	}
 	t0 = now_ms();
+	if (nsurl_create(url, &at) != NSERROR_OK)
+		at = NULL;
 	curl_easy_setopt(c, CURLOPT_URL, url);
 	curl_easy_setopt(c, CURLOPT_HTTPGET, 1L);
 	curl_easy_setopt(c, CURLOPT_FOLLOWLOCATION, 1L);
@@ -9783,7 +9786,9 @@ static JSValue win_vita_fetch_sync(JSContext *ctx, JSValueConst this_val,
 	curl_easy_setopt(c, CURLOPT_TIMEOUT, 20L);
 	curl_easy_setopt(c, CURLOPT_NOSIGNAL, 1L);
 	curl_easy_setopt(c, CURLOPT_ACCEPT_ENCODING, "");
-	curl_easy_setopt(c, CURLOPT_USERAGENT, user_agent_string());
+	curl_easy_setopt(c, CURLOPT_USERAGENT, user_agent_string_for(at));
+	if (at != NULL)
+		nsurl_unref(at);
 	curl_easy_setopt(c, CURLOPT_WRITEFUNCTION, sync_write);
 	curl_easy_setopt(c, CURLOPT_WRITEDATA, &body);
 	curl_easy_setopt(c, CURLOPT_PRIVATE, NULL);
@@ -14098,6 +14103,13 @@ static bool is_navigator(JSContext *ctx, JSValueConst v)
 	return has;
 }
 
+/** What a page is told this browser is called: what its own requests say. */
+static const char *page_user_agent(jsthread *thread)
+{
+	return user_agent_string_for(thread != NULL && thread->htmlc != NULL ?
+			own_address(thread) : NULL);
+}
+
 static JSValue nav_get_user_agent(JSContext *ctx, JSValueConst this_val)
 {
 	C_WHERE;
@@ -14113,7 +14125,7 @@ static JSValue nav_get_user_agent(JSContext *ctx, JSValueConst this_val)
 		}
 		return JS_NewString(ctx, ha_modern_ua);
 	}
-	return JS_NewString(ctx, user_agent_string());
+	return JS_NewString(ctx, page_user_agent(thread));
 }
 
 /* the platform the user agent names: Chrome for Android's while the
@@ -14122,8 +14134,10 @@ static JSValue nav_get_platform(JSContext *ctx, JSValueConst this_val)
 {
 	if (!is_navigator(ctx, this_val))
 		return JS_ThrowTypeError(ctx, "Illegal invocation");
-	return JS_NewString(ctx, nsoption_bool(request_mobile_sites) ?
-			    "Linux armv8l" : "PlayStation Vita");
+	return JS_NewString(ctx, nsoption_bool(request_mobile_sites) &&
+			strstr(page_user_agent(JS_GetContextOpaque(ctx)),
+			       "Android") != NULL ?
+			"Linux armv8l" : "PlayStation Vita");
 }
 
 static const JSCFunctionListEntry navigator_proto[] = {
