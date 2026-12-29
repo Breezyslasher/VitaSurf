@@ -1,0 +1,22 @@
+<!DOCTYPE html>
+<!-- What the pointer media features say: a finger first, which is coarse and
+     does not hover, and beside it pointer mode's pointer, which is fine and
+     does. The any- ones are of both, as Media Queries 4 has them. -->
+<html><head><title>pointers</title>
+<style>
+i { display: block; width: 10px; height: 1px }
+@media (any-pointer: fine) and (any-pointer: coarse) and (any-hover: hover) { i { width: 100px } }
+@media (any-hover: none), (any-pointer: none), (pointer: fine), (hover: hover) { i { width: 50px } }
+</style></head><body><i></i><script>
+var want = {'pointer: coarse': true, 'pointer: fine': false, 'hover: none': true, 'hover: hover': false,
+  'any-pointer: coarse': true, 'any-pointer: fine': true, 'any-pointer: none': false, 'any-pointer': true,
+  'any-hover: hover': true, 'any-hover: none': false, 'any-hover': true, 'hover': false};
+for (var q in want) {
+  var got = matchMedia('(' + q + ')').matches;
+  console.log((got === want[q] ? 'PASS ' : 'FAIL ') + q + ' is ' + got);
+}
+onload = function () {
+  var w = document.querySelector('i').getBoundingClientRect().width;
+  console.log((w === 100 ? 'PASS' : 'FAIL') + ' the style sheet agrees: ' + w);
+};
+</script></body></html>

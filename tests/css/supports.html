@@ -31,23 +31,19 @@ div { width: 10px; height: 10px; }
 @media (min-color: 8) { .l { width: 100px; } }
 @media (forced-colors: active) { .m { width: 100px; } }
 @media (scripting: enabled) { .n { width: 100px; } }
-/* a finger first, and pointer mode's pointer beside it: any- is of both */
-@media (any-pointer: fine) and (any-pointer: coarse) { .p { width: 100px; } }
-@media (any-hover: hover) and (any-pointer) { .q { width: 100px; } }
-@media (any-hover: none), (any-pointer: none), (pointer: fine) { .q { width: 50px; } }
 </style>
 </head>
 <body>
 <div class="a"></div><div class="b"></div><div class="c"></div><div class="d"></div>
 <div class="e"></div><div class="f"></div><div class="g"></div><div class="h"></div>
 <div class="i"></div><div class="j"></div><div class="k"></div><div class="l"></div>
-<div class="m"></div><div class="n"></div><div class="p"></div><div class="q"></div>
+<div class="m"></div><div class="n"></div>
 <pre id="out"></pre>
 <script>
 var o = document.getElementById('out');
 function T(n, v){ o.textContent += 'XX ' + n + ': ' + v + '\n';
   try { console.log('XX ' + n + ': ' + v); } catch (e) {} }
-var want = { a: 100, b: 50, c: 100, d: 100, e: 100, f: 10, g: 100, h: 100, i: 100, j: 100, k: 50, l: 100, m: 10, n: 100, p: 100, q: 100 };
+var want = { a: 100, b: 50, c: 100, d: 100, e: 100, f: 10, g: 100, h: 100, i: 100, j: 100, k: 50, l: 100, m: 10, n: 100 };
 window.addEventListener('load', function(){ setTimeout(function(){
   for (var k in want) {
     var w = Math.round(document.querySelector('.' + k).getBoundingClientRect().width);
