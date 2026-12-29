@@ -1040,3 +1040,74 @@ browser's own time went; they overlap and leave out waiting for the network.
   4.2 MB of script over 122 requests, from 2.9 MB over 72; eBay 1.3 MB of script
   from 0.9; BBC 5.5 MB from 4.7. Whether that is all of it is not known.
 - **Script** is the largest part of nearly every site over 20 seconds.
+
+## The site test on f5856f8 (hardware, 2026-12-28)
+
+Build `f5856f8`, 27 sites one after the other, 60 seconds each at most.
+
+| Loaded | Median | Within 20 s | Did not finish in 60 s |
+|:---:|:---:|:---:|:---:|
+| **26 of 27** | **17.1 s** | **15** | **1** |
+
+This run is no faster than the one of 24 December it is set beside. Of the 25 sites that
+loaded in both, eight are more than half a second faster and fourteen slower: 506 seconds
+in all, from 478, and a median of 15.5, from 14.5. Some of that is what the sites sent.
+What of it is the browser is being looked for, site by site.
+
+**Settings:** the cache was off and the JIT on in both. The cache stays off for these tests
+from now on, so that every load timed is a first visit: every file fetched, every script
+compiled. The verbose log was on in this run, and may not have been in the other.
+
+Seconds, fastest first. "Before" is build `8581789` on 24 December, with the JIT on.
+Each block of a bar is 4 seconds, so five blocks is the goal. The last five columns are
+where the browser's own time went; they overlap and leave out waiting for the network.
+
+| Site | Load (s) | | Before (s) | Change | Script | Styles | Layout | CSS | Drawing |
+|:---|---:|:---|---:|---:|---:|---:|---:|---:|---:|
+| stackoverflow.com | **1.4** | `█` | 1.3 | +0.1 | 0.0 | 0.1 | 0.0 | 0.0 | 0.0 |
+| fandom.com | **1.5** | `█` | 2.2 | -0.7 | 0.0 | 0.0 | 0.0 | 0.0 | 0.3 |
+| x.com | **3.1** | `█` | 2.3 | +0.8 | 0.5 | 0.4 | 0.1 | 0.5 | 0.2 |
+| espn.com | **7.2** | `██` | 9.3 | -2.1 | 2.5 | 0.5 | 0.3 | 1.6 | 0.3 |
+| weather.com | **8.3** | `██` | 24.5 | -16.2 | 2.8 | 0.6 | 0.2 | 0.5 | 1.7 |
+| youtube.com | **10.1** | `███` | 10.4 | -0.3 | 2.3 | 0.2 | 0.0 | 0.3 | 0.2 |
+| wikipedia.org | **10.8** | `███` | 10.8 | +0.0 | 1.1 | 3.5 | 1.8 | 0.1 | 0.1 |
+| apple.com | **10.9** | `███` | 8.8 | +2.1 | 7.5 | 0.9 | 0.3 | 0.7 | 0.3 |
+| target.com | **11.5** | `███` | 10.7 | +0.8 | 1.7 | 0.8 | 0.4 | 0.5 | 0.5 |
+| medium.com | **13.2** | `███` | 12.5 | +0.7 | 8.0 | 0.1 | 0.0 | 0.1 | 0.0 |
+| github.com | **13.4** | `███` | 15.0 | -1.6 | 3.9 | 1.3 | 0.4 | 1.4 | 0.1 |
+| amazon.com | **13.5** | `███` | 11.2 | +2.3 | 8.5 | 1.9 | 0.4 | 0.9 | 1.0 |
+| open.spotify.com | **15.5** | `████` | 11.2 | +4.3 | 8.2 | 0.9 | 0.4 | 0.2 | 0.3 |
+| yahoo.com | **18.6** | `█████` | 16.6 | +2.0 | 6.1 | 0.9 | 0.8 | 1.1 | 1.2 |
+| washingtonpost.com | **19.9** | `█████` | 14.5 | +5.4 | 8.7 | 0.7 | 0.4 | 0.4 | 1.5 |
+| duckduckgo.com | **21.5** | `█████` | 15.7 | +5.8 | 9.8 | 4.3 | 1.9 | 0.2 | 0.9 |
+| old.reddit.com | **23.6** | `██████` | 8.6 | +15.0 | 11.3 | 1.0 | 0.2 | 1.1 | 0.8 |
+| nytimes.com | **24.8** | `██████` | 28.4 | -3.6 | 11.5 | 4.0 | 1.3 | 0.8 | 0.3 |
+| pinterest.com | **26.4** | `███████` | 27.1 | -0.7 | 16.4 | 0.6 | 0.2 | 0.9 | 0.2 |
+| reddit.com | **27.8** | `███████` | 31.7 | -3.9 | 13.4 | 3.4 | 0.4 | 1.3 | 0.6 |
+| theguardian.com | **31.8** | `████████` | 29.9 | +1.9 | 11.7 | 7.4 | 3.2 | 1.4 | 1.2 |
+| theverge.com | **35.8** | `█████████` | over 60 |  | 21.4 | 1.0 | 0.6 | 0.4 | 2.1 |
+| ebay.com | **38.8** | `██████████` | 40.0 | -1.2 | 26.0 | 2.7 | 1.3 | 0.7 | 1.9 |
+| npr.org | **44.9** | `███████████` | 36.5 | +8.4 | 23.1 | 3.9 | 1.4 | 1.9 | 0.2 |
+| bbc.com | **49.5** | `████████████` | 46.2 | +3.3 | 35.1 | 0.7 | 1.4 | 0.5 | 0.4 |
+| twitch.tv | **57.8** | `██████████████` | 52.7 | +5.1 | 23.6 | 0.3 | 0.1 | 0.2 | 0.4 |
+| cnn.com | over 60 | `███████████████` | 53.8 |  |  |  |  |  |  |
+
+**What stands out**
+
+- **CNN** read its style sheets in 3.7 seconds, from 8.7 in run 19, for the same 43,000 rules: each
+  is put in its place without passing the others. It still does not finish: one job of
+  its own script, working through economy figures, ran 28 seconds before it was stopped.
+- **eBay** is ten seconds faster than in run 19. Its page is built again once for changes, from three
+  times: a hidden icon no longer does it, and 1,917 changes went in in 0.27 seconds. The
+  tracking script that read text over and over is no longer among what took longest.
+- **weather.com and Medium** sent much less script this time (weather.com ran 2.8
+  seconds of it, from 21.8 in run 19). That is the sites, not the browser.
+- **DuckDuckGo** paid for the page before it: the Wikipedia article just left was still
+  being styled and built, some 5 seconds of work that nobody would see, on the one thread
+  the search needed. A page being left now waits (after this build).
+- **old.reddit, NPR, The Washington Post, Twitch and Spotify** are 4 to 15 seconds slower
+  than on 24 December. old.reddit, which now goes to a sign-in page, ran 11.3 seconds of
+  script, from 3.1: 3.0 of them set up the frames and workers it makes, and 1.8 went
+  through all the page's style rules again for each component it added. The second is put
+  right after this build. The others are not explained yet.
+- **Script** is still the largest part of nearly every site over 20 seconds.

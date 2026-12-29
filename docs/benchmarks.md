@@ -4,82 +4,78 @@ How long pages take on a real PS Vita, over home Wi-Fi. The goal is every page
 loaded and usable in under 20 seconds. Each older run, with what was learnt from
 it, is in [benchmarks-history.md](benchmarks-history.md).
 
-- [Latest run](#latest-run-28-december-2026-third-run)
+- [Latest run](#latest-run-28-december-2026-fourth-run)
 - [Over time](#over-time)
 - [Site by site](#site-by-site)
 - [YouTube video](#youtube-video)
 - [Against Sony's browser](#against-sonys-browser)
 - [How it is measured](#how-it-is-measured)
 
-## Latest run: 28 December 2026, third run
+## Latest run: 28 December 2026, fourth run
 
-Build `f5856f8`, 27 sites one after the other, 60 seconds each at most.
+Build `22bb8aa`, 27 sites one after the other, 60 seconds each at most.
 
 | Loaded | Median | Within 20 s | Did not finish in 60 s |
 |:---:|:---:|:---:|:---:|
-| **26 of 27** | **17.1 s** | **15** | **1** |
+| **26 of 27** | **16.2 s** | **14** | **1** |
 
-This run is no faster than the one of 24 December it is set beside. Of the 25 sites that
-loaded in both, eight are more than half a second faster and fourteen slower: 506 seconds
-in all, from 478, and a median of 15.5, from 14.5. Some of that is what the sites sent.
-What of it is the browser is being looked for, site by site.
+Of the 26 sites that loaded in both runs, 14 are more than half a second faster than in
+the run before and eight are slower. In all they took longer, 594 seconds from 542:
+weather.com, Medium and The Verge took 86 more between them, and the rest 34 less.
 
-**Settings:** the cache was off and the JIT on in both. The cache stays off for these tests
-from now on, so that every load timed is a first visit: every file fetched, every script
-compiled. The verbose log was on in this run, and may not have been in the other.
+**Settings:** the cache off, as it is for every speed test now, and the JIT and the verbose
+log on, in both runs.
 
-Seconds, fastest first. "Before" is build `8581789` on 24 December, with the JIT on.
-Each block of a bar is 4 seconds, so five blocks is the goal. The last five columns are
-where the browser's own time went; they overlap and leave out waiting for the network.
+Seconds, fastest first. "Before" is build `f5856f8`, the same day. Each block of a bar is
+4 seconds, so five blocks is the goal. The last five columns are where the browser's own
+time went; they overlap and leave out waiting for the network.
 
 | Site | Load (s) | | Before (s) | Change | Script | Styles | Layout | CSS | Drawing |
 |:---|---:|:---|---:|---:|---:|---:|---:|---:|---:|
-| stackoverflow.com | **1.4** | `█` | 1.3 | +0.1 | 0.0 | 0.1 | 0.0 | 0.0 | 0.0 |
-| fandom.com | **1.5** | `█` | 2.2 | -0.7 | 0.0 | 0.0 | 0.0 | 0.0 | 0.3 |
-| x.com | **3.1** | `█` | 2.3 | +0.8 | 0.5 | 0.4 | 0.1 | 0.5 | 0.2 |
-| espn.com | **7.2** | `██` | 9.3 | -2.1 | 2.5 | 0.5 | 0.3 | 1.6 | 0.3 |
-| weather.com | **8.3** | `██` | 24.5 | -16.2 | 2.8 | 0.6 | 0.2 | 0.5 | 1.7 |
-| youtube.com | **10.1** | `███` | 10.4 | -0.3 | 2.3 | 0.2 | 0.0 | 0.3 | 0.2 |
-| wikipedia.org | **10.8** | `███` | 10.8 | +0.0 | 1.1 | 3.5 | 1.8 | 0.1 | 0.1 |
-| apple.com | **10.9** | `███` | 8.8 | +2.1 | 7.5 | 0.9 | 0.3 | 0.7 | 0.3 |
-| target.com | **11.5** | `███` | 10.7 | +0.8 | 1.7 | 0.8 | 0.4 | 0.5 | 0.5 |
-| medium.com | **13.2** | `███` | 12.5 | +0.7 | 8.0 | 0.1 | 0.0 | 0.1 | 0.0 |
-| github.com | **13.4** | `███` | 15.0 | -1.6 | 3.9 | 1.3 | 0.4 | 1.4 | 0.1 |
-| amazon.com | **13.5** | `███` | 11.2 | +2.3 | 8.5 | 1.9 | 0.4 | 0.9 | 1.0 |
-| open.spotify.com | **15.5** | `████` | 11.2 | +4.3 | 8.2 | 0.9 | 0.4 | 0.2 | 0.3 |
-| yahoo.com | **18.6** | `█████` | 16.6 | +2.0 | 6.1 | 0.9 | 0.8 | 1.1 | 1.2 |
-| washingtonpost.com | **19.9** | `█████` | 14.5 | +5.4 | 8.7 | 0.7 | 0.4 | 0.4 | 1.5 |
-| duckduckgo.com | **21.5** | `█████` | 15.7 | +5.8 | 9.8 | 4.3 | 1.9 | 0.2 | 0.9 |
-| old.reddit.com | **23.6** | `██████` | 8.6 | +15.0 | 11.3 | 1.0 | 0.2 | 1.1 | 0.8 |
-| nytimes.com | **24.8** | `██████` | 28.4 | -3.6 | 11.5 | 4.0 | 1.3 | 0.8 | 0.3 |
-| pinterest.com | **26.4** | `███████` | 27.1 | -0.7 | 16.4 | 0.6 | 0.2 | 0.9 | 0.2 |
-| reddit.com | **27.8** | `███████` | 31.7 | -3.9 | 13.4 | 3.4 | 0.4 | 1.3 | 0.6 |
-| theguardian.com | **31.8** | `████████` | 29.9 | +1.9 | 11.7 | 7.4 | 3.2 | 1.4 | 1.2 |
-| theverge.com | **35.8** | `█████████` | over 60 |  | 21.4 | 1.0 | 0.6 | 0.4 | 2.1 |
-| ebay.com | **38.8** | `██████████` | 40.0 | -1.2 | 26.0 | 2.7 | 1.3 | 0.7 | 1.9 |
-| npr.org | **44.9** | `███████████` | 36.5 | +8.4 | 23.1 | 3.9 | 1.4 | 1.9 | 0.2 |
-| bbc.com | **49.5** | `████████████` | 46.2 | +3.3 | 35.1 | 0.7 | 1.4 | 0.5 | 0.4 |
-| twitch.tv | **57.8** | `██████████████` | 52.7 | +5.1 | 23.6 | 0.3 | 0.1 | 0.2 | 0.4 |
-| cnn.com | over 60 | `███████████████` | 53.8 |  |  |  |  |  |  |
+| stackoverflow.com | **1.4** | `█` | 1.4 | 0.0 | 0.0 | 0.0 | 0.0 | 0.0 | 0.0 |
+| fandom.com | **2.1** | `█` | 1.5 | +0.6 | 0.3 | 0.2 | 0.0 | 0.0 | 0.4 |
+| x.com | **2.1** | `█` | 3.1 | -1.0 | 0.2 | 0.2 | 0.0 | 0.5 | 0.1 |
+| espn.com | **6.8** | `██` | 7.2 | -0.4 | 2.1 | 0.5 | 0.2 | 1.4 | 0.2 |
+| youtube.com | **9.4** | `██` | 10.1 | -0.7 | 2.9 | 0.3 | 0.1 | 0.3 | 0.2 |
+| apple.com | **10.1** | `███` | 10.9 | -0.8 | 7.5 | 0.9 | 0.3 | 0.5 | 0.4 |
+| target.com | **10.4** | `███` | 11.5 | -1.1 | 1.6 | 0.9 | 0.4 | 0.6 | 0.4 |
+| wikipedia.org | **10.8** | `███` | 10.8 | 0.0 | 1.1 | 3.5 | 1.7 | 0.1 | 0.1 |
+| amazon.com | **13.9** | `███` | 13.5 | +0.4 | 8.6 | 2.1 | 0.4 | 0.9 | 1.2 |
+| github.com | **14.0** | `████` | 13.4 | +0.6 | 4.2 | 1.5 | 0.3 | 1.3 | 0.1 |
+| duckduckgo.com | **15.2** | `████` | 21.5 | -6.3 | 9.1 | 1.7 | 0.7 | 0.2 | 1.0 |
+| washingtonpost.com | **15.8** | `████` | 19.9 | -4.1 | 7.8 | 0.5 | 0.3 | 0.3 | 0.4 |
+| open.spotify.com | **16.1** | `████` | 15.5 | +0.6 | 8.7 | 0.9 | 0.4 | 0.2 | 0.3 |
+| yahoo.com | **16.3** | `████` | 18.6 | -2.3 | 6.5 | 1.6 | 0.8 | 0.8 | 0.7 |
+| nytimes.com | **23.6** | `██████` | 24.8 | -1.2 | 9.7 | 4.5 | 1.3 | 0.9 | 0.3 |
+| pinterest.com | **23.9** | `██████` | 26.4 | -2.5 | 15.3 | 0.6 | 0.2 | 0.8 | 0.1 |
+| reddit.com | **27.1** | `███████` | 27.8 | -0.7 | 13.7 | 4.0 | 0.3 | 1.2 | 0.6 |
+| theguardian.com | **28.8** | `███████` | 31.8 | -3.0 | 12.0 | 5.6 | 3.1 | 1.4 | 0.6 |
+| old.reddit.com | **29.4** | `███████` | 23.6 | +5.8 | 8.7 | 0.9 | 0.2 | 1.0 | 0.5 |
+| bbc.com | **34.5** | `█████████` | 49.5 | -15.0 | 22.3 | 0.8 | 1.3 | 0.4 | 0.4 |
+| medium.com | **36.8** | `█████████` | 13.2 | +23.6 | 10.4 | 0.1 | 0.1 | 0.1 | 0.1 |
+| ebay.com | **43.6** | `███████████` | 38.8 | +4.8 | 29.6 | 2.6 | 1.8 | 0.8 | 2.1 |
+| npr.org | **44.1** | `███████████` | 44.9 | -0.8 | 22.2 | 2.6 | 1.3 | 2.1 | 0.2 |
+| twitch.tv | **50.6** | `█████████████` | 57.8 | -7.2 | 21.5 | 0.1 | 0.1 | 0.1 | 0.3 |
+| weather.com | **51.7** | `█████████████` | 8.3 | +43.4 | 16.1 | 1.0 | 0.8 | 0.8 | 3.8 |
+| theverge.com | **55.1** | `██████████████` | 35.8 | +19.3 | 33.0 | 1.8 | 0.8 | 0.6 | 3.4 |
+| cnn.com | over 60 | `███████████████` | over 60 |  |  |  |  |  |  |
 
 **What stands out**
 
-- **CNN** read its style sheets in 3.7 seconds, from 8.7 in run 19, for the same 43,000 rules: each
-  is put in its place without passing the others. It still does not finish: one job of
-  its own script, working through economy figures, ran 28 seconds before it was stopped.
-- **eBay** is ten seconds faster than in run 19. Its page is built again once for changes, from three
-  times: a hidden icon no longer does it, and 1,917 changes went in in 0.27 seconds. The
-  tracking script that read text over and over is no longer among what took longest.
-- **weather.com and Medium** sent much less script this time (weather.com ran 2.8
-  seconds of it, from 21.8 in run 19). That is the sites, not the browser.
-- **DuckDuckGo** paid for the page before it: the Wikipedia article just left was still
-  being styled and built, some 5 seconds of work that nobody would see, on the one thread
-  the search needed. A page being left now waits (after this build).
-- **old.reddit, NPR, The Washington Post, Twitch and Spotify** are 4 to 15 seconds slower
-  than on 24 December. old.reddit, which now goes to a sign-in page, ran 11.3 seconds of
-  script, from 3.1: 3.0 of them set up the frames and workers it makes, and 1.8 went
-  through all the page's style rules again for each component it added. The second is put
-  right after this build. The others are not explained yet.
+- **DuckDuckGo** is 6 seconds faster: the Wikipedia article before it is no longer styled
+  and built behind it.
+- **old.reddit's** sign-in page went through its style rules 26 times in 0.2 seconds, from
+  82 times in 1.8. It loaded later all the same; its script took 2.6 seconds less, so what
+  it waited for was not the browser's own work.
+- **Medium** took 18 seconds in one stretch to put an answer from its server into Apollo,
+  a library that keeps a site's data. In the run before, the answer came once the load had
+  been counted as done, and the test went on to the next site partway through.
+- **weather.com and The Verge** swing with the advertisements they send: weather.com took
+  59, 8 and 52 seconds in three runs of one day.
+- **NPR** runs a check for bots for 9 seconds. It hashes its own half a million characters
+  with a dozen function calls for each.
+- **BBC** is 15 seconds faster and ran 13 seconds less script. Nothing in this build
+  explains that much, so it is likely what the site sent.
 - **Script** is still the largest part of nearly every site over 20 seconds.
 
 ## Over time
@@ -91,15 +87,16 @@ seconds; the red line is the 20 second goal.
 %%{init: {"themeVariables": {"xyChart": {"plotColorPalette": "#4c8bf5, #e5534b"}}}}%%
 xychart-beta
     title "Median load time, run by run"
-    x-axis ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20"]
+    x-axis ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21"]
     y-axis "Seconds" 0 --> 25
-    bar [23.5, 20.4, 12.7, 12.9, 14.4, 14.2, 12.9, 14.7, 13.9, 14.9, 13.9, 14.4, 16.4, 13.5, 14.4, 13.7, 14.9, 16.1, 19.1, 17.1]
-    line [20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20]
+    bar [23.5, 20.4, 12.7, 12.9, 14.4, 14.2, 12.9, 14.7, 13.9, 14.9, 13.9, 14.4, 16.4, 13.5, 14.4, 13.7, 14.9, 16.1, 19.1, 17.1, 16.2]
+    line [20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20]
 ```
 
 | Run | Build | Date (2026) | Loaded, of 27 | Median (s) | Within 20 s |
 |---:|:---|:---|---:|---:|---:|
-| **20** | **f5856f8** | **28 Dec** | **26** | **17.1** | **15** |
+| **21** | **22bb8aa** | **28 Dec** | **26** | **16.2** | **14** |
+| 20 | f5856f8 | 28 Dec | 26 | 17.1 | 15 |
 | 19 | a1d68be | 28 Dec | 26 | 19.1 | 13 |
 | 18 | bd281e8 | 28 Dec | 22 | 16.1 | 13 |
 | 17 | 8581789 | 24 Dec | 27 | 14.9 | 16 |
@@ -121,8 +118,8 @@ xychart-beta
 | 1 | 762 | 17 Oct | 19 | 23.5 | 6 |
 
 One run says little about one site: what a site sends, and in what order, changes
-from run to run. Runs 18 and 19 had the cache and the JIT on, 20 the JIT alone and the
-rest neither; two builds were run a second time with the JIT on, which made no page
+from run to run. Runs 18 and 19 had the cache and the JIT on, 20 and 21 the JIT alone
+and the rest neither; two builds were run a second time with the JIT on, which made no page
 faster beyond what runs differ by (see the history). The medians are of the sites that loaded.
 
 ## Site by site
@@ -132,33 +129,33 @@ finish as over 60 seconds. "Finished" counts every run the site was in.
 
 | Site | Latest (s) | Usual (s) | Best (s) | Finished |
 |:---|---:|---:|---:|---:|
-| stackoverflow.com | 1.4 | 1.3 | 1.2 | 24 of 24 |
-| fandom.com | 1.5 | 2.0 | 1.0 | 23 of 23 |
-| x.com | 3.1 | 2.5 | 1.8 | 23 of 23 |
-| old.reddit.com | 23.6 | 7.9 | 4.5 | 24 of 24 |
-| espn.com | 7.2 | 9.2 | 7.2 | 24 of 24 |
-| apple.com | 10.9 | 10.6 | 8.7 | 23 of 24 |
-| target.com | 11.5 | 10.8 | 9.7 | 23 of 23 |
-| wikipedia.org | 10.8 | 10.9 | 9.8 | 24 of 24 |
-| youtube.com | 10.1 | 11.2 | 6.2 | 24 of 24 |
-| amazon.com | 13.5 | 11.3 | 10.0 | 24 of 24 |
-| medium.com | 13.2 | 12.5 | 9.5 | 21 of 23 |
-| open.spotify.com | 15.5 | 12.5 | 10.7 | 23 of 23 |
-| github.com | 13.4 | 14.7 | 12.9 | 24 of 24 |
-| duckduckgo.com | 21.5 | 15.2 | 12.3 | 24 of 24 |
-| yahoo.com | 18.6 | 15.4 | 12.3 | 17 of 23 |
-| washingtonpost.com | 19.9 | 16.4 | 13.8 | 17 of 23 |
-| reddit.com | 27.8 | 18.9 | 5.7 | 22 of 24 |
-| weather.com | 8.3 | 23.8 | 6.0 | 20 of 23 |
-| pinterest.com | 26.4 | 27.4 | 22.5 | 22 of 23 |
-| nytimes.com | 24.8 | 27.6 | 21.6 | 22 of 24 |
-| theguardian.com | 31.8 | 28.6 | 13.7 | 24 of 24 |
-| ebay.com | 38.8 | 40.6 | 24.8 | 20 of 24 |
-| cnn.com | over 60 | 44.0 | 34.8 | 17 of 24 |
-| bbc.com | 49.5 | 45.6 | 25.3 | 19 of 24 |
-| npr.org | 44.9 | 48.3 | 34.3 | 19 of 24 |
-| twitch.tv | 57.8 | 50.7 | 15.4 | 15 of 23 |
-| theverge.com | 35.8 | over 60 | 25.0 | 5 of 23 |
+| stackoverflow.com | 1.4 | 1.3 | 1.2 | 25 of 25 |
+| fandom.com | 2.1 | 2.0 | 1.0 | 24 of 24 |
+| x.com | 2.1 | 2.5 | 1.8 | 24 of 24 |
+| old.reddit.com | 29.4 | 7.9 | 4.5 | 25 of 25 |
+| espn.com | 6.8 | 9.2 | 6.8 | 25 of 25 |
+| apple.com | 10.1 | 10.6 | 8.7 | 24 of 25 |
+| target.com | 10.4 | 10.8 | 9.7 | 24 of 24 |
+| wikipedia.org | 10.8 | 10.9 | 9.8 | 25 of 25 |
+| youtube.com | 9.4 | 11.2 | 6.2 | 25 of 25 |
+| amazon.com | 13.9 | 11.3 | 10.0 | 25 of 25 |
+| medium.com | 36.8 | 12.5 | 9.5 | 22 of 24 |
+| open.spotify.com | 16.1 | 12.5 | 10.7 | 24 of 24 |
+| github.com | 14.0 | 14.7 | 12.9 | 25 of 25 |
+| duckduckgo.com | 15.2 | 15.2 | 12.3 | 25 of 25 |
+| yahoo.com | 16.3 | 15.4 | 12.3 | 18 of 24 |
+| washingtonpost.com | 15.8 | 16.4 | 13.8 | 18 of 24 |
+| reddit.com | 27.1 | 18.9 | 5.7 | 23 of 25 |
+| weather.com | 51.7 | 23.8 | 6.0 | 21 of 24 |
+| pinterest.com | 23.9 | 27.4 | 22.5 | 23 of 24 |
+| nytimes.com | 23.6 | 27.6 | 21.6 | 23 of 25 |
+| theguardian.com | 28.8 | 28.6 | 13.7 | 25 of 25 |
+| ebay.com | 43.6 | 40.6 | 24.8 | 21 of 25 |
+| cnn.com | over 60 | 44.0 | 34.8 | 17 of 25 |
+| bbc.com | 34.5 | 45.6 | 25.3 | 20 of 25 |
+| npr.org | 44.1 | 48.3 | 34.3 | 20 of 25 |
+| twitch.tv | 50.6 | 50.7 | 15.4 | 16 of 24 |
+| theverge.com | 55.1 | over 60 | 25.0 | 6 of 24 |
 
 fandom.com, stackoverflow.com and x.com send this browser a check or a cut-down page,
 not the site itself, so their times say little.
