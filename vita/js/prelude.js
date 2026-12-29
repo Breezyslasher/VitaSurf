@@ -211,8 +211,8 @@ function scrollsPage(el){
  function own(e){var o=getComputedStyle(e).overflowY;return o!=='visible'&&o!=='clip';}
  return !(own(el)&&own(D.documentElement));}
 var BOXIDX={offsetWidth:2,offsetHeight:3,clientLeft:6,clientTop:7,scrollWidth:8,scrollHeight:9};
-Object.keys(BOXIDX).forEach(function(a){var i=BOXIDX[a];Object.defineProperty(P,a,{configurable:true,get:function(){return boxOf(this)[i];}});});
-['clientWidth','clientHeight'].forEach(function(a,n){Object.defineProperty(P,a,{configurable:true,get:function(){if(isViewportEl(this)){return viewport()[2+n];}return boxOf(this)[4+n];}});});
+Object.keys(BOXIDX).forEach(function(a){var i=BOXIDX[a];Object.defineProperty(P,a,{configurable:true,get:i<8?function(){return NV.__vitaBoxSide(this,i);}:function(){return boxOf(this)[i];}});});
+['clientWidth','clientHeight'].forEach(function(a,n){Object.defineProperty(P,a,{configurable:true,get:function(){if(isViewportEl(this)){return viewport()[2+n];}return NV.__vitaBoxSide(this,4+n);}});});
 /* offsetParent and the offsets from it, as CSSOM View has them, worked
    out natively: the nearest positioned ancestor, or a td, th or table
    for a static element, or the body (VitaSurf; it had been the body for
@@ -7388,12 +7388,17 @@ W.QuotaExceededError=QuotaExceededError;
  * had changed.
  */
 var WS_RE=/[ \t\r\n\f]/;
+/* the tokens found good, up to 2000: a page asks of the same few again and
+   again, and the expression was a fifth of an add() (VitaSurf) */
+var TOKEN_OK=Object.create(null),TOKEN_OK_N=0;
 function tokenCheck(t){
+ if(typeof t==='string'&&TOKEN_OK[t]===1)return t;
  t=String(t);
  if(t==='')throw new DOMException('The token provided must not be empty.','SyntaxError');
  if(WS_RE.test(t))throw new DOMException(
   'The token provided contains HTML space characters, which are not valid in tokens.',
   'InvalidCharacterError');
+ if(TOKEN_OK_N<2000){TOKEN_OK[t]=1;TOKEN_OK_N++;}
  return t;}
 /* The private fields are hidden: a page that walks an object and calls
  * what it finds would otherwise call the helpers. */
@@ -7466,11 +7471,23 @@ TokenList.prototype._w=function(t){
  /* a callback the write ran wrote it again: the indices follow what is
     there, as a list held across the write reads them */
  else if(this._e){this._sync();if(this._v!==undefined)this._v=now;}};
+/* What add() of what is there and remove() of what is not come to: the
+   attribute written again as it is, which observers hear of (VitaSurf).
+   False where its text is not what the list would be written as. */
+TokenList.prototype._again=function(l){
+ var was=this._ks;
+ if(!this._e||typeof was!=='string'||was===''||l.join(' ')!==was)return false;
+ OWN_SET.call(this._e,this._a,was);
+ if(OWN_GET.call(this._e,this._a)!==was)this._sync();
+ return true;};
 TokenList.prototype.item=function(i){
  var t=this._tok();i=Number(i)||0;return t[i]===undefined?null:t[i];};
 TokenList.prototype.contains=function(c){return this._tok().indexOf(String(c))>=0;};
 TokenList.prototype.add=function(){
  var i,t;
+ if(arguments.length===1){
+  t=this._tok();
+  if(t.indexOf(tokenCheck(arguments[0]))>=0&&this._again(t))return;}
  for(i=0;i<arguments.length;i++)tokenCheck(arguments[i]);
  t=this._t();
  for(i=0;i<arguments.length;i++){
@@ -7479,6 +7496,9 @@ TokenList.prototype.add=function(){
  this._w(t);};
 TokenList.prototype.remove=function(){
  var drop=[],i;
+ if(arguments.length===1){
+  i=this._tok();
+  if(i.indexOf(tokenCheck(arguments[0]))<0&&this._again(i))return;}
  for(i=0;i<arguments.length;i++)drop.push(tokenCheck(arguments[i]));
  this._w(this._t().filter(function(c){return drop.indexOf(c)<0;}));};
 TokenList.prototype.toggle=function(c,force){
@@ -16539,6 +16559,9 @@ function dataAttr(k){
    and lists the attributes itself and writes and removes them through
    these, the prelude's own setAttribute and removeAttribute; the proxy
    it replaced ran a trap in script for every read (VitaSurf) */
+/* the last of the layers around it: most names go past them all in C */
+P.setAttribute=NV.__vitaAttrGate(P.setAttribute);
+P.removeAttribute=NV.__vitaAttrGate(P.removeAttribute,true);delete NV.__vitaAttrGate;
 var DS_SET=P.setAttribute,DS_REMOVE=P.removeAttribute;
 NV.__vitaDatasetWrite=function(el,k,v){
  if(/-[a-z]/.test(k))throw new DOMException("Failed to set a named property '"+

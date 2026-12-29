@@ -14,6 +14,8 @@ Web storage is saved whole per origin a few hundred milliseconds after a change 
 
 Nothing waiting is lost or kept from another realm: a realm saves what it has waiting as it closes (`store_flush_thread` from `js_closethread`), which nothing did, as NetSurf fires no pagehide or unload, so a write made just before a page was left, frozen with its timer, was dropped; and before a realm reads the store every other open realm of its origin saves its own (`store_flush_origin` in `win_vita_store_load`, through `NV.__vitaStoreFlush`), so a same-origin frame made while its parent loads, or the page gone to next, reads what was written.
 
+A save is written by a compile thread (`store_write_begin`, `PC_WRITE_STORE` in `precompile.c`): YouTube's 236 to 326 KB took the page's 125 to 230 ms each, eight times as it loaded (yt-3, 7b4bd7f). `store_settle` waits for the one being written before a store is read, another is written or the browser ends; what is saved after `js_finalise` is written at once. One that fails is known at the next of those, and the store is then written whole again. `tests/storage/save-test.sh`.
+
 Each save is logged ("storage: N KB written in M ms") (`tests/storage/pending-writes.html`, run by hand: the scan does not cover `tests/storage`).
 
 ## The Cache API

@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<!-- setAttribute and removeAttribute go to the DOM at once for most names and
+     through more for some; both ways are to do the same. Chrome's answers. -->
+<html><head><title>attribute paths</title></head><body><div id=d></div><script>
+var d = document.getElementById('d');
+function is(name, f, want) {
+  var got; try { got = f(); } catch (e) { got = e.name; }
+  got = JSON.stringify(got); want = JSON.stringify(want);
+  console.log((got === want ? 'PASS ' : 'FAIL ') + name + (got === want ? '' : ': ' + got + ', not ' + want));
+}
+function set(n, v) { return function () { var e = document.createElement('p'); e.setAttribute(n, v); return e.outerHTML; }; }
+is('text', set('class', 'a b'), '<p class="a b"></p>');
+is('a number', set('data-n', 5), '<p data-n="5"></p>');
+is('null, undefined, true', function () { return [set('a', null)(), set('a', undefined)(), set('a', true)()]; },
+  ['<p a="null"></p>', '<p a="undefined"></p>', '<p a="true"></p>']);
+is('an object', set('a', { toString: function () { return 'o'; } }), '<p a="o"></p>');
+is('a symbol', set('a', Symbol()), 'TypeError');
+is('a name in capitals', set('DATA-Up', 'x'), '<p data-up="x"></p>');
+is('a name with a space', set('a b', 'x'), 'InvalidCharacterError');
+is('no name', set('', 'x'), 'InvalidCharacterError');
+is('odd but allowed', set(':x.y-z_1', 'x'), '<p :x.y-z_1="x"></p>');
+is('one argument', function () { d.setAttribute('a'); }, 'TypeError');
+is('none to take off', function () { d.removeAttribute(); }, 'TypeError');
+is('on what is no element', function () { d.setAttribute.call(document.createTextNode('x'), 'a', 'b'); }, 'TypeError');
+is('a handler', function () { d.setAttribute('onclick', 'window.hit=1'); d.click(); var h = window.hit; window.hit = 0;
+  d.removeAttribute('onclick'); d.click(); return [h, window.hit, d.onclick]; }, [1, 0, null]);
+is('what they are', function () { return [d.setAttribute.name, d.setAttribute.length, d.removeAttribute.name, d.removeAttribute.length,
+  String(d.setAttribute).replace(/\s+/g, ' '), d.setAttribute === Element.prototype.setAttribute]; },
+  ['setAttribute', 2, 'removeAttribute', 1, 'function setAttribute() { [native code] }', true]);
+is('a held attribute', function () { d.setAttribute('q', 1); var a = d.getAttributeNode('q'), m = d.attributes, n = m.length;
+  d.removeAttribute('q'); return [a.ownerElement, a.value, n - m.length, m.q === undefined]; }, [null, '1', 1, true]);
+is('a list of tokens', function () { d.className = ' a  b a'; d.classList.add('b'); var x = d.className; d.classList.remove('zz');
+  d.classList.add('c'); d.classList.remove('a'); return [x, d.className, d.classList.length, d.classList[1]]; }, ['a b', 'b c', 2, 'c']);
+is('tokens refused', function () { try { d.classList.add(''); } catch (e) { return e.name; } }, 'SyntaxError');
+is('and with a space', function () { d.classList.add('a b'); }, 'InvalidCharacterError');
+var seen = 0, o = new MutationObserver(function () {});
+o.observe(d, { attributes: true });
+is('observers hear of no change too', function () { d.classList.add('b'); d.classList.remove('nope'); d.setAttribute('class', 'b c');
+  return o.takeRecords().map(function (r) { return r.attributeName + r.oldValue; }); }, ['classnull', 'classnull', 'classnull']);
+is('a place', function () { d.style.cssText = 'position:absolute;left:10px;top:20px;width:30px;height:40px;border:1px solid;padding:2px;transform:translate(5px,5px)';
+  var r = d.getBoundingClientRect(); return [r.x, r.y, r.width, r.height, r.right, r instanceof DOMRect, d.offsetWidth, d.offsetHeight, d.clientWidth, d.clientHeight, d.clientLeft, d.clientTop]; },
+  [15, 25, 36, 46, 51, true, 36, 46, 34, 44, 1, 1]);
+is('of nothing drawn', function () { d.style.display = 'none'; var r = d.getBoundingClientRect(); return [r.x, r.width, r instanceof DOMRect, d.offsetWidth, d.clientHeight]; }, [0, 0, true, 0, 0]);
+</script></body></html>

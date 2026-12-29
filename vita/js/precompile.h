@@ -76,15 +76,23 @@ void precompile_forget(const char *url, size_t len, uint64_t hash);
  * once it is there the index is written to index_path, so that the page's
  * thread asks the card for nothing. With no path only those two are done, and
  * drop or index may be NULL. Data, drop and index are the thread's from here
- * on, and are freed there. One at a time; false if one is being written, or no
- * thread is to be had, and then nothing is taken.
+ * on, and are freed there. One of each kind at a time; false if one is being
+ * written, or no thread is to be had, and then nothing is taken.
  */
-bool precompile_write_file(const char *path, const void *head, size_t head_len,
+enum pc_write_kind {
+	PC_WRITE_SCRIPT,	/**< a compiled script and their index */
+	PC_WRITE_STORE,		/**< a site's storage and its index */
+	PC_WRITE_KINDS
+};
+bool precompile_write_file(enum pc_write_kind kind, const char *path,
+			   const void *head, size_t head_len,
 			   uint8_t *data, size_t len, char *drop,
 			   const char *index_path, char *index);
 /* 0 while it is being written, 1 once it is there, -1 if it could not be, and
    how long that took; its answer is given once, and 1 with no write is 1 */
-int precompile_write_result(unsigned int *ms);
+int precompile_write_result(enum pc_write_kind kind, unsigned int *ms);
+/* until none of a kind is being written */
+void precompile_write_wait(enum pc_write_kind kind);
 
 /* what a page's report says, and its start */
 void precompile_stats_reset(void);
