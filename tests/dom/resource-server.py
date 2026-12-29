@@ -3,11 +3,11 @@
 
     python3 tests/dom/resource-server.py 8004
 
-then load http://localhost:8004/, which loads one of each kind, one of them
-from 127.0.0.1, another origin, and says PASS or FAIL on its console; the
+then load http://localhost:8004/, which comes slowly and loads one of each
+kind, one of them from 127.0.0.1, another origin, and says PASS or FAIL on its console; the
 values are Chrome's and Firefox's.
 """
-import http.server, sys
+import http.server, sys, time
 
 PORT = int(sys.argv[1]) if len(sys.argv) > 1 else 8004
 PAGE = """<!doctype html><title>resources</title>
@@ -15,6 +15,8 @@ PAGE = """<!doctype html><title>resources</title>
 <img src=/c.svg width=5 height=5><img src="http://127.0.0.1:%d/other.svg" width=5 height=5>
 <iframe src=/d.html></iframe>
 <script>
+var first = performance.now(), atHead = performance.getEntriesByType('navigation')[0].toJSON();
+</script><script>
 function is(name, got, want) {
   got = JSON.stringify(got); want = JSON.stringify(want);
   console.log((got === want ? 'PASS ' : 'FAIL ') + name +
@@ -42,11 +44,20 @@ onload = async () => {
     [0, 0, 0, 0, true]);
   is('an observer', ['/a.css', '/b.js', '/e.txt', '/f.txt'].map(n => seen.filter(x => x === n).length), [1, 1, 1, 1]);
   is('in the order they began', (l => l.every((x, i) => !i || l[i - 1].startTime <= x.startTime))(performance.getEntriesByType('resource')), true);
+  var n = performance.getEntriesByType('navigation')[0], T = performance.timing;
+  is('the page counts from when it was asked for', [first > 280, atHead.responseStart > 280, atHead.responseEnd,
+    Math.abs(performance.timeOrigin + performance.now() - Date.now()) < 20], [true, true, 0, true]);
+  is("the page's own times are in order", n.responseStart <= n.responseEnd && n.responseEnd > 580 &&
+    n.responseEnd <= n.domInteractive && n.domInteractive <= n.loadEventEnd && T.responseEnd - T.navigationStart > 580, true);
+  is("the page's own answer", [n.nextHopProtocol, n.responseStatus, n.encodedBodySize, n.transferSize - n.encodedBodySize],
+    ['http/1.0', 200, SIZE, 300]);
+  is("a resource's protocol", [e.nextHopProtocol, o.nextHopProtocol], ['http/1.0', '']);
   performance.clearResourceTimings();
   is('cleared', performance.getEntriesByType('resource').length, 0);
   console.log('DONE');
 };
 </script>""" % (PORT, PORT)
+PAGE = PAGE.replace("SIZE", str(len(PAGE)).rjust(4))
 SVG = b"<svg xmlns='http://www.w3.org/2000/svg' width='5' height='5'/>"
 
 
@@ -60,10 +71,18 @@ class Handler(http.server.BaseHTTPRequestHandler):
             "/b.js": ("text/javascript", b"1"), "/c.svg": ("image/svg+xml", SVG),
             "/other.svg": ("image/svg+xml", SVG), "/d.html": ("text/html", b"<p>d"),
         }.get(self.path, ("text/plain", b"hello"))
+        if self.path == "/":	# thought about, then sent in two parts
+            time.sleep(0.3)
         self.send_response(200)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
+        if self.path == "/":
+            half = body.index(b"onload =")
+            self.wfile.write(body[:half - 40])
+            self.wfile.flush()
+            time.sleep(0.3)
+            body = body[half - 40:]
         self.wfile.write(body)
 
 

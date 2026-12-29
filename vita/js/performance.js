@@ -77,16 +77,33 @@ var entries = [];		/* every entry, in the order they were made */
 var MAX_ENTRIES = 1000;		/* a page that marks in a loop must not grow */
 /*
  * What performance.timing reports, in absolute milliseconds. Nothing
- * here times the fetch's own phases (lookup, connect, request), so they
- * are the navigation's start, which is what a browser reports for a
- * phase that took no time; the document's milestones are recorded as
- * they happen, and a milestone not reached yet is 0, as the spec has it.
+ * here times the lookup and the connection, so they are the navigation's
+ * start, which is what a browser reports for a phase that took no time;
+ * the document's milestones are recorded as they happen, and a milestone
+ * not reached yet is 0, as the spec has it. The answer and its end are the
+ * document's own fetch's (__vitaDocTiming), the end known only once it has.
  */
 var TV = {};
 TIMING.forEach(function(k){ TV[k] = 0; });
 ['navigationStart', 'fetchStart', 'domainLookupStart', 'domainLookupEnd',
  'connectStart', 'connectEnd', 'requestStart', 'responseStart',
  'responseEnd', 'domLoading'].forEach(function(k){ TV[k] = t0; });
+var DOC = null;			/* its bytes, status and HTTP version */
+var PROTOCOL = {10: 'http/1.0', 11: 'http/1.1', 20: 'h2', 30: 'h3'};
+function answer(){
+ var d = typeof NV.__vitaDocTiming === 'function' ? NV.__vitaDocTiming()
+                                                  : undefined, at;
+ if (!d) return;
+ at = Math.floor(t0 + now());	/* never after what is stamped next */
+ DOC = d;
+ TV.responseStart = Math.max(t0, at - d[1]);
+ TV.responseEnd = d[2] >= 0 ? Math.max(TV.responseStart, at - d[2]) : 0;
+ if (TV.domInteractive && TV.responseEnd > TV.domInteractive)
+  TV.responseEnd = TV.domInteractive;	/* the two clocks' roundings */
+}
+answer();
+if (DOC) TV.domLoading = Math.max(TV.responseStart, Math.floor(t0 + now()));
+function ended(){ if (DOC && !TV.responseEnd) answer(); }
 var NAVV = {type: 0, redirectCount: 0};
 var navigationType = NAVV.type === 1 ? 'reload' : 'navigate';
 var observers = [];
@@ -158,6 +175,7 @@ var navEntry = null, navDone = false;
 function navigationEntry(){
  var v;
  if (navDone) return navEntry;
+ ended();
  v = navigationValues();
  if (navEntry) Object.assign(SLOT.get(navEntry), v);
  else navEntry = make(PerformanceNavigationTiming.prototype, v);
@@ -172,7 +190,7 @@ function navigationValues(){
  v.duration = rel(t.loadEventEnd);
  v.initiatorType = 'navigation';
  v.deliveryType = '';
- v.nextHopProtocol = '';
+ v.nextHopProtocol = DOC ? PROTOCOL[DOC[5]] || '' : '';
  v.workerStart = 0;
  ['redirectStart', 'redirectEnd', 'fetchStart', 'domainLookupStart',
   'domainLookupEnd', 'connectStart', 'connectEnd', 'secureConnectionStart',
@@ -180,10 +198,9 @@ function navigationValues(){
   'unloadEventEnd', 'domInteractive', 'domContentLoadedEventStart',
   'domContentLoadedEventEnd', 'domComplete', 'loadEventStart',
   'loadEventEnd'].forEach(function(k){ v[k] = rel(t[k]); });
- v.transferSize = 0;
- v.encodedBodySize = 0;
- v.decodedBodySize = 0;
- v.responseStatus = 200;
+ v.encodedBodySize = v.decodedBodySize = DOC && TV.responseEnd ? DOC[3] : 0;
+ v.transferSize = DOC && TV.responseEnd ? DOC[3] + 300 : 0;
+ v.responseStatus = DOC ? DOC[4] : 200;
  v.renderBlockingStatus = 'non-blocking';
  v.contentType = 'text/html';
  v.type = navigationType;
@@ -205,7 +222,7 @@ var KINDS = {'-1': 'xmlhttprequest', 0: 'fetch', 2: 'iframe', 3: 'img', 4: 'link
 function resources(watch){
  var a = typeof NV.__vitaResources === 'function' ? NV.__vitaResources(watch) : [],
   at = now(), i, v, own, began;
- for (i = 0; i < a.length; i += 7) {
+ for (i = 0; i < a.length; i += 8) {
   if (held >= full) return;
   held++;
   own = false;
@@ -227,6 +244,7 @@ function resources(watch){
    v.encodedBodySize = v.decodedBodySize = a[i + 5];
    v.transferSize = a[i + 5] + 300;	/* as the specification has it */
    v.responseStatus = a[i + 6];
+   v.nextHopProtocol = PROTOCOL[a[i + 7]] || '';
   }
   record(make(PerformanceResourceTiming.prototype, v));
  }
@@ -355,12 +373,14 @@ function PerformanceTiming(){ illegal(); }
 TIMING.forEach(function(k){
  getter(PerformanceTiming.prototype, k, function(){
   slot(this, k);
+  ended();
   return TV[k];
  });
 });
 method(PerformanceTiming.prototype, 'toJSON', function(){
  slot(this, 'toJSON');
  var o = {};
+ ended();
  TIMING.forEach(function(k){ o[k] = TV[k]; });
  return o;
 });
@@ -399,6 +419,7 @@ function toTimestamp(v){
  }
  var name = `${v}`, i, s;
  if (TIMING.indexOf(name) >= 0) {
+  ended();
   var t = TV[name];
   if (!t) throw REAL.DOMException
    ? new REAL.DOMException("'" + name + "' is empty: either the event hasn't happened yet, or it would provide cross-origin timing information.", 'InvalidAccessError')

@@ -363,6 +363,13 @@ struct slot_map {
 /* events being dispatched at once, nested, whose objects are kept */
 #define NATIVE_EVENTS 4
 
+/** When a page's document was asked for and came (VitaSurf): by
+ * vitasurf_clock_ms, all 0 of one no server sent. */
+struct doc_timing {
+	unsigned int began, answered, ended, bytes;
+	int status, version;
+};
+
 struct jsthread {
 	/** the busy sampling's phase when script was entered (VitaSurf) */
 	const char *phase_was;
@@ -659,6 +666,7 @@ struct jsthread {
 	struct js_resource *resources;
 	unsigned int n_resources, resources_lost;
 	bool resources_watched, resources_scheduled, resources_over;
+	struct doc_timing timing;	/**< of its document (VitaSurf) */
 	unsigned js_scripts;      /**< scripts executed for this page */
 	unsigned js_bytes;        /**< their total size */
 	unsigned js_compile_ms;   /**< time spent compiling them */
@@ -16674,7 +16682,7 @@ void js_csp_violation(jsthread *thread, struct dom_node *node,
 struct js_resource {
 	char *url;
 	unsigned int dest, began, answered, ended, bytes;
-	int status;
+	int status, version;
 	bool xhr;
 };
 
@@ -16739,11 +16747,12 @@ static struct js_resource *resource_room(jsthread *t)
 
 static void resource_done(nsurl *page, nsurl *url, unsigned int dest, bool xhr,
 			  unsigned int began, unsigned int answered,
-			  unsigned int ended, unsigned int bytes, long status)
+			  unsigned int ended, unsigned int bytes, long status,
+			  int version)
 {
 	jsthread *t;
 	struct js_resource r = { NULL, dest, began, answered, ended, bytes,
-			(int)status, xhr }, *to;
+			(int)status, version, xhr }, *to;
 	unsigned int i;
 
 	for (t = all_threads; t != NULL; t = t->all_next) {
@@ -16786,6 +16795,102 @@ static void resource_done(nsurl *page, nsurl *url, unsigned int dest, bool xhr,
 	}
 }
 
+/*
+ * The documents that have begun to come and have no realm yet (VitaSurf):
+ * a page's clock begins when it was asked for, not when it arrived, and its
+ * realm is made only then.
+ */
+static struct {
+	struct nsurl *url;		/**< NULL where there is none */
+	struct doc_timing t;
+} doc_coming[8];
+static unsigned int doc_coming_next;
+
+static void document_timing(nsurl *url, unsigned int began,
+			    unsigned int answered, unsigned int ended,
+			    unsigned int bytes, long status, int version)
+{
+	const unsigned int room = sizeof(doc_coming) / sizeof(doc_coming[0]);
+	struct doc_timing now = { began, answered, ended, bytes, (int)status,
+			version };
+	jsthread *t;
+	unsigned int i;
+
+	for (i = 0; i < room; i++) {
+		if (doc_coming[i].url != NULL && nsurl_compare(
+				doc_coming[i].url, url, NSURL_COMPLETE))
+			break;
+	}
+	if (ended == 0) {
+		if (i == room) {
+			i = doc_coming_next++ % room;
+			if (doc_coming[i].url != NULL)
+				nsurl_unref(doc_coming[i].url);
+			doc_coming[i].url = nsurl_ref(url);
+		}
+		doc_coming[i].t = now;
+		return;
+	}
+	if (i < room && doc_coming[i].t.began == began)
+		doc_coming[i].t = now;
+	for (t = all_threads; t != NULL; t = t->all_next) {
+		if (!t->is_worker && t->timing.answered != 0 &&
+		    t->timing.ended == 0 && t->timing.began == began &&
+		    t->htmlc != NULL &&
+		    nsurl_compare(content_get_url(&t->htmlc->base), url,
+				  NSURL_COMPLETE))
+			t->timing = now;
+	}
+}
+
+/** A page's realm is made: its document's times are its own from here. */
+static void document_timing_take(jsthread *t)
+{
+	unsigned int i;
+
+	for (i = 0; i < sizeof(doc_coming) / sizeof(doc_coming[0]); i++) {
+		if (doc_coming[i].url == NULL || !nsurl_compare(
+				doc_coming[i].url,
+				content_get_url(&t->htmlc->base),
+				NSURL_COMPLETE))
+			continue;
+		t->timing = doc_coming[i].t;
+		nsurl_unref(doc_coming[i].url);
+		doc_coming[i].url = NULL;
+	}
+}
+
+/*
+ * __vitaDocTiming() -> how long ago in ms the page's document was asked for,
+ * was answered and ended (or -1), its bytes, its status and its HTTP version;
+ * or undefined of one no server sent.
+ */
+static JSValue win_vita_doc_timing(JSContext *ctx, JSValueConst this_val,
+				   int argc, JSValueConst *argv)
+{
+	jsthread *thread = JS_GetContextOpaque(ctx);
+	unsigned int i, now = vitasurf_clock_ms();
+	const struct doc_timing *d;
+	JSValue a;
+
+	(void)this_val; (void)argc; (void)argv;
+	if (thread == NULL || thread->is_worker || thread->timing.answered == 0)
+		return JS_UNDEFINED;
+	d = &thread->timing;
+	a = JS_NewArray(ctx);
+	if (JS_IsException(a))
+		return a;
+	{
+		int v[] = { (int)(now - d->began), (int)(now - d->answered),
+			d->ended != 0 ? (int)(now - d->ended) : -1,
+			(int)d->bytes, d->status, d->version };
+
+		for (i = 0; i < sizeof(v) / sizeof(v[0]); i++)
+			JS_SetPropertyUint32(ctx, a, i, JS_NewInt32(ctx, v[i]));
+	}
+	return a;
+}
+
 /** Give a page what ended before it had a realm, oldest first. */
 static void resources_early(jsthread *t)
 {
@@ -16812,9 +16917,9 @@ static void resources_early(jsthread *t)
 
 /*
  * __vitaResources([watch]) -> what the page has loaded since it was last
- * asked, seven values each: the address, what it was for (FETCH_DEST_*, or
+ * asked, eight values each: the address, what it was for (FETCH_DEST_*, or
  * -1 for XMLHttpRequest), how many ms ago it began, was answered (or -1) and
- * ended, its bytes and its status. With watch, __vitaResourcesTell is called
+ * ended, its bytes, its status and its HTTP version. With watch, __vitaResourcesTell is called
  * as more come.
  */
 static JSValue win_vita_resources(JSContext *ctx, JSValueConst this_val,
@@ -16845,6 +16950,7 @@ static JSValue win_vita_resources(JSContext *ctx, JSValueConst this_val,
 				(int)(now - r->ended)));
 		JS_SetPropertyUint32(ctx, a, at++, JS_NewUint32(ctx, r->bytes));
 		JS_SetPropertyUint32(ctx, a, at++, JS_NewInt32(ctx, r->status));
+		JS_SetPropertyUint32(ctx, a, at++, JS_NewInt32(ctx, r->version));
 	}
 	resources_free(thread);
 	return a;
@@ -37497,6 +37603,7 @@ static bool setup_globals(jsthread *thread)
 			{ "__vitaWinFind", win_vita_win_find, 1 },
 			{ "__vitaWinName", win_vita_win_name, 1 },
 			{ "__vitaResources", win_vita_resources, 1 },
+			{ "__vitaDocTiming", win_vita_doc_timing, 0 },
 			{ "__vitaWinGo", win_vita_win_go, 2 },
 			{ "__vitaWinOpen", win_vita_win_open, 2 },
 			{ "__vitaWinClose", win_vita_win_close, 1 },
@@ -37926,6 +38033,7 @@ void js_initialise(void)
 {
 	time_zone_find();
 	vitasurf_resource_done = resource_done;
+	vitasurf_document_timing = document_timing;
 	if (vitasurf_schedule_page_callback != NULL)
 		vitasurf_schedule_page_callback(timer_callback);
 	nserror err;
@@ -38617,6 +38725,7 @@ static jsthread *thread_make(jsheap *heap, void *win_priv, void *doc_priv,
 		    nsurl_create(at + 5, &ret->blob_maker) != NSERROR_OK) {
 			ret->blob_maker = NULL;
 		}
+		document_timing_take(ret);
 	}
 	/* calloc leaves this as a zeroed JSValue, which is not the
 	 * "not looked up yet" marker import_map_of tests for. */

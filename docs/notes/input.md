@@ -85,6 +85,8 @@ The buttons are the browser's until the user gives them to the page: Tools, "But
 
 ## The pointer moving
 
+Media queries say what there is: `pointer: coarse` and `hover: none` for the finger, which comes first, and beside it pointer mode's pointer, so `any-pointer` is `fine` and `coarse` both and `any-hover` is `hover` (patches 1091 and 1092). A page was told there was no pointer and then sent a mouse's events.
+
 In pointer mode a move with no button down is the page's to hear (`js_hover` from `mouse_action_drag_none`, `hoverTo` in `prelude.js`, patch 0915): what it left hears pointerout and pointerleave, what it came to pointerover and pointerenter, then the mouse's four, then pointermove and mousemove, each as Chrome orders them, enter and leave going to each ancestor and not bubbling. Pages had heard nothing until a press, so a menu that opens under the pointer stayed shut. A finger's tap sends the mouse's alone, its pointer events having gone out, and what it came to is over until the next. Nothing runs on a page where nothing has asked for one of these (`hears_pointer`, set by `add_listener_to`). A frame's page does not hear the pointer leave for the page around it. `tests/input/hover-test.sh`; not seen on hardware.
 
 ### The keyboard's suggestions, and what is logged of it
