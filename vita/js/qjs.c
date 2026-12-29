@@ -654,6 +654,11 @@ struct jsthread {
 	struct slot_map slots;    /**< the composed tree's slots (VitaSurf) */
 	void *doc_obj;            /**< the document object, compared by address */
 	void *nav_obj;            /**< and navigator (VitaSurf) */
+	/* what its page has loaded, for performance's resource entries, until
+	   script asks for them (VitaSurf); see resource_done */
+	struct js_resource *resources;
+	unsigned int n_resources, resources_lost;
+	bool resources_watched, resources_scheduled, resources_over;
 	unsigned js_scripts;      /**< scripts executed for this page */
 	unsigned js_bytes;        /**< their total size */
 	unsigned js_compile_ms;   /**< time spent compiling them */
@@ -1380,6 +1385,10 @@ static unsigned int id_calls, id_hits, id_exact, id_builds, id_build_ms;
 static unsigned int id_misses_kept;
 static void motion_events_cb(void *p);
 static void violations_cb(void *p);
+static void resources_cb(void *p);
+static void resources_free(jsthread *thread);
+static JSValue win_vita_resources(JSContext *ctx, JSValueConst this_val,
+				  int argc, JSValueConst *argv);
 static void violations_drop(jsthread *thread);
 static void resize_event_cb(void *p);
 /* the realm whose editing host last asked for text (VitaSurf) */
@@ -16601,6 +16610,195 @@ void js_csp_violation(jsthread *thread, struct dom_node *node,
 	}
 }
 
+/*
+ * What a page has loaded (VitaSurf), as fetch.c tells of each as it ends.
+ * Kept here, up to as many as a browser keeps, until script asks for it: few
+ * pages do, and an entry of the timeline is some twenty values. What ends
+ * before its page has a realm, as the style sheets and scripts of its head
+ * do, waits in early, the last there is room for whichever page's.
+ */
+#define RESOURCES_MAX 250
+#define RESOURCES_EARLY 128
+
+struct js_resource {
+	char *url;
+	unsigned int dest, began, answered, ended, bytes;
+	int status;
+	bool xhr;
+};
+
+static struct {
+	struct nsurl *page;	/**< NULL where there is none */
+	struct js_resource r;
+} early[RESOURCES_EARLY];
+static unsigned int early_next;
+
+static void early_drop(unsigned int i)
+{
+	nsurl_unref(early[i].page);
+	early[i].page = NULL;
+	free(early[i].r.url);
+	early[i].r.url = NULL;
+}
+
+static void resources_free(jsthread *thread)
+{
+	unsigned int i;
+
+	for (i = 0; i < thread->n_resources; i++)
+		free(thread->resources[i].url);
+	free(thread->resources);
+	thread->resources = NULL;
+	thread->n_resources = 0;
+}
+
+/** Tell a page that watches for them that there are some. */
+static void resources_cb(void *p)
+{
+	jsthread *thread = p;
+	JSValue fn, r;
+
+	thread->resources_scheduled = false;
+	if (thread->closed || thread->n_resources == 0)
+		return;
+	begin_script(thread, SCRIPT_TIMER);
+	fn = natives_get(thread->ctx, "__vitaResourcesTell");
+	if (JS_IsFunction(thread->ctx, fn)) {
+		r = JS_Call(thread->ctx, fn, JS_UNDEFINED, 0, NULL);
+		if (JS_IsException(r))
+			qjs_report_exception(thread->ctx);
+		JS_FreeValue(thread->ctx, r);
+	}
+	JS_FreeValue(thread->ctx, fn);
+	end_script(thread);
+}
+
+/** Room for one more of a page's, or NULL. */
+static struct js_resource *resource_room(jsthread *t)
+{
+	if (t->n_resources == RESOURCES_MAX) {
+		t->resources_lost++;
+		return NULL;
+	}
+	if (t->resources == NULL)
+		t->resources = malloc(RESOURCES_MAX *
+				sizeof(struct js_resource));
+	return t->resources == NULL ? NULL : &t->resources[t->n_resources];
+}
+
+static void resource_done(nsurl *page, nsurl *url, unsigned int dest, bool xhr,
+			  unsigned int began, unsigned int answered,
+			  unsigned int ended, unsigned int bytes, long status)
+{
+	jsthread *t;
+	struct js_resource r = { NULL, dest, began, answered, ended, bytes,
+			(int)status, xhr }, *to;
+	unsigned int i;
+
+	for (t = all_threads; t != NULL; t = t->all_next) {
+		if (!t->closed && !t->is_worker && !t->resources_over &&
+		    t->htmlc != NULL &&
+		    nsurl_compare(content_get_url(&t->htmlc->base), page,
+				  NSURL_COMPLETE))
+			break;
+	}
+	if (ended == 0) {
+		/* a document asked for again is another page's beginning */
+		for (i = 0; i < RESOURCES_EARLY; i++) {
+			if (early[i].page != NULL && nsurl_compare(
+					early[i].page, page, NSURL_COMPLETE))
+				early_drop(i);
+		}
+		if (t != NULL && dest == FETCH_DEST_DOCUMENT)
+			t->resources_over = true;
+		return;
+	}
+	to = t != NULL ? resource_room(t) : &r;
+	if (to == NULL)
+		return;
+	r.url = strdup(nsurl_access(url));
+	if (r.url == NULL)
+		return;
+	if (t == NULL) {
+		i = early_next++ % RESOURCES_EARLY;
+		if (early[i].page != NULL)
+			early_drop(i);
+		early[i].page = nsurl_ref(page);
+		early[i].r = r;
+		return;
+	}
+	*to = r;
+	t->n_resources++;
+	if (t->resources_watched && !t->resources_scheduled) {
+		t->resources_scheduled = true;
+		guit->misc->schedule(0, resources_cb, t);
+	}
+}
+
+/** Give a page what ended before it had a realm, oldest first. */
+static void resources_early(jsthread *t)
+{
+	struct js_resource *to;
+	unsigned int n, i;
+
+	if (t->htmlc == NULL || t->is_worker)
+		return;
+	for (n = 0; n < RESOURCES_EARLY; n++) {
+		i = (early_next + n) % RESOURCES_EARLY;
+		if (early[i].page == NULL || !nsurl_compare(early[i].page,
+				content_get_url(&t->htmlc->base),
+				NSURL_COMPLETE))
+			continue;
+		to = resource_room(t);
+		if (to != NULL) {
+			*to = early[i].r;
+			early[i].r.url = NULL;
+			t->n_resources++;
+		}
+		early_drop(i);
+	}
+}
+
+/*
+ * __vitaResources([watch]) -> what the page has loaded since it was last
+ * asked, seven values each: the address, what it was for (FETCH_DEST_*, or
+ * -1 for XMLHttpRequest), how many ms ago it began, was answered (or -1) and
+ * ended, its bytes and its status. With watch, __vitaResourcesTell is called
+ * as more come.
+ */
+static JSValue win_vita_resources(JSContext *ctx, JSValueConst this_val,
+				  int argc, JSValueConst *argv)
+{
+	jsthread *thread = JS_GetContextOpaque(ctx);
+	unsigned int i, now = vitasurf_clock_ms(), at = 0;
+	JSValue a = JS_NewArray(ctx);
+
+	(void)this_val;
+	if (thread == NULL || JS_IsException(a))
+		return a;
+	if (argc > 0 && JS_ToBool(ctx, argv[0]) > 0)
+		thread->resources_watched = true;
+	resources_early(thread);
+	for (i = 0; i < thread->n_resources; i++) {
+		struct js_resource *r = &thread->resources[i];
+
+		JS_SetPropertyUint32(ctx, a, at++, JS_NewString(ctx, r->url));
+		JS_SetPropertyUint32(ctx, a, at++, JS_NewInt32(ctx,
+				r->xhr ? -1 : (int)r->dest));
+		JS_SetPropertyUint32(ctx, a, at++, JS_NewInt32(ctx,
+				(int)(now - r->began)));
+		JS_SetPropertyUint32(ctx, a, at++, JS_NewInt32(ctx,
+				r->answered != 0 ? (int)(now - r->answered) :
+				-1));
+		JS_SetPropertyUint32(ctx, a, at++, JS_NewInt32(ctx,
+				(int)(now - r->ended)));
+		JS_SetPropertyUint32(ctx, a, at++, JS_NewUint32(ctx, r->bytes));
+		JS_SetPropertyUint32(ctx, a, at++, JS_NewInt32(ctx, r->status));
+	}
+	resources_free(thread);
+	return a;
+}
+
 static void violations_cb(void *p)
 {
 	jsthread *thread = p;
@@ -17230,6 +17428,7 @@ struct js_xhr {
 	bool opaque;
 	/* a page's no-cors request is made and its answer not shown */
 	bool no_cors;
+	bool xhr;            /**< XMLHttpRequest's (VitaSurf) */
 	enum { XHR_CRED_SAME, XHR_CRED_OMIT, XHR_CRED_INCLUDE } cred;
 	int redirects;
 	int timeout_ms;
@@ -18323,6 +18522,12 @@ static bool xhr_start(struct js_xhr *x)
 	if (x->no_cors) {
 		meta |= FETCH_META_NO_CORS;
 	}
+	if (x->xhr) {
+		meta |= FETCH_META_XHR;
+	}
+	if (x->preflight) {
+		meta |= FETCH_META_ASKING;
+	}
 	if ((x->cross_origin && !x->no_cors) ||
 	    (strcmp(x->method, "GET") != 0 && strcmp(x->method, "HEAD") != 0)) {
 		char *origin = x->opaque ? strdup("null") :
@@ -18516,6 +18721,7 @@ static JSValue win_vita_fetch(JSContext *ctx, JSValueConst this_val,
 		x->redir = (how & 8) != 0 ? XHR_REDIR_ERROR : (how & 16) != 0 ?
 				XHR_REDIR_MANUAL : XHR_REDIR_FOLLOW;
 		x->sync = (how & 32) != 0;
+		x->xhr = (how & 256) != 0;
 		x->fresh = (how & 64) != 0 ? XHR_FRESH_ALL :
 				(how & 128) != 0 ? XHR_FRESH_ASK : XHR_FRESH_ANY;
 	}
@@ -37231,6 +37437,7 @@ static bool setup_globals(jsthread *thread)
 			{ "__vitaWinGlobal", win_vita_win_global, 1 },
 			{ "__vitaWinFind", win_vita_win_find, 1 },
 			{ "__vitaWinName", win_vita_win_name, 1 },
+			{ "__vitaResources", win_vita_resources, 1 },
 			{ "__vitaWinGo", win_vita_win_go, 2 },
 			{ "__vitaWinOpen", win_vita_win_open, 2 },
 			{ "__vitaWinClose", win_vita_win_close, 1 },
@@ -37659,6 +37866,7 @@ static void time_zone_find(void)
 void js_initialise(void)
 {
 	time_zone_find();
+	vitasurf_resource_done = resource_done;
 	if (vitasurf_schedule_page_callback != NULL)
 		vitasurf_schedule_page_callback(timer_callback);
 	nserror err;
@@ -39202,6 +39410,8 @@ nserror js_closethread(jsthread *thread)
 				--thread->n_motion_pending].node);
 	}
 	guit->misc->schedule(-1, violations_cb, thread);
+	guit->misc->schedule(-1, resources_cb, thread);
+	resources_free(thread);
 	violations_drop(thread);
 	free(thread->motion_pending);
 	thread->motion_pending = NULL;

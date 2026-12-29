@@ -4450,7 +4450,7 @@ send:function(body){
  /* how its cookies go: a fetch()'s own way (_how), else as
     withCredentials says */
  this._id=NV.__vitaFetch(this._how===undefined?docQuery(this._u):this._u,this._m,hs,data,this.timeout|0,done,!sync&&xhrWatched(this)?partial:undefined,
-  (this._how!==undefined?this._how:this.withCredentials?2:0)|(sync?32:0));
+  (this._how!==undefined?this._how:this.withCredentials?2:0)|(sync?32:0)|256);
  if(!this._id)later(function(){done(0,'',new ArrayBuffer(0),'request refused','');});
  else if(sync){NV.__vitaFetchWait(this._id);threw();}
  function threw(){

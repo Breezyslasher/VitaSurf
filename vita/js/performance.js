@@ -14,8 +14,7 @@
  * all of that.
  *
  * now() is the native monotonic clock to 0.1 ms (__vitaNow), as a
- * browser that is not cross-origin isolated coarsens it. There are no
- * resource entries: nothing here records them.
+ * browser that is not cross-origin isolated coarsens it.
  */
 (function(){
 'use strict';
@@ -195,9 +194,48 @@ function navigationValues(){
  v.confidence = null;
  return v;
 }
+/*
+ * What the page has loaded, taken from the bindings as it is asked for
+ * (__vitaResources, qjs.c), or as each ends where an observer waits. Of
+ * another origin's a page is told when it was asked for and when it ended,
+ * as in a browser without Timing-Allow-Origin, which nothing here reads.
+ */
+var KINDS = {'-1': 'xmlhttprequest', 0: 'fetch', 2: 'iframe', 3: 'img', 4: 'link',
+ 5: 'script', 6: 'css', 7: 'object', 8: 'audio', 9: 'video'}, held = 0, full = 250;
+function resources(watch){
+ var a = typeof NV.__vitaResources === 'function' ? NV.__vitaResources(watch) : [],
+  at = now(), i, v, own, began;
+ for (i = 0; i < a.length; i += 7) {
+  if (held >= full) return;
+  held++;
+  own = false;
+  try { own = new REAL.URL(a[i]).origin === W.origin; } catch (e) {}
+  began = Math.max(0, at - a[i + 2]);
+  v = {name: a[i], entryType: 'resource', startTime: began,
+   initiatorType: KINDS[a[i + 1]] || 'other', deliveryType: '',
+   nextHopProtocol: '', workerStart: 0, redirectStart: 0, redirectEnd: 0,
+   fetchStart: began, domainLookupStart: 0, domainLookupEnd: 0,
+   connectStart: 0, connectEnd: 0, secureConnectionStart: 0,
+   requestStart: 0, responseStart: 0, responseEnd: Math.max(began, at - a[i + 4]),
+   transferSize: 0, encodedBodySize: 0, decodedBodySize: 0,
+   responseStatus: 0, renderBlockingStatus: 'non-blocking', contentType: ''};
+  v.duration = v.responseEnd - began;
+  if (own) {
+   v.domainLookupStart = v.domainLookupEnd = v.connectStart = v.connectEnd =
+    v.requestStart = began;
+   if (a[i + 3] >= 0) v.responseStart = Math.max(began, at - a[i + 3]);
+   v.encodedBodySize = v.decodedBodySize = a[i + 5];
+   v.transferSize = a[i + 5] + 300;	/* as the specification has it */
+   v.responseStatus = a[i + 6];
+  }
+  record(make(PerformanceResourceTiming.prototype, v));
+ }
+}
+NV.__vitaResourcesTell = function(){ resources(); };
 /* the timeline, the page's own entry in it */
 function timeline(){
  var e;
+ if (W.document) resources();
  if (W.document && !navDone) {
   e = navigationEntry();
   if (entries.indexOf(e) < 0) entries.unshift(e);
@@ -283,6 +321,7 @@ method(PerformanceObserver.prototype, 'observe', function(options){
  if (types.length === 0)
   throw new TypeError("Failed to execute 'observe' on 'PerformanceObserver': An observe() call must include either entryTypes or type arguments.");
  types.forEach(function(t){ if (st.types.indexOf(t) < 0) st.types.push(t); });
+ if (types.indexOf('resource') >= 0) resources(true);
  if (observers.indexOf(this) < 0) observers.push(this);
  if (options.buffered) {
   var past = timeline().filter(function(e){
@@ -307,7 +346,7 @@ method(PerformanceObserver.prototype, 'takeRecords', function(){
  return list;
 });
 Object.defineProperty(PerformanceObserver, 'supportedEntryTypes', {
- get: named(function(){ return ['mark', 'measure', 'navigation']; },
+ get: named(function(){ return ['mark', 'measure', 'navigation', 'resource']; },
             'get supportedEntryTypes'),
  enumerable: true, configurable: true});
 
@@ -433,8 +472,12 @@ function clearer(type){
 }
 method(P, 'clearMarks', clearer('mark'));
 method(P, 'clearMeasures', clearer('measure'));
-method(P, 'clearResourceTimings', clearer('resource'));
-method(P, 'setResourceTimingBufferSize', function(){});
+var clearResources = clearer('resource');
+method(P, 'clearResourceTimings', function(){ resources(); held = 0; clearResources(); });
+method(P, 'setResourceTimingBufferSize', function(n){
+ if (arguments.length < 1) throw new TypeError("Failed to execute 'setResourceTimingBufferSize' on 'Performance': 1 argument required, but only 0 present.");
+ full = n >>> 0;
+});
 method(P, 'getEntries', function(){ return chronological(timeline()); });
 method(P, 'getEntriesByType', function(t){
  return chronological(ofType(timeline(), t));
