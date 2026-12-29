@@ -329,14 +329,19 @@ var FORM_CONTROLS=' BUTTON INPUT SELECT TEXTAREA FIELDSET OPTGROUP OPTION ';
 function isDisabledControl(el){
  return !!el&&el.nodeType===1&&
   FORM_CONTROLS.indexOf(' '+el.tagName+' ')>=0&&!!el.disabled;}
+/* the elements whose click() is under way: another of theirs meanwhile does
+   nothing, by the HTML standard. A button whose handler clicks the link in it,
+   and hears that click too, as Google's do, went round until the stack ended */
+var CLICKING=new WeakSet();
 P.click=function(){
- if(isDisabledControl(this))return true;
+ if(isDisabledControl(this)||CLICKING.has(this))return;
  /* the HTML standard's synthetic pointer event, whose view is the
     node document's window */
  var d=this.ownerDocument,e=new REAL.PointerEvent('click',{bubbles:true,
   cancelable:true,composed:true,view:d&&d.defaultView||null,pointerId:-1,
   pointerType:'',isPrimary:false});
- return this.dispatchEvent(e);};
+ CLICKING.add(this);
+ try{this.dispatchEvent(e);}finally{CLICKING.delete(this);}};
 P.contains=function(n){
  var f=typeof NV.__vitaIsAncestor==='function'?NV.__vitaIsAncestor(this,n):undefined;
  if(f!==undefined)return f;
@@ -1610,6 +1615,14 @@ function keyCodeName(k){
  i='-_=+[{]}\\|;:\'",<.>/?`~'.indexOf(k);
  return i<0?'':['Minus','Equal','BracketLeft','BracketRight','Backslash','Semicolon',
   'Quote','Comma','Period','Slash','Backquote'][i>>1];}
+/* and the number keydown and keyup have for it, which is the key's and not
+   the character's: Enter had been 0, and a full stop 46, which is Delete */
+var KEY_NUMBERS={Backspace:8,Tab:9,Enter:13,Escape:27,Space:32,PageUp:33,PageDown:34,End:35,Home:36,
+ ArrowLeft:37,ArrowUp:38,ArrowRight:39,ArrowDown:40,Delete:46,Semicolon:186,Equal:187,Comma:188,Minus:189,
+ Period:190,Slash:191,Backquote:192,BracketLeft:219,Backslash:220,BracketRight:221,Quote:222};
+function keyNumber(code){
+ var m=/^(?:Key|Digit)(.)$/.exec(code);
+ return m?m[1].charCodeAt(0):HAS.call(KEY_NUMBERS,code)?KEY_NUMBERS[code]:0;}
 /* A finger's drag, as Chrome sends it (VitaSurf): one Touch, which the
    lists hold until it lifts. */
 var NATIVE_TOUCH=' touchstart touchmove touchend touchcancel ';
@@ -1646,8 +1659,9 @@ Object.defineProperty(NV,'__vitaNativeEvent',{configurable:true,
     if(!init.code)init.code=keyCodeName(String(init.key||''));
     init.cancelable=true;
     /* keypress is of the character, not of the key */
-    if(t==='keypress'&&init.key&&init.key.length===1)
-     init.keyCode=init.which=init.charCode=init.key.charCodeAt(0);
+    if(t==='keypress')
+     init.keyCode=init.which=init.charCode=init.key==='Enter'?13:String(init.key||'').charCodeAt(0)||0;
+    else if(init.key!=='Unidentified')init.keyCode=init.which=keyNumber(init.code);
    }else if(NATIVE_FOCUS.indexOf(k)>=0){C=REAL.FocusEvent;init.view=W;}
    else if(NATIVE_INPUT.indexOf(k)>=0&&REAL.InputEvent){C=REAL.InputEvent;init.view=W;}
    else if(NATIVE_POINTER.indexOf(k)>=0||NATIVE_MOUSE.indexOf(k)>=0){

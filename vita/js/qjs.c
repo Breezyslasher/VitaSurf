@@ -590,6 +590,11 @@ struct jsthread {
 	bool activated;		/* the user has activated it, ever */
 	int activations;	/* how often */
 	bool hears_pointer;	/* something has asked for a pointer's moves */
+	/* where the pointer has come to that the page is still to hear of,
+	 * and when it may: see js_hover */
+	struct dom_node *hover_node;
+	int hover_x, hover_y;
+	uint64_t hover_next_ms;
 	/* a top page reached from one of its origin the user had activated
 	 * (VitaSurf): Chrome's "sticky activation before navigation" */
 	bool activated_before;
@@ -18863,6 +18868,10 @@ static JSValue wrap_event(JSContext *ctx, struct dom_event *evt)
 				if (code >= 'a' && code <= 'z') {
 					code -= 32;
 				}
+			} else if (len == 12 &&
+				   memcmp(data, "Unidentified", 12) == 0) {
+				/* a keyboard on the screen gave a text */
+				code = 229;
 			}
 			dom_string_unref(key);
 			key = NULL;
@@ -39016,6 +39025,8 @@ static void heap_collect_cb(void *p)
 	heap->closed_uncollected = 0;
 }
 
+static void hover_forget(jsthread *thread);
+
 /*
  * What script that still holds this page's window reads there once the
  * page has closed (VitaSurf): the address it had, as a browser's window
@@ -39078,6 +39089,7 @@ nserror js_closethread(jsthread *thread)
 	thread->closed = true;
 	live_ranges_set(thread, false);
 	guit->misc->schedule(-1, loose_images_run, thread);
+	hover_forget(thread);
 	slot_map_free(&thread->slots);
 	vws_drop_owner(thread);
 	ws_held_free(thread);
@@ -44399,12 +44411,87 @@ static bool js_call_input_hook(jsthread *thread, const char *name,
 	return took;
 }
 
+/* what the page does with a move of the pointer may take this share of the
+ * time, 1 in so many, and it is kept waiting no longer than this */
+#define HOVER_SHARE 4
+#define HOVER_WAIT_MS 1000
+
+static void hover_due(void *p)
+{
+	jsthread *thread = p;
+
+	js_hover_flush(thread);
+}
+
+static void hover_send(jsthread *thread, struct dom_node *node, int x, int y,
+		       bool tap)
+{
+	uint64_t t0 = now_ms(), took;
+
+	js_call_input_hook(thread, tap ? "__vitaHoverTap" : "__vitaHover",
+			   node, NULL, x, y, 4);
+	took = now_ms() - t0;
+	took *= HOVER_SHARE - 1;
+	thread->hover_next_ms = now_ms() +
+		(took > HOVER_WAIT_MS ? HOVER_WAIT_MS : took);
+}
+
+static void hover_forget(jsthread *thread)
+{
+	if (thread->hover_node == NULL) {
+		return;
+	}
+	guit->misc->schedule(-1, hover_due, thread);
+	dom_node_unref(thread->hover_node);
+	thread->hover_node = NULL;
+}
+
+/* exported interface documented in js.h (VitaSurf) */
+void js_hover_flush(jsthread *thread)
+{
+	struct dom_node *node;
+
+	if (thread == NULL || thread->hover_node == NULL) {
+		return;
+	}
+	guit->misc->schedule(-1, hover_due, thread);
+	node = thread->hover_node;
+	thread->hover_node = NULL;
+	hover_send(thread, node, thread->hover_x, thread->hover_y, false);
+	dom_node_unref(node);
+}
+
+/*
+ * The pointer is drawn by this thread, so a page that takes long over each
+ * move held it still: Google's sign-in, whose check hears every move, took
+ * 200 ms and left the pointer 5 frames a second. A page hears of where the
+ * pointer is when it has had its share of the time, the moves between left
+ * out, as a browser leaves out those a slow page has not come to; and
+ * always of where it stops, and before a press.
+ */
 /* exported interface documented in js.h (VitaSurf) */
 void js_hover(jsthread *thread, struct dom_node *node, int x, int y, bool tap)
 {
-	if (thread != NULL && thread->hears_pointer)
-		js_call_input_hook(thread, tap ? "__vitaHoverTap" :
-				   "__vitaHover", node, NULL, x, y, 4);
+	uint64_t now;
+
+	if (thread == NULL || !thread->hears_pointer || node == NULL) {
+		return;
+	}
+	now = now_ms();
+	if (!tap && now < thread->hover_next_ms) {
+		if (thread->hover_node == NULL) {
+			guit->misc->schedule((int)(thread->hover_next_ms - now),
+					     hover_due, thread);
+		} else {
+			dom_node_unref(thread->hover_node);
+		}
+		thread->hover_node = dom_node_ref(node);
+		thread->hover_x = x;
+		thread->hover_y = y;
+		return;
+	}
+	hover_forget(thread);
+	hover_send(thread, node, x, y, tap);
 }
 
 /* exported interface documented in js.h (VitaSurf) */

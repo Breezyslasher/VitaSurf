@@ -1,0 +1,392 @@
+diff --git a/content/handlers/html/box_textarea.c b/content/handlers/html/box_textarea.c
+index 9640533..d60d9cf 100644
+--- a/content/handlers/html/box_textarea.c
++++ b/content/handlers/html/box_textarea.c
+@@ -241,24 +241,32 @@ static const char *box_textarea_change(const struct form_control *gadget,
+ }
+ 
+ 
+-/* Exported interface, documented in box_textarea.h */
+-nserror box_textarea_keypress(html_content *html, struct box *box, uint32_t key)
++/**
++ * Give a field a key, or a text that came whole, and tell its page.
++ *
++ * \param text  The text, UTF-8, or NULL for the key
++ */
++static nserror box_textarea_give(html_content *html, struct box *box,
++		uint32_t key, const char *text)
+ {
+ 	struct form_control *gadget = box->gadget;
+ 	struct dom_node *node = gadget->node;
+ 	struct form_control *was = box_textarea_keying;
+ 	bool typed_was = box_textarea_typed, typed;
+-	const char *change;
++	const char *change, *given = text;
+ 	char data[8];
+-	nserror res;
++	nserror res = NSERROR_OK;
+ 
+ 	if (node != NULL)
+ 		dom_node_ref(node);
+-	change = box_textarea_change(gadget, key, data);
++	change = text != NULL ? "insertText" :
++			box_textarea_change(gadget, key, data);
++	if (text == NULL && data[0] != '\0')
++		given = data;
+ 	if (change != NULL && node != NULL && html->jsthread != NULL &&
+ 			!textarea_is_read_only(gadget->data.text.ta)) {
+ 		bool go = js_field_input(html->jsthread, node, change,
+-				data[0] != '\0' ? data : NULL, true);
++				given, true);
+ 
+ 		/* the page may have built the field again, or taken it out */
+ 		box = go ? box_for_node(node) : NULL;
+@@ -275,7 +283,10 @@ nserror box_textarea_keypress(html_content *html, struct box *box, uint32_t key)
+ 			box_textarea_max_length(gadget));
+ 	box_textarea_keying = gadget;
+ 	box_textarea_typed = false;
+-	res = box_textarea_key(html, box, key);
++	if (text != NULL)
++		textarea_drop_text(gadget->data.text.ta, text, strlen(text));
++	else
++		res = box_textarea_key(html, box, key);
+ 	typed = box_textarea_typed;
+ 	box_textarea_keying = was;
+ 	box_textarea_typed = typed_was;
+@@ -288,14 +299,37 @@ nserror box_textarea_keypress(html_content *html, struct box *box, uint32_t key)
+ 	 * whole of a code went in the first.
+ 	 */
+ 	if (typed && node != NULL && html->jsthread != NULL)
+-		js_field_input(html->jsthread, node, change,
+-				data[0] != '\0' ? data : NULL, false);
++		js_field_input(html->jsthread, node, change, given, false);
+ 	if (node != NULL)
+ 		dom_node_unref(node);
+ 	return res;
+ }
+ 
+ 
++/* Exported interface, documented in box_textarea.h */
++nserror box_textarea_keypress(html_content *html, struct box *box, uint32_t key)
++{
++	return box_textarea_give(html, box, key, NULL);
++}
++
++
++/* Exported interface, documented in box_textarea.h */
++nserror box_textarea_text(html_content *html, struct box *box,
++		const char *text)
++{
++	return box_textarea_give(html, box, 0, text);
++}
++
++
++/* Exported interface, documented in box_textarea.h */
++bool box_textarea_holds(struct box *box, int units)
++{
++	int max = box_textarea_max_length(box->gadget);
++
++	return max < 0 || units <= max;
++}
++
++
+ /**
+  * Callback for html form textareas.
+  */
+diff --git a/content/handlers/html/box_textarea.h b/content/handlers/html/box_textarea.h
+index 219ef23..ddae7f6 100644
+--- a/content/handlers/html/box_textarea.h
++++ b/content/handlers/html/box_textarea.h
+@@ -49,4 +49,14 @@ bool box_textarea_create_textarea(struct html_content *html,
+  */
+ nserror box_textarea_keypress(struct html_content *html, struct box *box, uint32_t key);
+ 
++/**
++ * Put a text that came whole in a field, in the place of what is selected
++ * (VitaSurf): the page hears of it once, as of one a phone's keyboard gives.
++ */
++nserror box_textarea_text(struct html_content *html, struct box *box,
++		const char *text);
++
++/** Whether a field's maxlength is no less than this (VitaSurf). */
++bool box_textarea_holds(struct box *box, int units);
++
+ #endif
+diff --git a/content/handlers/html/html.c b/content/handlers/html/html.c
+index aa5b15c..b087925 100644
+--- a/content/handlers/html/html.c
++++ b/content/handlers/html/html.c
+@@ -338,6 +338,11 @@ bool fire_dom_keyboard_event(dom_string *type, dom_node *target,
+ 
+ 	if (is_special) {
+ 		switch (key) {
++		case 0:
++			/* a text that came whole (html_type_text) */
++			dom_string_create((const uint8_t *) "Unidentified", 12,
++					&dom_key);
++			break;
+ 		case NS_KEY_ESCAPE:
+ 			dom_key = dom_string_ref(corestring_dom_Escape);
+ 			break;
+diff --git a/content/handlers/html/html.h b/content/handlers/html/html.h
+index 3d55550..f8a91d2 100644
+--- a/content/handlers/html/html.h
++++ b/content/handlers/html/html.h
+@@ -443,4 +443,20 @@ struct form_control;
+ /** The element a gadget click names, for html_gadget_give_text (VitaSurf). */
+ void *form_control_vita_node(struct form_control *gadget);
+ 
++struct content;
++
++/**
++ * Put a text the user gave whole, on a keyboard on the screen, in the focused
++ * field (VitaSurf).
++ *
++ * The page hears what it does from a phone's keyboard: one key that is not
++ * identified, of number 229, about one input of the text. It had heard a key
++ * pressed for each character, which nobody pressed, in one burst.
++ *
++ * \return false, with nothing done, where it is to be typed a key at a time:
++ *         no field has the focus, or it is a code, which a page may have a box
++ *         a digit for
++ */
++bool html_type_text(struct content *c, const char *text);
++
+ #endif
+diff --git a/content/handlers/html/interaction.c b/content/handlers/html/interaction.c
+index f0d8e2d..d58ef75 100644
+--- a/content/handlers/html/interaction.c
++++ b/content/handlers/html/interaction.c
+@@ -1848,6 +1848,7 @@ pointer_press(html_content *html, dom_node *node, int x, int y)
+ 		fire_dom_pointer_event("mousedown", node, x, y, 0, 1, 1);
+ 		return;
+ 	}
++	js_hover_flush(html->jsthread);
+ 	pointer_down_cancelled = !fire_dom_pointer_event("pointerdown", node,
+ 							 x, y, 0, 1, 0);
+ 	if (!pointer_down_cancelled) {
+@@ -2987,9 +2988,15 @@ bool html_keypress(struct content *c, uint32_t key)
+ 			 */
+ 			return true;
+ 		}
+-		if (key >= 0x0020 && key != 0x007F) {
+-			fire_dom_keyboard_event(corestring_dom_keypress,
+-					target, true, true, key);
++		/* Enter has one too, and what the page refuses here is not
++		 * typed: a field for digits alone drops the rest so */
++		if (((key >= 0x0020 && key != 0x007F) || key == NS_KEY_NL ||
++				key == NS_KEY_CR) &&
++				fire_dom_keyboard_event(corestring_dom_keypress,
++					target, true, true, key) == false) {
++			fire_dom_keyboard_event(corestring_dom_keyup, target,
++					true, false, key);
++			return true;
+ 		}
+ 	}
+ 
+@@ -3004,6 +3011,47 @@ bool html_keypress(struct content *c, uint32_t key)
+ }
+ 
+ 
++/* a code is no longer than this, in characters */
++#define HTML_CODE_MAX 12
++
++/* exported function documented in html/html.h */
++bool html_type_text(struct content *c, const char *text)
++{
++	html_content *html = (html_content *) c;
++	struct box *box = html->focus_type == HTML_FOCUS_TEXTAREA ?
++			html->focus_owner.textarea : NULL;
++	dom_node *target = html_focused_node(html);
++	int units = 0;
++	bool digits = true;
++	const char *p;
++
++	if (box == NULL || target == NULL)
++		return false;
++	for (p = text; *p != '\0'; p++) {
++		unsigned char ch = (unsigned char) *p;
++
++		units += (ch & 0xc0) == 0x80 ? 0 : ch >= 0xf0 ? 2 : 1;
++		if (ch < '0' || ch > '9')
++			digits = false;
++	}
++	/* one character is a key, and what a box has no room for is for the
++	 * boxes after it */
++	if (units < 2 || (units <= HTML_CODE_MAX &&
++			(digits || !box_textarea_holds(box, units))))
++		return false;
++
++	dom_node_ref(target);
++	fire_dom_keyboard_event(corestring_dom_keydown, target, true, true, 0);
++	/* it may have moved the focus, or built the page again */
++	if (html_focused_node(html) == target &&
++			html->focus_owner.textarea->gadget->data.text.ta != NULL)
++		box_textarea_text(html, html->focus_owner.textarea, text);
++	fire_dom_keyboard_event(corestring_dom_keyup, target, true, false, 0);
++	dom_node_unref(target);
++	return true;
++}
++
++
+ /**
+  * What a key does when the page has not handled it itself.
+  */
+diff --git a/content/handlers/javascript/js.h b/content/handlers/javascript/js.h
+index da834dd..e0cc180 100644
+--- a/content/handlers/javascript/js.h
++++ b/content/handlers/javascript/js.h
+@@ -330,6 +330,10 @@ void js_fonts_changed(jsthread *thread);
+  */
+ void js_hover(jsthread *thread, struct dom_node *node, int x, int y, bool tap);
+ 
++/** Tell a page of the last move of the pointer now, if it has waited: before
++ * a press (VitaSurf). */
++void js_hover_flush(jsthread *thread);
++
+ /**
+  * Take a step through the history a page's script keeps (VitaSurf).
+  *
+diff --git a/content/handlers/javascript/none/none.c b/content/handlers/javascript/none/none.c
+index f43be7a..3884810 100644
+--- a/content/handlers/javascript/none/none.c
++++ b/content/handlers/javascript/none/none.c
+@@ -149,6 +149,10 @@ void js_hover(jsthread *thread, struct dom_node *node, int x, int y, bool tap)
+ {
+ }
+ 
++void js_hover_flush(jsthread *thread)
++{
++}
++
+ bool js_history_step(jsthread *thread, int by, bool ask)
+ {
+ 	return false;
+diff --git a/desktop/textarea.c b/desktop/textarea.c
+index fb1d570..5257aa3 100644
+--- a/desktop/textarea.c
++++ b/desktop/textarea.c
+@@ -2052,6 +2052,9 @@ bool textarea_set_text(struct textarea *ta, const char *text)
+ }
+ 
+ 
++static size_t textarea_room(const struct textarea *ta, const char *text,
++		size_t len);
++
+ /* exported interface, documented in textarea.h */
+ bool textarea_drop_text(struct textarea *ta, const char *text,
+ 		size_t text_length)
+@@ -2067,6 +2070,7 @@ bool textarea_drop_text(struct textarea *ta, const char *text,
+ 	if (text == NULL)
+ 		return false;
+ 
++	text_length = textarea_room(ta, text, text_length);
+ 	caret_pos = textarea_get_caret(ta);
+ 
+ 	if (ta->sel_start != -1) {
+diff --git a/desktop/textinput.c b/desktop/textinput.c
+index a353c76..e780d63 100644
+--- a/desktop/textinput.c
++++ b/desktop/textinput.c
+@@ -35,6 +35,7 @@
+ #include "utils/utf8.h"
+ #include "utils/utils.h"
+ #include "netsurf/types.h"
++#include "netsurf/content.h"
+ #include "netsurf/mouse.h"
+ #include "netsurf/form.h"
+ #include "netsurf/window.h"
+@@ -42,6 +43,8 @@
+ #include "netsurf/browser_window.h"
+ #include "netsurf/keypress.h"
+ #include "content/content.h"
++#include "content/hlcache.h"
++#include "html/html.h"
+ 
+ #include "desktop/browser_private.h"
+ #include "desktop/textinput.h"
+@@ -173,6 +176,32 @@ static void browser_window_type_next(void *p)
+ }
+ 
+ 
++/** Give the focused field the text at once, if it is one to be given so. */
++static bool browser_window_type_whole(struct browser_window *bw,
++		const char *text, uint32_t line)
++{
++	struct browser_window *focus = bw->focus != NULL ? bw->focus : bw;
++	char *whole, *p;
++	bool taken;
++
++	if (focus->current_content == NULL ||
++			content_get_type(focus->current_content) !=
++			CONTENT_HTML)
++		return false;
++	whole = strdup(text);
++	if (whole == NULL)
++		return false;
++	for (p = whole; *p != '\0'; p++) {
++		if (*p == '\r' || *p == '\n')
++			*p = line == NS_KEY_NL && *p == '\n' ? '\n' : ' ';
++	}
++	taken = html_type_text(hlcache_handle_get_content(
++			focus->current_content), whole);
++	free(whole);
++	return taken;
++}
++
++
+ /* exported interface documented in netsurf/keypress.h */
+ void browser_window_type(struct browser_window *bw, const char *text,
+ 		uint32_t line, void (*done)(struct browser_window *bw,
+@@ -192,7 +221,9 @@ void browser_window_type(struct browser_window *bw, const char *text,
+ 			len, at))
+ 		n++;
+ 	typing.bw = bw;
+-	typing.at = 0;
++	typing.at = browser_window_type_whole(bw, typing.text, line) ? len : 0;
++	if (typing.bw == NULL)
++		return;
+ 	typing.line = line;
+ 	typing.apart = n > 1 && n <= TYPE_APART_MAX;
+ 	typing.done = done;
+diff --git a/frontends/monkey/browser.c b/frontends/monkey/browser.c
+index a6d32d7..3c9f61b 100644
+--- a/frontends/monkey/browser.c
++++ b/frontends/monkey/browser.c
+@@ -790,6 +790,17 @@ monkey_window_handle_command(int argc, char **argv)
+ 		}
+ 		browser_window_type(gw->bw, typed, ' ', NULL, NULL);
+ 		moutf(MOUT_WINDOW, "TYPED WIN %s", argv[3]);
++	} else if (strcmp(argv[1], "KEY") == 0) {
++		/* `WINDOW KEY WIN` _%id%_ _%key%_: press a key, by its
++		 * number in netsurf/keypress.h (VitaSurf) */
++		struct gui_window *gw = argc != 5 ? NULL :
++			monkey_find_window_by_num(atoi(argv[3]));
++
++		if (gw == NULL) {
++			moutf(MOUT_ERROR, "WINDOW KEY ARGS BAD\n");
++			return;
++		}
++		browser_window_key_press(gw->bw, atoi(argv[4]));
+ 	} else if (strcmp(argv[1], "EDITTEXT") == 0) {
+ 		/* `WINDOW EDITTEXT WIN` _%id%_ _%text%_: what the keyboard
+ 		 * brought back for the editing host that asked, the words
+diff --git a/include/netsurf/keypress.h b/include/netsurf/keypress.h
+index 23daf8e..b4489df 100644
+--- a/include/netsurf/keypress.h
++++ b/include/netsurf/keypress.h
+@@ -85,10 +85,10 @@ bool browser_window_key_press(struct browser_window *bw, uint32_t key);
+ /**
+  * Type a text that came whole, from a keyboard on the screen (VitaSurf).
+  *
+- * Each character is a key press. A short one's come a little apart, as from
+- * a person's fingers, so that a page that gives the focus to its next box
+- * after each has had the time to; the rest of one still being typed is typed
+- * at once before the next begins.
++ * A field is given it as it came, whole (html_type_text). A code's characters
++ * are a key press each, a little apart, so that a page that gives the focus to
++ * its next box after each has had the time to; the rest of one still being
++ * typed is typed at once before the next begins.
+  *
+  * \param bw    The root browser window
+  * \param text  UTF-8
