@@ -5541,7 +5541,8 @@ function fetchRun(input,init,resolve,reject){
     resolve(answer(status,lines,url,how,reason,{d:null,s:null,live:live,used:false}));}
    live.add(bytes);
   },(r.credentials==='omit'?1:r.credentials==='include'?2:0)|(r.mode==='no-cors'?4:0)|
-   (r.redirect==='error'?8:r.redirect==='manual'?16:0));
+   (r.redirect==='error'?8:r.redirect==='manual'?16:0)|
+   (r.cache==='no-store'||r.cache==='reload'?64:r.cache==='no-cache'?128:0));
   if(!id)lost();}
  if(r.body===null)send(null);
  else if(r.body.s)bodyRead(r.body,'fetch',false).then(send,fail);

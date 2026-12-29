@@ -17175,6 +17175,8 @@ struct js_xhr {
 	 * could not make (VitaSurf) */
 	bool preflight;
 	enum { XHR_REDIR_FOLLOW, XHR_REDIR_ERROR, XHR_REDIR_MANUAL } redir;
+	/* the caches on the way may answer it, are to ask, or are not to */
+	enum { XHR_FRESH_ANY, XHR_FRESH_ASK, XHR_FRESH_ALL } fresh;
 	bool redir_stopped;  /**< a redirect not followed is the answer */
 	/* script waits for it in __vitaFetchWait: nothing goes through the
 	 * scheduler, and how it ended is kept here (VitaSurf) */
@@ -18205,6 +18207,19 @@ static void xhr_timeout_cb(void *p)
 	xhr_complete(x, "timeout");
 }
 
+/** Whether the page gave a request a header of a name, in lower case. */
+static bool xhr_sends(const struct js_xhr *x, const char *name)
+{
+	size_t l = strlen(name);
+	int i;
+
+	for (i = 0; x->headers != NULL && x->headers[i] != NULL; i++) {
+		if (strncasecmp(x->headers[i], name, l) == 0 &&
+		    x->headers[i][l] == ':') return true;
+	}
+	return false;
+}
+
 static bool xhr_start(struct js_xhr *x)
 {
 	unsigned int meta = FETCH_DEST_EMPTY << FETCH_META_DEST;
@@ -18215,7 +18230,7 @@ static bool xhr_start(struct js_xhr *x)
 	nserror err;
 
 	while (x->headers != NULL && x->headers[n] != NULL) n++;
-	hdrs = calloc((size_t)n + 6, sizeof(*hdrs));
+	hdrs = calloc((size_t)n + 8, sizeof(*hdrs));
 	if (hdrs == NULL) {
 		return false;
 	}
@@ -18244,6 +18259,14 @@ static bool xhr_start(struct js_xhr *x)
 				 FETCH_METHOD_HEADER "%s", x->method);
 			hdrs[n++] = method_hdr;
 		}
+		/* what its cache mode says to the caches on the way, unless
+		 * the page says it itself (the Fetch standard) */
+		if (x->fresh != XHR_FRESH_ANY && !xhr_sends(x, "cache-control"))
+			hdrs[n++] = x->fresh == XHR_FRESH_ASK ?
+				"Cache-Control: max-age=0" :
+				"Cache-Control: no-cache";
+		if (x->fresh == XHR_FRESH_ALL && !xhr_sends(x, "pragma"))
+			hdrs[n++] = "Pragma: no-cache";
 	}
 	/* the page's address, as the default referrer policy gives it, and
 	 * Origin on a request across origins or one that is not a GET, as
@@ -18459,6 +18482,8 @@ static JSValue win_vita_fetch(JSContext *ctx, JSValueConst this_val,
 		x->redir = (how & 8) != 0 ? XHR_REDIR_ERROR : (how & 16) != 0 ?
 				XHR_REDIR_MANUAL : XHR_REDIR_FOLLOW;
 		x->sync = (how & 32) != 0;
+		x->fresh = (how & 64) != 0 ? XHR_FRESH_ALL :
+				(how & 128) != 0 ? XHR_FRESH_ASK : XHR_FRESH_ANY;
 	}
 
 	method = JS_ToCString(ctx, argv[1]);
