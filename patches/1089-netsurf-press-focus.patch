@@ -1,0 +1,128 @@
+diff --git a/content/handlers/html/form.c b/content/handlers/html/form.c
+index 9c1ae66..6103297 100644
+--- a/content/handlers/html/form.c
++++ b/content/handlers/html/form.c
+@@ -2212,6 +2212,26 @@ form_submit(struct html_content *page,
+ }
+ 
+ 
++/** Whether a control's element has a value already (VitaSurf). */
++static bool form_value_is(struct form_control *control, dom_string *value)
++{
++	dom_string *has = NULL;
++	dom_exception err;
++	bool same;
++
++	if (control->type == GADGET_TEXTAREA)
++		err = dom_html_text_area_element_get_value(
++			(dom_html_text_area_element *) control->node, &has);
++	else
++		err = dom_html_input_element_get_value(
++			(dom_html_input_element *) control->node, &has);
++	if (err != DOM_NO_ERR || has == NULL)
++		return false;
++	same = dom_string_isequal(has, value);
++	dom_string_unref(has);
++	return same;
++}
++
+ /* exported interface documented in html/form_internal.h */
+ void form_gadget_update_value(struct form_control *control, char *value)
+ {
+@@ -2230,7 +2250,13 @@ void form_gadget_update_value(struct form_control *control, char *value)
+ 			dom_string *str;
+ 			err = dom_string_create((uint8_t *)value,
+ 						strlen(value), &str);
+-			if (err == DOM_NO_ERR) {
++			if (err == DOM_NO_ERR && form_value_is(control, str)) {
++				/* a field given the focus is told what it
++				 * has: to set it would be the user's change,
++				 * after which its attribute says nothing
++				 * (VitaSurf) */
++				dom_string_unref(str);
++			} else if (err == DOM_NO_ERR) {
+ 				if (control->type == GADGET_TEXTAREA)
+ 					err = dom_html_text_area_element_set_value(
+ 						(dom_html_text_area_element *)(control->node),
+@@ -2299,7 +2325,10 @@ form_gadget_sync_with_dom(struct form_control *control)
+ 		}
+ 		control->node_value = value;
+ 		value = NULL;
+-		if (control->type == GADGET_TEXTAREA) {
++		if (form_value_is(control, control->node_value)) {
++			/* as in form_gadget_update_value (VitaSurf) */
++			exc = DOM_NO_ERR;
++		} else if (control->type == GADGET_TEXTAREA) {
+ 			exc = dom_html_text_area_element_set_value(control->node, control->node_value);
+ 		} else {
+ 			exc = dom_html_input_element_set_value(control->node, control->node_value);
+diff --git a/content/handlers/html/interaction.c b/content/handlers/html/interaction.c
+index 43afd85..79a67b7 100644
+--- a/content/handlers/html/interaction.c
++++ b/content/handlers/html/interaction.c
+@@ -1837,6 +1837,16 @@ static bool pointer_down_cancelled;	/**< its pointerdown was cancelled */
+  * events were sent already: the mouse's alone, then the click (VitaSurf) */
+ static bool tap_compat;
+ 
++/** The mouse goes down, and what was pressed has the focus before it comes
++ * up, unless the page refused that. */
++static void
++pointer_press_down(html_content *html, dom_node *node, int x, int y)
++{
++	if (fire_dom_pointer_event("mousedown", node, x, y, 0, 1, 1) &&
++			pointer_pressed == html)
++		js_press_focus(html->jsthread, node);
++}
++
+ static void
+ pointer_press(html_content *html, dom_node *node, int x, int y)
+ {
+@@ -1846,14 +1856,14 @@ pointer_press(html_content *html, dom_node *node, int x, int y)
+ 		pointer_down_cancelled = false;
+ 		if (html->jsthread != NULL)
+ 			js_hover(html->jsthread, node, x, y, true);
+-		fire_dom_pointer_event("mousedown", node, x, y, 0, 1, 1);
++		pointer_press_down(html, node, x, y);
+ 		return;
+ 	}
+ 	js_hover_flush(html->jsthread);
+ 	pointer_down_cancelled = !fire_dom_pointer_event("pointerdown", node,
+ 							 x, y, 0, 1, 0);
+ 	if (!pointer_down_cancelled) {
+-		fire_dom_pointer_event("mousedown", node, x, y, 0, 1, 1);
++		pointer_press_down(html, node, x, y);
+ 	}
+ }
+ 
+diff --git a/content/handlers/javascript/js.h b/content/handlers/javascript/js.h
+index e0cc180..d673913 100644
+--- a/content/handlers/javascript/js.h
++++ b/content/handlers/javascript/js.h
+@@ -213,6 +213,12 @@ bool js_field_input(jsthread *thread, struct dom_node *node, const char *type,
+  */
+ void js_box_scrolled(jsthread *thread, struct dom_node *node);
+ 
++/**
++ * The user pressed on an element, and the page did not refuse the press
++ * (VitaSurf): it, or what it is in that takes the focus, has it.
++ */
++void js_press_focus(jsthread *thread, struct dom_node *node);
++
+ /**
+  * The caret went from one field to another, either of them NULL (VitaSurf):
+  * the page's focus follows it, with its events, unless script put it there.
+diff --git a/content/handlers/javascript/none/none.c b/content/handlers/javascript/none/none.c
+index 3884810..95f8b0c 100644
+--- a/content/handlers/javascript/none/none.c
++++ b/content/handlers/javascript/none/none.c
+@@ -116,6 +116,10 @@ void js_box_scrolled(jsthread *thread, struct dom_node *node)
+ {
+ }
+ 
++void js_press_focus(jsthread *thread, struct dom_node *node)
++{
++}
++
+ void js_focus_moved(jsthread *thread, struct dom_node *was,
+ 		struct dom_node *now)
+ {

@@ -1741,7 +1741,12 @@ D.createEvent=function(t){
  ev._type='';ev._target=null;ev._currentTarget=null;ev._phase=0;
  ev._bubbles=false;ev._cancelable=false;ev._defaultPrevented=false;ev.__vsRaw=true;
  return ev;};D.dispatchEvent=function(e){return NV.__vitaDispatch(D,e);};
-D.hasFocus=function(){return true;};
+/* a frame has it once the user has used it, or its element is the page's active one */
+D.hasFocus=function(){
+ var f;
+ if(!W.parent||W.parent===W)return true;
+ if(NV.__vitaUserActs&&NV.__vitaUserActs()>0)return true;
+ try{f=W.frameElement;return !!f&&f.ownerDocument.activeElement===f&&f.ownerDocument.hasFocus();}catch(e){return false;}};
 /* The qualified name has to satisfy the same namespace rules as an
    attribute's before an element is made from it. */
 /* createElement takes a Name, in which a colon is an ordinary name
@@ -1796,7 +1801,10 @@ function hitAt(x,y){
  while(e&&e.nodeType!==1)e=e.parentNode||shadowHost(e);
  return e;}
 function fromPoint(scope,x,y){
- var e=hitAt(x,y);
+ var v=viewport(),e;
+ /* nothing is found out of view */
+ if(!(x>=0&&y>=0&&x<=v[2]&&y<=v[3]))return null;
+ e=hitAt(x,y);
  if(!e)return null;
  e=retarget(e,scope);
  return treeRoot(e)===scope?e:null;}
@@ -2211,7 +2219,11 @@ W.dispatchEvent=function(e){return NV.__vitaDispatch(null,e);};
 /* Replaceable, as a browser's are: enumerable, configurable, and a
    page's assignment puts its own value in their place. They could not
    be taken off a worker's global, which has none of them. */
-[['innerWidth',2],['outerWidth',2],['innerHeight',3],['outerHeight',3],['scrollX',0],['pageXOffset',0],['scrollY',1],['pageYOffset',1]].forEach(function(e){Object.defineProperty(W,e[0],{configurable:true,enumerable:true,get:function(){return viewport()[e[1]];},set:function(v){Object.defineProperty(W,e[0],{configurable:true,enumerable:true,writable:true,value:v});}});});
+[['innerWidth',2],['outerWidth',2],['innerHeight',3],['outerHeight',3],['scrollX',0],['pageXOffset',0],['scrollY',1],['pageYOffset',1]].forEach(function(e){Object.defineProperty(W,e[0],{configurable:true,enumerable:true,get:e[0].indexOf('outer')?function(){return viewport()[e[1]];}:function(){
+ /* a frame's is the window's that it is in */
+ var t;
+ try{t=W.top;if(t&&t!==W)return t[e[0]];}catch(x){return W.screen[e[1]===2?'availWidth':'availHeight'];}
+ return viewport()[e[1]];},set:function(v){Object.defineProperty(W,e[0],{configurable:true,enumerable:true,writable:true,value:v});}});});
 /* devicePixelRatio is what the page is laid out at: 1 at the window's
    width, the device's ratio when its <meta name="viewport"> asked for
    the device's width, as a phone browser has it; the screen is the
@@ -3371,14 +3383,24 @@ W.localStorage=new Storage();W.sessionStorage=new Storage();
 (function(){
  function here(){ try{ return location.href; }catch(e){ return ''; } }
  var stack=[{state:null,url:here()}], at=0, state=null;
- function resolve(url){
+ /* an address the document may take, which is one of its own origin: any
+    other was taken, and shown as the page's, so a page could be read as
+    another site's (the HTML standard's "can have its URL rewritten") */
+ function resolve(url,what){
+  var from,to,ok=false;
   if(url===undefined||url===null||url==='')return here();
-  try{ return new URL(String(url), here()).href; }catch(e){ return here(); }
+  url=String(url);
+  try{
+   from=new URL(here());to=new URL(url,D.baseURI||here());
+   ok=['protocol','username','password','host'].every(function(k){return from[k]===to[k];})&&
+    (/^https?:$/.test(to.protocol)||from.pathname===to.pathname&&
+     (to.protocol==='file:'||from.search===to.search));}catch(e){}
+  if(!ok)throw new REAL.DOMException("Failed to execute '"+what+"' on 'History': A history state object with URL '"+
+   (to?to.href:url)+"' cannot be created in a document with origin '"+W.origin+"' and URL '"+here()+"'.",'SecurityError');
+  return to.href;
  }
- function clone(v){
-  if(v===undefined)return null;
-  try{ return JSON.parse(JSON.stringify(v)); }catch(e){ return v; }
- }
+ function clone(v){return v===undefined||v===null?null:typeof v!=='object'&&typeof v!=='function'&&typeof v!=='symbol'?v:
+  NV.__vitaClone(v);}
  /* the browser's own idea of the address: what it shows, records and
     reloads (VitaSurf). Home Assistant replaces its login callback
     address, code and all, once the code is spent; kept, a reload or
@@ -3464,14 +3486,14 @@ W.localStorage=new Storage();W.sessionStorage=new Storage();
   get state(){ return state; },
   scrollRestoration:'auto',
   pushState:function(state,title,url){
-   var was=stack[at],c=clone(state),u=resolve(url);
+   var was=stack[at],c=clone(state),u=resolve(url,'pushState');
    if(navAsk('push',u,{same:true,hash:false,state:c}))return;
    push({state:c,url:u});
    tell(false);
    moved('push',was);
   },
   replaceState:function(state,title,url){
-   var was=stack[at],c=clone(state),u=url===undefined?was.url:resolve(url);
+   var was=stack[at],c=clone(state),u=url===undefined?was.url:resolve(url,'replaceState');
    if(navAsk('replace',u,{same:true,hash:false,state:c}))return;
    stack[at]={state:c,url:u,key:was.key};
    apply(at);
@@ -8048,14 +8070,17 @@ function selOf(e){
   else{r.s=Math.min(r.s,n);r.e=Math.min(r.e,n);}
   r.v=v;}
  return r;}
+function selTell(e){
+ if(SEL_TOLD.has(e))return;
+ SEL_TOLD.add(e);
+ setTimeout(function(){SEL_TOLD.delete(e);
+  e.dispatchEvent(uaEvent(new Event('selectionchange',{bubbles:true})));},0);}
 function selSet(e,s,n,d){
  var r=selOf(e),len=r.v.length;
  n=Math.min(n,len);s=Math.min(s,n);d=d==='backward'?d:'forward';
  if(r.s===s&&r.e===n&&r.d===d)return;
  r.s=s;r.e=n;r.d=d;
- if(!SEL_TOLD.has(e)){SEL_TOLD.add(e);
-  setTimeout(function(){SEL_TOLD.delete(e);
-   e.dispatchEvent(uaEvent(new Event('selectionchange',{bubbles:true})));},0);}
+ selTell(e);
  setTimeout(function(){e.dispatchEvent(uaEvent(new Event('select',{bubbles:true})));},0);}
 /* the caret at the end, as a form's reset leaves it */
 function selEnd(e){
@@ -14480,19 +14505,24 @@ Object.defineProperty(P,'activeElement',{configurable:true,
   if(!focused||!ceInDoc(focused))return null;
   var c=retarget(focused,this);
   return treeRoot(c)===this?c:null;}});
-/* a tap on a control focuses it too, one inside a shadow tree as well:
-   the path starts from what was tapped, not from its host */
-W.addEventListener('click',function(e){
- /* the user's: a click() of a script's moves no focus */
- if(!e||!e.isTrusted)return;
- var p=pathOf(e),n=p.length?p[0]:e.target;
+/* a press on a control focuses it too, one inside a shadow tree as well: n is
+   what was pressed, not its host. It is what mousedown does unless a page
+   prevents it, as a toolbar's button does to leave the field its focus
+   (js_press_focus, qjs.c); it had been the click's, which no page could */
+NV.__vitaPressFocus=function(n){
  while(n&&!(n.nodeType===1&&(focusable(n)||delegates(n))))
   n=n.parentNode||shadowHost(n);
  if(n&&n.nodeType===1&&delegates(n)&&!focusable(n)){
   n.focus();return;}
  if(n&&n.nodeType===1){if(focused!==n)moveFocus(n,false);}
  /* and one on nothing that takes it leaves it with nothing */
- else if(focused)moveFocus(null,false);},true);
+ else if(focused)moveFocus(null,false);};
+/* what the user types moves a field's selection */
+W.addEventListener('input',function(e){
+ var p,t;
+ if(!e.isTrusted)return;
+ p=pathOf(e);t=p.length?p[0]:e.target;
+ if(t&&t.nodeType===1&&selectionApplies(t))selTell(t);},true);
 /* --- editing (VitaSurf) ---------------------------------------------------
  * An editing host (contenteditable) takes text the user gives it, and
  * execCommand works in one, as the Input Events and execCommand

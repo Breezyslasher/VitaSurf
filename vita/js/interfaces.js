@@ -673,6 +673,8 @@ Object.defineProperty(NV,'__vitaKeepReal',{value:function(names){
   if(d&&d.value)Object.defineProperty(REAL,n,{value:d.value,writable:true,
    configurable:true});});}});
 NV.__vitaKeepReal();
+/* history's states are copied by it (prelude.js) */
+NV.__vitaClone=W.structuredClone;
 /* the same interface under its old name, as in a browser */
 if(W.MutationObserver)define(W,'WebKitMutationObserver',{value:W.MutationObserver,
  writable:true,enumerable:false,configurable:true});

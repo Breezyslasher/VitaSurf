@@ -1,0 +1,25 @@
+<!doctype html><title>What a frame and a field with the focus say</title>
+<iframe id=f srcdoc="<p>x"></iframe><input id=a value=hello><textarea id=t>abc</textarea>
+<script>
+// What is expected is what Chrome and Firefox both give.
+function is(name, got, want) {
+  got = JSON.stringify(got); want = JSON.stringify(want);
+  console.log((got === want ? 'PASS ' : 'FAIL ') + name +
+    (got === want ? '' : ' got ' + got + ' want ' + want));
+}
+onload = () => {
+  var f = document.getElementById('f'), w = f.contentWindow, a = document.getElementById('a'), t = document.getElementById('t');
+  is('a frame has not the focus', [w.document.hasFocus(), document.hasFocus()], [false, true]);
+  is('its window is the one it is in', [w.outerWidth === outerWidth, w.outerHeight === outerHeight, w.innerWidth < innerWidth], [true, true, true]);
+  a.focus();
+  is('a field focused', [a.selectionStart, a.selectionEnd], [0, 0]);
+  a.setAttribute('value', 'other');
+  is('it still follows its attribute', a.value, 'other');
+  a.value = 'mine'; a.setAttribute('value', 'third');
+  is('until it is set', [a.value, a.selectionStart], ['mine', 4]);
+  t.focus();
+  is('a textarea', [t.selectionStart, t.value], [0, 'abc']);
+  t.textContent = 'new';
+  is('it follows its text', t.value, 'new');
+};
+</script>

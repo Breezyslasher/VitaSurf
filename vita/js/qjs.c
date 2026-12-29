@@ -17017,8 +17017,12 @@ static JSValue win_vita_script_url(JSContext *ctx, JSValueConst this_val,
 		return JS_EXCEPTION;
 	}
 	if (nsurl_create(s, &url) == NSERROR_OK) {
-		browser_window_set_script_url(thread->win, url,
-			argc > 1 && JS_ToBool(ctx, argv[1]));
+		/* nor an address of another origin, whatever script has said:
+		 * what the user is shown is where the page came from */
+		if (nsurl_compare(url, content_get_url(&thread->htmlc->base),
+				  NSURL_SCHEME | NSURL_HOST | NSURL_PORT))
+			browser_window_set_script_url(thread->win, url,
+				argc > 1 && JS_ToBool(ctx, argv[1]));
 		nsurl_unref(url);
 	}
 	JS_FreeCString(ctx, s);
@@ -44935,6 +44939,32 @@ bool js_fragment_navigated(jsthread *thread, const char *href, bool replace)
 	JS_FreeValue(ctx, global);
 	end_script(thread);
 	return kept;
+}
+
+/* exported interface documented in js.h (VitaSurf) */
+void js_press_focus(jsthread *thread, struct dom_node *node)
+{
+	JSContext *ctx;
+	JSValue fn, arg, r;
+
+	if (thread == NULL || thread->closed || thread->ctx == NULL ||
+	    thread->flushing || node == NULL) {
+		return;
+	}
+	ctx = thread->ctx;
+	begin_script(thread, SCRIPT_EVENT);
+	fn = natives_get(ctx, "__vitaPressFocus");
+	if (JS_IsFunction(ctx, fn)) {
+		arg = wrap_node(ctx, node);
+		r = JS_Call(ctx, fn, JS_UNDEFINED, 1, (JSValueConst *) &arg);
+		if (JS_IsException(r)) {
+			qjs_report_exception(ctx);
+		}
+		JS_FreeValue(ctx, r);
+		JS_FreeValue(ctx, arg);
+	}
+	JS_FreeValue(ctx, fn);
+	end_script(thread);
 }
 
 /* exported interface documented in js.h (VitaSurf) */
