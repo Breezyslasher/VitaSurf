@@ -547,14 +547,17 @@ delete NV.__vitaShadowSet;
   delete NV.__vitaWindowProperties;}
  delete W[Symbol.toStringTag];
 })();
-/* what each node is says its own prototype now, not P's getters; an SVG
-   element still names its own kind */
-var tag=Object.getOwnPropertyDescriptor(P,Symbol.toStringTag);
+/* what each node is says its own prototype now, not P's getters */
 delete P.constructor;delete P[Symbol.toStringTag];
-if(tag&&tag.get)['SVGElement','SVGGraphicsElement'].forEach(function(n){
- var o=PROTO[n];
- define(o,Symbol.toStringTag,{configurable:true,get:function(){
-  return this===o?n:tag.get.call(this);}});});
+/* read only in WebIDL, and written by nothing here: the setter each had did
+   nothing, or left a value over the element's own */
+[['CharacterData','length'],['DocumentType','name'],['HTMLFieldSetElement','type'],['HTMLFormElement','length'],
+ ['HTMLImageElement','currentSrc'],['HTMLMediaElement','currentSrc'],['HTMLOutputElement','type'],
+ ['HTMLSelectElement','type'],['HTMLTableElement','rows'],['HTMLTableSectionElement','rows'],
+ ['HTMLTemplateElement','content'],['HTMLTextAreaElement','type'],['ProcessingInstruction','target'],
+ ['ShadowRoot','host']].forEach(function(r){
+ var o=PROTO[r[0]],d=o&&Object.getOwnPropertyDescriptor(o,r[1]);
+ if(d&&d.get&&d.set)define(o,r[1],{set:undefined});});
 /* what a with statement, so an event handler attribute, does not find:
    the methods named after old pages' own functions */
 [[E,'after append before prepend remove replaceChildren replaceWith slot'],
@@ -663,7 +666,7 @@ define(byName,'math:',{get:function(){
   try{NV.__vitaRunUnit('mathml','an element of MathML');}catch(e){}
  return NV.__vitaMathProto;}});
 /* a document of XML is an XMLDocument, with all that any has */
-var XDOC=Object.create(DOCP),XF=REAL.XMLDocument;
+var XDOC=Object.create(DOCP),XF=W.XMLDocument=function XMLDocument(){throw new TypeError('Illegal constructor');};
 define(XDOC,Symbol.toStringTag,{configurable:true,value:'XMLDocument'});
 if(typeof XF==='function'){
  define(XDOC,'constructor',{value:XF,writable:true,configurable:true});

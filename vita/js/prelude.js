@@ -1529,7 +1529,7 @@ function pointerInit(x,y,button,buttons,detail){
   button:button,buttons:buttons,pointerId:1,pointerType:'mouse',
   isPrimary:true,width:1,height:1,pressure:buttons?0.5:0};}
 function pointerPlace(e,x,y){
- try{e.pageX=x;e.pageY=y;e.layerX=x;e.layerY=y;}catch(err){}
+ try{e.pageX=x;e.pageY=y;}catch(err){}
  return e;}
 /* What a tap does once nothing cancelled its click, where NetSurf does
    nothing itself (VitaSurf). qjs.c calls this when the click's dispatch
@@ -1567,6 +1567,7 @@ function hoverSend(C,type,el,rel,x,y){
  if(own)i.bubbles=i.cancelable=false;
  /* one that leaves for nowhere, or a move, has no other end */
  i.relatedTarget=rel;
+ i.which=0;
  if(C===REAL.PointerEvent)i.button=-1;
  if(/move$/.test(type)&&OVER_XY){i.movementX=x-OVER_XY[0];i.movementY=y-OVER_XY[1];}
  P.dispatchEvent.call(el,uaEvent(pointerPlace(new C(type,i),x,y)));}
@@ -3998,7 +3999,7 @@ function UIEventC(type,init){Event.call(this,type,init);init=init||{};
  /* the default view is null, not the window: a UIEvent nobody gave a
     view to has none */
  this.view=init.view!==undefined&&init.view!==null?init.view:null;
- this.which=init.which||0;}
+ this.which=0;}
 UIEventC.prototype=Object.create(Event.prototype);
 /* The fields these declare, so an interface built on one inherits them
    -- a FocusEvent has view and detail, and had neither. */
@@ -4007,14 +4008,14 @@ var FIELDS_OF=new WeakMap();
 FIELDS_OF.set(UIEventC,{view:null,detail:0,which:0});
 UIEventC.prototype.initUIEvent=function(t,b,c,v,d){
  if(evInit(this,arguments.length,'initUIEvent','UIEvent',t,b,c)){this.view=v||null;this.detail=d|0;}};
+/* where a mouse event is, in whole pixels; a pointer event has parts of one */
+var MOUSE_AT=['screenX','screenY','clientX','clientY','movementX','movementY'];
 function MouseEventC(type,init){UIEventC.call(this,type,init);init=init||{};
- ['screenX','screenY','clientX','clientY','movementX','movementY'].forEach(function(k){
-  this[k]=init[k]||0;},this);
- this.pageX=this.clientX;this.pageY=this.clientY;
- this.offsetX=this.clientX;this.offsetY=this.clientY;
- this.layerX=this.clientX;this.layerY=this.clientY;
- this.x=this.clientX;this.y=this.clientY;
+ MOUSE_AT.forEach(function(k){this[k]=Math.floor(init[k]||0);},this);
  this.button=init.button||0;this.buttons=init.buttons||0;
+ /* the button counted from 1, or 0 for the browser's own of a pointer that
+    moves with none held */
+ this.which=init.which===0?0:this.button+1;
  this.ctrlKey=!!init.ctrlKey;this.shiftKey=!!init.shiftKey;
  this.altKey=!!init.altKey;this.metaKey=!!init.metaKey;
  this.relatedTarget=init.relatedTarget||null;}
@@ -4032,7 +4033,7 @@ MouseEventC.prototype.initMouseEvent=function(t,b,c,v,d,sx,sy,x,y,ctrl,alt,shift
  this.ctrlKey=!!ctrl;this.altKey=!!alt;this.shiftKey=!!shift;this.metaKey=!!meta;
  this.button=button|0;this.relatedTarget=rel||null;};
 function KeyboardEventC(type,init){UIEventC.call(this,type,init);init=init||{};
- this.key=init.key||'';this.code=init.code||'';
+ this.key=init.key||'';this.code=init.code||'';this.which=init.which||0;
  this.keyCode=init.keyCode||0;this.charCode=init.charCode||0;
  this.location=init.location||0;this.repeat=!!init.repeat;this.isComposing=!!init.isComposing;
  this.ctrlKey=!!init.ctrlKey;this.shiftKey=!!init.shiftKey;
@@ -4211,7 +4212,12 @@ W.btoa=function(s){
   var r=BTOA(s);
   if(r!==null)return r;}
  if(/[^\u0000-\u00ff]/.test(s))throw new DOMException("Failed to execute 'btoa' on 'Window': The string to be encoded contains characters outside of the Latin1 range.",'InvalidCharacterError');var A='ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/',o='',i=0;while(i<s.length){var a=s.charCodeAt(i++),b=s.charCodeAt(i++),c=s.charCodeAt(i++);var n=(a<<16)|((b||0)<<8)|(c||0);o+=A.charAt((n>>18)&63)+A.charAt((n>>12)&63)+(isNaN(b)?'=':A.charAt((n>>6)&63))+(isNaN(c)?'=':A.charAt(n&63));}return o;};
+/* a page makes one with new alone (interfaces.js says it of the others) */
+function needsNew(made,name){
+ if(made===undefined&&!(NV.__vitaFromPrelude&&NV.__vitaFromPrelude(1)))throw new TypeError("Failed to construct '"+name+
+  "': Please use the 'new' operator, this DOM object constructor cannot be called as a function.");}
 function Image(w,h){
+ needsNew(new.target,'Image');
  var i=OWN_MAKE.call(document,'img');
  if(w!==undefined)OWN_SET.call(i,'width',String(w>>>0));
  if(h!==undefined)OWN_SET.call(i,'height',String(h>>>0));
@@ -4221,7 +4227,7 @@ W.Image=Image;
    makes a sound without markup, and a page that calls it and gets a
    ReferenceError stops there: YouTube's player set-up did, so nothing
    after it ran. The argument is a source URL, as for <audio src>. */
-function Audio(src){var a=OWN_MAKE.call(document,'audio');
+function Audio(src){needsNew(new.target,'Audio');var a=OWN_MAKE.call(document,'audio');
  a.preload='auto';
  if(src!==undefined&&src!==null)OWN_SET.call(a,'src',String(src));
  return a;}
@@ -4275,7 +4281,7 @@ W.Intl.Locale=function(tag,opt){tag=String(tag).replace(/_/g,'-');opt=opt||{};va
 W.Intl.Segmenter=function(loc,opt){var gran=(opt&&opt.granularity)||'grapheme';this.segment=function(str){str=String(str);var segs=[],i=0,re=gran==='word'?/(\s+|[^\s]+)/g:gran==='sentence'?/[^.!?]+[.!?]*\s*/g:/[\s\S]/gu;var m;while((m=re.exec(str))!==null){segs.push({segment:m[0],index:m.index,input:str,isWordLike:gran==='word'?!/^\s+$/.test(m[0]):undefined});if(m[0]==='')re.lastIndex++;}segs.containing=function(ix){for(var k=0;k<segs.length;k++)if(ix>=segs[k].index&&ix<segs[k].index+segs[k].segment.length)return segs[k];return undefined;};return segs;};this.resolvedOptions=function(){return {locale:'en-US',granularity:gran};};};
 ['DateTimeFormat','NumberFormat','Collator','PluralRules','RelativeTimeFormat','ListFormat','DisplayNames','Segmenter'].forEach(function(k){W.Intl[k].supportedLocalesOf=function(){return ['en-US'];};});
 Date.prototype.toLocaleDateString=function(){return new Intl.DateTimeFormat(undefined,{year:1,month:1,day:1}).format(this);};Date.prototype.toLocaleTimeString=function(){return new Intl.DateTimeFormat(undefined,{hour:1,minute:1,second:1}).format(this);};Date.prototype.toLocaleString=function(){return new Intl.DateTimeFormat(undefined,{year:1,month:1,day:1,hour:1,minute:1,second:1}).format(this);};
-function Option(t,v,dflt,on){var o=OWN_MAKE.call(document,'option');if(t!==undefined&&t!=='')o.textContent=t;if(v!==undefined)OWN_SET.call(o,'value',v);if(dflt)OWN_SET.call(o,'selected','');if(on)NV.__vitaSelected(o,true);else if(dflt)NV.__vitaSelected(o,null);return o;}W.Option=Option;
+function Option(t,v,dflt,on){needsNew(new.target,'Option');var o=OWN_MAKE.call(document,'option');if(t!==undefined&&t!=='')o.textContent=t;if(v!==undefined)OWN_SET.call(o,'value',v);if(dflt)OWN_SET.call(o,'selected','');if(on)NV.__vitaSelected(o,true);else if(dflt)NV.__vitaSelected(o,null);return o;}W.Option=Option;
 
 /* A data: URL's media type and bytes, or null when it is not one. */
 function dataURL(u){
@@ -4310,6 +4316,12 @@ function dataURL(u){
    out=out.slice(0,k);}}
  return {type:meta,bytes:out.buffer};}
 /* --- XMLHttpRequest and fetch over NV.__vitaFetch (qjs.c) --- */
+function headerMap(raw){
+ var m=new Map();
+ raw.split('\n').forEach(function(l){
+  var i=l.indexOf(':'),k=l.slice(0,i).trim().toLowerCase(),v=l.slice(i+1).trim();
+  if(i>0)m.set(k,m.has(k)?m.get(k)+', '+v:v);});
+ return m;}
 function XMLHttpRequest(){this.readyState=0;this.status=0;this.statusText='';this._bytes=null;this._tx=undefined;this._rv=undefined;this.responseType='';this.responseURL='';this.timeout=0;this.withCredentials=false;this._h={};this._sent=false;this._id=0;this._rh='';this.upload=XHR_UPLOAD?Object.create(XHR_UPLOAD):new EventTarget();}
 var XHR_UPLOAD=null;
 /* a request's method: one of the usual six in any case is that one, and
@@ -4454,8 +4466,12 @@ abort:function(){
   if(was&&ETL.has(up)){this._emit('abort',up);this._emit('loadend',up);}
   this._emit('abort');this._emit('loadend');}
  if(this.readyState===4){this.readyState=0;this._bytes=null;this.status=0;}},
-getResponseHeader:function(n){var lines=this._rh.split('\n'),p=String(n).toLowerCase()+':';for(var i=0;i<lines.length;i++){if(lines[i].toLowerCase().indexOf(p)===0)return lines[i].slice(p.length).trim();}return null;},
-getAllResponseHeaders:function(){return this._rh?this._rh.replace(/\n/g,'\r\n'):'';},
+getResponseHeader:function(n){var m=headerMap(this._rh),k=String(n).toLowerCase();return m.has(k)?m.get(k):null;},
+/* in the order of their names, which are in lower case, and one sent more
+   than once is one (the XHR standard) */
+getAllResponseHeaders:function(){
+ var m=headerMap(this._rh);
+ return Array.from(m.keys()).sort().map(function(k){return k+': '+m.get(k)+'\r\n';}).join('');},
 overrideMimeType:function(t){
  if(this.readyState>=3)throw new DOMException("Failed to execute 'overrideMimeType' on 'XMLHttpRequest': MimeType cannot be overridden when the state is LOADING or DONE.",'InvalidStateError');
  this._mt=String(t);}};
@@ -10214,7 +10230,9 @@ Object.defineProperty(Attr.prototype,'ownerDocument',{configurable:true,
  get:function(){return this._e&&this._e.ownerDocument||this._d||D;}});
 Attr.prototype.isEqualNode=function(o){
  return !!o&&o.nodeType===2&&o.name===this.name&&o.value===this.value;};
-W.Attr=Attr;
+/* the prelude's alone to make */
+W.Attr=({Attr:function(){throw new TypeError('Illegal constructor');}}).Attr;
+W.Attr.prototype=Attr.prototype;
 /* One attribute node per element, namespace and local name, kept so
    identity holds: el.attributes[0], el.getAttributeNode(n) and
    getAttributeNodeNS all have to be the same object, and code compares
@@ -12422,6 +12440,7 @@ function eventClass(name,fields,base){
  var from=base&&FIELDS_OF.get(base);
  for(k in from)if(HAS.call(from,k))all[k]=from[k];
  for(k in fields)if(HAS.call(fields,k))all[k]=fields[k];
+ var mouse='screenX' in all;
  var C=function(type,init){
   init=(init===undefined||init===null)?{}:init;
   ownTrust(this);
@@ -12430,7 +12449,11 @@ function eventClass(name,fields,base){
   this[COMPOSED]=!!init.composed;
   this._defaultPrevented=false;this._target=init.target||null;this._currentTarget=null;
   Object.keys(all).forEach(function(kk){
-   this[kk]=init[kk]!==undefined?init[kk]:all[kk];},this);};
+   this[kk]=init[kk]!==undefined?init[kk]:all[kk];},this);
+  if(mouse){
+   if(name!=='PointerEvent')MOUSE_AT.forEach(function(kk){this[kk]=Math.floor(this[kk]);},this);
+   this.which=init.which===0?0:this.button+1;}
+  else if('which' in all)this.which=0;};
  C.prototype=Object.create((base||Event).prototype);
  C.prototype.constructor=C;
  /* what Object.prototype.toString calls it, as a browser's are named */
@@ -12573,8 +12596,24 @@ Object.defineProperty(NV,'__vitaEventSlots',{value:eventSlots});
 eventSlots(CustomEvent.prototype,['detail'],true);
 [UIEventC,MouseEventC,KeyboardEventC].forEach(function(C){
  eventSlots(C.prototype,Object.keys(FIELDS_OF.get(C)),true);});
-eventSlots(MouseEventC.prototype,['pageX','pageY','offsetX','offsetY',
- 'layerX','layerY','x','y'],true);
+/* where else one is, worked out as it is read, for every kind of mouse event:
+   a pointer event's and a wheel's had been undefined, the click of a tap
+   among them, and offsetX the place in the view, not in the target */
+[['X','left','clientLeft','scrollX'],['Y','top','clientTop','scrollY']].forEach(function(a){
+ var K=NV.__vitaSlot('page'+a[0]),client='client'+a[0],page='page'+a[0];
+ function attr(n,get,set){SLOTTED.set(n,[MouseEventC.prototype]);
+  Object.defineProperty(MouseEventC.prototype,n,{configurable:true,enumerable:true,get:get,set:set});}
+ attr(page,function(){
+  var v=this[K];
+  if(v===undefined&&this[client]!==undefined)this[K]=v=this[client]+(W[a[3]]||0);
+  return v;},NV.__vitaOwnSetter(function(v){this[K]=v;}));
+ attr('layer'+a[0],function(){return Math.floor(this[page]);});
+ attr(a[0].toLowerCase(),function(){return this[client];});
+ attr('offset'+a[0],function(){
+  var t=this.target,r;
+  if(!t||t.nodeType!==1)return this[page];
+  r=P.getBoundingClientRect.call(t);
+  return Math.round(this[client]-r[a[1]]-(P[a[2]]===undefined?0:t[a[2]]||0));});});
 Object.keys(EVENT_FIELDS).forEach(function(n){
  var C=W[n];
  if(typeof C==='function'&&C.prototype)
@@ -17317,7 +17356,6 @@ stampConsts(P);
  var MAKE={
   Text:function(d){return OWN_TEXT.call(D,d===undefined?'':String(d));},
   Comment:function(d){return D.createComment(d===undefined?'':String(d));},
-  CDATASection:function(d){return OWN_TEXT.call(D,d===undefined?'':String(d));},
   DocumentFragment:function(){return D.createDocumentFragment();},
   Document:function(){
    var d=NV.__vitaParseDocument?NV.__vitaParseDocument(''):null;
@@ -17344,7 +17382,7 @@ stampConsts(P);
   CARRIED.push([from,d]);
   return d;}
  function iface(name,test,from,make){
-  var F=make?function(a){return make(a);}
+  var F=make?function(a){needsNew(new.target,name);return make(a);}
             :function(){return ceConstruct(new.target,F,name);};
   /* the interface's own name: code reads constructor.name, and an
      anonymous function reports the empty string */
@@ -17881,6 +17919,15 @@ W.HTMLCollection=HTMLCollection;W.NodeList=NodeList;
   Object.defineProperty(W,'name',{value:name,writable:true,enumerable:true,
    configurable:true});
   /* its scope's interfaces */
+  /* its navigator is of an interface of its own */
+  (function(){
+   var NP=Object.getPrototypeOf(W.navigator);
+   function WorkerNavigator(){throw new TypeError('Illegal constructor');}
+   WorkerNavigator.prototype=NP;
+   Object.defineProperty(NP,'constructor',{value:WorkerNavigator,writable:true,configurable:true});
+   Object.defineProperty(NP,Symbol.toStringTag,{value:'WorkerNavigator',configurable:true});
+   Object.defineProperty(W,'WorkerNavigator',{value:WorkerNavigator,writable:true,configurable:true});
+   try{delete W.Navigator;}catch(e){}})();
   var scopeName=shared?'SharedWorkerGlobalScope':'DedicatedWorkerGlobalScope';
   function WorkerGlobalScope(){throw new TypeError('Illegal constructor');}
   var Scope={[scopeName]:function(){throw new TypeError('Illegal constructor');}}[scopeName];

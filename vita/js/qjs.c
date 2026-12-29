@@ -653,6 +653,7 @@ struct jsthread {
 	uint32_t relayout_due;    /**< now_ms() the pending rebuild runs at, low 32 bits */
 	struct slot_map slots;    /**< the composed tree's slots (VitaSurf) */
 	void *doc_obj;            /**< the document object, compared by address */
+	void *nav_obj;            /**< and navigator (VitaSurf) */
 	unsigned js_scripts;      /**< scripts executed for this page */
 	unsigned js_bytes;        /**< their total size */
 	unsigned js_compile_ms;   /**< time spent compiling them */
@@ -3821,7 +3822,9 @@ static JSValue node_get_tag_name(JSContext *ctx, JSValueConst this_val)
 	JSValue v;
 
 	/* only elements have a tag name */
-	if (node == NULL) return JS_UNDEFINED;
+	if (node == NULL)
+		return this_node(ctx, this_val) == NULL ? JS_EXCEPTION :
+			JS_UNDEFINED;
 	if (dom_element_get_tag_name(node, &s) != DOM_NO_ERR) {
 		return JS_UNDEFINED;
 	}
@@ -5179,12 +5182,14 @@ static JSValue node_get_attr_prop(JSContext *ctx, JSValueConst this_val,
 static JSValue node_get_id(JSContext *ctx, JSValueConst this_val)
 {
 	C_WHERE;
+	if (this_node(ctx, this_val) == NULL) return JS_EXCEPTION;
 	return node_get_attr_prop(ctx, this_val, "id");
 }
 
 static JSValue node_get_class_name(JSContext *ctx, JSValueConst this_val)
 {
 	C_WHERE;
+	if (this_node(ctx, this_val) == NULL) return JS_EXCEPTION;
 	return node_get_attr_prop(ctx, this_val, "class");
 }
 
@@ -6049,7 +6054,7 @@ static JSValue node_get_public_id(JSContext *ctx, JSValueConst this_val)
 	dom_string *s = NULL;
 	dom_node_type t = DOM_ELEMENT_NODE;
 
-	if (node == NULL) return JS_UNDEFINED;
+	if (node == NULL) return JS_EXCEPTION;
 	if (dom_node_get_node_type(node, &t) != DOM_NO_ERR ||
 	    t != DOM_DOCUMENT_TYPE_NODE) {
 		return JS_UNDEFINED;
@@ -6068,7 +6073,7 @@ static JSValue node_get_system_id(JSContext *ctx, JSValueConst this_val)
 	dom_string *s = NULL;
 	dom_node_type t = DOM_ELEMENT_NODE;
 
-	if (node == NULL) return JS_UNDEFINED;
+	if (node == NULL) return JS_EXCEPTION;
 	if (dom_node_get_node_type(node, &t) != DOM_NO_ERR ||
 	    t != DOM_DOCUMENT_TYPE_NODE) {
 		return JS_UNDEFINED;
@@ -6092,7 +6097,7 @@ static JSValue node_get_local_name(JSContext *ctx, JSValueConst this_val)
 	dom_string *s = NULL, *ns = NULL;
 	bool html = true;
 
-	if (node == NULL) return JS_UNDEFINED;
+	if (node == NULL) return JS_EXCEPTION;
 	if (!node_is_element(node)) {
 		return JS_NewString(ctx, "");
 	}
@@ -6114,7 +6119,7 @@ static JSValue node_get_prefix(JSContext *ctx, JSValueConst this_val)
 	struct dom_node *node = this_node(ctx, this_val);
 	dom_string *s = NULL;
 
-	if (node == NULL) return JS_NULL;
+	if (node == NULL) return JS_EXCEPTION;
 	if (dom_node_get_prefix(node, &s) != DOM_NO_ERR || s == NULL) {
 		return JS_NULL;
 	}
@@ -6129,7 +6134,7 @@ static JSValue node_get_namespace_uri(JSContext *ctx, JSValueConst this_val)
 
 	dom_node_type type = DOM_TEXT_NODE;
 
-	if (node == NULL) return JS_NULL;
+	if (node == NULL) return JS_EXCEPTION;
 	if (dom_node_get_namespace(node, &s) != DOM_NO_ERR) {
 		s = NULL;
 	}
@@ -7054,7 +7059,7 @@ static JSValue node_get_owner_document(JSContext *ctx, JSValueConst this_val)
 	struct dom_document *doc = NULL;
 	JSValue r;
 
-	if (node == NULL) return JS_NULL;
+	if (node == NULL) return JS_EXCEPTION;
 	if (dom_node_get_owner_document(node, &doc) != DOM_NO_ERR) {
 		return JS_NULL;
 	}
@@ -10094,6 +10099,12 @@ static JSValue doc_get_ready_state(JSContext *ctx, JSValueConst this_val)
 	jsthread *thread = JS_GetContextOpaque(ctx);
 
 	(void)this_val;
+	/* the blank page a frame begins with was never loading */
+	if (thread != NULL && thread->ready_state == NULL &&
+	    thread->htmlc != NULL && strncmp(nsurl_access(content_get_url(
+			&thread->htmlc->base)), "about:blank?vitasurf-frame=",
+			SLEN("about:blank?vitasurf-frame=")) == 0)
+		return JS_NewString(ctx, "complete");
 	return JS_NewString(ctx, (thread != NULL && thread->ready_state != NULL)
 			    ? thread->ready_state : "loading");
 }
@@ -13909,12 +13920,34 @@ static bool page_is_home_assistant(jsthread *thread)
 	return false;
 }
 
+/** Whether a value is a page's navigator: this one's, or by what it has, as
+ * neither its interface's prototype nor any other object has, a frame's. */
+static bool is_navigator(JSContext *ctx, JSValueConst v)
+{
+	jsthread *thread = JS_GetContextOpaque(ctx);
+	JSAtom atom;
+	bool has;
+
+	if (!JS_IsObject(v))
+		return false;
+	if (thread != NULL && JS_VALUE_GET_PTR(v) == thread->nav_obj)
+		return true;
+	atom = JS_NewAtom(ctx, "javaEnabled");
+	has = JS_HasProperty(ctx, v, atom) > 0;
+	JS_FreeAtom(ctx, atom);
+	atom = JS_NewAtom(ctx, "constructor");
+	has = has && JS_GetOwnProperty(ctx, NULL, v, atom) == 0;
+	JS_FreeAtom(ctx, atom);
+	return has;
+}
+
 static JSValue nav_get_user_agent(JSContext *ctx, JSValueConst this_val)
 {
 	C_WHERE;
 	jsthread *thread = JS_GetContextOpaque(ctx);
 
-	(void)this_val;
+	if (!is_navigator(ctx, this_val))
+		return JS_ThrowTypeError(ctx, "Illegal invocation");
 	if (nsoption_bool(ha_latest) && page_is_home_assistant(thread)) {
 		if (!thread->told_modern_ua) {
 			thread->told_modern_ua = true;
@@ -13930,7 +13963,8 @@ static JSValue nav_get_user_agent(JSContext *ctx, JSValueConst this_val)
  * request_mobile_sites option sends its string (VitaSurf) */
 static JSValue nav_get_platform(JSContext *ctx, JSValueConst this_val)
 {
-	(void)this_val;
+	if (!is_navigator(ctx, this_val))
+		return JS_ThrowTypeError(ctx, "Illegal invocation");
 	return JS_NewString(ctx, nsoption_bool(request_mobile_sites) ?
 			    "Linux armv8l" : "PlayStation Vita");
 }
@@ -28047,7 +28081,7 @@ static JSValue win_vita_inspect(JSContext *ctx, JSValueConst this_val,
 }
 
 /*
- * __vitaFromPrelude() -> whether the function that called the caller is
+ * __vitaFromPrelude([deeper]) -> whether the function that called the caller is
  * the prelude's own code (VitaSurf). An interface whose constructor a
  * page may not call -- "Illegal constructor" -- is still how the
  * prelude makes its objects, through the same global name, so the
@@ -28061,11 +28095,13 @@ static JSValue win_vita_from_prelude(JSContext *ctx, JSValueConst this_val,
 {
 	char buf[1024];
 	const char *p = buf, *e;
+	int32_t between = 0;
 	int line = 0;
 
 	(void)this_val;
-	(void)argc;
-	(void)argv;
+	/* how many calls deeper than the constructor it asks from */
+	if (argc > 0)
+		JS_ToInt32(ctx, &between, argv[0]);
 	JS_GetBacktraceText(ctx, buf, (int)sizeof(buf), 6);
 	/* line 0 is this native, line 1 the constructor that asks */
 	while (p != NULL && *p != '\0') {
@@ -28079,7 +28115,7 @@ static JSValue win_vita_from_prelude(JSContext *ctx, JSValueConst this_val,
 		}
 		memcpy(one, p, n);
 		one[n] = '\0';
-		if (line >= 2 && strstr(one, "(native)") == NULL) {
+		if (line >= 2 + between && strstr(one, "(native)") == NULL) {
 			return JS_NewBool(ctx, strstr(one, "(<prelude") != NULL ||
 					  strstr(one, "(<intl>") != NULL);
 		}
@@ -36575,6 +36611,7 @@ static bool setup_globals(jsthread *thread)
 	nav = JS_NewObject(ctx);
 	JS_SetPropertyFunctionList(ctx, nav, navigator_proto,
 				   (int)(sizeof(navigator_proto) / sizeof(navigator_proto[0])));
+	thread->nav_obj = JS_VALUE_GET_PTR(nav);
 	JS_SetPropertyStr(ctx, global, "navigator", nav);
 
 	/* location, on both window and document */

@@ -1,0 +1,94 @@
+<!doctype html><title>Built-in members on what is not theirs</title>
+<body><div id=d>x</div>
+<script>
+// A member of an interface refuses what is not one of its objects, as a
+// browser's does; an attribute read off the prototype itself does too. What
+// is expected is what Chrome and Firefox both give.
+function is(name, got, want) {
+  got = JSON.stringify(got); want = JSON.stringify(want);
+  console.log((got === want ? 'PASS ' : 'FAIL ') + name +
+    (got === want ? '' : ' got ' + got + ' want ' + want));
+}
+function err(f) { try { f(); return 'none'; } catch (e) { return e.name; } }
+var getter = (o, k) => Object.getOwnPropertyDescriptor(o, k).get;
+var d = document.getElementById('d'), id = getter(Element.prototype, 'id');
+
+for (var q of ['Element.id', 'Element.tagName', 'HTMLElement.title', 'Node.nodeName',
+    'Node.ownerDocument', 'Event.type', 'MouseEvent.clientX', 'HTMLInputElement.value',
+    'Document.title', 'XMLHttpRequest.readyState', 'HTMLElement.onclick',
+    'Navigator.userAgent', 'Performance.timeOrigin', 'MutationRecord.type']) {
+  let [i, k] = q.split('.');
+  is(q + ' of a plain object', err(() => getter(window[i].prototype, k).call({})), 'TypeError');
+  is(q + ' of the prototype', err(() => window[i].prototype[k]), 'TypeError');
+}
+for (var m of ['Performance.now', 'Element.getBoundingClientRect', 'Node.cloneNode',
+    'Event.preventDefault', 'HTMLElement.focus', 'HTMLFormElement.reset', 'Element.append',
+    'Crypto.randomUUID', 'XMLHttpRequest.abort', 'Document.hasFocus']) {
+  let [i, k] = m.split('.');
+  is(m + ' called on a plain object', err(() => window[i].prototype[k].call({})), 'TypeError');
+  is(m + ' applied to nothing', err(() => window[i].prototype[k].apply(null, [])), 'TypeError');
+}
+is('a primitive', err(() => id.call('a')), 'TypeError');
+is('a text node', err(() => getter(HTMLElement.prototype, 'title').call(document.createTextNode(''))), 'TypeError');
+
+// and takes all that are
+is('an element', id.call(d), 'd');
+is('a member kept, then replaced', (() => {
+  var was = Object.getOwnPropertyDescriptor(Element.prototype, 'id'), got;
+  Object.defineProperty(Element.prototype, 'id', {configurable: true, enumerable: true,
+    get() { return 'my ' + was.get.call(this); }, set: was.set});
+  got = d.id;
+  Object.defineProperty(Element.prototype, 'id', was);
+  return got;
+})(), 'my d');
+is('a method kept, then replaced', (() => {
+  var was = Element.prototype.append;
+  Element.prototype.append = function () { return was.apply(this, arguments); };
+  d.append('y');
+  Element.prototype.append = was;
+  return d.textContent;
+})(), 'xy');
+var f = document.createElement('iframe'), W;
+document.body.append(f); W = f.contentWindow;
+is("another window's element", id.call(Object.assign(W.document.body, {id: 'b'})), 'b');
+is("another window's member", getter(W.Element.prototype, 'id').call(d), 'd');
+var other = document.implementation.createHTMLDocument('t');
+is('a document with no window', getter(Document.prototype, 'title').call(other), 't');
+is('its member', Document.prototype.createElement.call(other, 'p').tagName, 'P');
+is('an XML document', getter(Node.prototype, 'nodeName').call(new DOMParser().parseFromString('<a/>', 'text/xml')), '#document');
+is('addEventListener with no this', err(() => EventTarget.prototype.addEventListener.call(undefined, 'q', () => {})), 'none');
+is('a custom element', (() => {
+  class A extends HTMLElement { get title() { return 'a' + super.title; } }
+  customElements.define('a-a', A);
+  var a = document.createElement('a-a'); a.setAttribute('title', 'b');
+  return a.title;
+})(), 'ab');
+is("a page's own class", (() => { class A { get x() { return typeof this; } } return A.prototype.x; })(), 'object');
+is('RegExp.prototype.source', RegExp.prototype.source, '(?:)');
+
+// a member that gives a promise gives one that failed
+Promise.allSettled([Response.prototype.text.call({}), Blob.prototype.text.call({}),
+  HTMLMediaElement.prototype.play.call({}), CacheStorage.prototype.keys.call({}),
+  getter(Animation.prototype, 'finished').call({})]).then(l => {
+  is('promises', l.map(p => p.status + ' ' + (p.reason && p.reason.name)), Array(5).fill('rejected TypeError'));
+  f.remove();
+});
+
+// what makes a node needs new, and what nobody may make refuses
+for (var n of ['Text', 'Comment', 'DocumentFragment', 'Image', 'Audio', 'Option', 'Event', 'Attr', 'CDATASection', 'XMLDocument'])
+  is(n + '()', err(() => window[n]()), 'TypeError');
+for (n of ['Attr', 'CDATASection', 'XMLDocument'])
+  is('new ' + n, err(() => new window[n]()), 'TypeError');
+is('new Image', new Image(3).width, 3);
+is('new Text', new Text('q').data, 'q');
+is('window.name after them', window.name, '');
+
+// read only
+for (q of ['HTMLImageElement.currentSrc', 'HTMLTemplateElement.content', 'HTMLSelectElement.type',
+    'CharacterData.length', 'HTMLTableElement.rows', 'ShadowRoot.host', 'HTMLFormElement.length']) {
+  let [i, k] = q.split('.');
+  is(q + ' has no setter', typeof Object.getOwnPropertyDescriptor(window[i].prototype, k).set, 'undefined');
+}
+is('SVGElement names itself by a value', Object.getOwnPropertyDescriptor(SVGElement.prototype, Symbol.toStringTag).value, 'SVGElement');
+is('an <svg> names its own kind', String(document.createElementNS('http://www.w3.org/2000/svg', 'svg')), '[object SVGSVGElement]');
+</script>
