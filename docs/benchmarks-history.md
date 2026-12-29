@@ -1111,3 +1111,70 @@ where the browser's own time went; they overlap and leave out waiting for the ne
   through all the page's style rules again for each component it added. The second is put
   right after this build. The others are not explained yet.
 - **Script** is still the largest part of nearly every site over 20 seconds.
+
+## The site test on 22bb8aa (hardware, 2026-12-28)
+
+Build `22bb8aa`, 27 sites one after the other, 60 seconds each at most.
+
+| Loaded | Median | Within 20 s | Did not finish in 60 s |
+|:---:|:---:|:---:|:---:|
+| **26 of 27** | **16.2 s** | **14** | **1** |
+
+Of the 26 sites that loaded in both runs, 14 are more than half a second faster than in
+the run before and eight are slower. In all they took longer, 594 seconds from 542:
+weather.com, Medium and The Verge took 86 more between them, and the rest 34 less.
+
+**Settings:** the cache off, as it is for every speed test since, and the JIT and the verbose
+log on, in both runs.
+
+Seconds, fastest first. "Before" is build `f5856f8`, the same day. Each block of a bar is
+4 seconds, so five blocks is the goal. The last five columns are where the browser's own
+time went; they overlap and leave out waiting for the network.
+
+| Site | Load (s) | | Before (s) | Change | Script | Styles | Layout | CSS | Drawing |
+|:---|---:|:---|---:|---:|---:|---:|---:|---:|---:|
+| stackoverflow.com | **1.4** | `█` | 1.4 | 0.0 | 0.0 | 0.0 | 0.0 | 0.0 | 0.0 |
+| fandom.com | **2.1** | `█` | 1.5 | +0.6 | 0.3 | 0.2 | 0.0 | 0.0 | 0.4 |
+| x.com | **2.1** | `█` | 3.1 | -1.0 | 0.2 | 0.2 | 0.0 | 0.5 | 0.1 |
+| espn.com | **6.8** | `██` | 7.2 | -0.4 | 2.1 | 0.5 | 0.2 | 1.4 | 0.2 |
+| youtube.com | **9.4** | `██` | 10.1 | -0.7 | 2.9 | 0.3 | 0.1 | 0.3 | 0.2 |
+| apple.com | **10.1** | `███` | 10.9 | -0.8 | 7.5 | 0.9 | 0.3 | 0.5 | 0.4 |
+| target.com | **10.4** | `███` | 11.5 | -1.1 | 1.6 | 0.9 | 0.4 | 0.6 | 0.4 |
+| wikipedia.org | **10.8** | `███` | 10.8 | 0.0 | 1.1 | 3.5 | 1.7 | 0.1 | 0.1 |
+| amazon.com | **13.9** | `███` | 13.5 | +0.4 | 8.6 | 2.1 | 0.4 | 0.9 | 1.2 |
+| github.com | **14.0** | `████` | 13.4 | +0.6 | 4.2 | 1.5 | 0.3 | 1.3 | 0.1 |
+| duckduckgo.com | **15.2** | `████` | 21.5 | -6.3 | 9.1 | 1.7 | 0.7 | 0.2 | 1.0 |
+| washingtonpost.com | **15.8** | `████` | 19.9 | -4.1 | 7.8 | 0.5 | 0.3 | 0.3 | 0.4 |
+| open.spotify.com | **16.1** | `████` | 15.5 | +0.6 | 8.7 | 0.9 | 0.4 | 0.2 | 0.3 |
+| yahoo.com | **16.3** | `████` | 18.6 | -2.3 | 6.5 | 1.6 | 0.8 | 0.8 | 0.7 |
+| nytimes.com | **23.6** | `██████` | 24.8 | -1.2 | 9.7 | 4.5 | 1.3 | 0.9 | 0.3 |
+| pinterest.com | **23.9** | `██████` | 26.4 | -2.5 | 15.3 | 0.6 | 0.2 | 0.8 | 0.1 |
+| reddit.com | **27.1** | `███████` | 27.8 | -0.7 | 13.7 | 4.0 | 0.3 | 1.2 | 0.6 |
+| theguardian.com | **28.8** | `███████` | 31.8 | -3.0 | 12.0 | 5.6 | 3.1 | 1.4 | 0.6 |
+| old.reddit.com | **29.4** | `███████` | 23.6 | +5.8 | 8.7 | 0.9 | 0.2 | 1.0 | 0.5 |
+| bbc.com | **34.5** | `█████████` | 49.5 | -15.0 | 22.3 | 0.8 | 1.3 | 0.4 | 0.4 |
+| medium.com | **36.8** | `█████████` | 13.2 | +23.6 | 10.4 | 0.1 | 0.1 | 0.1 | 0.1 |
+| ebay.com | **43.6** | `███████████` | 38.8 | +4.8 | 29.6 | 2.6 | 1.8 | 0.8 | 2.1 |
+| npr.org | **44.1** | `███████████` | 44.9 | -0.8 | 22.2 | 2.6 | 1.3 | 2.1 | 0.2 |
+| twitch.tv | **50.6** | `█████████████` | 57.8 | -7.2 | 21.5 | 0.1 | 0.1 | 0.1 | 0.3 |
+| weather.com | **51.7** | `█████████████` | 8.3 | +43.4 | 16.1 | 1.0 | 0.8 | 0.8 | 3.8 |
+| theverge.com | **55.1** | `██████████████` | 35.8 | +19.3 | 33.0 | 1.8 | 0.8 | 0.6 | 3.4 |
+| cnn.com | over 60 | `███████████████` | over 60 |  |  |  |  |  |  |
+
+**What stands out**
+
+- **DuckDuckGo** is 6 seconds faster: the Wikipedia article before it is no longer styled
+  and built behind it.
+- **old.reddit's** sign-in page went through its style rules 26 times in 0.2 seconds, from
+  82 times in 1.8. It loaded later all the same; its script took 2.6 seconds less, so what
+  it waited for was not the browser's own work.
+- **Medium** took 18 seconds in one stretch to put an answer from its server into Apollo,
+  a library that keeps a site's data. In the run before, the answer came once the load had
+  been counted as done, and the test went on to the next site partway through.
+- **weather.com and The Verge** swing with the advertisements they send: weather.com took
+  59, 8 and 52 seconds in three runs of one day.
+- **NPR** runs a check for bots for 9 seconds. It hashes its own half a million characters
+  with a dozen function calls for each.
+- **BBC** is 15 seconds faster and ran 13 seconds less script. Nothing in this build
+  explains that much, so it is likely what the site sent.
+- **Script** is still the largest part of nearly every site over 20 seconds.
