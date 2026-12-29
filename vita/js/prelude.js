@@ -14896,19 +14896,18 @@ Object.defineProperty(P,'shadowRootCustomElementRegistry',{configurable:true,
   return /%/.test(val)?n*of/100:n;}
 
  function rootRect(o){
-  var s=viewport();
   if(o.root&&o.root.nodeType===1){
-   var b=NV.__vitaBox(o.root,true);
-   if(b)return {left:b[17]-s[0],top:b[18]-s[1],width:b[19],height:b[20]};}
+   var b=rectOf(o.root);
+   if(b)return b;}
+  var s=viewport();
   return {left:0,top:0,width:s[2],height:s[3]};}
 
+ var AT=[0,0,0,0];
  function rectOf(el){
   /* the layout as it is: the observer is told after layout, never
      the cause of one */
-  var b=NV.__vitaBox(el,true);
-  if(!b)return null;
-  var s=viewport();
-  return {left:b[17]-s[0],top:b[18]-s[1],width:b[19],height:b[20]};}
+  return NV.__vitaRect(el,AT,true)?
+   {left:AT[0],top:AT[1],width:AT[2],height:AT[3]}:null;}
 
  function box(r){
   return new REAL.DOMRectReadOnly(r.left,r.top,r.width,r.height);}
@@ -14938,11 +14937,14 @@ Object.defineProperty(P,'shadowRootCustomElementRegistry',{configurable:true,
 
   for(i=0;i<o.__targets.length;i++){
    var t=o.__targets[i],r=rectOf(t.el),rb_=bounds;
+   /* one with no box is seen by nobody, as it was when last told */
+   if(!r&&!force&&t.step===0&&t.hit===false)continue;
    /* not in the document: no root to be in, as in Chrome; not
       rendered: an empty one */
-   if(!t.el.isConnected)rb_=null;
+   var there=t.el.isConnected;
+   if(!there)rb_=null;
    else if(!r)rb_={left:0,top:0,width:0,height:0};
-   var shown=!!r&&t.el.isConnected;
+   var shown=!!r&&there;
    if(!r){ r={left:0,top:0,width:0,height:0}; }
    var ix=Math.max(r.left,rl),iy=Math.max(r.top,rt);
    var ax=Math.min(r.left+r.width,rr),ay=Math.min(r.top+r.height,rb);
@@ -15110,13 +15112,9 @@ Object.defineProperty(P,'shadowRootCustomElementRegistry',{configurable:true,
        el.localName!=='svg'&&typeof el.getBBox==='function'){
      var bb=el.getBBox();
      return [bb.width,bb.height,bb.width,bb.height,0,0];}
-    b=NV.__vitaBox(el,true);}catch(e){b=null;}}
+    b=[0,0,0,0,0,0];if(!NV.__vitaContentBox(el,b))b=null;}catch(e){b=null;}}
   if(!b)return el.isConnected&&roRendered(el)?null:[0,0,0,0,0,0];
-  var cw=Math.max(0,b[4]-(b[13]||0)-(b[15]||0));
-  var ch=Math.max(0,b[5]-(b[14]||0)-(b[16]||0));
-  /* a non-replaced inline has no content box to report */
-  if(b[4]===0&&b[5]===0)return [0,0,0,0,0,0];
-  return [cw,ch,b[2],b[3],b[13]||0,b[14]||0];}
+  return b;}
  /* whether an element should have a box: no ancestor, it included, has
     display none (read from the cascade without laying anything out) */
  function roRendered(el){

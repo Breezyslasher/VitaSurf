@@ -35301,8 +35301,46 @@ static JSValue win_vita_box_side(JSContext *ctx, JSValueConst this_val,
 }
 
 /*
- * __vitaRect(node, out): getBoundingClientRect's x, y, width and height, put
- * in out, or false of a node with no box.
+ * __vitaContentBox(node, out): what a ResizeObserver goes by, from the layout
+ * as it is: the content box's width and height, the border box's and the
+ * padding's left and top, put in out, or false of a node with no box.
+ */
+static JSValue win_vita_content_box(JSContext *ctx, JSValueConst this_val,
+				    int argc, JSValueConst *argv)
+{
+	C_WHERE;
+	jsthread *thread;
+	struct dom_node *node;
+	struct box *box;
+	int r[4], v[6] = { 0, 0, 0, 0, 0, 0 };
+	uint32_t i;
+
+	(void)this_val;
+	box = asked_box(ctx, argc, argv, true, &thread, &node);
+	if (box == NULL || argc < 2)
+		return JS_FALSE;
+	/* an inline that is not replaced has no content box to report, and
+	 * nor has one of no size within its borders */
+	if (!inline_plain(box) &&
+	    (box->padding[LEFT] + box->width + box->padding[RIGHT] != 0 ||
+	     box->padding[TOP] + box->height + box->padding[BOTTOM] != 0)) {
+		box_border_rect(thread, node, box, r);
+		v[0] = box->width > 0 ? box->width : 0;
+		v[1] = box->height > 0 ? box->height : 0;
+		v[2] = r[2];
+		v[3] = r[3];
+		v[4] = box->padding[LEFT];
+		v[5] = box->padding[TOP];
+	}
+	for (i = 0; i < 6; i++)
+		JS_SetPropertyUint32(ctx, argv[1], i, JS_NewInt32(ctx, v[i]));
+	return JS_TRUE;
+}
+
+/*
+ * __vitaRect(node, out[, as it is]): getBoundingClientRect's x, y, width and
+ * height, put in out, or false of a node with no box; from the layout there
+ * is, where the third is true.
  */
 static JSValue win_vita_rect(JSContext *ctx, JSValueConst this_val,
 			     int argc, JSValueConst *argv)
@@ -35316,7 +35354,8 @@ static JSValue win_vita_rect(JSContext *ctx, JSValueConst this_val,
 	double at[4];
 
 	(void)this_val;
-	box = asked_box(ctx, argc, argv, false, &thread, &node);
+	box = asked_box(ctx, argc, argv, argc > 2 && JS_ToBool(ctx, argv[2]),
+			&thread, &node);
 	if (box == NULL || argc < 2)
 		return JS_FALSE;
 	box_border_rect(thread, node, box, r);
@@ -37530,7 +37569,10 @@ static bool setup_globals(jsthread *thread)
 					  "__vitaBoxSide", 2));
 	JS_SetPropertyStr(ctx, global, "__vitaRect",
 			  JS_NewCFunction(ctx, win_vita_rect,
-					  "__vitaRect", 2));
+					  "__vitaRect", 3));
+	JS_SetPropertyStr(ctx, global, "__vitaContentBox",
+			  JS_NewCFunction(ctx, win_vita_content_box,
+					  "__vitaContentBox", 2));
 	JS_SetPropertyStr(ctx, global, "__vitaAttrGate",
 			  JS_NewCFunction(ctx, win_vita_attr_gate,
 					  "__vitaAttrGate", 1));
