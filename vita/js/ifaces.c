@@ -846,14 +846,30 @@ static void shape_row(struct shape_state *s, int ri)
 			    k == s->a_prototype || skip_static(ctx, k)) {
 				continue;
 			}
-			/* one its parent has too is the parent's: the node
-			 * interfaces are made with one set of statics */
-			if (JS_IsObject(pF) && JS_HasProperty(ctx, pF, k) > 0) {
+			if (get_own(ctx, &d, C, k) <= 0) {
 				continue;
 			}
-			if (get_own(ctx, &d, C, k) > 0) {
-				define_desc(ctx, F, k, &d);
+			/* its parent's own is the parent's: the node
+			 * interfaces are made with one set of statics. One
+			 * of its own under the same name is its own
+			 * (DOMMatrix.fromMatrix makes a DOMMatrix, and gave
+			 * the read-only kind its parent's does) */
+			if (JS_IsObject(pF) && !(d.flags & JS_PROP_GETSET)) {
+				JSValue was = JS_GetProperty(ctx, pF, k);
+				bool one = same(was, d.value);
+
+				JS_FreeValue(ctx, was);
+				if (one) {
+					JS_FreeValue(ctx, d.value);
+					continue;
+				}
+			} else if (JS_IsObject(pF) &&
+				   JS_HasProperty(ctx, pF, k) > 0) {
+				JS_FreeValue(ctx, d.getter);
+				JS_FreeValue(ctx, d.setter);
+				continue;
 			}
+			define_desc(ctx, F, k, &d);
 		}
 		if (tab != NULL) {
 			JS_FreePropertyEnum(ctx, tab, n);

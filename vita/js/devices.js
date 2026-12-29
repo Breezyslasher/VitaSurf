@@ -75,6 +75,18 @@ getters(named('GeolocationCoordinates', illegal('GeolocationCoordinates')),
  [GEP, REAL.GeolocationPositionError].forEach(function(o){
   Object.defineProperty(o, c[0], { value: c[1], enumerable: true }); });
 });
+/* what a browser gives of one to JSON.stringify */
+function json(name, keys){
+ REAL[name].prototype.toJSON = function toJSON(){
+  var o = {}, self = this;
+  keys.split(' ').forEach(function(k){
+   var v = self[k];
+   o[k] = v && typeof v.toJSON === 'function' ? v.toJSON() : v; });
+  return o; };
+}
+json('GeolocationPosition', 'timestamp coords');
+json('GeolocationCoordinates',
+ 'accuracy latitude longitude altitude altitudeAccuracy heading speed');
 function refuse(op, args){
  if (args.length < 1) throw failed(op, 'Geolocation', '1 argument required, but only 0 present.');
  if (typeof args[0] !== 'function') throw failed(op, 'Geolocation', "parameter 1 is not of type 'Function'.");
@@ -100,6 +112,7 @@ if (secure) {
  /* --- cameras and microphones ------------------------------------------ */
  var MP = named('MediaDevices', illegal('MediaDevices'), REAL.EventTarget);
  getters(named('MediaDeviceInfo', illegal('MediaDeviceInfo')), 'deviceId kind label groupId');
+ json('MediaDeviceInfo', 'deviceId kind label groupId');
  named('InputDeviceInfo', illegal('InputDeviceInfo'), REAL.MediaDeviceInfo).getCapabilities =
   function getCapabilities(){ state(this); return {}; };
  handler(MP, 'devicechange');
@@ -405,6 +418,16 @@ getters(named('TaskSignal', illegal('TaskSignal'), REAL.AbortSignal), '');
 Object.defineProperty(REAL.TaskSignal.prototype, 'priority', { configurable: true, enumerable: true,
  get: function(){ if (!TASK.has(this)) throw new TypeError('Illegal invocation'); return TASK.get(this); } });
 handler(REAL.TaskSignal.prototype, 'prioritychange');
+/* AbortSignal.any's, with a priority: a word, or another signal's */
+REAL.TaskSignal.any = function any(signals){
+ var init = arguments[1], s = REAL.AbortSignal.any(signals), p = init && init.priority;
+ if (p === undefined) p = 'user-visible';
+ Object.setPrototypeOf(s, REAL.TaskSignal.prototype);
+ STATE.set(s, {});
+ TASK.set(s, TASK.has(p) ? TASK.get(p) : priorityIn(p, 'any'));
+ if (TASK.has(p)) p.addEventListener('prioritychange', function(){ TASK.set(s, TASK.get(p)); });
+ return s;
+};
 getters(named('TaskPriorityChangeEvent', function(type, init){
  if (!new.target || !init) throw new TypeError("Failed to construct 'TaskPriorityChangeEvent': 2 arguments required.");
  var e = Reflect.construct(REAL.Event, [type, init], new.target);

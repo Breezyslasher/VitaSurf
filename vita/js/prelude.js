@@ -348,6 +348,11 @@ P.contains=function(n){
  while(n){if(n===this)return true;n=n.parentNode;}return false;};
 /* jQuery sorts selector results with this, so a missing one takes out
    every script that uses jQuery's own selector engine. */
+var TREE_RANK=new WeakMap(),treeRanks=0;
+function treeRank(n){
+ var r=TREE_RANK.get(n);
+ if(r===undefined)TREE_RANK.set(n,r=++treeRanks);
+ return r;}
 P.compareDocumentPosition=function(other){
  if(other===this)return 0;
  if(!other||other.nodeType===undefined)return 1;
@@ -364,7 +369,8 @@ P.compareDocumentPosition=function(other){
  if(!n1||!n2)return 1+32+(n1?2:4);
  for(n=n1;n;n=n.parentNode)c1.unshift(n);
  for(n=n2;n;n=n.parentNode)c2.unshift(n);
- if(c1[0]!==c2[0])return 1+32;
+ /* in no one tree, and in the order they were first asked about */
+ if(c1[0]!==c2[0])return 1+32+(treeRank(c1[0])<treeRank(c2[0])?2:4);
  if(n1===n2)return a2?8+2:16+4;
  if(!a1&&c2.indexOf(n1)>=0)return 8+2;
  if(!a2&&c1.indexOf(n2)>=0)return 16+4;
@@ -998,9 +1004,11 @@ if(typeof NV.__vitaElementStep==='function')
 function asciiLower(t){
  return String(t).replace(/[A-Z]/g,function(c){
   return String.fromCharCode(c.charCodeAt(0)+32);});}
+/* the window's document's, once Node's is what answers for it */
+var DOC_BASE=null;
 Object.defineProperty(P,'baseURI',{configurable:true,get:function(){
  var d=OTHER_DOCS?this.nodeType===9?this:this.ownerDocument:D;
- return d&&d!==D?otherBase(d):D.baseURI;}});
+ return d&&d!==D?otherBase(d):DOC_BASE!==null?DOC_BASE():D.baseURI;}});
 Object.defineProperty(P,'assignedSlot',{configurable:true,get:function(){return null;}});
 Object.defineProperty(P,'slot',{configurable:true,get:function(){var v=OWN_GET.call(this,'slot');return v===null?'':v;},set:function(v){OWN_SET.call(this,'slot',String(v));}});
 /* Turn each argument into a node: a string becomes a text node. */
@@ -3780,13 +3788,10 @@ var DocumentProto={};Object.setPrototypeOf(D,DocumentProto);
    implementation made is a node wrapper, which instanceof still knows */
 function Document(){
  if(new.target===undefined)throw new TypeError("Failed to construct 'Document': Please use the 'new' operator");
- return D.implementation.createDocument(null,null,null);}
-try{Object.defineProperty(Document,Symbol.hasInstance,{configurable:true,
- value:function(o){return !!o&&typeof o==='object'&&o.nodeType===9;}});}catch(e){}
+ var d=D.implementation.createDocument(null,null,null);
+ Object.setPrototypeOf(d,new.target.prototype);
+ return d;}
 function HTMLDocument(){throw new TypeError('Illegal constructor');}
-try{Object.defineProperty(HTMLDocument,Symbol.hasInstance,{configurable:true,
- value:function(o){return !!o&&typeof o==='object'&&o.nodeType===9&&
-  (o===D||(NV.__vitaDocKind(o)&7)<2);}});}catch(e){}
 W.Document=Document;W.HTMLDocument=HTMLDocument;
 Document.prototype=DocumentProto;HTMLDocument.prototype=DocumentProto;
 Object.defineProperty(DocumentProto,'constructor',
@@ -4086,8 +4091,6 @@ KeyboardEventC.prototype.initKeyboardEvent=function(t,b,c,v,key,loc,ctrl,alt,shi
 Object.defineProperty(Event.prototype,'eventPhase',{configurable:true,enumerable:true,
  get:function(){return this._phase===undefined?0:this._phase;},
  set:NV.__vitaOwnSetter(function(v){this._phase=v|0;})});
-Object.defineProperty(Event.prototype,'isTrusted',{configurable:true,
- get:function(){return TRUSTED.has(this);}});
 /* one a script made says what it was made with; the browser's own
    events leave shadow trees */
 Object.defineProperty(Event.prototype,'composed',{configurable:true,get:function(){
@@ -7006,7 +7009,7 @@ reflectString(['accessKey','autocapitalize','autocorrect','nonce','popover','slo
  'enctype','encoding','wrap','label','event','command','frameBorder','marginHeight','marginWidth',
  ['httpEquiv','http-equiv'],'scheme','code','codeBase','codeType','archive','standby','declare','frame','rules',
  'valign','ch','chOff','noResize','scrolling','vLink','aLink','link','text','bgColor','background',
- ['popoverTargetAction','popovertargetaction'],['commandFor','commandfor']]);
+ ['popoverTargetAction','popovertargetaction']]);
 
 reflectBool(['autofocus','inert','reversed','open','loop','controls','muted','default','alpha','compact',
  ['noValidate','novalidate'],['formNoValidate','formnovalidate'],['noModule','nomodule'],
@@ -7082,12 +7085,47 @@ Object.defineProperty(P,'outerText',{configurable:true,
   if(prev)merge(prev);}});
 Object.defineProperty(P,'attributeStyleMap',{configurable:true,get:function(){return this.computedStyleMap();}});
 Object.defineProperty(P,'currentCSSZoom',{configurable:true,get:function(){return 1;}});
-Object.defineProperty(P,'scrollParent',{configurable:true,get:function(){return D.scrollingElement;}});
 /* formAction reflects as a URL, and falls back to the form's action. */
 Object.defineProperty(P,'formAction',{configurable:true,get:function(){
  var v=OWN_GET.call(this,'formaction');if(v===null||v==='')return D.baseURI;
  try{return new URL(docQuery(v),D.baseURI).href;}catch(e){return v;}},
  set:function(v){OWN_SET.call(this,'formaction',String(v));}});
+/* the ARIA attributes that name elements, given as the elements (VitaSurf):
+   one, or a list of them */
+var ARIA_REFS=['ariaActiveDescendantElement','ariaControlsElements','ariaDescribedByElements',
+ 'ariaDetailsElements','ariaErrorMessageElements','ariaFlowToElements','ariaLabelledByElements'];
+function ariaRef(k,v){
+ var l;
+ if(v===null||v===undefined)return null;
+ if(k==='ariaActiveDescendantElement'){
+  if(typeof v!=='object'||v.nodeType!==1)throw new TypeError("Failed to convert value to 'Element'.");
+  return v;}
+ l=Array.from(v);
+ l.forEach(function(e){if(!e||e.nodeType!==1)throw new TypeError("Failed to convert value to 'Element'.");});
+ return Object.freeze(l);}
+(function(){
+ var SET=new WeakMap();
+ ARIA_REFS.forEach(function(k){
+  var one=k==='ariaActiveDescendantElement',
+   a='aria-'+k.slice(4).replace(/Elements?$/,'').toLowerCase();
+  Object.defineProperty(P,k,{configurable:true,get:function(){
+   var t=OWN_GET.call(this,a),s=SET.get(this),root,l;
+   /* what a script put there, until the attribute is written */
+   if(s&&s[k]&&t==='')return s[k];
+   if(t===null)return null;
+   root=this.getRootNode();
+   if(!root.getElementById)return one?null:Object.freeze([]);
+   l=t.split(/[ \t\n\f\r]+/).map(function(i){return i&&root.getElementById(i);}).filter(Boolean);
+   return one?l[0]||null:Object.freeze(l);},
+  set:function(v){
+   var s=SET.get(this);
+   v=ariaRef(k,v);
+   if(!s)SET.set(this,s={});
+   if(v===null){s[k]=null;OWN_DROP.call(this,a);return;}
+   OWN_SET.call(this,a,'');s[k]=v;}});});
+ P.ariaNotify=D.ariaNotify=function(message){
+  if(!arguments.length)throw new TypeError("Failed to execute 'ariaNotify' on 'Element': 1 argument required, but only 0 present.");};
+})();
 /* ElementInternals, for custom elements (VitaSurf). Everything is read
    when asked, not when the internals are made: a Web Awesome control
    (Home Assistant's login form) calls attachInternals() in its
@@ -7193,6 +7231,8 @@ Object.defineProperty(P,'formAction',{configurable:true,get:function(){
  EP.reportValidity=function(){return this.checkValidity();};
  /* the ARIA a custom element sets on itself through its internals */
  ['role','ariaAtomic','ariaAutoComplete','ariaBusy','ariaChecked',
+  'ariaBrailleLabel','ariaBrailleRoleDescription','ariaColIndexText',
+  'ariaRowIndexText','ariaRelevant',
   'ariaColCount','ariaColIndex','ariaColSpan','ariaCurrent','ariaDescription',
   'ariaDisabled','ariaExpanded','ariaHasPopup','ariaHidden','ariaInvalid',
   'ariaKeyShortcuts','ariaLabel','ariaLevel','ariaLive','ariaModal',
@@ -7204,6 +7244,11 @@ Object.defineProperty(P,'formAction',{configurable:true,get:function(){
   Object.defineProperty(EP,k,{configurable:true,enumerable:true,
    get:function(){var a=state(this).aria;return k in a?a[k]:null;},
    set:function(v){state(this).aria[k]=v===null?null:String(v);}});});
+ /* and the elements it is about */
+ ARIA_REFS.forEach(function(k){
+  Object.defineProperty(EP,k,{configurable:true,enumerable:true,
+   get:function(){var a=state(this).aria;return k in a?a[k]:null;},
+   set:function(v){state(this).aria[k]=ariaRef(k,v);}});});
  W.ElementInternals=ElementInternals;
  P.attachInternals=function(){
   var el=this,d;
@@ -10069,7 +10114,8 @@ Object.defineProperty(D,'all',{configurable:true,get:function(){
  if(all===null){
   ALL_OF=liveCollection(function(){return listOf(D.getElementsByTagName('*'));},null,true);
   all=ALL_P=NV.__vitaHTMLDDA(new Proxy(ALL_OF,{get:function(t,k){
-   return k===Symbol.toStringTag?'HTMLAllCollection':t[k];}}));}
+   return typeof k==='symbol'||k==='item'||k==='namedItem'||k==='constructor'?
+    AC_PROTO[k]:t[k];},getPrototypeOf:function(){return AC_PROTO;}}));}
  return all;}});})();
 Object.defineProperty(D,'timeline',{configurable:true,enumerable:true,
  get:function(){return webAnim().timeline;}});
@@ -10237,9 +10283,6 @@ D.caretRangeFromPoint=function(x,y){
   p=Object.create(REAL.CaretPosition.prototype);AT.set(p,c);
   return p;};
 })();
-['convertPointFromNode','convertQuadFromNode','convertRectFromNode'].forEach(function(k){
- D[k]=P[k]=function(p){return p;};});
-P.getBoxQuads=function(){return [this.getBoundingClientRect()];};
 P.getHTML=function(){return this.innerHTML;};
 /* setHTML and Document.parseHTML, which take out what could run script, are
    not here: the text went in as it was, where a page that finds neither
@@ -10252,7 +10295,7 @@ function Attr(el,name,value){
  this._e=el;this._v=value===undefined?'':String(value);this._g=-1;
  this.name=String(name);this.localName=this.name;
  this.prefix=null;this.namespaceURI=null;this.specified=true;
- this.nodeType=2;this.nodeName=this.name;}
+}
 /* Live, like the thing it stands for: reading gives what the element
    says now and writing puts it back, rather than a copy taken once. */
 (function(){
@@ -10286,7 +10329,7 @@ Attr.prototype.isEqualNode=function(o){
  return !!o&&o.nodeType===2&&o.name===this.name&&o.value===this.value;};
 /* the prelude's alone to make */
 W.Attr=({Attr:function(){throw new TypeError('Illegal constructor');}}).Attr;
-W.Attr.prototype=Attr.prototype;
+W.Attr.prototype=Attr.prototype;W.Attr.prototype.constructor=W.Attr;
 /* One attribute node per element, namespace and local name, kept so
    identity holds: el.attributes[0], el.getAttributeNode(n) and
    getAttributeNodeNS all have to be the same object, and code compares
@@ -10507,6 +10550,7 @@ function indexKey(k){
    and [i] each step, and each read had been a whole-document walk), a
    name the prototype chain does not have from namedItem(). It had been
    a Proxy whose get trap ran here for every read. */
+NV.__vitaLiveList=function(f){return liveCollection(function(){return listOf(f());});};
 function liveCollection(items,proto,shapeOnly){
  return NV.__vitaLiveCollection(proto||HTMLCollection.prototype,items,!!shapeOnly);}
 /* the names a collection's items give it, for a listing of its keys:
@@ -10580,7 +10624,17 @@ REAL.HTMLOptionsCollection.prototype.constructor=REAL.HTMLOptionsCollection;
  OP.add=function(o,before){optionAdd(sel(this),o,before,'HTMLOptionsCollection');};
  OP.remove=function(i){optionRemove(sel(this),i);};
 })(REAL.HTMLOptionsCollection.prototype);
-W.HTMLFormControlsCollection=FormControls;W.HTMLAllCollection=HTMLCollection;
+W.HTMLFormControlsCollection=FormControls;
+/* document.all's own, over the same collection */
+W.HTMLAllCollection=function HTMLAllCollection(){throw new TypeError('Illegal constructor');};
+var AC_PROTO=W.HTMLAllCollection.prototype;
+(function(p){
+ function of(o){if(o!==ALL_P)throw new TypeError('Illegal invocation');return ALL_OF;}
+ Object.defineProperty(p,'length',{configurable:true,enumerable:true,get:function(){return of(this).length;}});
+ p.item=function item(){var n=arguments[0];return n===undefined?null:/^\d+$/.test(String(n))?of(this)[n]||null:of(this).namedItem(n);};
+ p.namedItem=function(n){return of(this).namedItem(n);};
+ Object.defineProperty(p,Symbol.iterator,{configurable:true,writable:true,value:Array.prototype.values});
+ Object.defineProperty(p,Symbol.toStringTag,{configurable:true,value:'HTMLAllCollection'});})(W.HTMLAllCollection.prototype);
 
 /* kept with the window, through every page it shows (VitaSurf) */
 Object.defineProperty(W,'name',{configurable:true,enumerable:true,
@@ -11987,6 +12041,8 @@ member(RULE_GROUPS.media,'media',function(){return this._ml||(this._ml=new Media
 var CONTAINER_NAME=/^(?!(?:not|and|or|style|scroll-state)\b)-?[_a-z\u0080-\uffff][-\w\u0080-\uffff]*(?=\s|$)/i;
 member(RULE_GROUPS.container,'containerName',function(){var m=CONTAINER_NAME.exec(this._cond);return m?m[0]:'';});
 member(RULE_GROUPS.container,'containerQuery',function(){return condText(this._cond.replace(CONTAINER_NAME,''));});
+member(RULE_GROUPS.container,'conditions',function(){
+ return this._cl||(this._cl=Object.freeze([Object.freeze({name:this.containerName,query:this.containerQuery})]));});
 member(RULE_GROUPS.layer,'name',function(){return this._cond;});
 function scopeEdge(r,end){
  var c=r._cond,e=c.charAt(0)==='('?bracketEnd(c,0,'(',')'):-1,m;
@@ -12822,7 +12878,6 @@ D.createProcessingInstruction=function(t,d){
 D.getElementsByTagNameNS=function(ns,t){return inNamespace(D,ns,t);};
 D.moveBefore=function(n,ref){var e=D.documentElement;return e?OWN_INSERT.call(e,n,ref||null):n;};
 D.getAnimations=function(){return webAnim().list(null,{subtree:true});};
-D.getBoxQuads=function(){return [];};
 ['queryCommandEnabled','queryCommandIndeterm','queryCommandState','queryCommandSupported']
  .forEach(function(k){D[k]=function(){return false;};});
 D.queryCommandValue=function(){return '';};
@@ -13101,18 +13156,15 @@ D.cloneNode=function(deep){return cloneDocument(D,!!deep);};
    if(x.nodeType===1)cloneShadows(x,y,true);}})();
 /* Each document has its own implementation: what it creates belongs to
    it, and the tests check exactly that. */
+var IMPLS=new WeakMap(),IMPL_OF=new WeakMap();
 Object.defineProperty(P,'implementation',{configurable:true,
  get:function(){
   if(!isDoc(this))return D.implementation;
-  var owner=this;
-  if(!Object.prototype.hasOwnProperty.call(this,'__vitaImpl'))
-   Object.defineProperty(this,'__vitaImpl',{configurable:true,value:{
-    createHTMLDocument:function(t){return D.implementation.createHTMLDocument(t);},
-    createDocument:function(a,b,c){return D.implementation.createDocument(a,b,c);},
-    createDocumentType:function(n,p,sy){
-     return D.implementation.createDocumentType.call(owner,n,p,sy);},
-    hasFeature:function(){return true;}}});
-  return this.__vitaImpl;}});
+  var i=IMPLS.get(this);
+  if(!i){
+   i=Object.create(REAL.DOMImplementation.prototype);
+   IMPLS.set(this,i);IMPL_OF.set(i,this);}
+  return i;}});
 Object.defineProperty(P,'defaultView',{configurable:true,
  get:function(){return isDoc(this)?null:undefined;}});
 /* an XPath expression is evaluated the same whichever document is asked */
@@ -14862,7 +14914,7 @@ reflectString([['shadowRootMode','shadowrootmode'],['shadowRootSlotAssignment','
 reflectBool([['shadowRootDelegatesFocus','shadowrootdelegatesfocus'],
  ['shadowRootClonable','shadowrootclonable'],['shadowRootSerializable','shadowrootserializable']]);
 Object.defineProperty(P,'shadowRootCustomElementRegistry',{configurable:true,
- get:function(){return W.customElements;}});
+ get:function(){return W.customElements;},set:function(v){}});
 /* --- IntersectionObserver ------------------------------------------------
    A stub here meant a page built around "render it when it scrolls into
    view" rendered nothing: openmediavault's dashboard widgets and
@@ -15387,6 +15439,8 @@ W.File=File;
 W.FileList=function(){Object.defineProperty(this,'length',{configurable:true,value:0});};
 REAL.FileList.prototype.item=function(i){return this[Number(i)>>>0]||null;};
 REAL.FileList.prototype[Symbol.iterator]=Array.prototype[Symbol.iterator];
+Object.defineProperty(REAL.FileList.prototype,'length',{configurable:true,enumerable:true,
+ get:function(){return NV.__vitaOwnLength(this);}});
 function fileList(files){
  var l=new REAL.FileList();
  files.forEach(function(f,i){Object.defineProperty(l,i,{value:f,enumerable:true,configurable:true});});
@@ -15814,11 +15868,18 @@ W.StyleSheetList=function(){};
 Object.defineProperty(REAL.StyleSheetList.prototype,'length',{configurable:true,
  get:NV.__vitaListLength});
 W.DOMStringList=function(){};
+/* how many each of these has is its interface's to say, as every list's is;
+   the array one is made of still has its own */
+function listCount(p,has){Object.defineProperty(p,'length',{configurable:true,enumerable:true,
+ get:function(){
+  if(this===p||!has(this))throw new TypeError('Illegal invocation');
+  return NV.__vitaOwnLength(this);}});}
 REAL.DOMStringList.prototype.contains=function(s){return AP.indexOf.call(this,String(s))>=0;};
 W.CSSRuleList=function(){};
 W.TouchList=function(){};
 ['StyleSheetList','DOMStringList','CSSRuleList','TouchList'].forEach(function(n){
  var p=W[n].prototype;
+ if(n==='DOMStringList'||n==='CSSRuleList')listCount(p,function(o){return o instanceof REAL[n];});
  p.item=function(i){i=i>>>0;return i<this.length?this[i]:null;};
  p[Symbol.iterator]=AP.values;
  Object.defineProperty(p,Symbol.toStringTag,{configurable:true,value:n});});
@@ -16112,10 +16173,13 @@ NV.__vitaPageFetch=W.fetch;
   return true;};
  P.requestFullscreen=function(){return enter(this,false);};
  D.exitFullscreen=function(){return leave(false);};
- Object.defineProperty(D,'fullscreenEnabled',{configurable:true,get:enabled});
- Object.defineProperty(D,'fullscreenElement',{configurable:true,get:top});
+ /* each takes an assignment and does nothing with it, as in a browser, for
+    the pages that make them where they are not */
+ function kept(v){}
+ Object.defineProperty(D,'fullscreenEnabled',{configurable:true,get:enabled,set:kept});
+ Object.defineProperty(D,'fullscreenElement',{configurable:true,get:top,set:kept});
  Object.defineProperty(D,'fullscreen',{configurable:true,
-  get:function(){return !!top();}});
+  get:function(){return !!top();},set:kept});
  D.onfullscreenchange=null;D.onfullscreenerror=null;
  if(!('onfullscreenchange' in P))P.onfullscreenchange=null;
  if(!('onfullscreenerror' in P))P.onfullscreenerror=null;
@@ -16135,7 +16199,7 @@ NV.__vitaPageFetch=W.fetch;
     !('fullscreenElement' in REAL.ShadowRoot.prototype)){
   try{Object.defineProperty(REAL.ShadowRoot.prototype,'fullscreenElement',
    {configurable:true,get:function(){
-    var el=top();return el&&el.getRootNode()===this?el:null;}});}catch(e){}}
+    var el=top();return el&&el.getRootNode()===this?el:null;},set:kept});}catch(e){}}
 })();
 
 (function(){
@@ -17170,7 +17234,7 @@ D.implementation.createDocumentType=function(qualifiedName,publicId,systemId){
  if(!d)return new DocumentType(n,publicId,systemId);
  /* it belongs to the document whose implementation made it; libdom's
     maker takes no document, so say so on the node itself */
- var owner=isDoc(this)?this:D;
+ var owner=IMPL_OF.get(this)||(isDoc(this)?this:D);
  Object.defineProperty(d,'ownerDocument',{configurable:true,
   get:function(){return owner;}});
  return d;};
@@ -17510,10 +17574,6 @@ stampConsts(P);
   HTMLUListElement:'UL',HTMLVideoElement:'VIDEO'};
  /* for nodes.js, which gives each of these its own prototype */
  NV.__vitaByTag=byTag;NV.__vitaHtmlTags=HTML_TAGS;
- /* Document keeps its own prototype, which polyfills patch, so it is
-    not replaced -- but it can still answer instanceof honestly. */
- try{Object.defineProperty(REAL.Document,Symbol.hasInstance,
-  {configurable:true,value:ofType([9])});}catch(e){}
  var k;
  for(k in byType)if(HAS.call(byType,k))if(W[k]===WAS||W[k]===CEBase)
   W[k]=iface(k,ofType(byType[k]),W[k],MAKE[k]);
@@ -17648,7 +17708,7 @@ W.HTMLCollection=HTMLCollection;W.NodeList=NodeList;
  var NODE_LEVEL=('appendChild removeChild insertBefore replaceChild '+
   'cloneNode contains compareDocumentPosition hasChildNodes '+
   'normalize isEqualNode isSameNode lookupPrefix lookupNamespaceURI '+
-  'getRootNode '+
+  'getRootNode isDefaultNamespace '+
   /* the properties too: Svelte reads the firstChild and nextSibling
      getters off Node.prototype and calls them on every node it walks */
   'firstChild lastChild nextSibling previousSibling parentNode '+
@@ -17746,10 +17806,23 @@ W.HTMLCollection=HTMLCollection;W.NodeList=NodeList;
   value:'Document'});
  Object.defineProperty(HD,Symbol.toStringTag,{configurable:true,
   value:'HTMLDocument'});
+ /* what one with no window does of what the page's does with its own */
+ var NOWIN={hasFocus(){return false;},execCommand(){return false;},
+  queryCommandEnabled(){return false;},queryCommandIndeterm(){return false;},
+  queryCommandState(){return false;},queryCommandSupported(){return false;},
+  queryCommandValue(){return '';},caretPositionFromPoint(){return null;},
+  caretRangeFromPoint(){return null;},elementFromPoint(){return null;},
+  elementsFromPoint(){return [];},getSelection(){return null;},
+  exitPointerLock(){},exitFullscreen(){
+   return Promise.reject(new TypeError('Document not active'));},
+  hasStorageAccess(){return Promise.resolve(false);},
+  requestStorageAccess(){return Promise.reject(new DOMException(
+   'requestStorageAccess: Cannot be used unless the document is fully active.','InvalidStateError'));}};
  /* an element's method of the name, whose open and clear are accessors that
     want an element */
  function methodOf(o,k){
   var d;
+  if(Object.prototype.hasOwnProperty.call(NOWIN,k))return NOWIN[k];
   for(;o&&!d;o=Object.getPrototypeOf(o))d=Object.getOwnPropertyDescriptor(o,k);
   return d&&typeof d.value==='function'?d.value:undefined;}
  Reflect.ownKeys(D).forEach(function(k){
@@ -17761,6 +17834,10 @@ W.HTMLCollection=HTMLCollection;W.NodeList=NodeList;
    d.value=NV.__vitaDocMethod(D,d.value,methodOf(P,k),k);
   try{Object.defineProperty(DP,k,d);delete D[k];}catch(e){}});
  delete NV.__vitaDocMethod;
+ /* Node.prototype's do for the document what these did */
+ DOC_BASE=(Object.getOwnPropertyDescriptor(DP,'baseURI')||{}).get||null;
+ Object.getOwnPropertyNames(N).forEach(function(k){
+  if(k!=='constructor'&&Object.prototype.hasOwnProperty.call(DP,k))delete DP[k];});
  Object.setPrototypeOf(HD,DP);
  REAL.Document.prototype=DP;
 })();
@@ -18171,8 +18248,7 @@ W.HTMLCollection=HTMLCollection;W.NodeList=NodeList;
    if(this.readyState>=3)throw new DOMException("Failed to set the 'responseType' property on 'XMLHttpRequest': The response type cannot be set if the object's state is LOADING or DONE.",'InvalidStateError');
    set.call(this,v);};
   Object.defineProperty(P,'responseType',d);})(REAL.XMLHttpRequest.prototype);
- slots(REAL.Attr,['name','localName','prefix','namespaceURI','specified',
-  'nodeType','nodeName']);
+ slots(REAL.Attr,['name','localName','prefix','namespaceURI','specified']);
  /* an Attr is a Node, as the DOM has it, with no parent, siblings or
     children, its own root, and its element's namespaces (VitaSurf):
     YouTube's web components polyfill walks the document with
@@ -18184,6 +18260,8 @@ W.HTMLCollection=HTMLCollection;W.NodeList=NodeList;
   function get(k,f){Object.defineProperty(AP,k,{configurable:true,enumerable:true,get:f});}
   function val(k,f){Object.defineProperty(AP,k,{configurable:true,enumerable:true,writable:true,value:f});}
   function none(){return null;}
+  get('nodeType',function(){return 2;});
+  get('nodeName',function(){return this.name;});
   ['parentNode','parentElement','firstChild','lastChild','previousSibling',
    'nextSibling'].forEach(function(k){get(k,none);});
   get('childNodes',function(){
@@ -18219,6 +18297,19 @@ W.HTMLCollection=HTMLCollection;W.NodeList=NodeList;
    if(ns==='')ns=null;
    return this.lookupNamespaceURI(null)===(ns===undefined?null:ns);});
   Object.defineProperty(AP,Symbol.toStringTag,{configurable:true,value:'Attr'});
+  /* what is Node's is Node.prototype's alone, as in a browser, and each of
+     them asks here when it is called on what is not a node of the document's
+     (of_attr, qjs.c) */
+  var OF=Object.create(null),has=Object.prototype.hasOwnProperty;
+  Object.getOwnPropertyNames(NP).forEach(function(k){
+   var d=Object.getOwnPropertyDescriptor(AP,k);
+   if(!d||k==='constructor')return;
+   OF[k]=d;delete AP[k];});
+  NV.__vitaAttrNode=function(k,how,v){
+   var d=OF[k];
+   if(!d||!has.call(this,'_v'))throw new TypeError('Illegal invocation');
+   return how===0?d.get.call(this):how===1?d.set&&d.set.call(this,v):
+    d.value.call(this,v);};
  })();
  slots(REAL.CSSRule,['parentRule','parentStyleSheet']);
  slots(REAL.CSSStyleSheet,['ownerNode','ownerRule','parentStyleSheet',

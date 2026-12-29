@@ -145,7 +145,10 @@ fields(PerformanceResourceTiming.prototype, ['initiatorType', 'deliveryType',
  'fetchStart', 'domainLookupStart', 'domainLookupEnd', 'connectStart',
  'connectEnd', 'secureConnectionStart', 'requestStart', 'responseStart',
  'responseEnd', 'transferSize', 'encodedBodySize', 'decodedBodySize',
- 'responseStatus', 'renderBlockingStatus', 'contentType']);
+ 'responseStatus', 'renderBlockingStatus', 'contentType', 'serverTiming',
+ 'firstInterimResponseStart', 'finalResponseHeadersStart']);
+method(PerformanceResourceTiming.prototype, 'toJSON',
+       {toJSON(){ return PerformanceEntry.prototype.toJSON.call(this); }}.toJSON);
 
 /*
  * The navigation entry, built from the timings the browser actually
@@ -166,6 +169,8 @@ fields(PerformanceNavigationTiming.prototype, ['unloadEventStart',
  'domContentLoadedEventEnd', 'domComplete', 'loadEventStart', 'loadEventEnd',
  'type', 'redirectCount', 'criticalCHRestart', 'activationStart',
  'notRestoredReasons', 'confidence']);
+method(PerformanceNavigationTiming.prototype, 'toJSON',
+       {toJSON(){ return PerformanceEntry.prototype.toJSON.call(this); }}.toJSON);
 /*
  * There from the start, as in a browser, what has not happened yet at 0:
  * a page reads getEntries()[0] in its head. The one entry, with what is
@@ -203,6 +208,9 @@ function navigationValues(){
  v.responseStatus = DOC ? DOC[4] : 200;
  v.renderBlockingStatus = 'non-blocking';
  v.contentType = 'text/html';
+ v.serverTiming = [];
+ v.firstInterimResponseStart = 0;
+ v.finalResponseHeadersStart = v.responseStart;
  v.type = navigationType;
  v.redirectCount = NAVV.redirectCount;
  v.criticalCHRestart = 0;
@@ -235,7 +243,9 @@ function resources(watch){
    connectStart: 0, connectEnd: 0, secureConnectionStart: 0,
    requestStart: 0, responseStart: 0, responseEnd: Math.max(began, at - a[i + 4]),
    transferSize: 0, encodedBodySize: 0, decodedBodySize: 0,
-   responseStatus: 0, renderBlockingStatus: 'non-blocking', contentType: ''};
+   responseStatus: 0, renderBlockingStatus: 'non-blocking', contentType: '',
+   serverTiming: [], firstInterimResponseStart: 0,
+   finalResponseHeadersStart: 0};
   v.duration = v.responseEnd - began;
   if (own) {
    v.domainLookupStart = v.domainLookupEnd = v.connectStart = v.connectEnd =

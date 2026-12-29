@@ -2588,10 +2588,26 @@ static bool node_is_select(struct dom_node *node)
 	return node_is_tag(node, "select", 6);
 }
 
+/* A document a page made has been wrapped: see __vitaMadeDoc (nodes.js). */
+static void made_document(JSContext *ctx, JSValueConst doc)
+{
+	JSValue fn = natives_get(ctx, "__vitaMadeDoc"), r;
+
+	if (JS_IsFunction(ctx, fn)) {
+		r = JS_Call(ctx, fn, JS_UNDEFINED, 1, &doc);
+		if (JS_IsException(r))
+			JS_FreeValue(ctx, JS_GetException(ctx));
+		else
+			JS_FreeValue(ctx, r);
+	}
+	JS_FreeValue(ctx, fn);
+}
+
 static JSValue wrap_node(JSContext *ctx, struct dom_node *node)
 {
 	jsthread *thread = JS_GetContextOpaque(ctx);
 	struct js_wrapper *w;
+	dom_node_type type;
 	unsigned h;
 	JSValue obj, proto;
 
@@ -2693,6 +2709,9 @@ static JSValue wrap_node(JSContext *ctx, struct dom_node *node)
 			w->next = thread->wrappers[h];
 			thread->wrappers[h] = w;
 		}
+		if (dom_node_get_node_type(node, &type) == DOM_NO_ERR &&
+		    type == DOM_DOCUMENT_NODE)
+			made_document(ctx, obj);
 	}
 	return obj;
 }
@@ -2759,6 +2778,39 @@ static struct dom_node *this_node(JSContext *ctx, JSValueConst this_val)
 		return (struct dom_node *)thread_document(thread);
 	}
 	return JS_GetOpaque2(ctx, this_val, node_class_id);
+}
+
+/*
+ * Node's member called on what is no node of the document's (VitaSurf). An
+ * attribute node is one, and is the prelude's own object: what each of
+ * Node's members is for one is the prelude's to say (__vitaAttrNode), as
+ * Node.prototype has them for every node and Attr.prototype none of them.
+ * Anything else throws what this_node left to be thrown.
+ */
+static JSValue of_attr(JSContext *ctx, JSValueConst this_val,
+		       const char *name, int how, int argc, JSValueConst *argv)
+{
+	jsthread *thread = JS_GetContextOpaque(ctx);
+	JSValueConst args[3];
+	JSValue ex, fn, key, r;
+
+	if (thread == NULL || thread->closed || !JS_IsObject(this_val))
+		return JS_EXCEPTION;
+	ex = JS_GetException(ctx);
+	fn = natives_get(ctx, "__vitaAttrNode");
+	if (!JS_IsFunction(ctx, fn)) {
+		JS_FreeValue(ctx, fn);
+		return JS_Throw(ctx, ex);
+	}
+	JS_FreeValue(ctx, ex);
+	key = JS_NewString(ctx, name);
+	args[0] = key;
+	args[1] = JS_NewInt32(ctx, how);
+	args[2] = argc > 0 ? argv[0] : JS_UNDEFINED;
+	r = JS_Call(ctx, fn, this_val, 3, args);
+	JS_FreeValue(ctx, key);
+	JS_FreeValue(ctx, fn);
+	return r;
 }
 
 /**
@@ -3824,7 +3876,8 @@ static JSValue node_get_node_name(JSContext *ctx, JSValueConst this_val)
 	dom_string *s = NULL;
 	JSValue v;
 
-	if (node == NULL) return JS_EXCEPTION;
+	if (node == NULL)
+		return of_attr(ctx, this_val, "nodeName", 0, 0, NULL);
 	dom_node_get_node_name(node, &s);
 	if (xml_docs && (v = xml_html_name(ctx, node, s), !JS_IsUndefined(v)))
 		return v;
@@ -3856,7 +3909,8 @@ static JSValue node_get_node_type(JSContext *ctx, JSValueConst this_val)
 	struct dom_node *node = this_node(ctx, this_val);
 	dom_node_type type = 0;
 
-	if (node == NULL) return JS_EXCEPTION;
+	if (node == NULL)
+		return of_attr(ctx, this_val, "nodeType", 0, 0, NULL);
 	dom_node_get_node_type(node, &type);
 	return JS_NewInt32(ctx, (int)type);
 }
@@ -3871,7 +3925,8 @@ static JSValue node_get_text_content(JSContext *ctx, JSValueConst this_val)
 
 	dom_node_type type = DOM_ELEMENT_NODE;
 
-	if (node == NULL) return JS_EXCEPTION;
+	if (node == NULL)
+		return of_attr(ctx, this_val, "textContent", 0, 0, NULL);
 	/* libdom has none for a processing instruction */
 	if (dom_node_get_node_type(node, &type) == DOM_NO_ERR &&
 	    type == DOM_PROCESSING_INSTRUCTION_NODE)
@@ -5063,7 +5118,8 @@ static JSValue node_set_text_content(JSContext *ctx, JSValueConst this_val,
 	const char *s = empty ? NULL : JS_ToCStringLen(ctx, &len, val);
 	dom_string *d;
 
-	if (node == NULL) return JS_EXCEPTION;
+	if (node == NULL)
+		return of_attr(ctx, this_val, "textContent", 1, 1, &val);
 	if (s != NULL && len == 0) empty = true;
 	d = empty ? to_dom_string("") : to_dom_string_len(s, len);
 	if (d != NULL) {
@@ -5280,7 +5336,8 @@ static JSValue node_get_parent(JSContext *ctx, JSValueConst this_val)
 	struct dom_node *p = NULL;
 	JSValue r;
 
-	if (node == NULL) return JS_EXCEPTION;
+	if (node == NULL)
+		return of_attr(ctx, this_val, "parentNode", 0, 0, NULL);
 	dom_node_get_parent_node(node, &p);
 	r = wrap_node(ctx, p);
 	if (p != NULL) dom_node_unref(p);
@@ -5299,7 +5356,8 @@ static JSValue node_get_first_child(JSContext *ctx, JSValueConst this_val)
 	struct dom_node *c = NULL;
 	JSValue r;
 
-	if (node == NULL) return JS_EXCEPTION;
+	if (node == NULL)
+		return of_attr(ctx, this_val, "firstChild", 0, 0, NULL);
 	dom_node_get_first_child(node, &c);
 	r = wrap_node(ctx, c);
 	if (c != NULL) dom_node_unref(c);
@@ -5318,7 +5376,8 @@ static JSValue node_get_next_sibling(JSContext *ctx, JSValueConst this_val)
 	struct dom_node *c = NULL;
 	JSValue r;
 
-	if (node == NULL) return JS_EXCEPTION;
+	if (node == NULL)
+		return of_attr(ctx, this_val, "nextSibling", 0, 0, NULL);
 	dom_node_get_next_sibling(node, &c);
 	r = wrap_node(ctx, c);
 	if (c != NULL) dom_node_unref(c);
@@ -5337,7 +5396,8 @@ static JSValue node_get_last_child(JSContext *ctx, JSValueConst this_val)
 	struct dom_node *c = NULL;
 	JSValue r;
 
-	if (node == NULL) return JS_EXCEPTION;
+	if (node == NULL)
+		return of_attr(ctx, this_val, "lastChild", 0, 0, NULL);
 	dom_node_get_last_child(node, &c);
 	r = wrap_node(ctx, c);
 	if (c != NULL) dom_node_unref(c);
@@ -5356,7 +5416,8 @@ static JSValue node_get_previous_sibling(JSContext *ctx, JSValueConst this_val)
 	struct dom_node *c = NULL;
 	JSValue r;
 
-	if (node == NULL) return JS_EXCEPTION;
+	if (node == NULL)
+		return of_attr(ctx, this_val, "previousSibling", 0, 0, NULL);
 	dom_node_get_previous_sibling(node, &c);
 	r = wrap_node(ctx, c);
 	if (c != NULL) dom_node_unref(c);
@@ -5407,7 +5468,8 @@ static JSValue node_get_child_nodes(JSContext *ctx, JSValueConst this_val)
 	struct dom_node *node = this_node(ctx, this_val);
 	jsthread *thread = JS_GetContextOpaque(ctx);
 
-	if (node == NULL) return JS_EXCEPTION;
+	if (node == NULL)
+		return of_attr(ctx, this_val, "childNodes", 0, 0, NULL);
 	vitasurf_js_childnodes++;
 	if (thread != NULL && JS_IsObject(thread->node_protos[NP_LIST])) {
 		return child_list(ctx, this_val, node);
@@ -5421,7 +5483,8 @@ static JSValue node_get_node_value(JSContext *ctx, JSValueConst this_val)
 	struct dom_node *node = this_node(ctx, this_val);
 	dom_string *s = NULL;
 
-	if (node == NULL) return JS_EXCEPTION;
+	if (node == NULL)
+		return of_attr(ctx, this_val, "nodeValue", 0, 0, NULL);
 	dom_node_get_node_value(node, &s);
 	if (s == NULL) return JS_NULL;
 	return str_result(ctx, s);
@@ -5441,7 +5504,8 @@ static JSValue node_set_node_value(JSContext *ctx, JSValueConst this_val,
 	struct dom_node *node = this_node(ctx, this_val);
 	dom_node_type type = DOM_ELEMENT_NODE;
 
-	if (node == NULL) return JS_EXCEPTION;
+	if (node == NULL)
+		return of_attr(ctx, this_val, "nodeValue", 1, 1, &val);
 	dom_node_get_node_type(node, &type);
 	if (type == DOM_TEXT_NODE || type == DOM_COMMENT_NODE ||
 	    type == DOM_CDATA_SECTION_NODE ||
@@ -6526,7 +6590,9 @@ static JSValue node_insert_before(JSContext *ctx, JSValueConst this_val,
 	JSValue added;
 	struct ce_move moved;
 
-	if (node == NULL || argc < 1) return JS_UNDEFINED;
+	if (node == NULL)
+		return of_attr(ctx, this_val, "insertBefore", 2, argc, argv);
+	if (argc < 1) return JS_UNDEFINED;
 	child = JS_GetOpaque(argv[0], node_class_id);
 	if (child == NULL) return JS_UNDEFINED;
 	mark_tree_dirty(ctx, "insertBefore", node, child, false);
@@ -6565,7 +6631,9 @@ static JSValue node_replace_child(JSContext *ctx, JSValueConst this_val,
 	JSValue added;
 	struct ce_move moved, gone;
 
-	if (node == NULL || argc < 2) return JS_UNDEFINED;
+	if (node == NULL)
+		return of_attr(ctx, this_val, "replaceChild", 2, argc, argv);
+	if (argc < 2) return JS_UNDEFINED;
 	child = JS_GetOpaque(argv[0], node_class_id);
 	old = JS_GetOpaque(argv[1], node_class_id);
 	if (child == NULL || old == NULL) return JS_UNDEFINED;
@@ -7044,7 +7112,8 @@ static JSValue node_clone_node(JSContext *ctx, JSValueConst this_val,
 	bool deep = false;
 	JSValue r;
 
-	if (node == NULL) return JS_NULL;
+	if (node == NULL)
+		return of_attr(ctx, this_val, "cloneNode", 2, argc, argv);
 	if (argc >= 1) deep = JS_ToBool(ctx, argv[0]) > 0;
 	if (dom_node_clone_node(node, deep, &copy) != DOM_NO_ERR || copy == NULL) {
 		return JS_NULL;
@@ -7165,7 +7234,8 @@ static JSValue node_get_owner_document(JSContext *ctx, JSValueConst this_val)
 	struct dom_document *doc = NULL;
 	JSValue r;
 
-	if (node == NULL) return JS_EXCEPTION;
+	if (node == NULL)
+		return of_attr(ctx, this_val, "ownerDocument", 0, 0, NULL);
 	if (dom_node_get_owner_document(node, &doc) != DOM_NO_ERR) {
 		return JS_NULL;
 	}
@@ -7190,7 +7260,9 @@ static JSValue node_append_child(JSContext *ctx, JSValueConst this_val,
 	JSValue added;
 	struct ce_move moved;
 
-	if (node == NULL || argc < 1) return JS_UNDEFINED;
+	if (node == NULL)
+		return of_attr(ctx, this_val, "appendChild", 2, argc, argv);
+	if (argc < 1) return JS_UNDEFINED;
 	child = JS_GetOpaque(argv[0], node_class_id);
 	if (child == NULL) return JS_UNDEFINED;
 	mark_tree_dirty(ctx, "appendChild", node, child, false);
@@ -7220,7 +7292,9 @@ static JSValue node_remove_child(JSContext *ctx, JSValueConst this_val,
 	struct dom_node *child, *ref = NULL;
 	struct ce_move moved;
 
-	if (node == NULL || argc < 1) return JS_UNDEFINED;
+	if (node == NULL)
+		return of_attr(ctx, this_val, "removeChild", 2, argc, argv);
+	if (argc < 1) return JS_UNDEFINED;
 	child = JS_GetOpaque(argv[0], node_class_id);
 	if (child == NULL) return JS_UNDEFINED;
 	/* a page's own root and doctype stay (VitaSurf): layout reads the
@@ -13611,6 +13685,23 @@ static JSValue win_vita_live_items(JSContext *ctx, JSValueConst this_val,
 	return lc != NULL ? live_coll_items(ctx, lc) : JS_EXCEPTION;
 }
 
+/* __vitaOwnLength(list): the length the array a list is made of has. One
+ * that has none comes back here by its interface's getter, and is none. */
+static JSValue win_vita_own_length(JSContext *ctx, JSValueConst this_val,
+				   int argc, JSValueConst *argv)
+{
+	static bool asking;
+	JSValue v;
+
+	(void)this_val;
+	if (argc < 1 || !JS_IsObject(argv[0]) || asking)
+		return JS_ThrowTypeError(ctx, "Illegal invocation");
+	asking = true;
+	v = JS_GetPropertyStr(ctx, argv[0], "length");
+	asking = false;
+	return v;
+}
+
 /* a collection's or NodeList's length, as the getter of its interface */
 static JSValue win_vita_list_length(JSContext *ctx, JSValueConst this_val,
 				    int argc, JSValueConst *argv)
@@ -13622,7 +13713,9 @@ static JSValue win_vita_list_length(JSContext *ctx, JSValueConst this_val,
 	(void)argc;
 	(void)argv;
 	if (lc == NULL) {
-		return JS_EXCEPTION;
+		/* a list that does not change, as querySelectorAll's is */
+		JS_FreeValue(ctx, JS_GetException(ctx));
+		return win_vita_own_length(ctx, JS_UNDEFINED, 1, &this_val);
 	}
 	if (lc->node != NULL) {
 		return JS_NewUint32(ctx, child_count(lc));
@@ -29794,6 +29887,51 @@ static JSValue win_vita_doc_method(JSContext *ctx, JSValueConst this_val,
 	return f;
 }
 
+/* data: the page's document, its own getter or setter, what answers for any
+ * other document, and the member's name */
+static JSValue doc_accessor_call(JSContext *ctx, JSValueConst this_val,
+				 int argc, JSValueConst *argv, int magic,
+				 JSValue *data)
+{
+	JSValueConst args[3];
+
+	if (JS_IsObject(this_val) && JS_VALUE_GET_PTR(this_val) ==
+			JS_VALUE_GET_PTR(data[0]))
+		return JS_Call(ctx, data[1], this_val, argc, argv);
+	args[0] = data[3];
+	args[1] = JS_NewBool(ctx, magic != 0);
+	args[2] = argc > 0 ? argv[0] : JS_UNDEFINED;
+	return JS_Call(ctx, data[2], this_val, 3, args);
+}
+
+/* __vitaDocGetter(document, own, other, name[, true for a setter]): as
+ * __vitaDocMethod, for an attribute of Document.prototype (VitaSurf) */
+static JSValue win_vita_doc_getter(JSContext *ctx, JSValueConst this_val,
+				   int argc, JSValueConst *argv)
+{
+	JSValue f;
+	const char *k;
+	char name[64];
+	bool set = argc > 4 && JS_ToBool(ctx, argv[4]) > 0;
+
+	(void)this_val;
+	if (argc < 4 || !JS_IsFunction(ctx, argv[1]) ||
+	    !JS_IsFunction(ctx, argv[2]))
+		return JS_UNDEFINED;
+	k = JS_ToCString(ctx, argv[3]);
+	if (k == NULL)
+		return JS_EXCEPTION;
+	snprintf(name, sizeof(name), "%s %s", set ? "set" : "get", k);
+	JS_FreeCString(ctx, k);
+	f = JS_NewCFunctionData(ctx, doc_accessor_call, set ? 1 : 0,
+			set ? 1 : 0, 4, argv);
+	if (!JS_IsException(f))
+		JS_DefinePropertyValueStr(ctx, f, "name",
+				JS_NewString(ctx, name),
+				JS_PROP_CONFIGURABLE);
+	return f;
+}
+
 /* one element at a point, and how late it was painted */
 struct point_hit {
 	struct dom_node *node;
@@ -37343,6 +37481,9 @@ static bool setup_globals(jsthread *thread)
 	JS_SetPropertyStr(ctx, global, "__vitaSlot",
 			  JS_NewCFunction(ctx, win_vita_slot,
 					  "__vitaSlot", 1));
+	JS_SetPropertyStr(ctx, global, "__vitaOwnLength",
+			  JS_NewCFunction(ctx, win_vita_own_length,
+					  "__vitaOwnLength", 1));
 	JS_SetPropertyStr(ctx, global, "__vitaListLength",
 			  JS_NewCFunction(ctx, win_vita_list_length,
 					  "get length", 0));
@@ -37786,6 +37927,9 @@ static bool setup_globals(jsthread *thread)
 	JS_SetPropertyStr(ctx, global, "__vitaSvgMatrix",
 			  JS_NewCFunction(ctx, win_vita_svg_matrix,
 					  "__vitaSvgMatrix", 3));
+	JS_SetPropertyStr(ctx, global, "__vitaDocGetter",
+			  JS_NewCFunction(ctx, win_vita_doc_getter,
+					  "__vitaDocGetter", 5));
 	JS_SetPropertyStr(ctx, global, "__vitaDocMethod",
 			  JS_NewCFunction(ctx, win_vita_doc_method,
 					  "__vitaDocMethod", 4));

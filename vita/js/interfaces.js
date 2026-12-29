@@ -614,6 +614,13 @@ if(W.HTMLScriptElement)W.HTMLScriptElement.supports=function(type){
  type=String(type);
  return type==='classic'||type==='module'||type==='importmap';};
 SHAPE(TABLE,ST);
+/* what has a length and indices is iterated as an array is */
+('CSSKeyframesRule DataTransferItemList HTMLFormControlsCollection '+
+ 'HTMLOptionsCollection HTMLSelectElement MediaList Plugin RadioNodeList')
+ .split(' ').forEach(function(n){
+ var p=W[n]&&W[n].prototype;
+ if(p&&!Object.prototype.hasOwnProperty.call(p,Symbol.iterator))
+  define(p,Symbol.iterator,{value:Array.prototype.values,writable:true,configurable:true});});
 /* Audio, Image and Option are functions that make an element, under no
    interface; and a window is an EventTarget */
 ['Audio','Image','Option'].forEach(function(n){
@@ -682,13 +689,6 @@ if(W.URL)define(W,'webkitURL',{value:W.URL,writable:true,enumerable:false,
  configurable:true});
 if(W.DOMMatrix)define(W,'WebKitCSSMatrix',{value:W.DOMMatrix,
  writable:true,enumerable:false,configurable:true});
-/* Document answers instanceof for every document (the prelude makes the
-   others with a prototype of their own), and XMLDocument, under it,
-   inherited that: none of them is an XMLDocument, as none is one in a
-   browser that parses them, so it asks the ordinary way */
-if(W.XMLDocument)define(W.XMLDocument,Symbol.hasInstance,{configurable:true,
- value:{[Symbol.hasInstance](v){
-  return Function.prototype[Symbol.hasInstance].call(this,v);}}[Symbol.hasInstance]});
 /* interfaces no browser shows on a window, and that do nothing here:
    media tracks (behind flags elsewhere), a callback interface that is
    not an object, the worker-only reader, and SharedArrayBuffer, which a
@@ -771,22 +771,13 @@ ownMethods();
   * use on a document it made: Transcend's script parses what the page is given
   * in one, and had the page's own body emptied and filled instead.
   */
- var doc=W.document,DP=doc&&W.Document&&W.Document.prototype,taken=new WeakMap(),
+ var doc=W.document,DP=doc&&W.Document&&W.Document.prototype,
   text=Function.prototype.toString;
  if(!DP)return;
- function other(o){
-  if(o===doc)return false;
-  if(!o||o.nodeType!==9)throw new TypeError('Illegal invocation');
-  return true;}
  NV.__vitaDescribe(DP,function(d,name){
-  var g=d.get,s=d.set,t;
+  var g=d.get,t;
   if(typeof name!=='string'||!g||!/\{\s*\[native code\]\s*\}\s*$/.test(text.call(g)))return undefined;
-  t=taken.get(g);
-  if(!t){
-   t={get:{get(){return other(this)&&name in this?this[name]:g.call(doc);}}.get,
-    set:s?{set(v){if(other(this))this[name]=v;else s.call(doc,v);}}.set:undefined};
-   called(t.get,'get '+name);called(t.set,'set '+name);
-   taken.set(g,t);taken.set(t.get,t);}
+  t=NV.__vitaDocAccessor(name,d);
   return {get:t.get,set:t.set,enumerable:d.enumerable,configurable:d.configurable};});
 })();
 })();
