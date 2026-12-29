@@ -1,0 +1,92 @@
+diff --git a/quickjs-jit.h b/quickjs-jit.h
+index 5bdff62..efefa7c 100644
+--- a/quickjs-jit.h
++++ b/quickjs-jit.h
+@@ -1871,6 +1871,24 @@ static bool jbuiltin(Jit *j, int argc)
+     return true;
+ }
+ 
++/* the return after a tail call */
++static const uint8_t jit_ret_op[] = { OP_return };
++
++/* what is on the top of the stack, in memory, is returned, as by a return
++   after the tail call it is of */
++static void jreturned(Jit *j)
++{
++    j->sn = j->sd = 0;
++    jexit_new(j, JX_RET);
++    if (j->err) return;
++    jmov32(j, 0, (uint32_t)(uintptr_t)jit_ret_op);
++    jmov32(j, 1, j->cur);
++    jstr(j, R_SP, R_ST, offsetof(JitState, sp));
++    jstr(j, 1, R_ST, offsetof(JitState, site));
++    jw(j, 0xE8BD8FF8);                       /* pop {r3-r11, pc} */
++    j->n_ret++;
++}
++
+ /* a constant of the function's, a function of its own realm */
+ static void jpush_k(Jit *j, uint32_t idx)
+ {
+@@ -2011,6 +2029,13 @@ static int jopcode(Jit *j, const uint8_t *pc)
+     case OP_call_method:
+         if (jhash_top(j, pc) >= 0) return 0;    /* jit_hash_call's */
+         return jbuiltin(j, get_u16(pc + 1)) ? size : 0;
++    case OP_tail_call_method:
++        /* return s.charCodeAt(i), a helper's whole body */
++        if (!jbuiltin(j, get_u16(pc + 1))) return 0;
++        jflush(j);
++        jsettle(j);
++        jreturned(j);
++        return size;
+ 
+     case OP_get_loc: case OP_get_loc_check: what = 'g'; loc = get_u16(pc + 1); break;
+     case OP_put_loc: case OP_put_loc_check: case OP_put_loc_check_init: what = 'p'; loc = get_u16(pc + 1); break;
+@@ -3878,8 +3903,6 @@ static JitBlock *jit_make_room(JSRuntime *rt, struct JSJitHeap *h, uint32_t size
+     }
+     return NULL;
+ }
+-/* the return after a tail call */
+-static const uint8_t jit_ret_op[] = { OP_return };
+ static bool jit_compile(JSContext *ctx, JSFunctionBytecode *b, JSValue *var_buf,
+                         JSValue *arg_buf, JSVarRef **var_refs)
+ {
+@@ -4006,16 +4029,8 @@ static bool jit_compile(JSContext *ctx, JSFunctionBytecode *b, JSValue *var_buf,
+             jforget_all(j);
+             if (t == OP_throw) dead = true;
+             else if (t == OP_tail_call || t == OP_tail_call_method) {
+-                /* what it returned is returned, as by a return after it */
+-                j->sn = j->sd = 0;
+-                jexit_new(j, JX_RET);
++                jreturned(j);
+                 if (j->err) goto done;
+-                jmov32(j, 0, (uint32_t)(uintptr_t)jit_ret_op);
+-                jmov32(j, 1, j->cur);
+-                jstr(j, R_SP, R_ST, offsetof(JitState, sp));
+-                jstr(j, 1, R_ST, offsetof(JitState, site));
+-                jw(j, 0xE8BD8FF8);           /* pop {r3-r11, pc} */
+-                j->n_ret++;
+                 dead = true;
+             }
+             else if (off + size < len) j->islab[off + size] |= 4;
+@@ -4041,7 +4056,8 @@ static bool jit_compile(JSContext *ctx, JSFunctionBytecode *b, JSValue *var_buf,
+         if (j->n > JIT_STACK || j->nw > 200000) goto done;
+         size = k;
+         if (code[off] == OP_goto || code[off] == OP_goto8 || code[off] == OP_goto16 ||
+-            code[off] == OP_gosub || code[off] == OP_ret) dead = true;
++            code[off] == OP_gosub || code[off] == OP_ret ||
++            code[off] == OP_tail_call_method) dead = true;
+     }
+     /* the ways out */
+     jc->sites = js_mallocz_rt(rt, (j->n_ex + 1) * sizeof(jc->sites[0]));
+@@ -4106,8 +4122,9 @@ static bool jit_compile(JSContext *ctx, JSFunctionBytecode *b, JSValue *var_buf,
+         jc->entries[jc->n_entries++].native = j->lab[off] * 4;
+     }
+     /* going out to the interpreter for an opcode and back costs what a few
+-       opcodes do: worth it only where most need not */
+-    if (h->threshold > 2 && j->n_native < 4 * j->n_left + j->n_slow) goto done;
++       opcodes do: worth it only where most need not. With none to go out
++       for, a call from machine code need not either. */
++    if (h->threshold > 2 && j->n_left && j->n_native < 4 * j->n_left + j->n_slow) goto done;
+     if (!jc->n_entries) goto done;
+     jc->start = jc->entries[0].native;
+     jc->has_start = jc->entries[0].pc_off == 0;
