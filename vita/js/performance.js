@@ -76,9 +76,10 @@ var TIMING = ['navigationStart', 'unloadEventStart', 'unloadEventEnd',
 var entries = [];		/* every entry, in the order they were made */
 var MAX_ENTRIES = 1000;		/* a page that marks in a loop must not grow */
 /*
- * What performance.timing reports, in absolute milliseconds. Nothing
- * here times the lookup and the connection, so they are the navigation's
- * start, which is what a browser reports for a phase that took no time;
+ * What performance.timing reports, in absolute milliseconds. The lookup,
+ * the connection and the request are as the network measured them (phases);
+ * of a page no network was asked for they are the navigation's start, which
+ * is what a browser reports for a phase that took no time;
  * the document's milestones are recorded as they happen, and a milestone
  * not reached yet is 0, as the spec has it. The answer and its end are the
  * document's own fetch's (__vitaDocTiming), the end known only once it has.
@@ -90,6 +91,21 @@ TIMING.forEach(function(k){ TV[k] = 0; });
  'responseEnd', 'domLoading'].forEach(function(k){ TV[k] = t0; });
 var DOC = null;			/* its bytes, status and HTTP version */
 var PROTOCOL = {10: 'http/1.0', 11: 'http/1.1', 20: 'h2', 30: 'h3'};
+/*
+ * Put into v how a fetch went, from a[i] on as the bindings give it
+ * (times_give, qjs.c), in ms after `began`: whether the network was asked.
+ */
+function phases(v, began, a, i){
+ function at(n){ return Math.round((began + a[i + n]) * 10) / 10; }
+ if (!(a[i] >= 0)) return false;
+ v.domainLookupEnd = v.connectStart = at(0);
+ v.secureConnectionStart = a[i + 5] ? at(1) : 0;
+ v.connectEnd = at(2);
+ v.requestStart = at(3);
+ v.responseStart = at(4);
+ return true;
+}
+var NET = null;			/* the document's, after the navigation's start */
 function answer(){
  var d = typeof NV.__vitaDocTiming === 'function' ? NV.__vitaDocTiming()
                                                   : undefined, at;
@@ -97,6 +113,10 @@ function answer(){
  at = Math.floor(t0 + now());	/* never after what is stamped next */
  DOC = d;
  TV.responseStart = Math.max(t0, at - d[1]);
+ NET = {};
+ if (phases(NET, 0, d, 6)) {
+  for (var k in NET) if (NET[k]) TV[k] = Math.min(at, t0 + Math.floor(NET[k]));
+ } else NET = null;
  TV.responseEnd = d[2] >= 0 ? Math.max(TV.responseStart, at - d[2]) : 0;
  if (TV.domInteractive && TV.responseEnd > TV.domInteractive)
   TV.responseEnd = TV.domInteractive;	/* the two clocks' roundings */
@@ -203,8 +223,12 @@ function navigationValues(){
   'unloadEventEnd', 'domInteractive', 'domContentLoadedEventStart',
   'domContentLoadedEventEnd', 'domComplete', 'loadEventStart',
   'loadEventEnd'].forEach(function(k){ v[k] = rel(t[k]); });
- v.encodedBodySize = v.decodedBodySize = DOC && TV.responseEnd ? DOC[3] : 0;
- v.transferSize = DOC && TV.responseEnd ? DOC[3] + 300 : 0;
+ /* finer than performance.timing's whole milliseconds */
+ if (NET) for (var n in NET) v[n] = NET[n];
+ if (v.responseEnd) v.responseEnd = Math.max(v.responseEnd, v.responseStart);
+ v.decodedBodySize = DOC && TV.responseEnd ? DOC[3] : 0;
+ v.encodedBodySize = v.decodedBodySize && DOC[12] || v.decodedBodySize;
+ v.transferSize = v.encodedBodySize ? v.encodedBodySize + 300 : 0;
  v.responseStatus = DOC ? DOC[4] : 200;
  v.renderBlockingStatus = 'non-blocking';
  v.contentType = 'text/html';
@@ -230,7 +254,7 @@ var KINDS = {'-1': 'xmlhttprequest', 0: 'fetch', 2: 'iframe', 3: 'img', 4: 'link
 function resources(watch){
  var a = typeof NV.__vitaResources === 'function' ? NV.__vitaResources(watch) : [],
   at = now(), i, v, own, began;
- for (i = 0; i < a.length; i += 8) {
+ for (i = 0; i < a.length; i += 15) {
   if (held >= full) return;
   held++;
   own = false;
@@ -246,16 +270,19 @@ function resources(watch){
    responseStatus: 0, renderBlockingStatus: 'non-blocking', contentType: '',
    serverTiming: [], firstInterimResponseStart: 0,
    finalResponseHeadersStart: 0};
-  v.duration = v.responseEnd - began;
   if (own) {
    v.domainLookupStart = v.domainLookupEnd = v.connectStart = v.connectEnd =
     v.requestStart = began;
    if (a[i + 3] >= 0) v.responseStart = Math.max(began, at - a[i + 3]);
-   v.encodedBodySize = v.decodedBodySize = a[i + 5];
-   v.transferSize = a[i + 5] + 300;	/* as the specification has it */
+   phases(v, began, a, i + 8);
+   v.responseEnd = Math.max(v.responseEnd, v.responseStart);
+   v.decodedBodySize = a[i + 5];
+   v.encodedBodySize = a[i + 14] || a[i + 5];
+   v.transferSize = v.encodedBodySize + 300;	/* as the specification has it */
    v.responseStatus = a[i + 6];
    v.nextHopProtocol = PROTOCOL[a[i + 7]] || '';
   }
+  v.duration = v.responseEnd - began;
   record(make(PerformanceResourceTiming.prototype, v));
  }
 }

@@ -7,7 +7,7 @@ then load http://localhost:8004/, which comes slowly and loads one of each
 kind, one of them from 127.0.0.1, another origin, and says PASS or FAIL on its console; the
 values are Chrome's and Firefox's.
 """
-import http.server, sys, time
+import gzip, http.server, sys, time
 
 PORT = int(sys.argv[1]) if len(sys.argv) > 1 else 8004
 PAGE = """<!doctype html><title>resources</title>
@@ -51,12 +51,24 @@ onload = async () => {
     n.responseEnd <= n.domInteractive && n.domInteractive <= n.loadEventEnd && T.responseEnd - T.navigationStart > 580, true);
   is("the page's own answer", [n.nextHopProtocol, n.responseStatus, n.encodedBodySize, n.transferSize - n.encodedBodySize],
     ['http/1.0', 200, SIZE, 300]);
+  is("the page's request, by the network's own clock", [0 < n.requestStart, n.requestStart < n.responseStart - 250,
+    n.fetchStart <= n.domainLookupStart && n.domainLookupStart <= n.domainLookupEnd && n.domainLookupEnd <= n.connectStart &&
+    n.connectStart <= n.connectEnd && n.connectEnd <= n.requestStart, n.secureConnectionStart,
+    T.requestStart >= T.navigationStart && T.requestStart < T.responseStart - 250], [true, true, true, 0, true]);
+  await (await fetch('/z.txt')).text();
+  await new Promise(r => setTimeout(r, 200));
+  var z = of('/z.txt');
+  is('the size of what came packed', [z.encodedBodySize, z.decodedBodySize, z.transferSize], [ZLEN, 90000, ZLEN + 300]);
+  var s = (await (await fetch('/slow.txt')).text(), await new Promise(r => setTimeout(r, 200)), of('/slow.txt'));
+  is('one that was thought about', [s.requestStart < s.responseStart - 250, s.connectEnd <= s.requestStart], [true, true]);
   is("a resource's protocol", [e.nextHopProtocol, o.nextHopProtocol], ['http/1.0', '']);
   performance.clearResourceTimings();
   is('cleared', performance.getEntriesByType('resource').length, 0);
   console.log('DONE');
 };
 </script>""" % (PORT, PORT)
+PACKED = gzip.compress(b"vitasurf " * 10000, mtime=0)
+PAGE = PAGE.replace("ZLEN", str(len(PACKED)))
 PAGE = PAGE.replace("SIZE", str(len(PAGE)).rjust(4))
 SVG = b"<svg xmlns='http://www.w3.org/2000/svg' width='5' height='5'/>"
 
@@ -71,9 +83,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
             "/b.js": ("text/javascript", b"1"), "/c.svg": ("image/svg+xml", SVG),
             "/other.svg": ("image/svg+xml", SVG), "/d.html": ("text/html", b"<p>d"),
         }.get(self.path, ("text/plain", b"hello"))
-        if self.path == "/":	# thought about, then sent in two parts
+        if self.path == "/z.txt":
+            body = PACKED
+        if self.path in ("/", "/slow.txt"):	# thought about; "/" is sent in two parts
             time.sleep(0.3)
         self.send_response(200)
+        if self.path == "/z.txt":
+            self.send_header("Content-Encoding", "gzip")
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()

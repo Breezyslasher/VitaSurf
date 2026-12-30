@@ -368,6 +368,7 @@ struct slot_map {
 struct doc_timing {
 	unsigned int began, answered, ended, bytes;
 	int status, version;
+	struct fetch_times times;	/**< on the network */
 };
 
 struct jsthread {
@@ -16955,6 +16956,7 @@ struct js_resource {
 	unsigned int dest, began, answered, ended, bytes;
 	int status, version;
 	bool xhr;
+	struct fetch_times times;
 };
 
 static struct {
@@ -17019,11 +17021,11 @@ static struct js_resource *resource_room(jsthread *t)
 static void resource_done(nsurl *page, nsurl *url, unsigned int dest, bool xhr,
 			  unsigned int began, unsigned int answered,
 			  unsigned int ended, unsigned int bytes, long status,
-			  int version)
+			  int version, const struct fetch_times *times)
 {
 	jsthread *t;
 	struct js_resource r = { NULL, dest, began, answered, ended, bytes,
-			(int)status, version, xhr }, *to;
+			(int)status, version, xhr, *times }, *to;
 	unsigned int i;
 
 	for (t = all_threads; t != NULL; t = t->all_next) {
@@ -17079,11 +17081,12 @@ static unsigned int doc_coming_next;
 
 static void document_timing(nsurl *url, unsigned int began,
 			    unsigned int answered, unsigned int ended,
-			    unsigned int bytes, long status, int version)
+			    unsigned int bytes, long status, int version,
+			    const struct fetch_times *times)
 {
 	const unsigned int room = sizeof(doc_coming) / sizeof(doc_coming[0]);
 	struct doc_timing now = { began, answered, ended, bytes, (int)status,
-			version };
+			version, *times };
 	jsthread *t;
 	unsigned int i;
 
@@ -17131,10 +17134,30 @@ static void document_timing_take(jsthread *t)
 	}
 }
 
+/** How a fetch went on the network, for an array from `at` on: when its
+ * host's address was had, it was connected, it was ready, the request was
+ * sent and its answer began, in ms after it was asked for and each -1 where
+ * no network was; whether that was over TLS; and its body's bytes as they
+ * came. */
+#define TIMES_GIVEN 7
+static void times_give(JSContext *ctx, JSValueConst a, unsigned int at,
+		       const struct fetch_times *t)
+{
+	const int us[] = { t->looked_up, t->connected, t->ready, t->sent,
+			t->first };
+	unsigned int i;
+
+	for (i = 0; i < sizeof(us) / sizeof(us[0]); i++)
+		JS_SetPropertyUint32(ctx, a, at++, JS_NewFloat64(ctx,
+				t->known ? us[i] / 1000.0 : -1));
+	JS_SetPropertyUint32(ctx, a, at++, JS_NewBool(ctx, t->secure));
+	JS_SetPropertyUint32(ctx, a, at, JS_NewUint32(ctx, t->wire));
+}
+
 /*
  * __vitaDocTiming() -> how long ago in ms the page's document was asked for,
- * was answered and ended (or -1), its bytes, its status and its HTTP version;
- * or undefined of one no server sent.
+ * was answered and ended (or -1), its bytes, its status and its HTTP version,
+ * and times_give's; or undefined of one no server sent.
  */
 static JSValue win_vita_doc_timing(JSContext *ctx, JSValueConst this_val,
 				   int argc, JSValueConst *argv)
@@ -17158,6 +17181,7 @@ static JSValue win_vita_doc_timing(JSContext *ctx, JSValueConst this_val,
 
 		for (i = 0; i < sizeof(v) / sizeof(v[0]); i++)
 			JS_SetPropertyUint32(ctx, a, i, JS_NewInt32(ctx, v[i]));
+		times_give(ctx, a, i, &d->times);
 	}
 	return a;
 }
@@ -17222,6 +17246,8 @@ static JSValue win_vita_resources(JSContext *ctx, JSValueConst this_val,
 		JS_SetPropertyUint32(ctx, a, at++, JS_NewUint32(ctx, r->bytes));
 		JS_SetPropertyUint32(ctx, a, at++, JS_NewInt32(ctx, r->status));
 		JS_SetPropertyUint32(ctx, a, at++, JS_NewInt32(ctx, r->version));
+		times_give(ctx, a, at, &r->times);
+		at += TIMES_GIVEN;
 	}
 	resources_free(thread);
 	return a;

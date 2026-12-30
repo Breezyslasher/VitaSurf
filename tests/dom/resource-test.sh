@@ -15,4 +15,4 @@ out=$({ echo "WINDOW NEW http://localhost:$port/"; sleep 4; echo QUIT; } |
 	NO_PROXY='*' no_proxy='*' timeout 40 "$bin" --enable_javascript=1 2>&1 |
 	sed -n 's/.*console: \(PASS\|FAIL\|DONE\)/\1/p')
 echo "$out"
-[ "$(echo "$out" | grep -c ^PASS)" = 14 ]
+[ "$(echo "$out" | grep -c ^PASS)" = 17 ]
