@@ -1,0 +1,101 @@
+diff --git a/content/handlers/html/html.c b/content/handlers/html/html.c
+index f43502c..10b1c47 100644
+--- a/content/handlers/html/html.c
++++ b/content/handlers/html/html.c
+@@ -8433,6 +8433,50 @@ static bool html_child_has_hit(html_content *c, struct has_cache *hc,
+ 			html_has_beside(hc->hk, parent);
+ }
+ 
++/* the batch's number, or the change's outside one, for the answers asked
++ * again in it (nscss_has_answer_changed) */
++static unsigned ho_round;
++/* whether it is a batch's */
++static bool ho_batch;
++
++/*
++ * The elements a batch of changes has asked their :has() again of
++ * (VitaSurf). A batch is put on the page once the script has made all of its
++ * changes, so the first change to ask an element asks it of the page as it
++ * is for them all. Apple Music puts some 800 in at once, and each selected
++ * its element's ancestors again, up to the root and its many hundred
++ * variables: 2.6 s of its load natively, for one style for each.
++ */
++#define HAS_DONE 1024
++#define HAS_DONE_TRIES 4
++static struct {
++	const dom_node *n;	/* only compared */
++	unsigned round;
++} has_done[HAS_DONE];
++
++/** Whether an element's :has() is to be asked again: not twice a batch. */
++static bool html_has_due(const dom_node *n)
++{
++	uintptr_t h = (uintptr_t) n >> 4;
++	unsigned i, at;
++
++	if (!ho_batch)
++		return true;
++	h ^= h >> 10;
++	for (i = 0; i < HAS_DONE_TRIES; i++) {
++		at = (h + i) % HAS_DONE;
++		if (has_done[at].round != ho_round)
++			break;
++		if (has_done[at].n == n)
++			return false;
++	}
++	/* full, one there is forgotten and may be asked once more */
++	at = (h + i % HAS_DONE_TRIES) % HAS_DONE;
++	has_done[at].n = n;
++	has_done[at].round = ho_round;
++	return true;
++}
++
+ /**
+  * Restyle what a :has() in the subject's compound can answer
+  * differently for a change to an element (VitaSurf): its ancestors,
+@@ -8457,7 +8501,8 @@ static enum box_restyle html_restyle_has(html_content *c, dom_node *n,
+ 		while (at != NULL && result != BOX_RESTYLE_LAYOUT) {
+ 			if (dom_node_get_node_type(at, &type) == DOM_NO_ERR &&
+ 					type == DOM_ELEMENT_NODE &&
+-					nscss_has_subject(at)) {
++					nscss_has_subject(at) &&
++					html_has_due(at)) {
+ 				r = box_restyle(c, at, false, budget);
+ 				if (r > result)
+ 					result = r;
+@@ -8478,7 +8523,7 @@ static enum box_restyle html_restyle_has(html_content *c, dom_node *n,
+ 		if (dom_node_get_node_type(at, &type) != DOM_NO_ERR ||
+ 				type != DOM_ELEMENT_NODE)
+ 			break;
+-		if (nscss_has_subject(at)) {
++		if (nscss_has_subject(at) && html_has_due(at)) {
+ 			r = box_restyle(c, at, false, budget);
+ 			if (r > result)
+ 				result = r;
+@@ -8511,10 +8556,6 @@ static struct {
+ 	css_dynamic_key *keys;	/* else what these find under them */
+ 	uint32_t n_keys;
+ } ho_memo;
+-/* the batch's number, or the change's outside one, for the answers asked
+- * again in it (nscss_has_answer_changed) */
+-static unsigned ho_round;
+-
+ /** Whose ancestors a :has() is asked of again, for html_has_asked. */
+ struct has_ask {
+ 	dom_node *n;		/* the element whose content or self changed */
+@@ -10224,10 +10265,14 @@ bool html_restyle_attrs(html_content *c,
+ 
+ 	ho_memo_clear();
+ 	ho_memo.on = true;
+-	if (++ho_round == 0)
++	if (++ho_round == 0) {
+ 		ho_round = 1;
++		memset(has_done, 0, sizeof(has_done));
++	}
++	ho_batch = true;
+ 	ok = html_restyle_attrs_batch(c, changes, n, result, why, why_len,
+ 			max_ms);
++	ho_batch = false;
+ 	ho_memo_clear();
+ 	return ok;
+ }
