@@ -1,0 +1,70 @@
+diff --git a/content/handlers/html/html.c b/content/handlers/html/html.c
+index 0b725fd..7473fb4 100644
+--- a/content/handlers/html/html.c
++++ b/content/handlers/html/html.c
+@@ -7000,10 +7000,17 @@ void html_animation_frame(html_content *c, dom_node *const *nodes, unsigned n)
+ 	bool restyling = c->anim_restyling;
+ 
+ 	js_styles_moved();
+-	/* no tree to restyle yet: it is built with where they are */
++	/* no tree to restyle yet: it is built with where they are. Boxes
++	 * laid out for a script's reading while the page is parsed have no
++	 * context to select with (VitaSurf): each frame then had the page
++	 * built again, a dozen times in cnn.com's load */
+ 	if (c->layout == NULL || c->bctx == NULL || c->reflowing ||
+-			c->box_conversion_context != NULL)
++			c->select_ctx == NULL ||
++			c->box_conversion_context != NULL) {
++		for (i = 0; i < n && c->select_ctx == NULL; i++)
++			html_animation_note(c, nodes[i]);
+ 		return;
++	}
+ 	c->anim_restyling = true;
+ 	area_was = html_restyle_area_begin(&area);
+ 	for (i = 0; i < n && result != BOX_RESTYLE_LAYOUT; i++) {
+@@ -7059,12 +7066,35 @@ static bool html_animation_seen(html_content *c, dom_node *n,
+ 	struct box *box = box_for_node(n), *b;
+ 	struct rect area = { 1, 1, 0, 0 };
+ 
++	if (box == NULL) {
++		dom_node *at = dom_node_ref(n), *up;
++
++		if (!html_motion_animates(c, n)) {
++			dom_node_unref(at);
++			return false;
++		}
++		/* a part of a graphic is where the graphic is, and one its
++		 * animation hides where what it is in is (VitaSurf): with no
++		 * box they were always taken as in view, and a graphic far
++		 * down cnn.com was written out and read again each frame */
++		while (at != NULL && box == NULL) {
++			up = NULL;
++			if (dom_node_get_parent_node(at, &up) != DOM_NO_ERR)
++				up = NULL;
++			dom_node_unref(at);
++			at = up;
++			if (at != NULL)
++				box = box_for_node(at);
++		}
++		if (at != NULL)
++			dom_node_unref(at);
++		if (box == NULL)
++			return true;
++	}
+ 	for (b = box; b != NULL; b = b->parent)
+ 		if (b->style != NULL && css_computed_position(b->style) ==
+ 				CSS_POSITION_FIXED)
+ 			return true;
+-	if (box == NULL)
+-		return html_motion_animates(c, n);
+ 	html_animation_area_of(c, box, &area);
+ 	/* one laid out to nothing may have a transform or a size to come */
+ 	return area.x0 >= area.x1 || (area.x0 < view->x1 &&
+@@ -7085,6 +7115,7 @@ static void html_animation_tick(void *p)
+ 	c->anim_scheduled = false;
+ 	if (!nsoption_bool(css_animations) ||
+ 			c->layout == NULL || c->bctx == NULL || c->reflowing ||
++			c->select_ctx == NULL ||
+ 			c->box_conversion_context != NULL ||
+ 			(c->bw != NULL && browser_window_scripts_frozen(c->bw,
+ 				&c->base))) {
