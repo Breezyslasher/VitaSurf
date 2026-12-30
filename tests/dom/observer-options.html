@@ -1,0 +1,34 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>What an IntersectionObserver takes, and the document's members read of what is no document</title></head>
+<body><p id="p">x</p><script>
+/* Expected values are those Chrome and Firefox agree on. */
+var bad=0,n=0;
+function eq(what,got,want){n++;if(String(got)===String(want))console.log('PASS '+what);
+ else{bad++;console.log('FAIL '+what+': got '+got+', want '+want);}}
+function name(f){try{return f();}catch(e){return e.name;}}
+function io(o){return new IntersectionObserver(function(){},o);}
+[[undefined,'0px 0px 0px 0px'],['','0px 0px 0px 0px'],['0px','0px 0px 0px 0px'],['10px 5%','10px 5% 10px 5%'],
+ ['1px 2px 3px','1px 2px 3px 2px'],['1px 2px 3px 4px','1px 2px 3px 4px'],['  7px ','7px 7px 7px 7px'],
+ ['-3px','-3px -3px -3px -3px'],['+3px','3px 3px 3px 3px'],['1PX','1px 1px 1px 1px'],['1e2px','100px 100px 100px 100px'],
+ ['5.25%','5.25% 5.25% 5.25% 5.25%'],['10px/**/','10px 10px 10px 10px'],['1px\n2px','1px 2px 1px 2px'],['-0px','0px 0px 0px 0px'],
+ ['0','SyntaxError'],['5em','SyntaxError'],['auto','SyntaxError'],['1px,2px','SyntaxError'],['px','SyntaxError'],
+ ['calc(1px)','SyntaxError'],['1px 2px 3px 4px 5px','SyntaxError'],[null,'SyntaxError'],[5,'SyntaxError']].forEach(function(c){
+ ['rootMargin','scrollMargin'].forEach(function(k){
+  eq(k+' '+JSON.stringify(c[0]),name(function(){var o={};o[k]=c[0];return io(o)[k];}),c[1]);});});
+[[{threshold:2},'RangeError'],[{threshold:-1},'RangeError'],[{threshold:NaN},'TypeError'],[{threshold:'x'},'TypeError'],
+ [{threshold:[]},'0'],[{threshold:null},'0'],[{threshold:[1,0,.5]},'0,0.5,1'],[{threshold:new Set([1,0])},'0,1'],[{threshold:'.5'},'0.5'],[5,'TypeError'],['x','TypeError'],
+ [null,'0'],[{root:5},'TypeError'],[{root:document.createTextNode('')},'TypeError'],[{root:document},'0'],[{root:null},'0']].forEach(function(c,i){
+ eq('options '+i,name(function(){return io(c[0]).thresholds.join();}),c[1]);});
+['observe','unobserve'].forEach(function(m){[undefined,null,5,document,document.createTextNode('')].forEach(function(v,i){
+ eq(m+' '+i,name(function(){return io()[m](v);}),'TypeError');});
+ eq(m+' an element',name(function(){return io()[m](document.getElementById('p'));}),'undefined');});
+/* a plain read was answered with the page's own */
+['body','documentElement','cookie','currentScript','readyState'].forEach(function(k){
+ eq('Document.prototype.'+k,name(function(){return Document.prototype[k];}),'TypeError');
+ eq(k+' of an object made from the document',name(function(){return Object.create(document)[k];}),'TypeError');
+ eq(k+' read for another object',name(function(){return Reflect.get(Document.prototype,k,{});}),'TypeError');
+ eq(k+' of the document',name(function(){return Reflect.get(Document.prototype,k,document)===document[k];}),true);});
+var f=document.createElement('iframe');document.body.appendChild(f);
+eq("a frame's own body",f.contentDocument.body!==document.body&&f.contentDocument.body.ownerDocument===f.contentDocument,true);
+var s=0;new IntersectionObserver(function(){s++;eq('it still sees',true,true);console.log(bad?'FAIL '+bad+' of '+n:'PASS all '+n);},{rootMargin:'10px 5%'}).observe(document.getElementById('p'));
+</script></body></html>

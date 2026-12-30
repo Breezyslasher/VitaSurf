@@ -10312,12 +10312,30 @@ static JSValue win_vita_encoding(JSContext *ctx, JSValueConst this_val,
 	return enc != NULL ? JS_NewString(ctx, enc) : JS_NULL;
 }
 
+static JSClassID doc_class_id;
+
+/*
+ * Whether what a member of the document's own is read on is a document.
+ * A read of one goes straight to its getter here, and one on
+ * Document.prototype, or on an object made from a document, was answered
+ * with the page's own body, cookies and the rest, where a browser throws.
+ */
+static bool not_document(JSContext *ctx, JSValueConst this_val)
+{
+	if (JS_IsObject(this_val) &&
+	    JS_GetClassID(this_val) == doc_class_id) {
+		return false;
+	}
+	JS_ThrowTypeError(ctx, "Illegal invocation");
+	return true;
+}
+
 static JSValue doc_get_ready_state(JSContext *ctx, JSValueConst this_val)
 {
 	C_WHERE;
 	jsthread *thread = JS_GetContextOpaque(ctx);
 
-	(void)this_val;
+	if (not_document(ctx, this_val)) return JS_EXCEPTION;
 	/* the blank page a frame begins with was never loading */
 	if (thread != NULL && thread->ready_state == NULL &&
 	    thread->htmlc != NULL && strncmp(nsurl_access(content_get_url(
@@ -11046,7 +11064,7 @@ static JSValue doc_get_current_script(JSContext *ctx, JSValueConst this_val)
 	uint32_t len = 0, i;
 	JSValue r = JS_NULL;
 
-	(void)this_val;
+	if (not_document(ctx, this_val)) return JS_EXCEPTION;
 	/* NetSurf keeps the element while it runs */
 	if (html_script_running() != NULL) {
 		struct dom_document *owner = NULL;
@@ -11154,7 +11172,7 @@ static JSValue doc_get_body(JSContext *ctx, JSValueConst this_val)
 	struct dom_html_element *body = NULL;
 	JSValue r;
 
-	(void)this_val;
+	if (not_document(ctx, this_val)) return JS_EXCEPTION;
 	if (doc == NULL) return JS_NULL;
 	body = (struct dom_html_element *)body_of(doc);
 	r = wrap_node(ctx, (struct dom_node *)body);
@@ -11232,7 +11250,7 @@ static JSValue doc_get_cookie(JSContext *ctx, JSValueConst this_val)
 	char *cookies;
 	JSValue r;
 
-	(void)this_val;
+	if (not_document(ctx, this_val)) return JS_EXCEPTION;
 	if (thread == NULL || thread->win == NULL || thread->opaque != 0 ||
 	    thread->is_private != urldb_is_private())
 		return JS_NewString(ctx, "");
@@ -11298,7 +11316,7 @@ static JSValue doc_get_document_element(JSContext *ctx, JSValueConst this_val)
 	struct dom_element *el = NULL;
 	JSValue r;
 
-	(void)this_val;
+	if (not_document(ctx, this_val)) return JS_EXCEPTION;
 	if (doc == NULL) return JS_NULL;
 	dom_document_get_document_element(doc, &el);
 	r = wrap_node(ctx, (struct dom_node *)el);
@@ -12545,7 +12563,7 @@ static JSValue node_get_dataset(JSContext *ctx, JSValueConst this_val,
  * tenth of its profile in build 793's log.
  */
 static JSClassID live_coll_class_id;
-static JSClassID doc_class_id, winprops_class_id;
+static JSClassID winprops_class_id;
 
 struct live_coll {
 	JSValue items;		/**< the prelude's function giving the items */
@@ -17886,6 +17904,7 @@ struct js_xhr {
 	bool opaque;
 	/* a page's no-cors request is made and its answer not shown */
 	bool no_cors;
+	bool own_origin;          /**< its mode is "same-origin" */
 	bool xhr;            /**< XMLHttpRequest's (VitaSurf) */
 	enum { XHR_CRED_SAME, XHR_CRED_OMIT, XHR_CRED_INCLUDE } cred;
 	int redirects;
@@ -18980,6 +18999,9 @@ static bool xhr_start(struct js_xhr *x)
 	if (x->no_cors) {
 		meta |= FETCH_META_NO_CORS;
 	}
+	if (x->own_origin) {
+		meta |= FETCH_META_SAME_ORIGIN;
+	}
 	if (x->xhr) {
 		meta |= FETCH_META_XHR;
 	}
@@ -19180,6 +19202,7 @@ static JSValue win_vita_fetch(JSContext *ctx, JSValueConst this_val,
 				XHR_REDIR_MANUAL : XHR_REDIR_FOLLOW;
 		x->sync = (how & 32) != 0;
 		x->xhr = (how & 256) != 0;
+		x->own_origin = (how & 512) != 0;
 		x->fresh = (how & 64) != 0 ? XHR_FRESH_ALL :
 				(how & 128) != 0 ? XHR_FRESH_ASK : XHR_FRESH_ANY;
 	}

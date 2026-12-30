@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>What the platform's objects say once a page has wrapped their members</title></head>
+<body><a id="a" href="/x" style="top:1px">l</a><script>
+/* A page's own monitoring puts its getter and its function over each of an
+   interface's, which call the browser's; every value is what it was. */
+var bad=0,n=0;
+function eq(what,got,want){n++;if(String(got)===String(want)){}
+ else{bad++;if(bad<40)console.log('FAIL '+what+': got '+got+', want '+want);}}
+var MAKE={
+ mouse:function(){return new MouseEvent('click',{clientX:5,clientY:6,screenX:7,button:2,shiftKey:true,detail:3});},
+ made:function(){return document.createEvent('MouseEvents');},
+ key:function(){return new KeyboardEvent('keydown',{key:'a',code:'KeyA',ctrlKey:true,repeat:true});},
+ pointer:function(){return new PointerEvent('pointerdown',{pointerId:3,pointerType:'pen',pressure:.5});},
+ wheel:function(){return new WheelEvent('wheel',{deltaY:4,deltaMode:1});},
+ focus:function(){return new FocusEvent('focus',{relatedTarget:document.body});},
+ input:function(){return new InputEvent('input',{data:'k',inputType:'insertText'});},
+ custom:function(){return new CustomEvent('x',{detail:7,bubbles:true,cancelable:true});},
+ message:function(){return new MessageEvent('message',{data:5,origin:'http://a',lastEventId:'q'});},
+ progress:function(){return new ProgressEvent('p',{loaded:3,total:9,lengthComputable:true});},
+ error:function(){return new ErrorEvent('error',{message:'m',lineno:4});},
+ close:function(){return new CloseEvent('close',{code:1001,reason:'r'});},
+ storage:function(){return new StorageEvent('storage',{key:'k',newValue:'v'});},
+ observer:function(){return new IntersectionObserver(function(){},{threshold:.5,rootMargin:'3px'});},
+ signal:function(){return AbortSignal.abort('why');},
+ blob:function(){return new Blob(['abc'],{type:'a/b'});},
+ file:function(){return new File(['a'],'n',{lastModified:5});},
+ decoder:function(){return new TextDecoder('utf-16le',{fatal:true});},
+ url:function(){return new URL('http://a:81/b?c#d');},
+ request:function(){return new Request('/q',{method:'POST',body:'a'});},
+ response:function(){return new Response('a',{status:201,statusText:'s'});},
+ xhr:function(){return new XMLHttpRequest;},
+ rect:function(){return new DOMRect(1,2,3,4);},
+ link:function(){return document.getElementById('a');},
+ style:function(){return document.getElementById('a').style;},
+ attribute:function(){return document.getElementById('a').attributes[0];}};
+function show(v){return v===null||typeof v!=='object'?typeof v+' '+String(v):Object.prototype.toString.call(v);}
+function read(){var r={},k,o,p;
+ for(k in MAKE)for(o=MAKE[k](),p=Object.getPrototypeOf(o);p&&p!==Object.prototype;p=Object.getPrototypeOf(p))
+  Object.getOwnPropertyNames(p).forEach(function(m){var key=k+'.'+m;
+   if(key in r||m==='constructor'||m==='timeStamp'||typeof Object.getOwnPropertyDescriptor(p,m).value==='function')return;
+   try{r[key]=show(o[m]);}catch(e){r[key]='throws '+e.name;}});
+ return r;}
+var before=read(),k;
+Object.getOwnPropertyNames(window).forEach(function(name){
+ if(!/^[A-Z]/.test(name)||/^(Object|Function|Array|String|Number|Boolean|Symbol|Map|Set|Weak\w+|Promise|Proxy|Reflect|JSON|Math|RegExp|BigInt|\w*Error|\w+Array|ArrayBuffer|SharedArrayBuffer|DataView|Atomics|Iterator|WebAssembly|FinalizationRegistry|DisposableStack|AsyncDisposableStack|Date|Intl|Temporal)$/.test(name))return;
+ var P=typeof window[name]==='function'&&window[name].prototype;
+ if(P)Object.getOwnPropertyNames(P).forEach(function(m){
+  var d=Object.getOwnPropertyDescriptor(P,m),g=d.get,s=d.set,f=d.value;
+  if(m==='constructor'||!d.configurable)return;
+  if(g){d.get=function(){return g.call(this);};if(s)d.set=function(v){s.call(this,v);};}
+  else if(typeof f==='function')d.value=function(){return f.apply(this,arguments);};
+  else return;
+  Object.defineProperty(P,m,d);});});
+var after=read();
+for(k in before)eq(k,after[k],before[k]);
+/* a page's own write is none still */
+var e=new MouseEvent('click',{clientX:5});e.clientX=9;eq('an attribute a page cannot write',e.clientX,5);
+eq('and says so in strict code',(function(){'use strict';try{e.clientX=9;}catch(x){return x.name;}})(),'TypeError');
+eq('its descriptor has no setter',Object.getOwnPropertyDescriptor(MouseEvent.prototype,'clientX').set,undefined);
+localStorage.setItem('wrapped','v');eq('localStorage',localStorage.getItem('wrapped'),'v');localStorage.removeItem('wrapped');
+eq("the style's names",Object.getOwnPropertyNames(CSSStyleDeclaration.prototype).filter(function(m){return /^\d+$/.test(m);}).length,0);
+eq('a style by number',getComputedStyle(document.body)[0]!==undefined&&document.getElementById('a').style[0],'top');
+var got=[];document.body.addEventListener('click',function(e){got.push(e.type+e.clientX+e.isTrusted+(e.target===document.body));});
+document.body.dispatchEvent(new MouseEvent('click',{clientX:4}));eq('a listener',got.join(),'click4falsetrue');
+var left=2;function done(){if(--left===0){eq('all read',Object.keys(before).length>300,true);console.log(bad?'FAIL '+bad+' of '+n:'PASS all '+n);}}
+var c=new MessageChannel;c.port1.onmessage=function(e){eq('a channel',e.data,'hi');done();};c.port2.postMessage('hi');
+var x=new XMLHttpRequest;x.onload=function(){eq('a request',x.readyState+' '+x.responseText,'4 ok');done();};
+x.open('GET','data:text/plain,ok');x.send();
+</script></body></html>

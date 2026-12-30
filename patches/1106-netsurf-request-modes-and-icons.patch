@@ -1,0 +1,63 @@
+diff --git a/content/fetch.c b/content/fetch.c
+index 5e363c3..cf67848 100644
+--- a/content/fetch.c
++++ b/content/fetch.c
+@@ -101,6 +101,7 @@ struct fetch {
+ 	bool opaque;		/**< FETCH_META_OPAQUE (VitaSurf) */
+ 	bool no_cors;		/**< FETCH_META_NO_CORS (VitaSurf) */
+ 	bool cors;		/**< FETCH_META_CORS (VitaSurf) */
++	bool own_origin;	/**< FETCH_META_SAME_ORIGIN (VitaSurf) */
+ 	bool xhr;		/**< FETCH_META_XHR (VitaSurf) */
+ 	bool told;		/**< its page is not to hear of it (VitaSurf) */
+ 	unsigned int began_ms;	/**< as it was asked for (VitaSurf) */
+@@ -782,6 +783,7 @@ fetch_start(nsurl *url,
+ 	fetch->opaque = (meta & FETCH_META_OPAQUE) != 0;
+ 	fetch->no_cors = (meta & FETCH_META_NO_CORS) != 0;
+ 	fetch->cors = (meta & FETCH_META_CORS) != 0;
++	fetch->own_origin = (meta & FETCH_META_SAME_ORIGIN) != 0;
+ 	fetch->xhr = (meta & FETCH_META_XHR) != 0;
+ 	fetch->told = (meta & FETCH_META_ASKING) != 0;
+ 	fetch->began_ms = vitasurf_clock_ms();
+@@ -1433,6 +1435,8 @@ int fetch_metadata_headers(struct fetch *fetch, char lines[][160], int max,
+ 	/* the mode a browser fetches each destination in */
+ 	if (nav)
+ 		mode = "navigate";
++	else if (fetch->own_origin)
++		mode = "same-origin";
+ 	else if (fetch->cors || dest == FETCH_DEST_FONT ||
+ 		 (dest == FETCH_DEST_EMPTY && !fetch->no_cors))
+ 		mode = "cors";
+diff --git a/content/fetch.h b/content/fetch.h
+index 6c55d21..7d7afe4 100644
+--- a/content/fetch.h
++++ b/content/fetch.h
+@@ -251,6 +251,7 @@ void fetch_set_wire(struct fetch *fetch, unsigned int bytes);
+ #define FETCH_META_CORS      0x200 /**< asked for with CORS (VitaSurf) */
+ #define FETCH_META_XHR       0x400 /**< XMLHttpRequest's, not fetch()'s */
+ #define FETCH_META_ASKING    0x800 /**< a preflight, no request of a page's */
++#define FETCH_META_SAME_ORIGIN 0x1000 /**< a page's same-origin request */
+ #define FETCH_DEST_EMPTY     0    /**< fetch(), XMLHttpRequest, unknown */
+ #define FETCH_DEST_DOCUMENT  1
+ #define FETCH_DEST_IFRAME    2
+diff --git a/desktop/browser_window.c b/desktop/browser_window.c
+index 68d65c2..cb85086 100644
+--- a/desktop/browser_window.c
++++ b/desktop/browser_window.c
+@@ -669,13 +669,16 @@ browser_window_update_favicon(hlcache_handle *c,
+ 			      struct browser_window *bw,
+ 			      struct content_rfc5988_link *link)
+ {
+-	nsurl *nsref = NULL;
++	nsurl *nsref;
+ 	nsurl *nsurl;
+ 	nserror res;
+ 
+ 	assert(c != NULL);
+ 	assert(bw !=NULL);
+ 
++	/* the page asks for its icon, not the user (VitaSurf) */
++	nsref = hlcache_handle_get_url(c);
++
+ 	if (bw->window == NULL) {
+ 		/* Not top-level browser window; not interested */
+ 		return NSERROR_OK;
