@@ -661,7 +661,7 @@ var OWNED=(
  'Response SVGGraphicsElement SVGUnitTypes SecurityPolicyViolationEvent '+
  'Selection ShadowRoot SharedWorker SourceBuffer SourceBufferList '+
  'SpeechSynthesisErrorEvent SpeechSynthesisEvent '+
- 'SpeechSynthesisUtterance Storage StorageEvent StyleSheetList '+
+ 'SpeechSynthesisUtterance Storage StorageEvent StylePropertyMapReadOnly StyleSheetList '+
  'SubmitEvent TaskPriorityChangeEvent TaskSignal TextDecoder TextEncoder TimeRanges ToggleEvent Touch '+
  'TouchEvent TouchList TrackEvent TransitionEvent UIEvent URL '+
  'URLSearchParams WebSocket WheelEvent Window Worker XMLDocument '+
