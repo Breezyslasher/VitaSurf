@@ -173,7 +173,9 @@ function run(name,reason){
   if(typeof NV.__vitaShapeLater==='function')NV.__vitaShapeLater();
   if(typeof NV.__vitaKeepReal==='function')
    NV.__vitaKeepReal(u.props().filter(function(p){return p[0]===W;})
-    .map(function(p){return p[1];}));}}
+    .map(function(p){return p[1];}));
+  /* a worker's global, which has not all a unit makes (prelude.js) */
+  if(NV.__vitaUnitRun)NV.__vitaUnitRun();}}
 Object.defineProperty(NV,'__vitaRunUnit',{value:run});
 /* navigator's member is an accessor on its prototype (singletons.js) */
 /* what of a device a page may ask for, its unit run as one is read */

@@ -1,0 +1,40 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>What is seen of another origin's window</title>
+<!-- HTML's cross-origin objects; the answers are Chrome's and Firefox's. -->
+<body>
+<script>
+var pass=0,fail=0;
+function is(n,got,want){
+ got=JSON.stringify(got);want=JSON.stringify(want);
+ if(got===want)pass++;else{fail++;console.log('FAIL '+n+': '+got+', not '+want);}}
+function threw(f){try{f();return 'no';}catch(e){return e.name;}}
+var f=document.createElement('iframe');f.sandbox='allow-scripts';document.body.appendChild(f);
+var w=f.contentWindow,l=w.location;
+is('names',Object.getOwnPropertyNames(w).sort(),['blur','close','closed','focus','frames','length','location','opener','parent','postMessage','self','then','top','window']);
+is('symbols',Object.getOwnPropertySymbols(w).map(String).sort(),['Symbol(Symbol.hasInstance)','Symbol(Symbol.isConcatSpreadable)','Symbol(Symbol.toStringTag)']);
+is('keys',Object.keys(w),[]);
+function desc(o,k){var d=Object.getOwnPropertyDescriptor(o,k);
+ return ['value' in d?typeof d.value:'',d.get?d.get.name:'',d.set?d.set.name:'',d.enumerable,d.configurable,d.writable];}
+['window','self','frames','closed','length','top','opener','parent'].forEach(function(k){is(k,desc(w,k),['','get '+k,'',false,true,null]);is(k+' in',k in w,true);});
+is('location',desc(w,'location'),['','get location','set location',false,true,null]);
+['close','focus','blur','postMessage'].forEach(function(k){is(k,desc(w,k),['function','','',false,true,false]);});
+is('then',[w.then===undefined,desc(w,'then')],[true,['undefined','','',false,true,false]]);
+is('same',[w.window===w,w.self===w,w.frames===w,w.parent===window,w.top===window,w.close===w.close,w.length,w.closed,w.opener===null],[true,true,true,true,true,true,0,false,true]);
+is('refused',[function(){w.foo;},function(){w.document;},function(){'foo' in w;},function(){w.foo=1;},function(){w.name;},function(){delete w.foo;},function(){w[0];},
+ function(){Object.defineProperty(w,'a',{value:1});},function(){Object.getOwnPropertyDescriptor(w,'foo');},function(){l.href;},function(){l.hash;},function(){String(w);},
+ function(){w.closed=1;}].map(threw),['SecurityError','SecurityError','SecurityError','SecurityError','SecurityError','SecurityError','SecurityError','SecurityError','SecurityError','SecurityError','SecurityError','SecurityError','SecurityError']);
+is('prototype',[Object.getPrototypeOf(w),Reflect.setPrototypeOf(w,null),Reflect.setPrototypeOf(w,{}),Object.prototype.toString.call(w)],[null,true,false,'[object Object]']);
+is('its location',[Object.getOwnPropertyNames(l).sort(),desc(l,'href'),desc(l,'replace')],[['href','replace','then'],['','','set href',false,true,null],['function','','',false,true,false]]);
+/* copies */
+var P=new Proxy({},{});
+is('a proxy is not copied',[threw(function(){structuredClone(P);}),threw(function(){structuredClone({a:[P]});}),threw(function(){postMessage(P,'*');}),
+ threw(function(){(function(){structuredClone(arguments);})(1);})],['DataCloneError','DataCloneError','DataCloneError','DataCloneError']);
+/* a frame that is not displayed lays nothing out */
+var h=document.createElement('iframe');h.style.display='none';document.body.appendChild(h);
+var d=h.contentDocument;d.body.innerHTML='<p id=a>text</p>';
+(function(){var a=d.getElementById('a'),r=a.getBoundingClientRect();
+ is('hidden',[a.offsetWidth,a.offsetHeight,r.width,r.height,d.body.offsetWidth,d.documentElement.clientWidth,d.documentElement.scrollWidth],[0,0,0,0,0,0,0]);
+ h.style.display='';is('shown',a.offsetWidth>0&&a.offsetHeight>0,true);})();
+console.log((fail?'FAIL ':'PASS ')+pass+' cases'+(fail?', '+fail+' failed':''));
+</script>

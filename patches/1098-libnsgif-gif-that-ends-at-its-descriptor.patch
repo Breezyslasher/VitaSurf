@@ -1,0 +1,41 @@
+diff --git a/src/gif.c b/src/gif.c
+index 73814bf..fe11551 100644
+--- a/src/gif.c
++++ b/src/gif.c
+@@ -723,7 +723,8 @@ static nsgif_error nsgif__update_bitmap(
+ 		nsgif__record_frame(gif, bitmap);
+ 	}
+ 
+-	ret = nsgif__decode(gif, frame, data, bitmap);
++	ret = data == NULL ? NSGIF_OK :
++			nsgif__decode(gif, frame, data, bitmap);
+ 
+ 	nsgif__bitmap_modified(gif);
+ 
+@@ -1208,6 +1209,11 @@ static nsgif_error nsgif__parse_image_data(
+ 		gif->frame_count_partial = frame_idx + 1;
+ 	}
+ 
++	/* all there is, and none of it this frame's (VitaSurf) */
++	if (decode && gif->data_complete && frame->lzw_data_length == 0) {
++		return nsgif__update_bitmap(gif, frame, NULL, frame_idx);
++	}
++
+ 	/* Ensure sufficient data remains.  A gif trailer or a minimum lzw code
+ 	 * followed by a gif trailer is treated as OK, although without any
+ 	 * image data. */
+@@ -1770,7 +1776,13 @@ void nsgif_data_complete(
+ 		for (uint32_t f = start; f < end; f++) {
+ 			nsgif_frame *frame = &gif->frames[f];
+ 
+-			if (frame->lzw_data_length > 0) {
++			/* a first frame that is described and has no data at
++			 * all is shown as nothing, as browsers have it: the
++			 * shortest of the blank GIFs pages are given ends at
++			 * its descriptor (VitaSurf) */
++			if (frame->lzw_data_length > 0 || (f == 0 &&
++			    frame->info.rect.x1 > frame->info.rect.x0 &&
++			    frame->info.rect.y1 > frame->info.rect.y0)) {
+ 				frame->info.display = true;
+ 				gif->info.frame_count = f + 1;
+ 

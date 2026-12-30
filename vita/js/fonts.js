@@ -156,7 +156,7 @@ function sources(text){
 }
 function get(url){
  var p;
- try { url = new REAL.URL(url, D.baseURI).href; } catch (e) { return Promise.reject(e); }
+ try { url = new REAL.URL(url, D ? D.baseURI : W.location.href).href; } catch (e) { return Promise.reject(e); }
  if (!/^data:/i.test(url) && !NV.__vitaPolicy('font', url, null)) return Promise.reject(url);
  /* asked about as a font already, not as something a script connects to */
  NV.__vitaOwnCode(true);
@@ -319,7 +319,7 @@ function check(){
  /* the faces are listed once the page is quiet: listing them goes through
     every rule of its sheets, 15 ms of the Vita's on YouTube, and a face that
     comes meanwhile is told of (__vitaFontsChanged) */
- a = D.readyState !== 'loading' && NV.__vitaFonts(CALM);
+ a = (!D || D.readyState !== 'loading') && NV.__vitaFonts(CALM);
  if (a) refresh();
  if (!a || pending.size) {
   if (!waiting) { waiting = true; setTimeout(check, 100); }
@@ -340,7 +340,7 @@ function want(){
  });
 }
 NV.__vitaFontsChanged = function(){ refresh(); settle(); };
-if (D.readyState !== 'complete') W.addEventListener('load', settle, { once: true });
+if (D && D.readyState !== 'complete') W.addEventListener('load', settle, { once: true });
 
 /* the font shorthand: [style, weight, stretch, families] or null */
 var GENERIC = /^(?:serif|sans-serif|monospace|cursive|fantasy|system-ui|ui-(?:sans-serif|serif|monospace|rounded)|math|emoji|fangsong)$/;

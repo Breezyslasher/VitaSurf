@@ -2259,8 +2259,17 @@ static void qjs_absorb_or_rethrow(JSContext *ctx)
  * page's own catch took: the runaway in tests/budget/mutate.html left
  * its loop and kept going.
  */
+static unsigned int n_framed;
+static void framed_load(void);
+static void framed_thread_gone(jsthread *thread);
+static JSValue win_vita_frame_opened(JSContext *ctx, JSValueConst this_val,
+				     int argc, JSValueConst *argv);
+
 static JSValue ret_or_abort(JSContext *ctx, JSValue r)
 {
+	if (n_framed != 0) {
+		framed_load();
+	}
 	if (qjs_budget_abort(ctx) && JS_HasException(ctx)) {
 		JS_FreeValue(ctx, r);
 		return JS_EXCEPTION;
@@ -5691,7 +5700,7 @@ static void loose_image_ask(JSContext *ctx, struct dom_node *node, bool fresh)
 	if (doc != (struct dom_document *)thread->htmlc->document) {
 		return;
 	}
-	html_loose_image_ask(thread->htmlc, node);
+	html_loose_image_ask(thread->htmlc, node, fresh);
 	if (!thread->loose_sched) {
 		thread->loose_sched = true;
 		guit->misc->schedule(0, loose_images_run, thread);
@@ -13877,6 +13886,46 @@ static JSValue win_vita_own_key_count(JSContext *ctx, JSValueConst this_val,
 }
 
 /*
+ * __vitaMicrotasks(): the jobs waiting now, for the prelude between two of
+ * the page's callbacks that it makes one after the other with nothing of the
+ * page's on the stack (VitaSurf): the frame callbacks of one frame.
+ */
+static JSValue win_vita_microtasks(JSContext *ctx, JSValueConst this_val,
+				   int argc, JSValueConst *argv)
+{
+	jsthread *thread = JS_GetContextOpaque(ctx);
+	JSContext *c;
+	int r;
+
+	(void)this_val;
+	(void)argc;
+	(void)argv;
+	if (thread == NULL || thread->script_depth != 1 ||
+	    thread->entered_inside || thread->draining) {
+		return JS_UNDEFINED;
+	}
+	thread->draining = true;
+	do {
+		c = NULL;
+		r = JS_ExecutePendingJob(thread->heap->rt, &c);
+		if (r < 0 && c != NULL) {
+			JS_FreeValue(c, JS_GetException(c));
+		}
+	} while (r != 0 && !thread->closed && !thread->aborting);
+	thread->draining = false;
+	return JS_UNDEFINED;
+}
+
+/* __vitaIsProxy(v) */
+static JSValue win_vita_is_proxy(JSContext *ctx, JSValueConst this_val,
+				 int argc, JSValueConst *argv)
+{
+	(void)ctx;
+	(void)this_val;
+	return JS_NewBool(ctx, argc > 0 && JS_IsProxy(argv[0]));
+}
+
+/*
  * __vitaPlainObject(v): whether v is an ordinary object (no proxy, array,
  * function or platform object) whose prototype is null or an object whose
  * own prototype is null, a realm's Object.prototype (VitaSurf). The
@@ -14910,6 +14959,9 @@ static void drain_job_killed(unsigned took, unsigned nth, unsigned drain_ms,
 
 static void end_script(jsthread *thread)
 {
+	if (n_framed != 0) {
+		framed_load();
+	}
 	if (thread->script_depth > 0 && --thread->script_depth > 0) {
 		return;
 	}
@@ -35349,6 +35401,8 @@ static bool box_pinned(const struct box *box)
 }
 
 /** The layout's box of a node a script asks about, or NULL. */
+static bool frame_not_shown(jsthread *thread);
+
 static struct box *asked_box(JSContext *ctx, int argc, JSValueConst *argv,
 			     bool as_is, jsthread **window,
 			     struct dom_node **of)
@@ -35363,6 +35417,10 @@ static struct box *asked_box(JSContext *ctx, int argc, JSValueConst *argv,
 	if (node == NULL)
 		return NULL;
 	thread = node_window(thread, node);
+	/* a frame that is not displayed lays nothing out, as in a browser */
+	if (thread->win != NULL && thread->win->parent != NULL &&
+	    frame_not_shown(thread))
+		return NULL;
 	if (!as_is)
 		layout_flush_node(thread, node);
 	if (!layout_current(thread))
@@ -37728,6 +37786,15 @@ static bool setup_globals(jsthread *thread)
 	JS_SetPropertyStr(ctx, global, "__vitaContentBox",
 			  JS_NewCFunction(ctx, win_vita_content_box,
 					  "__vitaContentBox", 2));
+	JS_SetPropertyStr(ctx, global, "__vitaFrameOpened",
+			  JS_NewCFunction(ctx, win_vita_frame_opened,
+					  "__vitaFrameOpened", 0));
+	JS_SetPropertyStr(ctx, global, "__vitaMicrotasks",
+			  JS_NewCFunction(ctx, win_vita_microtasks,
+					  "__vitaMicrotasks", 0));
+	JS_SetPropertyStr(ctx, global, "__vitaIsProxy",
+			  JS_NewCFunction(ctx, win_vita_is_proxy,
+					  "__vitaIsProxy", 1));
 	JS_SetPropertyStr(ctx, global, "__vitaAttrGate",
 			  JS_NewCFunction(ctx, win_vita_attr_gate,
 					  "__vitaAttrGate", 1));
@@ -39953,6 +40020,7 @@ nserror js_closethread(jsthread *thread)
 	ws_held_free(thread);
 	media_drop_thread(thread);
 	wa_drop_thread(thread);
+	framed_thread_gone(thread);
 	if (thread->frozen_ms != 0) {
 		vita_log("qjs: %.80s closed after %u ms frozen; %u timer runs, "
 			 "%u socket messages and %u answers waited and did not "
@@ -44743,6 +44811,213 @@ bool js_field_input(jsthread *thread, struct dom_node *node, const char *type,
 	return !refused;
 }
 
+/*
+ * The iframes a script has put into a page with nothing to load (VitaSurf):
+ * no src, an empty one or about:blank, and no srcdoc. In a browser such a
+ * frame has its page, and its load event, by the time the call that put it
+ * there is done; ours came later with the page NetSurf fetches for it, and
+ * not at all if the frame had been given something else to load by then.
+ * Those just put in wait in framed[] for the call to finish (ret_or_abort),
+ * and there for what they are in to be in the page itself, being put
+ * together out of it; those told are kept in framed_ok[], so that the page
+ * NetSurf still fetches is not told of again.
+ */
+#define FRAMED 32
+#define FRAMED_OUT 8	/* the most that wait while out of the page */
+static struct framed {
+	jsthread *thread;
+	struct dom_node *node;
+	bool src;	/* it had a src, if one that names nothing */
+} framed[FRAMED], framed_ok[FRAMED];
+static unsigned int n_framed_ok;
+
+static bool framed_attr(struct dom_node *node, const char *name,
+			dom_string **val)
+{
+	dom_string *n = to_dom_string(name);
+
+	*val = NULL;
+	if (n == NULL) return false;
+	dom_element_get_attribute(node, n, val);
+	dom_string_unref(n);
+	return *val != NULL;
+}
+
+/* whether an iframe has nothing to load; *src is whether it has a src */
+static bool framed_empty(struct dom_node *node, bool *src)
+{
+	dom_string *v;
+	const char *s;
+	size_t n;
+	bool blank;
+
+	if (framed_attr(node, "srcdoc", &v)) {
+		dom_string_unref(v);
+		return false;
+	}
+	*src = framed_attr(node, "src", &v);
+	if (!*src) return true;
+	s = dom_string_data(v);
+	n = dom_string_byte_length(v);
+	while (n > 0 && (unsigned char)*s <= ' ') {
+		s++;
+		n--;
+	}
+	while (n > 0 && (unsigned char)s[n - 1] <= ' ') n--;
+	/* with a query or a fragment it is a blank page all the same */
+	blank = n == 0 || (n >= SLEN("about:blank") &&
+			   strncasecmp(s, "about:blank",
+				       SLEN("about:blank")) == 0 &&
+			   (n == SLEN("about:blank") ||
+			    s[SLEN("about:blank")] == '?' ||
+			    s[SLEN("about:blank")] == '#'));
+	dom_string_unref(v);
+	return blank;
+}
+
+static void framed_drop(struct framed *list, unsigned int *n, unsigned int i)
+{
+	dom_node_unref(list[i].node);
+	(*n)--;
+	memmove(list + i, list + i + 1, (*n - i) * sizeof(list[0]));
+}
+
+/* exported interface documented in js.h (VitaSurf) */
+void js_frame_inserted(jsthread *thread, struct dom_node *node)
+{
+	bool src = false;
+	unsigned int i;
+
+	/* one the parser puts in has its load as its page comes */
+	if (thread == NULL || thread->closed || thread->win == NULL ||
+	    thread->heap->interrupt_thread == NULL ||
+	    thread->heap->interrupt_thread->script_depth == 0 ||
+	    n_framed == FRAMED || !framed_empty(node, &src)) {
+		return;
+	}
+	for (i = 0; i < n_framed; i++) {
+		if (framed[i].node == node) {
+			framed_drop(framed, &n_framed, i);
+			break;
+		}
+	}
+	framed[n_framed].thread = thread;
+	framed[n_framed].node = dom_node_ref(node);
+	framed[n_framed++].src = src;
+}
+
+static void framed_load(void)
+{
+	unsigned int at = 0;
+
+	while (at < n_framed) {
+		struct framed f = framed[at];
+		struct dom_event *evt;
+		dom_string *type;
+		bool ok = false;
+		unsigned int i;
+
+		if (!node_in_document(f.node)) {
+			if (++at > FRAMED_OUT) framed_drop(framed, &n_framed, 0);
+			continue;
+		}
+		n_framed--;
+		memmove(framed + at, framed + at + 1,
+			(n_framed - at) * sizeof(framed[0]));
+		for (i = 0; i < n_framed_ok; i++) {
+			if (framed_ok[i].node == f.node) {
+				framed_drop(framed_ok, &n_framed_ok, i);
+				break;
+			}
+		}
+		if (n_framed_ok == FRAMED) {
+			framed_drop(framed_ok, &n_framed_ok, 0);
+		}
+		framed_ok[n_framed_ok].thread = f.thread;
+		framed_ok[n_framed_ok].node = dom_node_ref(f.node);
+		framed_ok[n_framed_ok++].src = f.src;
+		if (dom_event_create(&evt) == DOM_NO_ERR) {
+			type = to_dom_string("load");
+			if (type != NULL) {
+				dom_event_init(evt, type, false, false);
+				dom_string_unref(type);
+				dom_event_target_dispatch_event(f.node, evt,
+								&ok);
+			}
+			dom_event_unref(evt);
+		}
+		dom_node_unref(f.node);
+		at = 0;
+	}
+}
+
+/* a page is going, and its frames */
+static void framed_thread_gone(jsthread *thread)
+{
+	unsigned int i;
+
+	for (i = n_framed; i-- > 0;) {
+		if (framed[i].thread == thread)
+			framed_drop(framed, &n_framed, i);
+	}
+	for (i = n_framed_ok; i-- > 0;) {
+		if (framed_ok[i].thread == thread)
+			framed_drop(framed_ok, &n_framed_ok, i);
+	}
+}
+
+/* __vitaFrameOpened([iframe]): the document of this window, or of a frame
+ * that has none of its own (frames past the cap), is being written anew, so
+ * the frame has a load still to come */
+static JSValue win_vita_frame_opened(JSContext *ctx, JSValueConst this_val,
+				     int argc, JSValueConst *argv)
+{
+	struct browser_window *bw = thread_window(ctx);
+	struct dom_node *node = argc > 0 ?
+		JS_GetOpaque(argv[0], node_class_id) :
+		bw != NULL ? bw->frame_node : NULL;
+	unsigned int i;
+
+	(void)this_val;
+	for (i = 0; node != NULL && i < n_framed_ok; i++) {
+		if (framed_ok[i].node == node) {
+			framed_drop(framed_ok, &n_framed_ok, i);
+			break;
+		}
+	}
+	return JS_UNDEFINED;
+}
+
+/* Whether an iframe has had its load event for the page now loaded. */
+static bool framed_told(struct dom_node *node, struct html_content *htmlc)
+{
+	unsigned int i;
+	dom_string *v;
+	nsurl *url;
+	bool src;
+
+	for (i = 0; i < n_framed_ok && framed_ok[i].node != node; i++) {
+	}
+	if (i == n_framed_ok) return false;
+	src = framed_ok[i].src;
+	framed_drop(framed_ok, &n_framed_ok, i);
+	if (htmlc == NULL) return false;
+	url = content_get_url(&htmlc->base);
+	if (!html_frame_doc_is_empty(url) &&
+	    (html_frame_doc_is_blank(url) ||
+	     strncmp(nsurl_access(url), "about:blank",
+		     SLEN("about:blank")) != 0)) {
+		return false;
+	}
+	/* sent to about:blank since, which is a load of its own */
+	if (!src && framed_attr(node, "src", &v)) {
+		dom_string_unref(v);
+		return !framed_empty(node, &src);
+	}
+	return true;
+}
+
+
 static bool fire_event(jsthread *thread, const char *type,
 		       struct dom_document *doc, struct dom_node *target,
 		       bool catch_up)
@@ -44899,6 +45174,7 @@ static bool fire_event(jsthread *thread, const char *type,
 		if (bw != NULL && bw->parent != NULL &&
 		    bw->frame_node != NULL &&
 		    frame_parent_thread(bw) != NULL &&
+		    !framed_told(bw->frame_node, thread->htmlc) &&
 		    dom_event_create(&evt) == DOM_NO_ERR) {
 			type_dom = to_dom_string("load");
 			if (type_dom != NULL) {
@@ -45495,7 +45771,8 @@ void js_loaded_without_realm(struct html_content *htmlc)
 			    frame_parent_thread(f) != t) {
 				continue;
 			}
-			if (dom_event_create(&evt) == DOM_NO_ERR) {
+			if (!framed_told(f->frame_node, htmlc) &&
+			    dom_event_create(&evt) == DOM_NO_ERR) {
 				type_dom = to_dom_string("load");
 				if (type_dom != NULL) {
 					dom_event_init(evt, type_dom, false,

@@ -1166,9 +1166,17 @@ P.checkVisibility=function(){return this.isConnected&&getComputedStyle(this).dis
  * element under the touch, so there is nothing to redirect. */
 P.setPointerCapture=function(){};P.releasePointerCapture=function(){};
 P.hasPointerCapture=function(){return false;};
-P.computedStyleMap=function(){var cs=getComputedStyle(this);
- return {get:function(n){return {value:cs.getPropertyValue(n),toString:function(){return cs.getPropertyValue(n);}};},
-         has:function(n){return cs.getPropertyValue(n)!=='';},size:0,forEach:function(){}};};
+P.computedStyleMap=function(){
+ var m=Object.create(REAL.StylePropertyMapReadOnly.prototype);
+ STYLE_MAPS.set(m,getComputedStyle(this));return m;};
+/* what a computed style has, a value at a time: a number and its unit, or
+   the word it is, and its text */
+var STYLE_MAPS=new WeakMap();
+function styleMapValue(t){
+ var m=/^(-?(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?)([a-z]*|%)$/i.exec(t),v=m?
+  {value:+m[1],unit:m[2]===''?'number':m[2]==='%'?'percent':m[2]}:{value:t};
+ Object.defineProperty(v,'toString',{value:{toString(){return t;}}.toString,writable:true,configurable:true});
+ return v;}
 /* Web Animations is a unit of its own (webanim.js) */
 function webAnim(){
  if(!NV.__vitaAnim&&NV.__vitaRunUnit)NV.__vitaRunUnit('animation','animate');
@@ -1844,7 +1852,11 @@ P.elementsFromPoint=function(x,y){
  return this.nodeType===11&&shadowHost(this)?allFromPoint(this,x,y):[];};
 D.importNode=function(n,deep){return n&&n.cloneNode?n.cloneNode(!!deep):n;};
 D.adoptNode=function(n){return n;};
-window.reportError=function(e){try{console.error(e);}catch(x){}};
+/* as an exception nothing caught: the page's error handlers hear it before
+   the call is done */
+window.reportError=function reportError(e){
+ if(!arguments.length)throw new TypeError("Failed to execute 'reportError' on 'Window': 1 argument required, but only 0 present.");
+ NV.__vitaReportError(e);};
 /* A page posting to itself is how some code defers work; deliver it as a
  * message event, asynchronously and in order, like a real one. */
 window.postMessage=function(data){
@@ -2178,6 +2190,7 @@ Object.defineProperty(D,'activeElement',{configurable:true,get:function(){return
   if(o)return o[0];
   /* the three-argument form is window.open */
   if(arguments.length>2)return W.open.apply(W,arguments);
+  NV.__vitaFrameOpened();
   if(parsing())return D;
   buf='';
   clear(D.head);clear(D.body);
@@ -2300,7 +2313,9 @@ var frameSoon=false; /* a frame has been asked for */
    if(!live[c.id])continue;
    delete live[c.id];
    try{c.f.call(undefined,t);}
-   catch(e){if(NV.__vitaReportError)NV.__vitaReportError(e);}}}
+   catch(e){if(NV.__vitaReportError)NV.__vitaReportError(e);}
+   /* each is a script of its own, with its promises' jobs after it */
+   NV.__vitaMicrotasks();}}
  W.requestAnimationFrame=function requestAnimationFrame(f){
   var o=otherCall(this,'requestAnimationFrame');if(o)return o.call(this,f);
   if(typeof f!=='function')throw new TypeError("Failed to execute 'requestAnimationFrame' on 'Window': parameter 1 is not of type 'Function'.");
@@ -5053,6 +5068,24 @@ function formValue(v,filename){
   return new REAL.File([v],filename!==undefined?String(filename):
    (v instanceof REAL.File?v.name:'blob'),{type:v.type,lastModified:v.lastModified});}
  return String(v);}
+/* an iterator of WebIDL's over an interface's pairs, which has a prototype
+   that names the interface, and sees what changes as it runs: list gives the
+   pairs as they are, kind 0 a pair, 1 its name and 2 its value */
+var PAIRS=new WeakMap(),PAIR_PROTOS=Object.create(null);
+function pairIterator(name,list,kind){
+ var p=PAIR_PROTOS[name],o;
+ if(!p){
+  p=PAIR_PROTOS[name]=Object.create(Object.getPrototypeOf(Object.getPrototypeOf([][Symbol.iterator]())));
+  Object.defineProperty(p,'next',{writable:true,configurable:true,enumerable:true,value:{next(){
+   var it=PAIRS.get(this),e;
+   if(!it||it.name!==name)throw new TypeError("Failed to execute 'next' on '"+name+" Iterator': Illegal invocation");
+   e=it.list()[it.i];
+   if(e===undefined)return {value:undefined,done:true};
+   it.i++;
+   return {value:it.kind===0?[e[0],e[1]]:e[it.kind-1],done:false};}}.next});
+  Object.defineProperty(p,Symbol.toStringTag,{configurable:true,value:name+' Iterator'});}
+ o=Object.create(p);PAIRS.set(o,{name:name,list:list,kind:kind,i:0});
+ return o;}
 FormData.prototype={
  append:function(k,v,filename){this._p.push([String(k),formValue(v,filename)]);},
  set:function(k,v,filename){k=String(k);var e=[k,formValue(v,filename)],at=-1;
@@ -5063,10 +5096,13 @@ FormData.prototype={
  has:function(k){k=String(k);return this._p.some(function(p){return p[0]===k;});},
  'delete':function(k){k=String(k);this._p=this._p.filter(function(p){return p[0]!==k;});},
  forEach:function(f,t){this._p.slice().forEach(function(p){f.call(t,p[1],p[0],this);},this);},
- entries:function(){return this._p.map(function(p){return [p[0],p[1]];})[Symbol.iterator]();},
- keys:function(){return this._p.map(function(p){return p[0];})[Symbol.iterator]();},
- values:function(){return this._p.map(function(p){return p[1];})[Symbol.iterator]();},
+ entries:function(){return formPairs(this,0);},
+ keys:function(){return formPairs(this,1);},
+ values:function(){return formPairs(this,2);},
  _urlencoded:function(){return formUrlencoded(this._p,false);}};
+function formPairs(f,kind){
+ if(!f||!f._p)throw new TypeError('Illegal invocation');
+ return pairIterator('FormData',function(){return f._p;},kind);}
 FormData.prototype[Symbol.iterator]=FormData.prototype.entries;
 Object.defineProperty(FormData.prototype,Symbol.toStringTag,{configurable:true,value:'FormData'});
 W.FormData=FormData;
@@ -5257,11 +5293,12 @@ Headers.prototype={
    if(!first)return false;
    first=false;p[1]=v;return true;});
   if(first)h.l.push([k,v]);},
- entries:function entries(){return headersList(recordGet(HEADERS,this))[Symbol.iterator]();},
+ entries:function entries(){return headersPairs(recordGet(HEADERS,this),0);},
  forEach:function forEach(f,t){
   headersList(recordGet(HEADERS,this)).forEach(function(p){f.call(t,p[1],p[0],this);},this);},
- keys:function keys(){return headersList(recordGet(HEADERS,this)).map(function(p){return p[0];})[Symbol.iterator]();},
- values:function values(){return headersList(recordGet(HEADERS,this)).map(function(p){return p[1];})[Symbol.iterator]();}};
+ keys:function keys(){return headersPairs(recordGet(HEADERS,this),1);},
+ values:function values(){return headersPairs(recordGet(HEADERS,this),2);}};
+function headersPairs(h,kind){return pairIterator('Headers',function(){return headersList(h);},kind);}
 Object.defineProperty(Headers.prototype,'constructor',{configurable:true,writable:true,value:Headers});
 Object.defineProperty(Headers.prototype,Symbol.iterator,{configurable:true,writable:true,value:Headers.prototype.entries});
 recordShows(Headers,HEADERS,[]);
@@ -9176,45 +9213,67 @@ Object.defineProperty(P,'sheet',{configurable:true,get:function(){return null;}}
      "window does not have permission to navigate the target frame to '"+v+"'.",'SecurityError');
    if(g)g.location.href=String(v);
    else if(el)OWN_SET.call(el,'src',String(v));}
-  var self,loc=Object.create(null),fns={
-   postMessage:function postMessage(m,o,t){
+  var self,loc;
+  /* What another origin may see, as HTML's cross-origin objects have it: a
+     list of members, each an accessor or a method, none enumerable, and
+     nothing at all of any other name but these, which are undefined. */
+  var BARE=['then',Symbol.toStringTag,Symbol.hasInstance,Symbol.isConcatSpreadable];
+  function shown(members){
+   var own=Object.prototype.hasOwnProperty;
+   function desc(k){
+    if(own.call(members,k))return members[k];
+    if(BARE.indexOf(k)>=0)return {value:undefined,writable:false,enumerable:false,configurable:true};
+    deny(k);}
+   return new Proxy(Object.create(null),{
+    get:function(t,k){
+     var d=desc(k);
+     if('value' in d)return d.value;
+     if(!d.get)deny(k);
+     return d.get.call(self);},
+    set:function(t,k,v){
+     var d=own.call(members,k)?members[k]:null;
+     if(!d||!d.set)deny(k);
+     d.set.call(self,v);return true;},
+    has:function(t,k){return !!desc(k);},
+    ownKeys:function(){return Object.keys(members).concat(BARE);},
+    getOwnPropertyDescriptor:function(t,k){return desc(k);},
+    defineProperty:function(t,k){deny(k);},
+    deleteProperty:function(t,k){deny(k);},
+    preventExtensions:function(){return false;},
+    getPrototypeOf:function(){return null;},
+    setPrototypeOf:function(t,p){return p===null;}});}
+  function attribute(k,get,set){
+   return {get:named('get '+k,get),set:set&&named('set '+k,set),enumerable:false,configurable:true};}
+  function method(k,f){return {value:named(k,f),writable:false,enumerable:false,configurable:true};}
+  function named(n,f){Object.defineProperty(f,'name',{value:n,configurable:true});return f;}
+  loc=shown({
+   href:{get:undefined,set:named('set href',{set(v){nav(v);}}.set),enumerable:false,configurable:true},
+   replace:method('replace',{replace(v){var g=cur();if(g)g.location.replace(String(v));else nav(v);}}.replace)});
+  self=shown({
+   window:attribute('window',{get(){return self;}}.get),
+   self:attribute('self',{get(){return self;}}.get),
+   location:attribute('location',{get(){return loc;}}.get,{set(v){nav(v);}}.set),
+   close:method('close',{close(){}}.close),
+   closed:attribute('closed',{get(){return false;}}.get),
+   focus:method('focus',{focus(){}}.focus),
+   blur:method('blur',{blur(){}}.blur),
+   frames:attribute('frames',{get(){return self;}}.get),
+   length:attribute('length',{get(){return 0;}}.get),
+   top:attribute('top',{get(){return view(call(NT)||W);}}.get),
+   opener:attribute('opener',{get(){return null;}}.get),
+   parent:attribute('parent',{get(){
+    /* the window around it, or itself where it is the top one */
+    var g=cur(),gn=g&&natOf(g),p;
+    if(!gn||typeof gn.__vitaParentWindow!=='function')
+     return el?W:view(call(NT)||W);
+    p=gn.__vitaParentWindow();
+    return p?view(p):self;}}.get),
+   postMessage:method('postMessage',{postMessage(m){
     var g=cur();
     msgSent(m,el?'its frame':'another window');
     /* before its page is there the frame's blank start has no one
        listening, and the message goes nowhere */
-    if(g)return g.postMessage.apply(g,arguments);},
-   close:function close(){},focus:function focus(){},blur:function blur(){}};
-  Object.defineProperty(loc,'href',{get:function(){deny('href');},
-   set:function(v){nav(v);}});
-  loc.replace=function(v){var g=cur();if(g)g.location.replace(String(v));else nav(v);};
-  self=new Proxy(Object.create(null),{
-   get:function(t,k){
-    if(Object.prototype.hasOwnProperty.call(fns,k))return fns[k];
-    if(k==='closed')return false;
-    if(k==='window'||k==='self'||k==='frames')return self;
-    if(k==='top')return view(call(NT)||W);
-    if(k==='parent'){
-     /* the window around it, or itself where it is the top one */
-     var g=cur(),gn=g&&natOf(g),p;
-     if(!gn||typeof gn.__vitaParentWindow!=='function')
-      return el?W:view(call(NT)||W);
-     p=gn.__vitaParentWindow();
-     return p?view(p):self;}
-    if(k==='opener')return null;
-    if(k==='length')return 0;
-    if(k==='location')return loc;
-    if(k==='then'||typeof k==='symbol')return undefined;
-    deny(k);},
-   set:function(t,k,v){
-    if(k==='location'){nav(v);return true;}
-    deny(k);},
-   has:function(t,k){return k in fns||k==='closed'||k==='location';},
-   ownKeys:function(){return [];},
-   getOwnPropertyDescriptor:function(t,k){deny(k);},
-   defineProperty:function(t,k){deny(k);},
-   deleteProperty:function(t,k){deny(k);},
-   getPrototypeOf:function(){return null;},
-   setPrototypeOf:function(){deny('prototype');}});
+    if(g)return g.postMessage.apply(g,arguments);}}.postMessage)});
   return self;}
  /* a page's own global of the name, `var parent`, takes its place */
  function ownOf(k,v){Object.defineProperty(W,k,{value:v,writable:true,configurable:true,enumerable:true});}
@@ -16015,8 +16074,30 @@ iface('DataTransferItem',{kind:'',type:'',getAsFile:function(){return null;},
  getAsString:function(cb){if(typeof cb==='function')setTimeout(function(){cb('');},0);}});
 iface('DataTransferItemList',{length:0,add:function(){return null;},
  remove:function(){},clear:function(){}});
-iface('StylePropertyMapReadOnly',{size:0,get:function(){return undefined;},
- getAll:function(){return [];},has:function(){return false;},forEach:function(){}});
+iface('StylePropertyMapReadOnly',{get:function get(k){
+  var t=recordGet(STYLE_MAPS,this).getPropertyValue(styleMapName(k,'get'));
+  return t===''?undefined:styleMapValue(t);},
+ getAll:function getAll(k){var v=this.get(k);return v===undefined?[]:[v];},
+ has:function has(k){return recordGet(STYLE_MAPS,this).getPropertyValue(styleMapName(k,'has'))!=='';},
+ forEach:function forEach(f,t){styleMapList(this).forEach(function(e){f.call(t,e[1],e[0],this);},this);},
+ entries:function entries(){return styleMapPairs(this,0);},
+ keys:function keys(){return styleMapPairs(this,1);},
+ values:function values(){return styleMapPairs(this,2);}});
+Object.defineProperty(REAL.StylePropertyMapReadOnly.prototype,'size',{configurable:true,enumerable:true,
+ get:function(){return csNames(recordGet(STYLE_MAPS,this)).length;}});
+Object.defineProperty(REAL.StylePropertyMapReadOnly.prototype,Symbol.iterator,{configurable:true,writable:true,
+ value:REAL.StylePropertyMapReadOnly.prototype.entries});
+function styleMapName(k,how){
+ k=String(k);
+ if(k.slice(0,2)!=='--'&&!(k.toLowerCase() in CSSStyleDeclaration.prototype))
+  throw new TypeError("Failed to execute '"+how+"' on 'StylePropertyMapReadOnly': Invalid propertyName: "+k);
+ return k;}
+function styleMapList(m){
+ var cs=recordGet(STYLE_MAPS,m);
+ return csNames(cs).map(function(k){return [k,[styleMapValue(cs.getPropertyValue(k))]];});}
+function styleMapPairs(m,kind){
+ var l=null;recordGet(STYLE_MAPS,m);
+ return pairIterator('StylePropertyMapReadOnly',function(){return l||(l=styleMapList(m));},kind);}
 iface('StylePropertyMap',{set:function(){},append:function(){},clear:function(){},
  'delete':function(){}});
 iface('XPathExpression',{evaluate:function(ctx,type){return new XPathResult([],type);}});
@@ -16829,7 +16910,7 @@ NV.__vitaReportError=function(err,where){
  * the time, and reporting on the spot called every one of them an error.
  * qjs.c calls NV.__vitaRejectionHandled() when a handler does turn up,
  * which takes it off the list before the list is read. */
-var vitaPendingRejections=[];
+var vitaPendingRejections=[],REJECTED=new WeakMap();
 function flushRejections(){
  var list=vitaPendingRejections;
  vitaPendingRejections=[];
@@ -16840,8 +16921,9 @@ function flushRejections(){
   catch(e){ev={type:'unhandledrejection',reason:entry.r,promise:entry.p,
    defaultPrevented:false,preventDefault:function(){this.defaultPrevented=true;}};}
   uaEvent(ev);
-  try{if(typeof W.onunhandledrejection==='function')W.onunhandledrejection(ev);}catch(e2){}
   try{NV.__vitaDispatch(null,ev);}catch(e3){}
+  /* one handled later is told of */
+  REJECTED.set(entry.p,entry.r);
   /* Say so, as a browser does. A page whose async work fails and whose
      framework swallows the rejection into an error boundary showed
      nothing at all in the log: the screen said something went wrong and
@@ -16858,7 +16940,13 @@ NV.__vitaRejectionHandled=function(promise){
  for(var i=0;i<vitaPendingRejections.length;i++){
   if(vitaPendingRejections[i].p===promise){
    vitaPendingRejections.splice(i,1);
-   return;}}};
+   return;}}
+ if(!REJECTED.has(promise))return;
+ var reason=REJECTED.get(promise);
+ REJECTED['delete'](promise);
+ setTimeout(function(){
+  NV.__vitaDispatch(null,uaEvent(new REAL.PromiseRejectionEvent('rejectionhandled',
+   {reason:reason,promise:promise})));},0);};
 
 /* --- MutationObserver ---------------------------------------------------
  * It was a constructor whose observe() did nothing, so every framework
@@ -18041,9 +18129,14 @@ W.HTMLCollection=HTMLCollection;W.NodeList=NodeList;
   var loc=Object.create(WorkerLocation.prototype);
   ['href','origin','protocol','host','hostname','port','pathname','search',
    'hash'].forEach(function(k){
-   Object.defineProperty(loc,k,{enumerable:true,value:u[k]});});
-  WorkerLocation.prototype.toString=function(){return this.href;};
-  W.WorkerLocation=WorkerLocation;
+   var v=u[k],d=Object.getOwnPropertyDescriptor({get [k](){
+    if(this!==loc)throw new TypeError('Illegal invocation');
+    return v;}},k);
+   Object.defineProperty(WorkerLocation.prototype,k,d);});
+  WorkerLocation.prototype.toString={toString(){return this.href;}}.toString;
+  Object.defineProperty(WorkerLocation.prototype,Symbol.toStringTag,{configurable:true,value:'WorkerLocation'});
+  Object.defineProperty(WorkerLocation.prototype,'constructor',{enumerable:false});
+  Object.defineProperty(W,'WorkerLocation',{value:WorkerLocation,writable:true,configurable:true});
   /* a worker's own, which a window does not have (interfaces.js) */
   if(NV.__vitaOrig&&NV.__vitaOrig.FileReaderSync)
    Object.defineProperty(W,'FileReaderSync',{value:NV.__vitaOrig.FileReaderSync,
@@ -18074,17 +18167,23 @@ W.HTMLCollection=HTMLCollection;W.NodeList=NodeList;
   Scope.prototype.constructor=Scope;
   Object.defineProperty(Scope.prototype,Symbol.toStringTag,
    {configurable:true,value:scopeName});
-  W.WorkerGlobalScope=WorkerGlobalScope;
-  W[scopeName]=Scope;
+  Object.defineProperty(WorkerGlobalScope.prototype,Symbol.toStringTag,
+   {configurable:true,value:'WorkerGlobalScope'});
+  [[WorkerGlobalScope,'WorkerGlobalScope'],[Scope,scopeName]].forEach(function(c){
+   Object.defineProperty(c[0].prototype,'constructor',{enumerable:false});
+   Object.defineProperty(W,c[1],{value:c[0],writable:true,configurable:true});});
+  Object.setPrototypeOf(WorkerGlobalScope,REAL.EventTarget);
+  Object.setPrototypeOf(Scope,WorkerGlobalScope);
   /* the global's prototype cannot be changed here, so the global
      answers instanceof and toString for both itself */
   try{Object.setPrototypeOf(W,Scope.prototype);}catch(e){}
-  [WorkerGlobalScope,Scope].forEach(function(C){
-   Object.defineProperty(C,Symbol.hasInstance,{configurable:true,
-    value:function(v){return v===W||Object.prototype.isPrototypeOf.call(
-     C.prototype,v);}});});
-  Object.defineProperty(W,Symbol.toStringTag,{configurable:true,
-   value:scopeName});
+  if(Object.getPrototypeOf(W)!==Scope.prototype){
+   [WorkerGlobalScope,Scope].forEach(function(C){
+    Object.defineProperty(C,Symbol.hasInstance,{configurable:true,
+     value:function(v){return v===W||Object.prototype.isPrototypeOf.call(
+      C.prototype,v);}});});
+   Object.defineProperty(W,Symbol.toStringTag,{configurable:true,
+    value:scopeName});}
   /* its events: an error it does not handle goes to its Worker */
   NV.__vitaReportError=function(err,where){
    var f=errorFields(err,where||url),ev;
@@ -18095,6 +18194,8 @@ W.HTMLCollection=HTMLCollection;W.NodeList=NodeList;
      lineno:f.lineno,colno:f.colno,error:err,cancelable:true}));
     if(etFire(W,ev))owner.error(f);}
    finally{reporting=false;}};
+  /* and what is sent to the window is sent to it: a rejection's */
+  NV.__vitaDispatch=function(t,e){return etFire(t||W,e);};
   /* the global's listeners are the prelude's own, where a window's are
      the bindings'; the methods are EventTarget.prototype's */
   ['addEventListener','removeEventListener','dispatchEvent'].forEach(function(k){
@@ -18105,12 +18206,12 @@ W.HTMLCollection=HTMLCollection;W.NodeList=NodeList;
    if('postMessage' in W)Object.defineProperty(W,'postMessage',{value:undefined,
     configurable:true,writable:true});
    handlersOn(W,'connect');}
-  else W.postMessage=function(message){
+  else W.postMessage={postMessage(message){
    if(arguments.length<1)throw new TypeError("Failed to execute 'postMessage'"+
     " on 'DedicatedWorkerGlobalScope': 1 argument required, but only 0 present.");
-   if(!closing)sendTo('DedicatedWorkerGlobalScope',owner.message,message,arguments[1]);};
-  W.close=function(){if(closing)return;closing=true;owner.close();};
-  W.importScripts=function(){
+   if(!closing)sendTo('DedicatedWorkerGlobalScope',owner.message,message,arguments[1]);}}.postMessage;
+  W.close={close(){if(closing)return;closing=true;owner.close();}}.close;
+  W.importScripts={importScripts(){
    var i,abs,src,r;
    for(i=0;i<arguments.length;i++){
     try{abs=new URL(String(arguments[i]),url).href;}
@@ -18126,7 +18227,7 @@ W.HTMLCollection=HTMLCollection;W.NodeList=NodeList;
     if(src===null||src===undefined)throw new DOMException(
      "Failed to execute 'importScripts' on 'WorkerGlobalScope': The script at '"+
      abs+"' failed to load.",'NetworkError');
-    (NV.__vitaOwnCode('text'),geval(src));}};
+    (NV.__vitaOwnCode('text'),geval(src));}}}.importScripts;
   /*
    * importScripts waits for its scripts, and here a worker runs on the
    * page's own thread, so its fetch held the whole browser for a round
@@ -18165,7 +18266,90 @@ W.HTMLCollection=HTMLCollection;W.NodeList=NodeList;
   function deliver(d){
    setTimeout(function(){
     if(!closing)etFire(W,uaEvent(new REAL.MessageEvent(shared?'connect':'message',d)));},0);}
+  /*
+   * What a worker has of what a window has (VitaSurf): the interfaces
+   * browsers have in one, and no others, and of the rest what is WORKER_OWN's
+   * on the global and WORKER_SCOPE's on WorkerGlobalScope.prototype. All of a
+   * window's 700 had been there, HTMLElement, Image and getComputedStyle with
+   * them, by which a script tells where it is.
+   */
+  function shape(SP){
+   var KEEP=Object.create(null),WEB=('AbortController AbortSignal Blob BroadcastChannel ByteLengthQueuingStrategy '+
+    'Cache CacheStorage CanvasGradient CanvasPattern CloseEvent CompressionStream '+
+    'CountQueuingStrategy Crypto CryptoKey CustomEvent DOMException DOMMatrix '+
+    'DOMMatrixReadOnly DOMPoint DOMPointReadOnly DOMQuad DOMRect DOMRectReadOnly '+
+    'DOMStringList DecompressionStream DedicatedWorkerGlobalScope ErrorEvent '+
+    'Event EventSource EventTarget File FileList FileReader FileReaderSync '+
+    'FontFace FontFaceSet FontFaceSetLoadEvent FormData Headers IDBCursor '+
+    'IDBCursorWithValue IDBDatabase IDBFactory IDBIndex IDBKeyRange '+
+    'IDBObjectStore IDBOpenDBRequest IDBRequest IDBTransaction '+
+    'IDBVersionChangeEvent ImageBitmap ImageBitmapRenderingContext ImageData Lock '+
+    'LockManager MediaCapabilities MessageChannel MessageEvent '+
+    'MessagePort NetworkInformation Notification OffscreenCanvas '+
+    'OffscreenCanvasRenderingContext2D Path2D Performance PerformanceEntry '+
+    'PerformanceMark PerformanceMeasure PerformanceObserver '+
+    'PerformanceObserverEntryList PerformanceResourceTiming PermissionStatus '+
+    'Permissions ProgressEvent PromiseRejectionEvent QuotaExceededError '+
+    'ReadableByteStreamController ReadableStream ReadableStreamBYOBReader '+
+    'ReadableStreamBYOBRequest ReadableStreamDefaultController '+
+    'ReadableStreamDefaultReader Request Response Scheduler '+
+    'SecurityPolicyViolationEvent SharedWorkerGlobalScope StorageManager '+
+    'StylePropertyMapReadOnly SubtleCrypto TaskController TaskPriorityChangeEvent '+
+    'TaskSignal TextDecoder TextDecoderStream TextEncoder TextEncoderStream '+
+    'TextMetrics TransformStream TransformStreamDefaultController TrustedHTML '+
+    'TrustedScript TrustedScriptURL TrustedTypePolicy TrustedTypePolicyFactory '+
+    'URL URLSearchParams UserActivation WebSocket WorkerGlobalScope '+
+    'WorkerLocation WorkerNavigator WritableStream '+
+    'WritableStreamDefaultController WritableStreamDefaultWriter XMLHttpRequest '+
+    'XMLHttpRequestEventTarget XMLHttpRequestUpload '+
+    /* the language's own */
+    'AggregateError Array ArrayBuffer AsyncDisposableStack Atomics BigInt '+
+    'BigInt64Array BigUint64Array Boolean DataView Date DisposableStack Error '+
+    'EvalError FinalizationRegistry Float16Array Float32Array Float64Array '+
+    'Function Infinity Int16Array Int32Array Int8Array Intl Iterator JSON Map '+
+    'Math NaN Number Object Promise Proxy RangeError ReferenceError Reflect '+
+    'RegExp Set SharedArrayBuffer String SuppressedError Symbol SyntaxError '+
+    'TypeError URIError Uint16Array Uint32Array Uint8Array Uint8ClampedArray '+
+    'WeakMap WeakRef WeakSet WebAssembly decodeURI decodeURIComponent encodeURI '+
+    'encodeURIComponent escape eval globalThis isFinite isNaN parseFloat parseInt '+
+    'undefined unescape'),
+    OWN=shared?'close console name onconnect':
+     'cancelAnimationFrame close console name onmessage onmessageerror postMessage requestAnimationFrame',
+    SCOPE='atob btoa caches clearInterval clearTimeout createImageBitmap crossOriginIsolated '+
+     'crypto fetch importScripts indexedDB isSecureContext location navigator onerror '+
+     'onlanguagechange onoffline ononline onrejectionhandled onunhandledrejection origin '+
+     'performance queueMicrotask reportError scheduler self setInterval setTimeout '+
+     'structuredClone trustedTypes',
+    PAGE=Object.create(null),NP=Object.getPrototypeOf(W.navigator),
+    PP=REAL.Performance&&REAL.Performance.prototype;
+   function drop(){Object.getOwnPropertyNames(W).forEach(function(k){
+    if(PAGE[k])try{delete W[k];}catch(e){}});}
+   (WEB+' '+OWN).split(' ').forEach(function(k){KEEP[k]=1;});
+   SCOPE.split(' ').forEach(function(k){KEEP[k]=2;});
+   Object.getOwnPropertyNames(W).forEach(function(k){
+    var d=KEEP[k];
+    if(d===1)return;
+    if(d===undefined){PAGE[k]=true;try{delete W[k];}catch(e){}return;}
+    /* one whose unit has not run stays where that will look for it */
+    if(NV.__vitaIsLazy&&NV.__vitaIsLazy(W,k))return;
+    d=Object.getOwnPropertyDescriptor(W,k);
+    if(!d||!d.configurable)return;
+    d.enumerable=true;if('value' in d)d.writable=true;
+    Object.defineProperty(SP,k,d);delete W[k];});
+   /* an attribute is an accessor to a script that asks */
+   NV.__vitaDescribe(SP,function(d,k){
+    if(typeof k!=='string'||!('value' in d)||typeof d.value==='function')return undefined;
+    var v=d.value,a=Object.getOwnPropertyDescriptor({get [k](){return this===W||this===undefined?W[k]:v;}},k);
+    return {get:a.get,set:undefined,enumerable:true,configurable:true};});
+   Object.getOwnPropertyNames(NP).forEach(function(k){
+    if((' appCodeName appName appVersion connection constructor deviceMemory gpu hardwareConcurrency '+
+      'language languages locks mediaCapabilities onLine permissions platform product storage '+
+      'userAgent userAgentData globalPrivacyControl ').indexOf(' '+k+' ')<0)delete NP[k];});
+   /* what a unit that runs later puts back */
+   NV.__vitaUnitRun=drop;
+   if(PP)['timing','navigation','eventCounts','interactionCount'].forEach(function(k){delete PP[k];});}
   function begin(){started=true;queue.splice(0).forEach(deliver);}
+  shape(WorkerGlobalScope.prototype);
   return {
    receive:function(message,transfer){
     if(closing)return;

@@ -376,6 +376,8 @@ function clone(value, given, first, placed){
    }
    return c;
   }
+  /* a proxy is no object the standard copies, whatever it stands for */
+  if (NV.__vitaIsProxy(v)) cloneFail('#<Object>');
   if (Array.isArray(v)) return copyArray(v);
   var b = brand(v);
   /* this browser's own platform objects mostly have no brand of their
@@ -469,7 +471,7 @@ function clone(value, given, first, placed){
    }
    /* an ordinary object, whatever its class; a platform object or one
       of the language's own that carries no data is refused */
-   if (b !== 'Object' && b !== 'Arguments') cloneFail(b);
+   if (b !== 'Object') cloneFail(b);
    c = {}; seen.set(v, c);
    var keys = Object.keys(v);
    for (i = 0; i < keys.length; i++) c[keys[i]] = walk(v[keys[i]]);

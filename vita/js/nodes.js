@@ -397,7 +397,9 @@ delete NV.__vitaShadowSet;
   if(NV.__vitaDocKind&&(NV.__vitaDocKind(d)&7)>1)throw new REAL.DOMException(
    "Failed to execute '"+k+"' on 'Document': Only HTML documents support "+k+"().",'InvalidStateError');}
  var M={
-  open:function(){html(this,'open');TEXT.set(this,'');clear(this);return this;},
+  open:function(){var v=this.defaultView;
+   if(v&&v.frameElement)NV.__vitaFrameOpened(v.frameElement);
+   html(this,'open');TEXT.set(this,'');clear(this);return this;},
   write:function(){html(this,'write');write(this,arguments,'');},
   writeln:function(){html(this,'writeln');write(this,arguments,'\n');},
   close:function(){
