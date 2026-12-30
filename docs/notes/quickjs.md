@@ -79,7 +79,7 @@ test262's failures were worked through, as conformance alone (patches 0731 to 07
 
 The regexp caches of first sets and needles (`re_first_cache`, `re_need_cache` in `libregexp.c`) and the case-fold masks are the process's: each cache is held by a try-lock while one of its entries is in use, another thread searching the plain way, and the masks are made under a spin lock (patch 0743), as test262's runner, on several threads, freed one entry's copy twice under AddressSanitizer, and an AudioWorklet's render thread runs expressions beside the page's. test262 runs clean under AddressSanitizer.
 
-What is left is the `text` import type, a proposal no browser has.
+What is left is the `text` import type, a proposal no browser has, the two of patch 1104 and three of patch 0973, where browsers are followed (below), `ThrowTypeError/name.js`, and `usage-from-eval.js`, which only the runner fails: a page's eval imports what its page would.
 
 ## Newer language features
 
@@ -98,6 +98,14 @@ Atomics.waitAsync shares Atomics.wait's waiter list, so a notify wakes waiters i
 `Iterator.prototype.join` and `includes` are there, as in Chrome (patch 1100, `tests/js/iterator-join-includes.html`).
 
 A number is written with the fewest digits that tell it from its neighbours, also a power of two (patch 1103, `js_dtoa` in `dtoa.c`, `tests/js/shortest-numbers.html`): the numbers below one are twice as close as those above, so where the nearest number of so few digits is below and not its own, the next one up is tried. 54 of the 2098 powers of two had a digit too many, `2**-24` among them. 62,000 numbers are now written as Chrome and Firefox write them. In bases that are no power of two the last digits of large numbers differ from both, which differ from each other. Random programs of integers, doubles, typed arrays, strings and closures (1300 of 60 functions each natively, 250 on ARM under qemu with the machine code off and on for everything) gave V8's answers but for that.
+
+## Functions in blocks, and var in eval (patch 1104)
+
+A function declared in a block of sloppy code is made once, as the block is entered, and its declaration copies what the block's name holds then to the function's 'var' (Annex B.3.3). A second function had been made at the declaration, so what a script put on the one inside the block (`if (c) { function F(){}  F.prototype.m = ... }`) was not on the one outside, `F` in and out of the block were two objects, the first of two functions of a name won, and an assignment to the name in the block was lost. A let, const or class of the name in a block around it, also a later one, means there is no 'var' (`js_undo_block_funcs`, which looks through `decl_notes`), another function of the name does not: there Chrome and Firefox agree against the standard, as they do for a function named `arguments`, and two test262 cases fail for it (`block-decl-nested-blocks-with-fun-decl.js`, `block-decl-func-skip-arguments.js`). The same notes give the errors for `{ var a; let a }` where `a` was a 'var' before. Each half of an if statement that is a function has a block of its own (`js_parse_if_branch`), where one had been round the condition and both halves, so a name in one half met the function in the other: a SyntaxError for `if (a) { var x } else function x(){}`.
+
+A 'var' an eval declares keeps the value an eval before it in the same function gave it; it became undefined each time (`instantiate_hoisted_definitions`). A function an eval declares in a catch block goes past the catch parameter of its name.
+
+`tests/js/functions-in-blocks.html`, 78 cases, the answers Chrome's. Found by random programs compared with V8: 418 of 36,000 small ones had differed, and 93 of 400 large ones, which nest eval and print functions' own text; none do now but for loops without an end.
 
 ## Closures of suspended generators
 
