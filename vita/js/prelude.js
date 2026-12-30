@@ -3669,7 +3669,8 @@ function etRun(t,e,cap,out){
    if(typeof NV.__vitaReportError==='function')NV.__vitaReportError(err);
    else try{console.log('uncaught in listener: '+err);}catch(x3){}}
   CUR_EVENT(was);
-  if(x.passive)e.__vsPassive=false;}}
+  if(x.passive)e.__vsPassive=false;
+  NV.__vitaMicrotasks();}}
 /* the browser's own way to send one: true when it was not cancelled */
 function etFire(t,e,out){
  var up=[],p=t,i;
@@ -3862,7 +3863,8 @@ var EVENT_HANDLERS=('abort auxclick beforeinput beforematch beforetoggle blur ca
 'reset resize scroll scrollend securitypolicyviolation seeked seeking select selectionchange '+
 'selectstart slotchange stalled submit suspend timeupdate toggle touchcancel touchend touchmove '+
 'touchstart volumechange waiting wheel animationcancel animationend animationiteration '+
-'animationstart transitioncancel transitionend transitionrun transitionstart').split(' ');
+'animationstart transitioncancel transitionend transitionrun transitionstart '+
+'contentvisibilityautostatechange').split(' ');
 var WINDOW_HANDLERS=('afterprint beforeprint beforeunload hashchange languagechange message '+
 'messageerror offline online pagehide pagereveal pageshow pageswap popstate rejectionhandled '+
 'storage unhandledrejection unload').split(' ');
@@ -18119,7 +18121,7 @@ W.HTMLCollection=HTMLCollection;W.NodeList=NodeList;
   /* what a worker's global does not have */
   ['document','window','parent','top','frames','frameElement','opener',
    'localStorage','sessionStorage','alert','confirm','prompt','print','open',
-   'history','customElements','Worker','SharedWorker','external','screen',
+   'history','customElements','SharedWorker','external','screen',
    'visualViewport','scrollX','scrollY','innerWidth','innerHeight',
    'outerWidth','outerHeight','pageXOffset','pageYOffset'
   ].forEach(function(k){
@@ -18300,7 +18302,7 @@ W.HTMLCollection=HTMLCollection;W.NodeList=NodeList;
     'TaskSignal TextDecoder TextDecoderStream TextEncoder TextEncoderStream '+
     'TextMetrics TransformStream TransformStreamDefaultController TrustedHTML '+
     'TrustedScript TrustedScriptURL TrustedTypePolicy TrustedTypePolicyFactory '+
-    'URL URLSearchParams UserActivation WebSocket WorkerGlobalScope '+
+    'URL URLSearchParams UserActivation WebSocket Worker WorkerGlobalScope '+
     'WorkerLocation WorkerNavigator WritableStream '+
     'WritableStreamDefaultController WritableStreamDefaultWriter XMLHttpRequest '+
     'XMLHttpRequestEventTarget XMLHttpRequestUpload '+

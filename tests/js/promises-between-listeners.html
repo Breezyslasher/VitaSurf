@@ -1,0 +1,26 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Promises run between the listeners of an event the browser sends</title>
+<p id="p">x</p>
+<script>
+var T={};
+function two(n,t,ev){var a=T[n]=[];
+ t.addEventListener(ev,function(){a.push('1');Promise.resolve().then(function(){a.push('p');});});
+ t.addEventListener(ev,function(){a.push('2');});return a;}
+var y=new XMLHttpRequest,a=two('abort',y,'abort');y.open('GET','x');y.send();y.abort();a.push(' after ');
+two('load',window,'load');two('ready',document,'DOMContentLoaded');
+var im=new Image;two('image',im,'load');im.src='data:image/gif;base64,R0lGODlhAQABAAAAACwAAAAAAQABAAA=';
+var mc=new MessageChannel;two('port',mc.port1,'message');mc.port1.start();mc.port2.postMessage(1);
+two('message',window,'message');postMessage(1,'*');
+var fr=new FileReader;two('reader',fr,'load');fr.readAsText(new Blob(['a']));
+two('timeout',AbortSignal.timeout(5),'abort');
+a=two('click',p,'click');p.click();a.push(' after ');
+var et=new EventTarget;a=two('dispatched',et,'q');et.dispatchEvent(new Event('q'));a.push(' after ');
+var want={abort:'12 after p',load:'1p2',ready:'1p2',image:'1p2',port:'1p2',message:'1p2',reader:'1p2',timeout:'1p2',click:'12 after p',dispatched:'12 after p'},began=Date.now();
+(function look(){
+ var k,left=0,pass=0,fail=0;
+ for(k in want)if(T[k].join('')!==want[k])left++;
+ if(left&&Date.now()-began<15000){setTimeout(look,150);return;}
+ for(k in want)if(T[k].join('')===want[k])pass++;else{fail++;console.log('FAIL '+k+': '+T[k].join('')+', not '+want[k]);}
+ console.log((fail?'FAIL ':'PASS ')+pass+' cases'+(fail?', '+fail+' failed':''));})();
+</script>

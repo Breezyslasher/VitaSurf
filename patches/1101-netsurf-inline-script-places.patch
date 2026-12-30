@@ -1,0 +1,151 @@
+diff --git a/content/handlers/html/private.h b/content/handlers/html/private.h
+index 05c8679..429bbca 100644
+--- a/content/handlers/html/private.h
++++ b/content/handlers/html/private.h
+@@ -469,6 +469,12 @@ typedef struct html_content {
+ 	/** Images script asked for that have no box, the newest first, and
+ 	 * how many hold their picture (VitaSurf, html_loose_image_ask) */
+ 	struct html_loose_image *loose_images;
++
++	/** where in the page's source its last inline script ended, and that
++	 * line's number from 0 and its beginning; how many were not found
++	 * (VitaSurf, inline_script_place) */
++	size_t inline_at, inline_line_at;
++	int inline_line, inline_missed;
+ 	unsigned int loose_held;
+ 	/** Forms, in reverse order to document. */
+ 	struct form *forms;
+diff --git a/content/handlers/html/script.c b/content/handlers/html/script.c
+index 381bd6e..44d041f 100644
+--- a/content/handlers/html/script.c
++++ b/content/handlers/html/script.c
+@@ -1495,6 +1495,98 @@ convert_script_sync_cb(hlcache_handle *script,
+ 	return NSERROR_OK;
+ }
+ 
++/** How much of a script's text is compared to know it by. */
++#define INLINE_COMPARED 256
++/** How many a page may have that are not in its source, as written ones
++ * are not, before no more are looked for. */
++#define INLINE_MISSED 8
++
++/**
++ * Whether a page's source has a script's text at a place: its beginning, to
++ * the first character that its encoding may have changed.
++ */
++static bool inline_script_here(const char *src, size_t n, const char *text,
++		size_t len)
++{
++	size_t i = 0, j = 0;
++
++	while (j < len && j < INLINE_COMPARED) {
++		if (i == n)
++			return false;
++		if ((text[j] & 0x80) != 0 || (src[i] & 0x80) != 0)
++			return j > 0;
++		/* a carriage return is a line feed, and with one is it */
++		if (src[i] == '\r' && text[j] == '\n') {
++			i++;
++			if (i < n && src[i] == '\n')
++				i++;
++			j++;
++			continue;
++		}
++		if (src[i++] != text[j++])
++			return false;
++	}
++	return true;
++}
++
++/**
++ * Say where an inline script the parser has met is in its page (VitaSurf):
++ * a page's errors, and their stacks, are at its own lines in a browser, and
++ * were at the script's. The parser does not keep them, so the script is
++ * looked for in the source, on from the last.
++ */
++static void inline_script_place(html_content *c, const char *text, size_t len)
++{
++	size_t n, at = c->inline_at, line_at = c->inline_line_at, i, end;
++	const char *src = (const char *)content__get_source_data(&c->base, &n);
++	int line = c->inline_line;
++	char quote;
++
++	if (src == NULL || c->inline_missed >= INLINE_MISSED)
++		return;
++	for (; at < n; at++) {
++		if (src[at] == '\n') {
++			line++;
++			line_at = at + 1;
++			continue;
++		}
++		if (src[at] != '<' || n - at < SLEN("<script>") ||
++				strncasecmp(src + at + 1, "script",
++					SLEN("script")) != 0)
++			continue;
++		/* to the end of its tag, a quoted > no end */
++		quote = 0;
++		for (end = at + SLEN("<script"); end < n; end++) {
++			if (quote != 0) {
++				if (src[end] == quote)
++					quote = 0;
++			} else if (src[end] == '"' || src[end] == '\'') {
++				quote = src[end];
++			} else if (src[end] == '>') {
++				break;
++			}
++		}
++		if (end == n)
++			break;
++		end++;
++		if (!inline_script_here(src + end, n - end, text, len))
++			continue;
++		for (i = at; i < end; i++) {
++			if (src[i] == '\n') {
++				line++;
++				line_at = i + 1;
++			}
++		}
++		c->inline_at = end;
++		c->inline_line_at = line_at;
++		c->inline_line = line;
++		vitasurf_js_inline_line = line;
++		vitasurf_js_inline_col = (int)(end - line_at);
++		return;
++	}
++	c->inline_missed++;
++}
++
+ /**
+  * process a script with a src tag
+  */
+@@ -1797,6 +1889,11 @@ exec_inline_script(html_content *c, dom_node *node, dom_string *mimetype)
+ 
+ 		running_script = node;
+ 		vitasurf_js_module_hint = is_module;
++		vitasurf_js_inline_line = -1;
++		if (this_from_parser && !is_module) {
++			inline_script_place(c, dom_string_data(script),
++					dom_string_byte_length(script));
++		}
+ 		script_handler(c->jsthread,
+ 			       (const uint8_t *)dom_string_data(script),
+ 			       dom_string_byte_length(script),
+diff --git a/content/handlers/javascript/js.h b/content/handlers/javascript/js.h
+index 5bd25a1..36d5023 100644
+--- a/content/handlers/javascript/js.h
++++ b/content/handlers/javascript/js.h
+@@ -379,6 +379,14 @@ void js_loaded_without_realm(struct html_content *htmlc);
+  */
+ void js_frame_inserted(struct jsthread *thread, struct dom_node *node);
+ 
++/**
++ * How many lines of its page are before the inline script given to js_exec
++ * next, and how many columns of its first line, for the places it reports;
++ * -1 where that is not known, as js_exec leaves it.
++ */
++extern int vitasurf_js_inline_line;
++extern int vitasurf_js_inline_col;
++
+ /**
+  * A page is being freed, whether it had a realm or not: the script side
+  * keeps its runtimes by their top page's address, and a page made later

@@ -432,6 +432,9 @@ struct jsthread {
 	struct jsthread *owner;   /**< the page's thread, for a worker */
 	struct jsthread *workers; /**< a page's workers */
 	struct jsthread *worker_next;
+	/** the worker that made this one, which goes with it (VitaSurf);
+	 * NULL for one the page made. All are the page's in its list. */
+	struct jsthread *made_by;
 	/* The window's load, held until the page's frames have loaded */
 	bool load_deferred;
 	/* elements whose boxes scrolled, waiting for their scroll event
@@ -9681,7 +9684,7 @@ static JSValue win_vita_doc_base(JSContext *ctx, JSValueConst this_val,
 static JSValue win_vita_worker_new(JSContext *ctx, JSValueConst this_val,
 				   int argc, JSValueConst *argv)
 {
-	jsthread *owner = JS_GetContextOpaque(ctx), *w;
+	jsthread *me = JS_GetContextOpaque(ctx), *owner, *w;
 	unsigned int n = 0;
 	uint64_t t0;
 
@@ -9689,8 +9692,10 @@ static JSValue win_vita_worker_new(JSContext *ctx, JSValueConst this_val,
 	(void)this_val;
 	(void)argc;
 	(void)argv;
-	/* a worker making a worker is not supported */
-	if (owner == NULL || owner->closed || owner->is_worker) {
+	/* one a worker makes is its page's as well, and counted with them */
+	owner = me != NULL && me->is_worker ? me->owner : me;
+	if (owner == NULL || owner->closed || me->closed ||
+	    me->worker_closing) {
 		return JS_NULL;
 	}
 	for (w = owner->workers; w != NULL; w = w->worker_next) {
@@ -9713,6 +9718,7 @@ static JSValue win_vita_worker_new(JSContext *ctx, JSValueConst this_val,
 	/* from here on it has no document */
 	w->is_worker = true;
 	w->owner = owner;
+	w->made_by = me != owner ? me : NULL;
 	w->ready_state = "complete";
 	w->worker_next = owner->workers;
 	owner->workers = w;
@@ -9720,6 +9726,8 @@ static JSValue win_vita_worker_new(JSContext *ctx, JSValueConst this_val,
 		 (unsigned)(now_ms() - t0), runtime_kb(owner->heap->rt));
 	return JS_GetGlobalObject(w->ctx);
 }
+
+static void worker_close_cb(void *p);
 
 static void worker_unlink(jsthread *w)
 {
@@ -9734,8 +9742,26 @@ static void worker_unlink(jsthread *w)
 			break;
 		}
 	}
+	for (pp = &w->owner->workers; *pp != NULL; pp = &(*pp)->worker_next) {
+		if ((*pp)->made_by == w) (*pp)->made_by = NULL;
+	}
 	w->owner = NULL;
 	w->worker_next = NULL;
+}
+
+/* A worker is to end, and those it made with it: its timers stop now, and
+ * the realm goes shortly. */
+static void worker_end(jsthread *w)
+{
+	jsthread *c;
+
+	w->worker_closing = true;
+	guit->misc->schedule(0, worker_close_cb, w);
+	for (c = w->owner->workers; c != NULL; c = c->worker_next) {
+		if (c->made_by == w && !c->worker_closing && !c->closed) {
+			worker_end(c);
+		}
+	}
 }
 
 static void worker_close_cb(void *p)
@@ -9774,9 +9800,7 @@ static JSValue win_vita_worker_close(JSContext *ctx, JSValueConst this_val,
 		same = JS_VALUE_GET_PTR(g) == JS_VALUE_GET_PTR(argv[0]);
 		JS_FreeValue(ctx, g);
 		if (same) {
-			w->worker_closing = true;
-			/* its timers stop now; the realm goes shortly */
-			guit->misc->schedule(0, worker_close_cb, w);
+			worker_end(w);
 			break;
 		}
 	}
@@ -13887,8 +13911,9 @@ static JSValue win_vita_own_key_count(JSContext *ctx, JSValueConst this_val,
 
 /*
  * __vitaMicrotasks(): the jobs waiting now, for the prelude between two of
- * the page's callbacks that it makes one after the other with nothing of the
- * page's on the stack (VitaSurf): the frame callbacks of one frame.
+ * the page's callbacks that it makes one after the other (VitaSurf): the
+ * frame callbacks of one frame, the listeners of an event it sends. Not where
+ * script of a page's is running, which they are to wait for.
  */
 static JSValue win_vita_microtasks(JSContext *ctx, JSValueConst this_val,
 				   int argc, JSValueConst *argv)
@@ -13901,7 +13926,8 @@ static JSValue win_vita_microtasks(JSContext *ctx, JSValueConst this_val,
 	(void)argc;
 	(void)argv;
 	if (thread == NULL || thread->script_depth != 1 ||
-	    thread->entered_inside || thread->draining) {
+	    thread->entered_inside || thread->draining ||
+	    !JS_IsJobPending(thread->heap->rt) || JS_PageOnStack(ctx)) {
 		return JS_UNDEFINED;
 	}
 	thread->draining = true;
@@ -20014,6 +20040,9 @@ static JSValue win_vita_cur_event(JSContext *ctx, JSValueConst this_val,
 	return was;
 }
 
+static JSValue win_vita_microtasks(JSContext *ctx, JSValueConst this_val,
+				   int argc, JSValueConst *argv);
+
 static void listener_trampoline(struct dom_event *evt, void *pw)
 {
 	struct js_listener *l = pw;
@@ -20181,6 +20210,9 @@ static void listener_trampoline(struct dom_event *evt, void *pw)
 	JS_FreeValue(ctx, event_obj);
 	JS_FreeValue(ctx, global);
 	end_script(thread);
+	/* sent by the prelude, whose own script is still running */
+	if (thread->script_depth == 1)
+		win_vita_microtasks(ctx, JS_UNDEFINED, 0, NULL);
 	thread->event_depth--;
 	trampoline_depth--;
 }
@@ -44016,6 +44048,10 @@ bool js_exec_local(jsthread *thread, const char *url)
 	return true;
 }
 
+/* exported interface documented in js.h (VitaSurf) */
+int vitasurf_js_inline_line = -1;
+int vitasurf_js_inline_col;
+
 bool js_exec(jsthread *thread, const uint8_t *txt, size_t txtlen, const char *name)
 {
 	JSValue ret;
@@ -44132,9 +44168,22 @@ bool js_exec(jsthread *thread, const uint8_t *txt, size_t txtlen, const char *na
 		size_t src_len;
 		/* taken now, so nothing this script runs inherits it */
 		bool hinted = vitasurf_js_module_hint;
+		/* where it is in its page, which its name to the engine says
+		 * (JS_SetInlineName); the caches go by its text alone */
+		char at[64];
+		const char *placed = name;
 		JSValue fn;
 
 		vitasurf_js_module_hint = false;
+		if (!hinted && vitasurf_js_inline_line >= 0 &&
+		    strcmp(name, "?inline script?") == 0) {
+			snprintf(at, sizeof(at), "%s%d:%d", name,
+				 vitasurf_js_inline_line,
+				 vitasurf_js_inline_col);
+			placed = at;
+		}
+		vitasurf_js_inline_line = -1;
+		JS_SetInlineName(thread->ctx, placed != name ? placed : NULL);
 
 		/*
 		 * Sites serve their own code as ES modules, which are not
@@ -44173,7 +44222,7 @@ bool js_exec(jsthread *thread, const uint8_t *txt, size_t txtlen, const char *na
 				goto compiled;
 			}
 		}
-		fn = heap_script_take(thread, name, src_hash, src_len);
+		fn = heap_script_take(thread, placed, src_hash, src_len);
 		if (!JS_IsUndefined(fn)) {
 			shared = true;
 			precompile_forget(name, txtlen, src_hash);
@@ -44183,7 +44232,7 @@ bool js_exec(jsthread *thread, const uint8_t *txt, size_t txtlen, const char *na
 		if (!JS_IsUndefined(fn)) {
 			cached = true;
 			precompile_forget(name, txtlen, src_hash);
-			fn = heap_script_keep(thread, name, src_hash, src_len,
+			fn = heap_script_keep(thread, placed, src_hash, src_len,
 					      fn);
 			goto compiled;
 		}
@@ -44224,7 +44273,7 @@ bool js_exec(jsthread *thread, const uint8_t *txt, size_t txtlen, const char *na
 			} else {
 				uint64_t t_own = now_ms();
 
-				fn = JS_Eval(thread->ctx, src, txtlen, name,
+				fn = JS_Eval(thread->ctx, src, txtlen, placed,
 					     JS_EVAL_TYPE_GLOBAL |
 					     JS_EVAL_FLAG_COMPILE_ONLY |
 					     QJS_LAZY);
@@ -44235,7 +44284,7 @@ bool js_exec(jsthread *thread, const uint8_t *txt, size_t txtlen, const char *na
 			}
 		}
 		if (!JS_IsException(fn) && txtlen == src_len) {
-			fn = heap_script_keep(thread, name, src_hash, src_len,
+			fn = heap_script_keep(thread, placed, src_hash, src_len,
 					      fn);
 		}
 		if (!JS_IsException(fn)) {

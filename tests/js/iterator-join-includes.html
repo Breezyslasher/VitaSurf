@@ -1,0 +1,21 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Iterator.prototype.join and includes, and names declared twice</title>
+<script>
+var pass=0,fail=0;
+function is(n,got,want){got=JSON.stringify(got);want=JSON.stringify(want);
+ if(got===want)pass++;else{fail++;console.log('FAIL '+n+': '+got+', not '+want);}}
+function it(a,l){var i=0;return {__proto__:Iterator.prototype,next(){l.push('n');return i<a.length?{value:a[i++],done:false}:{done:true};},return(){l.push('r');return {};}};}
+function run(f){var l=[];try{l.push(f(l));}catch(e){l.push(e.name);}return l;}
+is('shape',[Iterator.prototype.join.length,Iterator.prototype.includes.length,Iterator.prototype.join.name],[1,1,'join']);
+is('join',[[1,2,3].values().join(),[1,null,undefined,'x'].values().join('-'),[].values().join(),['é','ü'].values().join('→'),[1,2].values().join(null),[[1,2],{}].values().join(';')],
+ ['1,2,3','1---x','','é→ü','1null2','1,2;[object Object]']);
+is('join closes',[run(function(l){return it([1,Symbol()],l).join();}),run(function(l){return it([1],l).join(Symbol());}),run(function(l){return it([1,2],l).join();})],
+ [['n','n','r','TypeError'],['r','TypeError'],['n','n','n','1,2']]);
+is('includes',[[1,2,3].values().includes(2),[NaN].values().includes(NaN),[0].values().includes(-0),[undefined].values().includes(),[1,2].values().includes(1,1),['1'].values().includes(1)],[true,true,true,true,false,false]);
+is('includes closes',run(function(l){return it([1,2,3],l).includes(2);}),['n','n','r',true]);
+is('skipped',[-1,1.5,NaN,Infinity,'1',undefined].map(function(s){return run(function(l){return it([1,2],l).includes(2,s);});}),
+ [['r','RangeError'],['r','TypeError'],['r','TypeError'],['n','n','n',false],['r','TypeError'],['n','n','r',true]]);
+is('declared twice',["var a;{{var a}const a=1}","var a;with({}){{var a}let a}","var a;{const a=1}","{var a}{let a}"].map(function(t){try{(0,eval)(t);return 'ok';}catch(e){return e.name;}}),['SyntaxError','SyntaxError','ok','ok']);
+console.log((fail?'FAIL ':'PASS ')+pass+' cases'+(fail?', '+fail+' failed':''));
+</script>
