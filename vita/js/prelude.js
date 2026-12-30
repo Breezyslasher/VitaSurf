@@ -16912,7 +16912,7 @@ NV.__vitaReportError=function(err,where){
  * which takes it off the list before the list is read. */
 var vitaPendingRejections=[],REJECTED=new WeakMap();
 /* sends one to the window, or, in a worker's realm, to its global */
-var tellWindow=function(e){return NV.__vitaDispatch(null,e);};
+var sendWindow=function(e){return NV.__vitaDispatch(null,e);};
 function flushRejections(){
  var list=vitaPendingRejections;
  vitaPendingRejections=[];
@@ -16923,7 +16923,7 @@ function flushRejections(){
   catch(e){ev={type:'unhandledrejection',reason:entry.r,promise:entry.p,
    defaultPrevented:false,preventDefault:function(){this.defaultPrevented=true;}};}
   uaEvent(ev);
-  try{tellWindow(ev);}catch(e3){}
+  try{sendWindow(ev);}catch(e3){}
   /* one handled later is told of */
   REJECTED.set(entry.p,entry.r);
   /* Say so, as a browser does. A page whose async work fails and whose
@@ -16947,7 +16947,7 @@ NV.__vitaRejectionHandled=function(promise){
  var reason=REJECTED.get(promise);
  REJECTED['delete'](promise);
  setTimeout(function(){
-  tellWindow(uaEvent(new REAL.PromiseRejectionEvent('rejectionhandled',
+  sendWindow(uaEvent(new REAL.PromiseRejectionEvent('rejectionhandled',
    {reason:reason,promise:promise})));},0);};
 
 /* --- MutationObserver ---------------------------------------------------
@@ -18197,7 +18197,7 @@ W.HTMLCollection=HTMLCollection;W.NodeList=NodeList;
     if(etFire(W,ev))owner.error(f);}
    finally{reporting=false;}};
   /* and what is sent to the window is sent to it: a rejection's */
-  tellWindow=function(e){return etFire(W,e);};
+  sendWindow=function(e){return etFire(W,e);};
   /* the global's listeners are the prelude's own, where a window's are
      the bindings'; the methods are EventTarget.prototype's */
   ['addEventListener','removeEventListener','dispatchEvent'].forEach(function(k){
