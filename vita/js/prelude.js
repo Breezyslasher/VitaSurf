@@ -18321,7 +18321,7 @@ W.HTMLCollection=HTMLCollection;W.NodeList=NodeList;
      'performance queueMicrotask reportError scheduler self setInterval setTimeout '+
      'structuredClone trustedTypes',
     PAGE=Object.create(null),NP=Object.getPrototypeOf(W.navigator),
-    PP=REAL.Performance&&REAL.Performance.prototype;
+    PP=W.performance&&Object.getPrototypeOf(W.performance);
    function drop(){Object.getOwnPropertyNames(W).forEach(function(k){
     if(PAGE[k])try{delete W[k];}catch(e){}});}
    (WEB+' '+OWN).split(' ').forEach(function(k){KEEP[k]=1;});
