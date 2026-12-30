@@ -1,0 +1,173 @@
+diff --git a/quickjs.c b/quickjs.c
+index 2a80d53..3fc464d 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -11976,6 +11976,8 @@ static JSValue js_function_call(JSContext *ctx, JSValueConst this_val,
+                                 int argc, JSValueConst *argv);
+ static bool js_wrong_this(JSContext *ctx, JSValueConst func,
+                           JSValueConst this_val);
++static JSValue js_reflect_apply(JSContext *ctx, JSValueConst this_val,
++                                int argc, JSValueConst *argv);
+ 
+ /* VitaSurf: whether a page's script makes the call being begun, by itself or
+  * through its call(), apply() or Reflect.apply() */
+@@ -11993,6 +11995,7 @@ static bool js_page_calls(JSContext *ctx)
+             return !js_own_code(ctx, p->u.func.function_bytecode);
+         if (p->class_id != JS_CLASS_C_FUNCTION ||
+             (p->u.cfunc.c_function.generic != js_function_call &&
++             p->u.cfunc.c_function.generic != js_reflect_apply &&
+              p->u.cfunc.c_function.generic_magic != js_function_apply))
+             return false;
+     }
+@@ -50862,6 +50865,124 @@ static JSValue *build_arg_list(JSContext *ctx, uint32_t *plen,
+     return tab;
+ }
+ 
++/* the object a chain of prototypes ends in, which is a realm's
++ * Object.prototype for nearly every object there is (VitaSurf) */
++static JSObject *js_chain_end(JSObject *p)
++{
++    while (p->shape->proto)
++        p = p->shape->proto;
++    return p;
++}
++
++/*
++ * VitaSurf: the function a page's call of func on this_val comes to. A
++ * browser has one implementation of an interface's members for every
++ * window, so what a script takes out of a frame's window answers for this
++ * one's objects as this one's own does, and scripts do take them from there,
++ * to have some no other script has changed. Here each window has its own,
++ * which know that window's objects alone: they threw, or gave the frame's
++ * own size, address and times. The call goes to the member of the same name
++ * that the object's own window has. The language's functions are left as
++ * they are: what they make is of their own realm.
++ *
++ * Returns func, or another the object's window holds; not a reference.
++ */
++static JSValueConst js_member_for(JSContext *ctx, JSValueConst func,
++                                  JSValueConst this_val)
++{
++    JSObject *p, *q, *end, *f, *c;
++    JSContext *realm = NULL;
++    JSShapeProperty *prs;
++    JSProperty *pr;
++    JSValueConst v = func;
++    struct list_head *el;
++    char name[80];
++    const uint8_t *s;
++    JSString *str;
++    JSAtom atom;
++    int kind = 0;
++
++    if (JS_VALUE_GET_TAG(this_val) != JS_TAG_OBJECT)
++        return func;
++    p = JS_VALUE_GET_OBJ(this_val);
++    f = JS_VALUE_GET_OBJ(func);
++    if (f->class_id == JS_CLASS_PROXY || f->class_id == JS_CLASS_BOUND_FUNCTION)
++        return func;
++    /* a Storage is one, over an object of its interface */
++    if (p->class_id == JS_CLASS_PROXY) {
++        JSProxyData *d = JS_GetOpaque(this_val, JS_CLASS_PROXY);
++
++        if (!d || JS_VALUE_GET_TAG(d->target) != JS_TAG_OBJECT)
++            return func;
++        p = JS_VALUE_GET_OBJ(d->target);
++    }
++    end = js_chain_end(p);
++    if (likely(end == js_chain_end(f)))
++        return func;
++    list_for_each(el, &ctx->rt->context_list) {
++        JSContext *e = list_entry(el, JSContext, link);
++
++        if (JS_VALUE_GET_TAG(e->class_proto[JS_CLASS_OBJECT]) == JS_TAG_OBJECT &&
++            JS_VALUE_GET_OBJ(e->class_proto[JS_CLASS_OBJECT]) == end)
++            realm = e;
++    }
++    if (!realm || !js_is_own_function(ctx, func) || !js_page_calls(ctx))
++        return func;
++    prs = find_own_property(&pr, f, JS_ATOM_name);
++    if (!prs || (prs->flags & JS_PROP_TMASK) != JS_PROP_NORMAL ||
++        JS_VALUE_GET_TAG(pr->u.value) != JS_TAG_STRING)
++        return func;
++    str = JS_VALUE_GET_STRING(pr->u.value);
++    if (str->is_wide_char || str->len >= sizeof(name))
++        return func;
++    s = str8(str);
++    if (str->len > 4 && (!memcmp(s, "get ", 4) || !memcmp(s, "set ", 4)))
++        kind = s[0] == 'g' ? 1 : 2;
++    memcpy(name, s + (kind ? 4 : 0), str->len - (kind ? 4 : 0));
++    name[str->len - (kind ? 4 : 0)] = '\0';
++    /* nor an interface itself, called or not */
++    if (!strcmp(name, "eval") || !strcmp(name, "constructor") ||
++        (!kind && name[0] >= 'A' && name[0] <= 'Z'))
++        return func;
++    atom = JS_NewAtom(ctx, name);
++    if (atom == JS_ATOM_NULL) {
++        JS_FreeValue(ctx, JS_GetException(ctx));
++        return func;
++    }
++    for (q = p; q && q != end; q = q->shape->proto) {
++        prs = find_own_property(&pr, q, atom);
++        if (!prs)
++            continue;
++        if ((prs->flags & JS_PROP_TMASK) == JS_PROP_AUTOINIT) {
++            if (JS_AutoInitProperty(ctx, q, atom, pr, prs)) {
++                JS_FreeValue(ctx, JS_GetException(ctx));
++                break;
++            }
++            prs = find_own_property(&pr, q, atom);
++            if (!prs)
++                break;
++        }
++        c = NULL;
++        if ((prs->flags & JS_PROP_TMASK) == JS_PROP_GETSET)
++            c = kind == 1 ? pr->u.getset.getter :
++                kind == 2 ? pr->u.getset.setter : NULL;
++        else if ((prs->flags & JS_PROP_TMASK) == JS_PROP_NORMAL && !kind &&
++                 JS_IsFunction(ctx, pr->u.value))
++            c = JS_VALUE_GET_OBJ(pr->u.value);
++        /* an interface's, a window's, or one an object of an interface has
++           itself, as a location does */
++        if (c && js_is_own_function(ctx, JS_MKPTR(JS_TAG_OBJECT, c)) &&
++            (js_is_interface_proto(realm, q) ||
++             q == JS_VALUE_GET_OBJ(realm->global_obj) ||
++             (q == p && q->shape->proto &&
++              js_is_interface_proto(realm, q->shape->proto))))
++            v = JS_MKPTR(JS_TAG_OBJECT, c);
++        break;
++    }
++    JS_FreeAtom(ctx, atom);
++    return v;
++}
++
+ /* magic value: 0 = normal apply, 1 = apply for constructor, 2 =
+    Reflect.apply */
+ static JSValue js_function_apply(JSContext *ctx, JSValueConst this_val,
+@@ -50875,6 +50996,8 @@ static JSValue js_function_apply(JSContext *ctx, JSValueConst this_val,
+         return JS_EXCEPTION;
+     this_arg = argv[0];
+     array_arg = argv[1];
++    if (!(magic & 1))
++        this_val = js_member_for(ctx, this_val, this_arg);
+     if (!(magic & 1) && unlikely(js_wrong_this(ctx, this_val, this_arg)))
+         return js_illegal_invocation(ctx, this_val);
+     if ((JS_VALUE_GET_TAG(array_arg) == JS_TAG_UNDEFINED ||
+@@ -50896,6 +51019,8 @@ static JSValue js_function_apply(JSContext *ctx, JSValueConst this_val,
+ static JSValue js_function_call(JSContext *ctx, JSValueConst this_val,
+                                 int argc, JSValueConst *argv)
+ {
++    if (argc > 0 && JS_IsFunction(ctx, this_val))
++        this_val = js_member_for(ctx, this_val, argv[0]);
+     if (unlikely(js_wrong_this(ctx, this_val,
+                                argc > 0 ? argv[0] : JS_UNDEFINED)))
+         return js_illegal_invocation(ctx, this_val);
+@@ -50916,6 +51041,8 @@ static JSValue js_function_bind(JSContext *ctx, JSValueConst this_val,
+ 
+     if (check_function(ctx, this_val))
+         return JS_EXCEPTION;
++    if (argc > 0)
++        this_val = js_member_for(ctx, this_val, argv[0]);
+ 
+     func_obj = JS_NewObjectProtoClass(ctx, ctx->function_proto,
+                                  JS_CLASS_BOUND_FUNCTION);
