@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>A frame's members called on this window's objects</title></head>
+<body><script>
+/* What a script takes out of a hidden frame's window, to have what no other
+   script has changed, answers for this window's objects as their own does.
+   In Chrome and Firefox every one does. */
+var bad=0,n=0;
+function eq(what,got,want){n++;if(String(got)!==String(want)){bad++;if(bad<40)console.log('FAIL '+what+': got '+got+', want '+want);}}
+function show(f){var v;try{v=f();}catch(e){return 'throws '+e.name;}
+ if(v===null||typeof v!=='object')return typeof v+' '+String(v);
+ return Object.prototype.toString.call(v)+(v===window?' this window':v===w?' the frame':'');}
+var f=document.createElement('iframe');f.style.display='none';document.body.appendChild(f);
+var w=f.contentWindow,F=w.Function.prototype.call,A=w.Reflect.apply;
+var PAIRS={
+ window:[window,w],navigator:[navigator,w.navigator],screen:[screen,w.screen],history:[history,w.history],
+ location:[location,w.location],performance:[performance,w.performance],document:[document,w.document],
+ body:[document.body,w.document.body],html:[document.documentElement,w.document.documentElement],
+ timing:[performance.timing,w.performance.timing],viewport:[visualViewport,w.visualViewport],
+ storage:[localStorage,w.localStorage],crypto:[crypto,w.crypto],selection:[getSelection(),w.getSelection()],
+ mouse:[new MouseEvent('click',{clientX:5,shiftKey:true}),new w.MouseEvent('click')],bar:[menubar,w.menubar],
+ style:[document.body.style,w.document.body.style],classes:[document.body.classList,w.document.body.classList],
+ orientation:[screen.orientation,w.screen.orientation],connection:[navigator.connection,w.navigator.connection],
+ plugins:[navigator.plugins,w.navigator.plugins],url:[new URL('http://a:81/b?c#d'),new w.URL('http://z/')],
+ headers:[new Request('/q',{method:'POST'}),new w.Request('http://z/')],blob:[new Blob(['abc'],{type:'a/b'}),new w.Blob([])]};
+localStorage.setItem('members','1');
+Object.keys(PAIRS).forEach(function(k){
+ var x=PAIRS[k][0],y=PAIRS[k][1],p,seen={};
+ if(!x||!y)return;
+ for(p=y;p&&p!==w.Object.prototype;p=Object.getPrototypeOf(p))Object.getOwnPropertyNames(p).forEach(function(m){
+  var d=Object.getOwnPropertyDescriptor(p,m),own;
+  if(seen[m]||!d||!d.get||/^on|^timeStamp$|^lastModified$|memory/.test(m))return;
+  seen[m]=1;own=show(function(){return x[m];});
+  eq(k+'.'+m,show(function(){return d.get.call(x);}),own);
+  if(k!=='location'||m!=='href')eq(k+'.'+m+' by Reflect.apply',show(function(){return A(d.get,x,[]);}),own);});});
+localStorage.removeItem('members');
+function same(what,f,want){eq(what,show(f),show(function(){return want;}));}
+same('getComputedStyle',function(){return w.getComputedStyle.call(window,document.body).display;},'block');
+same('matchMedia',function(){return w.matchMedia.call(window,'(min-width:'+innerWidth+'px)').matches;},true);
+same('performance.now',function(){return Math.abs(w.Performance.prototype.now.call(performance)-performance.now())<50;},true);
+same('its entries',function(){return w.Performance.prototype.getEntriesByType.call(performance,'navigation')[0].name;},performance.getEntriesByType('navigation')[0].name);
+same('createElement',function(){var e=w.Document.prototype.createElement.call(document,'div');return (e instanceof HTMLDivElement)+' '+(e.ownerDocument===document);},'true true');
+same('createEvent',function(){return w.Document.prototype.createEvent.call(document,'MouseEvents') instanceof MouseEvent;},true);
+same('querySelector',function(){return w.Document.prototype.querySelector.call(document,'body')===document.body;},true);
+same('getContext',function(){return w.HTMLCanvasElement.prototype.getContext.call(document.createElement('canvas'),'2d') instanceof CanvasRenderingContext2D;},true);
+same('a storage',function(){w.Storage.prototype.setItem.call(localStorage,'other','v');var r=localStorage.getItem('other');w.Storage.prototype.removeItem.call(localStorage,'other');return r+localStorage.getItem('other');},'vnull');
+same('bound',function(){return w.Document.prototype.getElementsByTagName.bind(document,'body')()[0]===document.body;},true);
+same('a setter',function(){Object.getOwnPropertyDescriptor(w.Document.prototype,'title').set.call(document,'set');return document.title;},'set');
+same('a listener',function(){var c=0;w.EventTarget.prototype.addEventListener.call(document.body,'zz',function(e){c+=e.currentTarget===document.body?1:10;});document.body.dispatchEvent(new Event('zz'));return c;},1);
+/* the language's own are of the realm they were taken from */
+same('an array it makes',function(){var a=w.Array.prototype.map.call([1],function(x){return x;});return (a instanceof w.Array)+' '+(a instanceof Array);},'true false');
+same('an array of what is none',function(){return w.Array.prototype.slice.call({length:1,0:1}) instanceof w.Array;},true);
+same('a string split',function(){return w.String.prototype.split.call(new String('a b'),' ') instanceof w.Array;},true);
+same('eval',function(){return w.eval.call(window,'this')===w;},true);
+same('a map',function(){return w.Map.prototype.get.call(new Map([[1,2]]),1);},2);
+/* and what is no such object is refused still */
+eq('an object of none',show(function(){return Object.getOwnPropertyDescriptor(w.Navigator.prototype,'userAgent').get.call({});}),'throws TypeError');
+eq('screen for navigator',show(function(){return Object.getOwnPropertyDescriptor(w.Navigator.prototype,'userAgent').get.call(screen);}),'throws TypeError');
+console.log(bad?'FAIL '+bad+' of '+n:'PASS all '+n);
+</script></body></html>

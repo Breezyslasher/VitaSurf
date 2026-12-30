@@ -5629,7 +5629,7 @@ function fetchRun(input,init,resolve,reject){
     over=true;
     resolve(answer(status,lines,url,how,reason,{d:null,s:null,live:live,used:false}));}
    live.add(bytes);
-  },(r.credentials==='omit'?1:r.credentials==='include'?2:0)|(r.mode==='no-cors'?4:0)|
+  },(r.credentials==='omit'?1:r.credentials==='include'?2:0)|(r.mode==='no-cors'?4:0)|(r.mode==='same-origin'?512:0)|
    (r.redirect==='error'?8:r.redirect==='manual'?16:0)|
    (r.cache==='no-store'||r.cache==='reload'?64:r.cache==='no-cache'?128:0));
   if(!id)lost();}
@@ -10703,7 +10703,7 @@ Object.defineProperty(W,'name',{configurable:true,enumerable:true,
  set:function(v){if(NV.__vitaWinName)NV.__vitaWinName(String(v));}});
 (function(s){Object.defineProperty(W,'status',{configurable:true,enumerable:true,
  get:function(){return s;},set:function(v){s=String(v);}});})('');
-W.external={AddSearchProvider:function(){},IsSearchProviderInstalled:function(){return false;}};
+W.external={AddSearchProvider(){},IsSearchProviderInstalled(){}};
 /* about:blank and about:srcdoc have the origin of the page that made
    them, which for a frame is its parent */
 function inheritsOrigin(){
@@ -15005,11 +15005,14 @@ Object.defineProperty(P,'shadowRootCustomElementRegistry',{configurable:true,
  function parseMargin(m){
   /* one to four lengths, as the CSS margin shorthand is written; a
      percentage is of the root's own size, which is the viewport */
-  var parts=String(m==null?'0px':m).trim().split(/\s+/),v=[],i;
-  for(i=0;i<4;i++)v.push(parts[Math.min(i,parts.length-1)]);
-  if(parts.length===2)v=[parts[0],parts[1],parts[0],parts[1]];
-  else if(parts.length===3)v=[parts[0],parts[1],parts[2],parts[1]];
-  return v;}
+  var t=m===undefined?'':String(m).replace(/\/\*[^]*?\*\//g,' ').trim(),
+   parts=t===''?['0px']:t.split(/[ \t\n\r\f]+/),i,p;
+  for(i=0;i<parts.length;i++){
+   p=/^([-+]?(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?)(px|%)$/i.exec(parts[i]);
+   if(!p||i>3||/\.(?:e|$)/i.test(p[1]))throw new REAL.DOMException("Failed to construct 'IntersectionObserver': "+
+    'rootMargin must be specified in pixels or percent.','SyntaxError');
+   parts[i]=(+(+p[1]).toPrecision(6)+0)+p[2].toLowerCase();}
+  return [parts[0],parts[1]||parts[0],parts[2]||parts[0],parts[3]||parts[1]||parts[0]];}
 
  function marginPx(val,of){
   var n=parseFloat(val)||0;
@@ -15121,16 +15124,22 @@ Object.defineProperty(P,'shadowRootCustomElementRegistry',{configurable:true,
  function IntersectionObserver(cb,opts){
   if(typeof cb!=='function')
    throw new TypeError('IntersectionObserver needs a callback');
-  opts=opts||{};
-  var th=thresholds(opts.threshold);
-  this.root=opts.root||null;
-  this.rootMargin=String(opts.rootMargin==null?'0px':opts.rootMargin);
-  this.scrollMargin=String(opts.scrollMargin==null?'0px':opts.scrollMargin);
+  if(opts==null)opts={};
+  else if(typeof opts!=='object'&&typeof opts!=='function')
+   throw new TypeError("Failed to construct 'IntersectionObserver': The provided value is not of type 'IntersectionObserverInit'.");
+  var root=opts.root,margin=parseMargin(opts.rootMargin),th;
+  if(root==null)root=null;
+  else if(!isNode(root)||root.nodeType!==1&&root.nodeType!==9)
+   throw new TypeError("Failed to construct 'IntersectionObserver': Failed to read the 'root' property from 'IntersectionObserverInit': The provided value is not of type '(Document or Element)'.");
+  this.scrollMargin=parseMargin(opts.scrollMargin).join(' ');
+  th=thresholds(opts.threshold);
+  this.root=root;
+  this.rootMargin=margin.join(' ');
   this.thresholds=th;
   this.delay=Number(opts.delay)||0;
   this.trackVisibility=!!opts.trackVisibility;
   this.__cb=cb;this.__targets=[];this.__queue=[];
-  this.__margin=parseMargin(this.rootMargin);
+  this.__margin=margin;
   this.__listed=false;}
  /* the observers that watch something, which the checks walk; one that
     watches nothing is not kept, so a page that makes one for every
@@ -15148,18 +15157,24 @@ Object.defineProperty(P,'shadowRootCustomElementRegistry',{configurable:true,
  var TH=new WeakMap(),ZERO=Object.freeze([0]);
  function thresholds(th){
   var c,v;
-  if(th==null)return ZERO;
-  if(typeof th==='object'){
+  if(th===undefined)return ZERO;
+  if(th!==null&&typeof th==='object'){
    c=TH.get(th);
    if(c&&c.n===th.length&&c.a===th[0]&&c.z===th[th.length-1])return c.v;}
-  v=(typeof th==='number'?[th]:Array.prototype.slice.call(th)).map(Number)
-   .filter(function(n){return n>=0&&n<=1;}).sort(function(a,b){return a-b;});
+  v=(th!==null&&typeof th==='object'&&th[Symbol.iterator]?Array.from(th):[th]).map(Number)
+   .sort(function(a,b){return a-b;});
+  v.forEach(function(n){
+   if(!isFinite(n))throw new TypeError("Failed to construct 'IntersectionObserver': Failed to read the 'threshold' property from 'IntersectionObserverInit': The provided double value is non-finite.");
+   if(n<0||n>1)throw new RangeError("Failed to construct 'IntersectionObserver': Threshold values must be numbers between 0 and 1");});
   v=v.length?Object.freeze(v):ZERO;
-  if(typeof th==='object')TH.set(th,{n:th.length,a:th[0],z:th[th.length-1],v:v});
+  if(th!==null&&typeof th==='object')TH.set(th,{n:th.length,a:th[0],z:th[th.length-1],v:v});
   return v;}
 
+ function observed(how,el){
+  if(!isNode(el)||el.nodeType!==1)
+   throw new TypeError("Failed to execute '"+how+"' on 'IntersectionObserver': parameter 1 is not of type 'Element'.");}
  IntersectionObserver.prototype.observe=function(el){
-  if(!el||el.nodeType!==1)return;
+  observed('observe',el);
   for(var i=0;i<this.__targets.length;i++)
    if(this.__targets[i].el===el)return;
   this.__targets.push({el:el,step:-1,hit:null});
@@ -15176,6 +15191,7 @@ Object.defineProperty(P,'shadowRootCustomElementRegistry',{configurable:true,
   setTimeout(first,0);};
 
  IntersectionObserver.prototype.unobserve=function(el){
+  observed('unobserve',el);
   for(var i=0;i<this.__targets.length;i++){
    if(this.__targets[i].el===el){this.__targets.splice(i,1);unlist(this);return;}}};
 
