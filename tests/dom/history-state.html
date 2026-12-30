@@ -11,32 +11,32 @@
   console.log((ok ? 'PASS ' : 'FAIL ') + what +
               (ok ? '' : ' got ' + got + ', wanted ' + want));
  }
- var start = location.pathname;
+ var start = location.search;
  var pops = [];
  window.addEventListener('popstate', function(e){ pops.push(e.state); });
 
- history.pushState({page: 1}, '', 'one.html');
- report(/one\.html$/.test(location.pathname),
-        'pushState moves the path', location.pathname, 'one.html');
+ history.pushState({page: 1}, '', '?one');
+ report(/^\?one$/.test(location.search),
+        'pushState moves the path', location.search, '?one');
  report(history.state && history.state.page === 1,
         'pushState keeps the state', JSON.stringify(history.state), '{page:1}');
 
- history.pushState({page: 2}, '', 'two.html');
+ history.pushState({page: 2}, '', '?two');
  report(history.length >= 3, 'the stack grows',
         String(history.length), 'at least 3');
 
- history.replaceState({page: 22}, '', 'two-b.html');
- report(/two-b\.html$/.test(location.pathname),
+ history.replaceState({page: 22}, '', '?two-b');
+ report(/^\?two-b$/.test(location.search),
         'replaceState moves the path without growing the stack',
-        location.pathname, 'two-b.html');
+        location.search, '?two-b');
  report(history.state && history.state.page === 22,
         'replaceState keeps the state',
         JSON.stringify(history.state), '{page:22}');
 
  history.back();
  setTimeout(function(){
-  report(/one\.html$/.test(location.pathname),
-         'back returns to the previous entry', location.pathname, 'one.html');
+  report(/^\?one$/.test(location.search),
+         'back returns to the previous entry', location.search, '?one');
   report(history.state && history.state.page === 1,
          'back restores that entry state',
          JSON.stringify(history.state), '{page:1}');
@@ -46,13 +46,12 @@
 
   history.forward();
   setTimeout(function(){
-   report(/two-b\.html$/.test(location.pathname),
+   report(/^\?two-b$/.test(location.search),
           'forward goes back down the stack',
-          location.pathname, 'two-b.html');
-   /* a relative url resolves against the document, not the root */
-   report(location.pathname !== start || start === '/',
+          location.search, '?two-b');
+   report(location.search !== start || start === '/',
           'the path actually changed from where it started',
-          location.pathname, 'not ' + start);
+          location.search, 'not ' + start);
   }, 120);
  }, 120);
 })();

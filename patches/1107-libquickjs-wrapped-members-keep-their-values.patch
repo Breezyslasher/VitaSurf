@@ -1,0 +1,50 @@
+diff --git a/quickjs.c b/quickjs.c
+index 805bcb0..2a80d53 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -11046,6 +11046,30 @@ static int __exception JS_GetOwnPropertyNamesInternal(JSContext *ctx,
+         rqsort(tab_atom, num_keys_count, sizeof(tab_atom[0]), num_keys_cmp,
+                ctx);
+     }
++    /* the numbers a list of the platform's has are the list's, and none is on
++       its interface's prototype, where the browser keeps getters for them
++       (VitaSurf) */
++    if (num_keys_count != 0 && js_is_interface_proto(ctx, p)) {
++        uint32_t n = 0, k;
++
++        for (k = 0; k < atom_count; k++) {
++            if (k < num_keys_count) {
++                JSProperty *pr;
++
++                prs = find_own_property(&pr, p, tab_atom[k].atom);
++                if (prs && (prs->flags & JS_PROP_TMASK) == JS_PROP_GETSET &&
++                    pr->u.getset.getter &&
++                    js_is_own_function(ctx, JS_MKPTR(JS_TAG_OBJECT,
++                                                     pr->u.getset.getter))) {
++                    JS_FreeAtom(ctx, tab_atom[k].atom);
++                    continue;
++                }
++            }
++            tab_atom[n++] = tab_atom[k];
++        }
++        num_keys_count -= atom_count - n;
++        atom_count = n;
++    }
+     if (str_keys_count > 1 && js_is_interface_proto(ctx, p) &&
+         js_order_interface_names(ctx, p, flags, tab_atom + num_keys_count,
+                                  str_keys_count)) {
+@@ -13068,7 +13092,13 @@ int JS_DefineProperty(JSContext *ctx, JSValueConst this_obj,
+                         js_dup(getter);
+                     pr->u.getset.getter = new_getter;
+                 }
+-                if (flags & JS_PROP_HAS_SET) {
++                /* the setter the browser writes a read-only attribute through
++                   is not in the descriptor a page took, and stays when the
++                   page defines it again with none (VitaSurf) */
++                if ((flags & JS_PROP_HAS_SET) &&
++                    !(new_setter == NULL && pr->u.getset.setter != NULL &&
++                      js_is_own_setter(pr->u.getset.setter) &&
++                      js_page_runs(ctx, true))) {
+                     if (pr->u.getset.setter)
+                         JS_FreeValue(ctx, JS_MKPTR(JS_TAG_OBJECT, pr->u.getset.setter));
+                     if (new_setter)

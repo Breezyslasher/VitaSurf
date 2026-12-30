@@ -156,7 +156,7 @@ function sources(text){
 }
 function get(url){
  var p;
- try { url = new REAL.URL(url, D.baseURI).href; } catch (e) { return Promise.reject(e); }
+ try { url = new REAL.URL(url, D ? D.baseURI : W.location.href).href; } catch (e) { return Promise.reject(e); }
  if (!/^data:/i.test(url) && !NV.__vitaPolicy('font', url, null)) return Promise.reject(url);
  /* asked about as a font already, not as something a script connects to */
  NV.__vitaOwnCode(true);
@@ -232,7 +232,8 @@ Object.keys(DESC).forEach(function(k){
   if (s.given) { take(this); give(this); }
  });
 });
-Object.defineProperty(FontFace.prototype, 'width', Object.getOwnPropertyDescriptor(FontFace.prototype, 'stretch'));
+Object.defineProperty(FontFace.prototype, 'width', { configurable: true, enumerable: true,
+ get: function(){ return this.stretch; }, set: function(v){ this.stretch = v; } });
 attribute(FontFace, 'status', function(){ var s = own(this); if (s.key !== undefined) refresh(); return s.status; });
 attribute(FontFace, 'loaded', function(){ return own(this).loaded; });
 method(FontFace, 'load', { load: function(){
@@ -314,9 +315,13 @@ function settle(){
 function check(){
  var a, b;
  waiting = false;
- refresh();
  want();
- if (pending.size || D.readyState === 'loading' || !NV.__vitaFonts(CALM)) {
+ /* the faces are listed once the page is quiet: listing them goes through
+    every rule of its sheets, 15 ms of the Vita's on YouTube, and a face that
+    comes meanwhile is told of (__vitaFontsChanged) */
+ a = (!D || D.readyState !== 'loading') && NV.__vitaFonts(CALM);
+ if (a) refresh();
+ if (!a || pending.size) {
   if (!waiting) { waiting = true; setTimeout(check, 100); }
   return;
  }
@@ -335,7 +340,7 @@ function want(){
  });
 }
 NV.__vitaFontsChanged = function(){ refresh(); settle(); };
-if (D.readyState !== 'complete') W.addEventListener('load', settle, { once: true });
+if (D && D.readyState !== 'complete') W.addEventListener('load', settle, { once: true });
 
 /* the font shorthand: [style, weight, stretch, families] or null */
 var GENERIC = /^(?:serif|sans-serif|monospace|cursive|fantasy|system-ui|ui-(?:sans-serif|serif|monospace|rounded)|math|emoji|fangsong)$/;

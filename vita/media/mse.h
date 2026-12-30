@@ -114,7 +114,17 @@ struct mse_cursor {
 	/* the configuration of the last frame taken, or the one the player
 	 * opened with: a reference */
 	const struct media_track_info *cfg;
+	/* when video is decoded inside the CDM: the last frame's encryption
+	 * details and the subsamples copied for its decoder */
+	bool cdm_encrypted;
+	struct media_crypt cdm_crypt;
+	uint8_t cdm_iv[16];
+	uint8_t cdm_iv_size;
+	uint16_t cdm_n_subs;
+	uint8_t *cdm_subs;
+	uint32_t cdm_subs_cap;
 };
+void mse_cursor_clear(struct mse_cursor *cur);
 
 /**
  * The tracks to play, once every buffer has had its first
@@ -182,5 +192,14 @@ typedef bool (*mse_decrypt_fn)(void *ctx, const struct media_crypt *crypt,
 			       const uint8_t *subs, uint32_t n_subs,
 			       int64_t timestamp);
 void mse_set_decryptor(struct mse_source *s, mse_decrypt_fn fn, void *ctx);
+
+/** Decode video frames inside a Widevine instance (0 returns to player
+ * decoding). */
+void mse_set_cdm_decoder(struct mse_source *s, int mk);
+int mse_cdm_handle(struct mse_source *s);
+
+typedef bool (*mse_key_check_fn)(void *ctx, const uint8_t kid[16]);
+void mse_set_key_checker(struct mse_source *s, mse_key_check_fn fn,
+			 void *ctx);
 
 #endif

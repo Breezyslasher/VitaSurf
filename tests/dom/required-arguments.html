@@ -1,0 +1,80 @@
+<!doctype html><meta charset="utf-8"><title>Missing arguments</title>
+<body><script>
+/* What a method called with too few arguments does: a TypeError for most, a
+   rejected promise for one returning a promise. The answers are Chrome's. */
+function t(name, got, want) {
+  console.log((got === want ? 'PASS ' : 'FAIL ') + name + (got === want ? '' : ': ' + got + ', not ' + want));
+}
+function how(f) {
+  try {
+    var r = f();
+    if (r && typeof r.then === 'function') { r.then(function () {}, function () {}); return 'promise'; }
+    return 'fine';
+  } catch (e) { return e instanceof TypeError ? 'TypeError' : e.name; }
+}
+var div = document.createElement('div'), xhr = new XMLHttpRequest(), h = new Headers();
+document.body.appendChild(div);
+var throwing = {
+  'document.createElement': function () { document.createElement(); },
+  'document.createElementNS one': function () { document.createElementNS(null); },
+  'document.createTextNode': function () { document.createTextNode(); },
+  'document.getElementById': function () { document.getElementById(); },
+  'document.querySelector': function () { document.querySelector(); },
+  'document.createEvent': function () { document.createEvent(); },
+  'document.importNode': function () { document.importNode(); },
+  'appendChild': function () { div.appendChild(); },
+  'insertBefore one': function () { div.insertBefore(document.createTextNode('')); },
+  'removeChild': function () { div.removeChild(); },
+  'contains': function () { div.contains(); },
+  'setAttribute one': function () { div.setAttribute('a'); },
+  'getAttribute': function () { div.getAttribute(); },
+  'closest': function () { div.closest(); },
+  'matches': function () { div.matches(); },
+  'insertAdjacentHTML one': function () { div.insertAdjacentHTML('beforeend'); },
+  'dispatchEvent': function () { div.dispatchEvent(); },
+  'addEventListener one': function () { div.addEventListener('x'); },
+  'removeEventListener one': function () { div.removeEventListener('x'); },
+  'classList.contains': function () { div.classList.contains(); },
+  'classList.toggle': function () { div.classList.toggle(); },
+  'xhr.open one': function () { xhr.open('GET'); },
+  'xhr.setRequestHeader one': function () { xhr.setRequestHeader('a'); },
+  'headers.append one': function () { h.append('a'); },
+  'headers.get': function () { h.get(); },
+  'URLSearchParams get': function () { new URLSearchParams('').get(); },
+  'getItem': function () { localStorage.getItem(); },
+  'getComputedStyle': function () { getComputedStyle(); },
+  'atob': function () { atob(); },
+  'matchMedia': function () { matchMedia(); },
+  'requestAnimationFrame': function () { requestAnimationFrame(); },
+  'history.pushState': function () { history.pushState(); },
+  'getRandomValues': function () { crypto.getRandomValues(); }
+};
+var k;
+for (k in throwing) t(k, how(throwing[k]), 'TypeError');
+var fine = {
+  'none needed: cloneNode': function () { div.cloneNode(); },
+  'none needed: document.cloneNode': function () { document.cloneNode(); },
+  'none needed: getRootNode': function () { div.getRootNode(); },
+  'none needed: classList.add': function () { div.classList.add(); },
+  'none needed: append': function () { div.append(); },
+  'none needed: scrollTo': function () { window.scrollTo(); div.scrollTo(); },
+  'none needed: clearTimeout': function () { clearTimeout(); },
+  'none needed: captureEvents': function () { window.captureEvents(); document.releaseEvents(); },
+  'none needed: createComment\'s null': function () { document.createComment(undefined); },
+  'none needed: a missing listener': function () { div.addEventListener('x', undefined); },
+  'language: parseInt': function () { parseInt(); },
+  'language: isNaN': function () { isNaN(); },
+  'language: encodeURIComponent': function () { encodeURIComponent(); },
+  'language: array': function () { [1].map(function () {}); [].indexOf(); 'a'.replace(); Object.keys({}); }
+};
+for (k in fine) t(k, how(fine[k]), 'fine');
+t('a promise: fetch', how(function () { return fetch(); }), 'promise');
+t('a promise: decode', how(function () { return new Response('a').text(); }), 'promise');
+/* one more or an undefined one is an argument */
+t('an undefined argument counts', how(function () { document.getElementById(undefined); }), 'fine');
+t('through call', how(function () { Document.prototype.getElementById.call(document); }), 'TypeError');
+t('through apply', how(function () { document.getElementById.apply(document, []); }), 'TypeError');
+t('through bind', how(function () { document.getElementById.bind(document)(); }), 'TypeError');
+t('through bind with one', how(function () { document.getElementById.bind(document, 'a')(); }), 'fine');
+t('called by the language', how(function () { ['a'].forEach(document.getElementById, document); }), 'fine');
+</script>

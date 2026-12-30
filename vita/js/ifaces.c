@@ -441,7 +441,7 @@ static void enumerate_members(JSContext *ctx, JSValueConst o, bool statics)
 			JS_FreeValue(ctx, JS_GetException(ctx));
 			continue;
 		}
-		skip = name[0] == '_' || strcmp(name, "constructor") == 0 ||
+		skip = name[0] == '_' || name[0] == '\002' || strcmp(name, "constructor") == 0 ||
 			(statics && (strcmp(name, "length") == 0 ||
 				     strcmp(name, "name") == 0 ||
 				     strcmp(name, "prototype") == 0 ||
@@ -513,7 +513,7 @@ static const char member_lengths[] =
 	"createNodeIterator:1 createTreeWalker:1 execCommand:1 "
 	"getElementsByClassName:1 getElementsByName:1 "
 	"getElementsByTagName:1 getElementsByTagNameNS:2 importNode:1 "
-	"queryCommandIndeterm:1\n"
+	"queryCommandIndeterm:1 cloneNode:0 getRootNode:0\n"
 	"DocumentType remove:0\n"
 	"Element attachShadow:1 getElementsByClassName:1 "
 	"getElementsByTagName:1 getElementsByTagNameNS:2 getHTML:0 "
@@ -614,10 +614,46 @@ static const char member_lengths[] =
 	"XMLHttpRequest open:2 send:0\n"
 	"XPathEvaluator createExpression:1 evaluate:2\n"
 	"XPathExpression evaluate:1\n"
-	"window .clearInterval:0 .clearTimeout:0 .fetchLater:1 .find:0 "
+	"window .captureEvents:0 .releaseEvents:0 .clearInterval:0 .clearTimeout:0 .fetchLater:1 .find:0 "
 	".moveBy:2 .moveTo:2 .open:0 .postMessage:1 .requestIdleCallback:1 "
 	".resizeBy:2 .resizeTo:2 .scroll:0 .scrollBy:0 .scrollTo:0 "
 	".setInterval:1 .setTimeout:1\n";
+
+/*
+ * The members that take too few arguments without a TypeError (VitaSurf): an
+ * operation that gives a promise rejects it, which each does for itself, and
+ * the window has the language's functions too. In the order of their names.
+ */
+static const char lenient_members[] =
+	"AudioContext setSinkId\n"
+	"BaseAudioContext decodeAudioData\n"
+	"CSSStyleSheet replace\n"
+	"Cache add addAll delete match put\n"
+	"CacheStorage delete has match open\n"
+	"Clipboard write writeText\n"
+	"ClipboardItem getType\n"
+	"CookieStore delete set\n"
+	"CredentialsContainer store\n"
+	"CustomElementRegistry whenDefined\n"
+	"FontFaceSet load\n"
+	"HTMLMediaElement setMediaKeys\n"
+	"LockManager request\n"
+	"MediaCapabilities decodingInfo encodingInfo\n"
+	"MediaKeySession generateRequest load update\n"
+	"MediaKeys setServerCertificate\n"
+	"Navigator requestMediaKeySystemAccess\n"
+	"OfflineAudioContext suspend\n"
+	"Permissions query\n"
+	"ReadableStream pipeTo\n"
+	"ReadableStreamBYOBReader read\n"
+	"Scheduler postTask\n"
+	"ScreenOrientation lock\n"
+	"SubtleCrypto decrypt deriveBits deriveKey digest encrypt "
+	"exportKey generateKey importKey sign unwrapKey verify wrapKey\n"
+	"Worklet addModule\n"
+	"window fetch createImageBitmap decodeURI decodeURIComponent "
+	"encodeURI encodeURIComponent escape eval isFinite isNaN "
+	"parseFloat parseInt unescape\n";
 
 /* a line's member of o: its function is given the length it has */
 static void set_member_length(struct shape_state *s, JSValueConst o,
@@ -643,29 +679,33 @@ static void set_member_length(struct shape_state *s, JSValueConst o,
 	JS_FreeValue(ctx, d.value);
 }
 
-/* the line for an interface, or NULL: the lines are in the order of their
- * names, and found by halves */
-static const char *lengths_line(const char *name)
+/* a list's line for an interface, after its name, or NULL: the lines are in
+ * the order of their names, and found by halves */
+struct lines {
+	const char *text;
+	const char *line[256];
+	int n;
+};
+
+static const char *line_of(struct lines *t, const char *name)
 {
-	static const char *line[256];
-	static int lines;
 	int lo = 0, hi;
 
-	if (lines == 0) {
-		const char *l = member_lengths;
+	if (t->n == 0) {
+		const char *l = t->text;
 
-		while (*l != '\0' && lines < 256) {
-			line[lines++] = l;
+		while (*l != '\0' && t->n < 256) {
+			t->line[t->n++] = l;
 			l = strchr(l, '\n') + 1;
 		}
 	}
-	for (hi = lines; lo < hi;) {
+	for (hi = t->n; lo < hi;) {
 		int mid = (lo + hi) / 2;
-		size_t n = strcspn(line[mid], " ");
-		int c = strncmp(name, line[mid], n);
+		size_t n = strcspn(t->line[mid], " ");
+		int c = strncmp(name, t->line[mid], n);
 
 		if (c == 0 && name[n] == '\0')
-			return line[mid] + n;
+			return t->line[mid] + n;
 		if (c < 0)
 			hi = mid;
 		else
@@ -674,12 +714,32 @@ static const char *lengths_line(const char *name)
 	return NULL;
 }
 
+/* the lenient members of an interface, or of the window */
+static void let_be(struct shape_state *s, const char *name, JSValueConst f,
+		   JSValueConst proto)
+{
+	static struct lines lenient = { .text = lenient_members };
+	const char *c = line_of(&lenient, name);
+
+	while (c != NULL && *c == ' ') {
+		const char *w = c + 1;
+		bool stat = *w == '.';
+		size_t n = strcspn(w, " \n");
+		JSAtom k = JS_NewAtomLen(s->ctx, w + stat, n - stat);
+
+		JS_RequireArgsOf(s->ctx, stat ? f : proto, k, 0);
+		JS_FreeAtom(s->ctx, k);
+		c = w + n;
+	}
+}
+
 /* the lengths of an interface's operations, f being the interface object
  * and proto its prototype, or both the window */
 static void set_lengths(struct shape_state *s, const char *name,
 			JSValueConst f, JSValueConst proto)
 {
-	const char *c = lengths_line(name);
+	static struct lines lengths = { .text = member_lengths };
+	const char *c = line_of(&lengths, name);
 
 	while (c != NULL && *c == ' ') {
 		const char *w = c + 1, *colon = strchr(w, ':');
@@ -786,9 +846,30 @@ static void shape_row(struct shape_state *s, int ri)
 			    k == s->a_prototype || skip_static(ctx, k)) {
 				continue;
 			}
-			if (get_own(ctx, &d, C, k) > 0) {
-				define_desc(ctx, F, k, &d);
+			if (get_own(ctx, &d, C, k) <= 0) {
+				continue;
 			}
+			/* its parent's own is the parent's: the node
+			 * interfaces are made with one set of statics. One
+			 * of its own under the same name is its own
+			 * (DOMMatrix.fromMatrix makes a DOMMatrix, and gave
+			 * the read-only kind its parent's does) */
+			if (JS_IsObject(pF) && !(d.flags & JS_PROP_GETSET)) {
+				JSValue was = JS_GetProperty(ctx, pF, k);
+				bool one = same(was, d.value);
+
+				JS_FreeValue(ctx, was);
+				if (one) {
+					JS_FreeValue(ctx, d.value);
+					continue;
+				}
+			} else if (JS_IsObject(pF) &&
+				   JS_HasProperty(ctx, pF, k) > 0) {
+				JS_FreeValue(ctx, d.getter);
+				JS_FreeValue(ctx, d.setter);
+				continue;
+			}
+			define_desc(ctx, F, k, &d);
 		}
 		if (tab != NULL) {
 			JS_FreePropertyEnum(ctx, tab, n);
@@ -863,9 +944,10 @@ static void shape_row(struct shape_state *s, int ri)
 	{
 		JSValue FP = get_str(ctx, F, "prototype");
 
+		set_lengths(s, r->name, F, FP);
 		enumerate_members(ctx, FP, false);
 		enumerate_members(ctx, F, true);
-		set_lengths(s, r->name, F, FP);
+		let_be(s, r->name, F, FP);
 		JS_FreeValue(ctx, FP);
 	}
 	define_value(ctx, s->win, a_self, JS_DupValue(ctx, F),
@@ -1062,8 +1144,9 @@ static JSValue win_shape_interfaces(JSContext *ctx, JSValueConst this_val,
 		}
 		free(take);
 		/* the window's own operations and accessors */
-		JS_NameMembers(ctx, s.win, true);
 		set_lengths(&s, "window", s.win, s.win);
+		JS_NameMembers(ctx, s.win, true);
+		let_be(&s, "window", s.win, s.win);
 	}
 out:
 	JS_FreeAtom(ctx, s.a_length);
@@ -1613,6 +1696,61 @@ static JSValue win_copy_props(JSContext *ctx, JSValueConst this_val,
 	return JS_TRUE;
 }
 
+/*
+ * __vitaMembers(o, lengths, global): make the functions o holds what an
+ * interface's are, for an object that is no interface's: console, CSS, Intl's
+ * constructors, WebAssembly. lengths names those whose own count is not what a
+ * browser says; with global, a name beginning with a capital is a constructor
+ * and left one. None is made to need its arguments: these check their own.
+ */
+static JSValue win_members(JSContext *ctx, JSValueConst this_val,
+			   int argc, JSValueConst *argv)
+{
+	struct shape_state s;
+	JSPropertyEnum *tab = NULL;
+	uint32_t n = 0, i;
+
+	(void)this_val;
+	if (argc < 1 || !JS_IsObject(argv[0])) {
+		return JS_UNDEFINED;
+	}
+	memset(&s, 0, sizeof(s));
+	s.ctx = ctx;
+	JS_NameMembers(ctx, argv[0], argc > 2 && JS_ToBool(ctx, argv[2]) > 0);
+	if (JS_GetOwnPropertyNames(ctx, &tab, &n, argv[0], JS_GPN_STRING_MASK |
+				   JS_GPN_SYMBOL_MASK) < 0) {
+		return JS_EXCEPTION;
+	}
+	for (i = 0; i < n; i++) {
+		JS_RequireArgsOf(ctx, argv[0], tab[i].atom, 0);
+	}
+	JS_FreePropertyEnum(ctx, tab, n);
+	if (argc < 2 || !JS_IsObject(argv[1])) {
+		return JS_UNDEFINED;
+	}
+	if (JS_GetOwnPropertyNames(ctx, &tab, &n, argv[1],
+				   JS_GPN_STRING_MASK) < 0) {
+		return JS_EXCEPTION;
+	}
+	s.a_length = JS_NewAtom(ctx, "length");
+	for (i = 0; i < n; i++) {
+		JSValue v = JS_GetProperty(ctx, argv[1], tab[i].atom);
+		size_t len;
+		const char *name = JS_AtomToCStringLen(ctx, &len, tab[i].atom);
+		int32_t want = 0;
+
+		swallow(ctx, JS_ToInt32(ctx, &want, v));
+		JS_FreeValue(ctx, v);
+		if (name != NULL) {
+			set_member_length(&s, argv[0], name, len, want);
+			JS_FreeCString(ctx, name);
+		}
+	}
+	JS_FreeAtom(ctx, s.a_length);
+	JS_FreePropertyEnum(ctx, tab, n);
+	return JS_UNDEFINED;
+}
+
 void ifaces_register(JSContext *ctx, JSValueConst obj)
 {
 	JS_SetPropertyStr(ctx, obj, "__vitaShapeInterfaces",
@@ -1627,4 +1765,7 @@ void ifaces_register(JSContext *ctx, JSValueConst obj)
 	JS_SetPropertyStr(ctx, obj, "__vitaCopyProps",
 			  JS_NewCFunction(ctx, win_copy_props,
 					  "__vitaCopyProps", 2));
+	JS_SetPropertyStr(ctx, obj, "__vitaMembers",
+			  JS_NewCFunction(ctx, win_members,
+					  "__vitaMembers", 3));
 }

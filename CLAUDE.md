@@ -79,7 +79,7 @@ vita/cdm         content decryption module loader and fetcher
 vita/vproc       virtual filesystem behind the Linux file calls
 resources/       NetSurf resources, cacert.pem, Choices, font, Intl pack
 tests/           test pages, servers and native tests; tests/harness builds nsmonkey
-docs/            benchmarks and the notes above
+docs/            benchmarks (newest run first; older in benchmarks-history.md) and the notes above
 ```
 
 ## Build

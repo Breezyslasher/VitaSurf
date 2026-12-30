@@ -27,7 +27,7 @@
 (function(){
 'use strict';
 var W=window;
-var ROWS='EventTarget<Object Node<EventTarget Element<Node HTMLElement<Element HTMLMediaElement<HTMLElement CharacterData<Node Text<CharacterData CDATASection<Text Comment<CharacterData Document<Node DocumentFragment<Node DocumentType<Node HTMLAnchorElement<HTMLElement HTMLAreaElement<HTMLElement HTMLAudioElement<HTMLMediaElement HTMLBRElement<HTMLElement HTMLBaseElement<HTMLElement HTMLBodyElement<HTMLElement HTMLButtonElement<HTMLElement HTMLCanvasElement<HTMLElement HTMLDListElement<HTMLElement HTMLDataElement<HTMLElement HTMLDataListElement<HTMLElement HTMLDetailsElement<HTMLElement HTMLDialogElement<HTMLElement HTMLDirectoryElement<HTMLElement HTMLDivElement<HTMLElement HTMLEmbedElement<HTMLElement HTMLFieldSetElement<HTMLElement HTMLFontElement<HTMLElement HTMLFormElement<HTMLElement HTMLFrameElement<HTMLElement HTMLFrameSetElement<HTMLElement HTMLHRElement<HTMLElement HTMLHeadElement<HTMLElement HTMLHeadingElement<HTMLElement HTMLHtmlElement<HTMLElement HTMLIFrameElement<HTMLElement HTMLImageElement<HTMLElement HTMLInputElement<HTMLElement HTMLLIElement<HTMLElement HTMLLabelElement<HTMLElement HTMLLegendElement<HTMLElement HTMLLinkElement<HTMLElement HTMLMapElement<HTMLElement HTMLMarqueeElement<HTMLElement HTMLMenuElement<HTMLElement HTMLMetaElement<HTMLElement HTMLMeterElement<HTMLElement HTMLModElement<HTMLElement HTMLOListElement<HTMLElement HTMLObjectElement<HTMLElement HTMLOptGroupElement<HTMLElement HTMLOptionElement<HTMLElement HTMLOutputElement<HTMLElement HTMLParagraphElement<HTMLElement HTMLParamElement<HTMLElement HTMLPictureElement<HTMLElement HTMLPreElement<HTMLElement HTMLProgressElement<HTMLElement HTMLQuoteElement<HTMLElement HTMLScriptElement<HTMLElement HTMLSelectElement<HTMLElement HTMLSlotElement<HTMLElement HTMLSourceElement<HTMLElement HTMLSpanElement<HTMLElement HTMLStyleElement<HTMLElement HTMLTableCaptionElement<HTMLElement HTMLTableCellElement<HTMLElement HTMLTableColElement<HTMLElement HTMLTableElement<HTMLElement HTMLTableRowElement<HTMLElement HTMLTableSectionElement<HTMLElement HTMLTemplateElement<HTMLElement HTMLTextAreaElement<HTMLElement HTMLTimeElement<HTMLElement HTMLTitleElement<HTMLElement HTMLTrackElement<HTMLElement HTMLUListElement<HTMLElement HTMLUnknownElement<HTMLElement HTMLVideoElement<HTMLMediaElement ProcessingInstruction<CharacterData SVGElement<Element SVGGraphicsElement<SVGElement SVGSVGElement<SVGGraphicsElement SVGAElement<SVGGraphicsElement SVGAnimationElement<SVGElement SVGClipPathElement<SVGElement SVGComponentTransferFunctionElement<SVGElement SVGDefsElement<SVGGraphicsElement SVGDescElement<SVGElement SVGFEBlendElement<SVGElement SVGFEColorMatrixElement<SVGElement SVGFEComponentTransferElement<SVGElement SVGFECompositeElement<SVGElement SVGFEConvolveMatrixElement<SVGElement SVGFEDiffuseLightingElement<SVGElement SVGFEDisplacementMapElement<SVGElement SVGFEDistantLightElement<SVGElement SVGFEDropShadowElement<SVGElement SVGFEFloodElement<SVGElement SVGFEFuncAElement<SVGComponentTransferFunctionElement SVGFEFuncBElement<SVGComponentTransferFunctionElement SVGFEFuncGElement<SVGComponentTransferFunctionElement SVGFEFuncRElement<SVGComponentTransferFunctionElement SVGFEGaussianBlurElement<SVGElement SVGFEImageElement<SVGElement SVGFEMergeElement<SVGElement SVGFEMergeNodeElement<SVGElement SVGFEMorphologyElement<SVGElement SVGFEOffsetElement<SVGElement SVGFEPointLightElement<SVGElement SVGFESpecularLightingElement<SVGElement SVGFESpotLightElement<SVGElement SVGFETileElement<SVGElement SVGFETurbulenceElement<SVGElement SVGFilterElement<SVGElement SVGForeignObjectElement<SVGGraphicsElement SVGGElement<SVGGraphicsElement SVGGeometryElement<SVGGraphicsElement SVGGradientElement<SVGElement SVGImageElement<SVGGraphicsElement SVGLineElement<SVGGeometryElement SVGLinearGradientElement<SVGGradientElement SVGMPathElement<SVGElement SVGMarkerElement<SVGElement SVGMaskElement<SVGElement SVGMetadataElement<SVGElement SVGPathElement<SVGGeometryElement SVGPatternElement<SVGElement SVGPolygonElement<SVGGeometryElement SVGPolylineElement<SVGGeometryElement SVGRadialGradientElement<SVGGradientElement SVGRectElement<SVGGeometryElement SVGScriptElement<SVGElement SVGSetElement<SVGAnimationElement SVGStopElement<SVGElement SVGStyleElement<SVGElement SVGSwitchElement<SVGGraphicsElement SVGSymbolElement<SVGElement SVGTextContentElement<SVGGraphicsElement SVGTextPathElement<SVGTextContentElement SVGTextPositioningElement<SVGTextContentElement SVGTitleElement<SVGElement SVGUseElement<SVGGraphicsElement SVGViewElement<SVGElement SVGAnimateElement<SVGAnimationElement SVGAnimateMotionElement<SVGAnimationElement SVGAnimateTransformElement<SVGAnimationElement SVGCircleElement<SVGGeometryElement SVGEllipseElement<SVGGeometryElement SVGTSpanElement<SVGTextPositioningElement SVGTextElement<SVGTextPositioningElement ShadowRoot<DocumentFragment'.split(' ').map(function(r){return r.split('<');});
+var ROWS='EventTarget<Object Node<EventTarget Element<Node HTMLElement<Element HTMLMediaElement<HTMLElement CharacterData<Node Text<CharacterData CDATASection<Text Comment<CharacterData Document<Node DocumentFragment<Node DocumentType<Node HTMLAnchorElement<HTMLElement HTMLAreaElement<HTMLElement HTMLAudioElement<HTMLMediaElement HTMLBRElement<HTMLElement HTMLBaseElement<HTMLElement HTMLBodyElement<HTMLElement HTMLButtonElement<HTMLElement HTMLCanvasElement<HTMLElement HTMLDListElement<HTMLElement HTMLDataElement<HTMLElement HTMLDataListElement<HTMLElement HTMLDetailsElement<HTMLElement HTMLDialogElement<HTMLElement HTMLDirectoryElement<HTMLElement HTMLDivElement<HTMLElement HTMLEmbedElement<HTMLElement HTMLFieldSetElement<HTMLElement HTMLFontElement<HTMLElement HTMLFormElement<HTMLElement HTMLFrameElement<HTMLElement HTMLFrameSetElement<HTMLElement HTMLHRElement<HTMLElement HTMLHeadElement<HTMLElement HTMLHeadingElement<HTMLElement HTMLHtmlElement<HTMLElement HTMLIFrameElement<HTMLElement HTMLImageElement<HTMLElement HTMLInputElement<HTMLElement HTMLLIElement<HTMLElement HTMLLabelElement<HTMLElement HTMLLegendElement<HTMLElement HTMLLinkElement<HTMLElement HTMLMapElement<HTMLElement HTMLMarqueeElement<HTMLElement HTMLMenuElement<HTMLElement HTMLMetaElement<HTMLElement HTMLMeterElement<HTMLElement HTMLModElement<HTMLElement HTMLOListElement<HTMLElement HTMLObjectElement<HTMLElement HTMLOptGroupElement<HTMLElement HTMLOptionElement<HTMLElement HTMLOutputElement<HTMLElement HTMLParagraphElement<HTMLElement HTMLParamElement<HTMLElement HTMLPictureElement<HTMLElement HTMLPreElement<HTMLElement HTMLProgressElement<HTMLElement HTMLQuoteElement<HTMLElement HTMLScriptElement<HTMLElement HTMLSelectElement<HTMLElement HTMLSlotElement<HTMLElement HTMLSourceElement<HTMLElement HTMLSpanElement<HTMLElement HTMLStyleElement<HTMLElement HTMLTableCaptionElement<HTMLElement HTMLTableCellElement<HTMLElement HTMLTableColElement<HTMLElement HTMLTableElement<HTMLElement HTMLTableRowElement<HTMLElement HTMLTableSectionElement<HTMLElement HTMLTemplateElement<HTMLElement HTMLTextAreaElement<HTMLElement HTMLTimeElement<HTMLElement HTMLTitleElement<HTMLElement HTMLTrackElement<HTMLElement HTMLUListElement<HTMLElement HTMLUnknownElement<HTMLElement HTMLVideoElement<HTMLMediaElement ProcessingInstruction<CharacterData SVGElement<Element SVGGraphicsElement<SVGElement SVGSVGElement<SVGGraphicsElement SVGAElement<SVGGraphicsElement SVGAnimationElement<SVGElement SVGClipPathElement<SVGElement SVGComponentTransferFunctionElement<SVGElement SVGDefsElement<SVGGraphicsElement SVGDescElement<SVGElement SVGFEBlendElement<SVGElement SVGFEColorMatrixElement<SVGElement SVGFEComponentTransferElement<SVGElement SVGFECompositeElement<SVGElement SVGFEConvolveMatrixElement<SVGElement SVGFEDiffuseLightingElement<SVGElement SVGFEDisplacementMapElement<SVGElement SVGFEDistantLightElement<SVGElement SVGFEDropShadowElement<SVGElement SVGFEFloodElement<SVGElement SVGFEFuncAElement<SVGComponentTransferFunctionElement SVGFEFuncBElement<SVGComponentTransferFunctionElement SVGFEFuncGElement<SVGComponentTransferFunctionElement SVGFEFuncRElement<SVGComponentTransferFunctionElement SVGFEGaussianBlurElement<SVGElement SVGFEImageElement<SVGElement SVGFEMergeElement<SVGElement SVGFEMergeNodeElement<SVGElement SVGFEMorphologyElement<SVGElement SVGFEOffsetElement<SVGElement SVGFEPointLightElement<SVGElement SVGFESpecularLightingElement<SVGElement SVGFESpotLightElement<SVGElement SVGFETileElement<SVGElement SVGFETurbulenceElement<SVGElement SVGFilterElement<SVGElement SVGForeignObjectElement<SVGGraphicsElement SVGGElement<SVGGraphicsElement SVGGeometryElement<SVGGraphicsElement SVGGradientElement<SVGElement SVGImageElement<SVGGraphicsElement SVGLineElement<SVGGeometryElement SVGLinearGradientElement<SVGGradientElement SVGMPathElement<SVGElement SVGMarkerElement<SVGElement SVGMaskElement<SVGElement SVGMetadataElement<SVGElement SVGPathElement<SVGGeometryElement SVGPatternElement<SVGElement SVGPolygonElement<SVGGeometryElement SVGPolylineElement<SVGGeometryElement SVGRadialGradientElement<SVGGradientElement SVGRectElement<SVGGeometryElement SVGScriptElement<SVGElement SVGSetElement<SVGAnimationElement SVGStopElement<SVGElement SVGStyleElement<SVGElement SVGSwitchElement<SVGGraphicsElement SVGSymbolElement<SVGGraphicsElement SVGTextContentElement<SVGGraphicsElement SVGTextPathElement<SVGTextContentElement SVGTextPositioningElement<SVGTextContentElement SVGTitleElement<SVGElement SVGUseElement<SVGGraphicsElement SVGViewElement<SVGElement SVGAnimateElement<SVGAnimationElement SVGAnimateMotionElement<SVGAnimationElement SVGAnimateTransformElement<SVGAnimationElement SVGCircleElement<SVGGeometryElement SVGEllipseElement<SVGGeometryElement SVGTSpanElement<SVGTextPositioningElement SVGTextElement<SVGTextPositioningElement ShadowRoot<DocumentFragment'.split(' ').map(function(r){return r.split('<');});
 /* each member's interfaces, as indexes into ROWS, which C reads
    (__vitaPlaceMembers, vita/js/ifaces.c) */
 var PLACE=`{
@@ -49,7 +49,7 @@ var PLACE=`{
 "nodeValue":[1],"normalize":[1],"ownerDocument":[1],"parentElement":[1],
 "parentNode":[1],"previousSibling":[1],"removeChild":[1],
 "replaceChild":[1],"textContent":[1],"after":[2,5,11],"animate":[2],
-"append":[2,9,10],"ariaActiveDescendantElement":[2],"ariaAtomic":[2],
+"append":[2,9,10],"ariaActiveDescendantElement":[2],"ariaAtomic":[2],"ariaNotify":[2],
 "ariaAutoComplete":[2],"ariaBrailleLabel":[2],
 "ariaBrailleRoleDescription":[2],"ariaBusy":[2],"ariaChecked":[2],
 "ariaColCount":[2],"ariaColIndex":[2],"ariaColIndexText":[2],
@@ -214,13 +214,16 @@ var PLACE=`{
 "hostname":[12,13],"href":[12,13,16,43],"hreflang":[12,43],
 "origin":[12,13],"password":[12,13],"pathname":[12,13],"ping":[12,13],
 "port":[12,13],"protocol":[12,13],"referrerPolicy":[12,13,37,38,43,61],
-"rel":[12,13,30,43],"relList":[12,13,30,43],"rev":[12,43],
+"rel":[12,13,30,43],"relList":[12,13,30,43,85],"onanimationcancel":[3,9,82],
+"oncontentvisibilityautostatechange":[3,9,82],"rev":[12,43],
 "search":[12,13],"shape":[12,13],"target":[12,13,16,30,43,81],
 "text":[12,17,53,61,76],"toString":[12,13],
 "type":[12,18,27,28,39,40,43,50,51,54,56,61,62,64,66,74,78,137],
 "username":[12,13],"alt":[13,38,39],"noHref":[13],"aLink":[17],
 "background":[17],"link":[17],"onafterprint":[17,32],
-"onbeforeprint":[17,32],"onbeforeunload":[17,32],"onhashchange":[17,32],
+"ongamepadconnected":[17,32],"ongamepaddisconnected":[17,32],
+"customElementRegistry":[2],"shadowRootCustomElementRegistry":[73],
+"shadowRootSlotAssignment":[73],"onbeforeprint":[17,32],"onbeforeunload":[17,32],"onhashchange":[17,32],
 "onlanguagechange":[17,32],"onmessage":[17,32],"onmessageerror":[17,32],
 "onoffline":[17,32],"ononline":[17,32],"onpagehide":[17,32],
 "onpageshow":[17,32],"onpopstate":[17,32],"onrejectionhandled":[17,32],
@@ -355,7 +358,8 @@ delete NV.__vitaShadowSet;
    its element before the window, so location there was undefined, and a
    page's own profile or alpha was hidden (VitaSurf) */
 ['location','alpha','colorSpace','profile','seamless','typeMustMatch','formaction',
- 'valign','itemScope','audioTracks','videoTracks','fastSeek','getStartDate'].forEach(function(k){
+ 'valign','itemScope','audioTracks','videoTracks','fastSeek','getStartDate',
+ 'onpagereveal','onpageswap','ownerSVGElement','viewportElement'].forEach(function(k){
  if(own.call(P,k))delete P[k];});
 /* open, write, writeln and close on a document other than the window's
    (VitaSurf), as the window's own has them (prelude.js), but that no
@@ -394,7 +398,9 @@ delete NV.__vitaShadowSet;
   if(NV.__vitaDocKind&&(NV.__vitaDocKind(d)&7)>1)throw new REAL.DOMException(
    "Failed to execute '"+k+"' on 'Document': Only HTML documents support "+k+"().",'InvalidStateError');}
  var M={
-  open:function(){html(this,'open');TEXT.set(this,'');clear(this);return this;},
+  open:function(){var v=this.defaultView;
+   if(v&&v.frameElement)NV.__vitaFrameOpened(v.frameElement);
+   html(this,'open');TEXT.set(this,'');clear(this);return this;},
   write:function(){html(this,'write');write(this,arguments,'');},
   writeln:function(){html(this,'writeln');write(this,arguments,'\n');},
   close:function(){
@@ -429,7 +435,8 @@ delete NV.__vitaShadowSet;
  var acc=NV.__vitaAccessors,WM=W.WeakMap,wmGet=WM.prototype.get,
   wmSet=WM.prototype.set,
   RO={defaultView:1,nodeType:1,nodeName:1,hidden:1,visibilityState:1,
-   implementation:1,referrer:1,timeline:1,compatMode:1,characterSet:1,
+   implementation:1,referrer:1,timeline:1,rootElement:1,pointerLockElement:1,
+   pictureInPictureEnabled:1,pictureInPictureElement:1,compatMode:1,characterSet:1,
    charset:1,inputEncoding:1};
  if(typeof acc!=='function')return;
  /* the window's document's own chain, up to Node */
@@ -547,14 +554,17 @@ delete NV.__vitaShadowSet;
   delete NV.__vitaWindowProperties;}
  delete W[Symbol.toStringTag];
 })();
-/* what each node is says its own prototype now, not P's getters; an SVG
-   element still names its own kind */
-var tag=Object.getOwnPropertyDescriptor(P,Symbol.toStringTag);
+/* what each node is says its own prototype now, not P's getters */
 delete P.constructor;delete P[Symbol.toStringTag];
-if(tag&&tag.get)['SVGElement','SVGGraphicsElement'].forEach(function(n){
- var o=PROTO[n];
- define(o,Symbol.toStringTag,{configurable:true,get:function(){
-  return this===o?n:tag.get.call(this);}});});
+/* read only in WebIDL, and written by nothing here: the setter each had did
+   nothing, or left a value over the element's own */
+[['CharacterData','length'],['DocumentType','name'],['HTMLFieldSetElement','type'],['HTMLFormElement','length'],
+ ['HTMLImageElement','currentSrc'],['HTMLMediaElement','currentSrc'],['HTMLOutputElement','type'],
+ ['HTMLSelectElement','type'],['HTMLTableElement','rows'],['HTMLTableSectionElement','rows'],
+ ['HTMLTemplateElement','content'],['HTMLTextAreaElement','type'],['ProcessingInstruction','target'],
+ ['ShadowRoot','host']].forEach(function(r){
+ var o=PROTO[r[0]],d=o&&Object.getOwnPropertyDescriptor(o,r[1]);
+ if(d&&d.get&&d.set)define(o,r[1],{set:undefined});});
 /* what a with statement, so an event handler attribute, does not find:
    the methods named after old pages' own functions */
 [[E,'after append before prepend remove replaceChildren replaceWith slot'],
@@ -570,6 +580,10 @@ if(tag&&tag.get)['SVGElement','SVGGraphicsElement'].forEach(function(n){
 [PROTO.HTMLAnchorElement,PROTO.HTMLAreaElement].forEach(function(o){
  if(o)define(o,'toString',{value:{toString(){return this.href;}}.toString,
   writable:true,enumerable:true,configurable:true});});
+/* a script's text is its own interface's too, as Trusted Types has it */
+['textContent','innerText'].forEach(function(k){
+ var d=Object.getOwnPropertyDescriptor(N,k)||Object.getOwnPropertyDescriptor(P,k);
+ if(d&&PROTO.HTMLScriptElement)define(PROTO.HTMLScriptElement,k,d);});
 /* a form is iterated as an array is, over its controls */
 if(PROTO.HTMLFormElement)define(PROTO.HTMLFormElement,Symbol.iterator,
  {value:Array.prototype.values,writable:true,enumerable:false,configurable:true});
@@ -662,8 +676,79 @@ define(byName,'math:',{get:function(){
  if(!NV.__vitaMathProto&&NV.__vitaRunUnit)
   try{NV.__vitaRunUnit('mathml','an element of MathML');}catch(e){}
  return NV.__vitaMathProto;}});
+/*
+ * A document a page made (createHTMLDocument, DOMParser, new Document) has
+ * the prototypes the window's has (VitaSurf): it had been of a kind of its
+ * own, under Element, on which instanceof was made to answer, with every
+ * member of an element's and without sixty of a document's. DOCP is what
+ * such a document's members do, which Document.prototype's come to when they
+ * are read on one (made). The window's are its alone, and most pages make no
+ * document, so its attributes ask which they are read on only once there is
+ * one (__vitaMadeDoc, called as each is wrapped).
+ */
+var HD=W.document&&Object.getPrototypeOf(W.document),
+ DP=REAL.Document&&REAL.Document.prototype,taken=new WeakMap(),anyMade=false,
+ isNode=NV.__vitaIsNode,docGetter=NV.__vitaDocGetter,LISTS=new WeakMap();
+delete NV.__vitaDocGetter;
+function empty(){return '';}
+function no(){return false;}
+function none(){return null;}
+function list(k,css){return function(){
+ var m=LISTS.get(this),d=this;
+ if(!m)LISTS.set(this,m={});
+ return m[k]||(m[k]=css.indexOf('[')<0?d.getElementsByTagName(css):
+  NV.__vitaLiveList(function(){return d.querySelectorAll(css);}));};}
+/* what is no element's either, of one with no window */
+var NONE={__proto__:null,cookie:empty,referrer:empty,designMode:function(){return 'off';},
+ fgColor:empty,linkColor:empty,vlinkColor:empty,alinkColor:empty,bgColor:empty,
+ dir:empty,currentScript:none,fullscreen:no,webkitIsFullScreen:no,
+ webkitFullscreenEnabled:no,pictureInPictureEnabled:no,wasDiscarded:no,
+ prerendering:no,webkitHidden:function(){return true;},
+ webkitVisibilityState:function(){return 'hidden';},fullscreenElement:none,
+ webkitCurrentFullScreenElement:none,webkitFullscreenElement:none,
+ pictureInPictureElement:none,pointerLockElement:none,customElementRegistry:none,
+ xmlEncoding:none,xmlStandalone:no,
+ xmlVersion:function(){return this instanceof W.HTMLDocument?null:'1.0';},
+ images:list('images','img'),embeds:list('embeds','embed'),
+ plugins:list('embeds','embed'),links:list('links','a[href],area[href]'),
+ anchors:list('anchors','a[name]'),applets:list('applets','applet[none]')};
+function made(k,set,v){
+ var o,d;
+ if(this===undefined||this===null||typeof this!=='object'||this.nodeType!==9)
+  throw new TypeError('Illegal invocation');
+ /* another window's own */
+ if(!isNode(this)){
+  if(set)this[k]=v;else return this[k];
+  return undefined;}
+ if(k in NONE)return set?undefined:NONE[k].call(this);
+ for(o=DOCP;o&&o!==T&&!d;o=Object.getPrototypeOf(o))
+  d=Object.getOwnPropertyDescriptor(o,k);
+ if(!d)return undefined;
+ if(!('value' in d))return set?d.set&&d.set.call(this,v):d.get&&d.get.call(this);
+ return d.value;}
+/* an attribute of Document.prototype for whichever document it is read on,
+   the one pair for each */
+NV.__vitaDocAccessor=function(name,d){
+ var t=taken.get(d.get);
+ if(!t){
+  t={get:docGetter(W.document,d.get,made,name),
+   set:d.set?docGetter(W.document,d.set,made,name,true):undefined};
+  taken.set(d.get,t);taken.set(t.get,t);}
+ return t;};
+var NO_PLACE={get location(){return null;},set location(v){}};
+NO_PLACE=Object.getOwnPropertyDescriptor(NO_PLACE,'location');
+NO_PLACE.configurable=false;
+NV.__vitaMadeDoc=function(doc){
+ define(doc,'location',NO_PLACE);
+ if(anyMade)return;
+ anyMade=true;
+ Object.getOwnPropertyNames(DP).forEach(function(k){
+  var d=Object.getOwnPropertyDescriptor(DP,k),t;
+  if(!d||!d.get||!d.configurable)return;
+  t=NV.__vitaDocAccessor(k,d);
+  define(DP,k,{get:t.get,set:t.set});});};
 /* a document of XML is an XMLDocument, with all that any has */
-var XDOC=Object.create(DOCP),XF=REAL.XMLDocument;
+var XDOC=Object.create(DP),XF=W.XMLDocument=function XMLDocument(){throw new TypeError('Illegal constructor');};
 define(XDOC,Symbol.toStringTag,{configurable:true,value:'XMLDocument'});
 if(typeof XF==='function'){
  define(XDOC,'constructor',{value:XF,writable:true,configurable:true});
@@ -673,6 +758,6 @@ setProtos({element:E,xmldoc:XDOC,html:P,unknown:PROTO.HTMLUnknownElement,
  svg:PROTO.SVGElement,text:PROTO.Text,cdata:PROTO.CDATASection,
  comment:PROTO.Comment,pi:PROTO.ProcessingInstruction,
  fragment:PROTO.DocumentFragment,shadow:PROTO.ShadowRoot,
- doctype:PROTO.DocumentType,document:DOCP,byName:byName,
+ doctype:PROTO.DocumentType,document:HD,byName:byName,
  list:W.NodeList.prototype});
 })();

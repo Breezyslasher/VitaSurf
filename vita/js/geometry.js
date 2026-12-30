@@ -51,8 +51,9 @@ function pointFrom(C,o){
 var setRect;
 class DOMRectReadOnly{
  #x;#y;#w;#h;
- constructor(x,y,width,height){this.#x=def(x,0);this.#y=def(y,0);
-  this.#w=def(width,0);this.#h=def(height,0);}
+ constructor(x,y,width,height){this.#x=x===undefined?0:+x;
+  this.#y=y===undefined?0:+y;this.#w=width===undefined?0:+width;
+  this.#h=height===undefined?0:+height;}
  static fromRect(o){return rectFrom(DOMRectReadOnly,o);}
  get x(){return this.#x;}
  get y(){return this.#y;}
@@ -82,7 +83,7 @@ function rectFrom(C,o){
 var LIST=new WeakMap();
 function DOMRectList(){throw new TypeError('Illegal constructor');}
 Object.defineProperties(DOMRectList.prototype,{
- length:{enumerable:true,configurable:true,get:function length(){
+ length:{enumerable:true,configurable:true,get:function(){
   var l=LIST.get(this);
   if(!l)throw new TypeError("Failed to read the 'length' property from 'DOMRectList': Illegal invocation");
   return l.length;}},
@@ -96,7 +97,7 @@ function rectList(rects){
  var o=Object.create(DOMRectList.prototype),i;
  LIST.set(o,rects);
  for(i=0;i<rects.length;i++)
-  Object.defineProperty(o,i,{value:rects[i],enumerable:true});
+  Object.defineProperty(o,i,{value:rects[i],enumerable:true,configurable:true});
  return o;}
 
 /* --- quads ---------------------------------------------------------- */
@@ -427,6 +428,7 @@ W.DOMQuad=DOMQuad;W.DOMMatrixReadOnly=DOMMatrixReadOnly;W.DOMMatrix=DOMMatrix;
  * An element's and a range's boxes as DOMRects, and its fragments as a
  * DOMRectList, where they were plain objects and arrays (VitaSurf).
  */
+var AT=[0,0,0,0];
 function asRect(r){
  return r instanceof DOMRectReadOnly?r:new DOMRect(r.x!==undefined?r.x:r.left,
   r.y!==undefined?r.y:r.top,r.width,r.height);}
@@ -435,7 +437,10 @@ function wrapBoxes(proto){
  var g=proto.getBoundingClientRect,l=proto.getClientRects;
  if(typeof g==='function')
   Object.defineProperty(proto,'getBoundingClientRect',{configurable:true,writable:true,
-   value:function getBoundingClientRect(){return asRect(g.call(this));}});
+   value:proto===(REAL.Range&&REAL.Range.prototype)?
+    function getBoundingClientRect(){return asRect(g.call(this));}:
+    function getBoundingClientRect(){
+     return NV.__vitaRect(this,AT)?new DOMRect(AT[0],AT[1],AT[2],AT[3]):asRect(g.call(this));}});
  if(typeof l==='function')
   Object.defineProperty(proto,'getClientRects',{configurable:true,writable:true,
    value:function getClientRects(){

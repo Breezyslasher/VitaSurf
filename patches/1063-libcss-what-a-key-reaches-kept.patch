@@ -1,0 +1,164 @@
+diff --git a/src/stylesheet.c b/src/stylesheet.c
+index de6f566..fe78722 100644
+--- a/src/stylesheet.c
++++ b/src/stylesheet.c
+@@ -270,14 +270,7 @@ css_error css_stylesheet_destroy(css_stylesheet *sheet)
+ 	if (!sheet->inline_style)
+ 		css__custom_memo_clear();
+ 
+-	free(sheet->reach_index);
+-	sheet->reach_index = NULL;
+-	free(sheet->oo_index);
+-	sheet->oo_index = NULL;
+-	free(sheet->ho_index);
+-	sheet->ho_index = NULL;
+-	free(sheet->kf_index);
+-	sheet->kf_index = NULL;
++	css__stylesheet_reach_forget(sheet);
+ 	{
+ 		int k;
+ 		uint32_t j;
+@@ -3518,6 +3511,16 @@ struct css_reach_entry {
+ 	bool always;
+ };
+ 
++/* what a key asked for lately found of them (VitaSurf; reach_passing) */
++#define CSS_REACH_FOUND 24
++struct css_reach_found {
++	lwc_string *name;	/* a ref; NULL for those always asked */
++	uint32_t kind;
++	uint32_t *at;		/* their places in the index, in order */
++	uint32_t n;
++	bool used;
++};
++
+ static void rs_bloom_add(uint32_t kind, lwc_string *name, uint32_t *lo,
+ 		uint32_t *hi);
+ 
+@@ -3702,6 +3705,80 @@ static void reach_index_forget(css_stylesheet *sheet)
+ 	sheet->reach_index = NULL;
+ 	sheet->reach_n = 0;
+ 	sheet->reach_built = false;
++	if (sheet->reach_found != NULL) {
++		uint32_t i;
++
++		for (i = 0; i < CSS_REACH_FOUND; i++) {
++			if (sheet->reach_found[i].name != NULL)
++				lwc_string_unref(sheet->reach_found[i].name);
++			free(sheet->reach_found[i].at);
++		}
++		free(sheet->reach_found);
++		sheet->reach_found = NULL;
++		sheet->reach_found_next = 0;
++	}
++}
++
++/**
++ * The entries of the reach index one key's bits let through, in order, or
++ * with a NULL name those every change is asked of (VitaSurf). A page
++ * changes the same attribute or class over and over: YouTube's player sets
++ * a style attribute several times a second, and each walked the filters of
++ * its sheets' 5,000 selectors for the few that ask about one. NULL for want
++ * of memory.
++ */
++static const struct css_reach_found *reach_passing(css_stylesheet *sheet,
++		uint32_t kind, lwc_string *name)
++{
++	struct css_reach_found *f;
++	uint32_t i, n, lo = 0, hi = 0, pass;
++
++	if (sheet->reach_found == NULL) {
++		sheet->reach_found = calloc(CSS_REACH_FOUND,
++				sizeof(*sheet->reach_found));
++		if (sheet->reach_found == NULL)
++			return NULL;
++	}
++	for (i = 0; i < CSS_REACH_FOUND; i++) {
++		f = &sheet->reach_found[i];
++		if (f->used && f->kind == kind && f->name == name)
++			return f;
++	}
++	if (name != NULL)
++		rs_bloom_add(kind, name, &lo, &hi);
++	f = &sheet->reach_found[sheet->reach_found_next];
++	sheet->reach_found_next = (sheet->reach_found_next + 1) %
++			CSS_REACH_FOUND;
++	if (f->name != NULL)
++		lwc_string_unref(f->name);
++	free(f->at);
++	memset(f, 0, sizeof(*f));
++	/* counted, then kept */
++	for (pass = 0; pass < 2; pass++) {
++		for (i = n = 0; i < sheet->reach_n; i++) {
++			const struct css_reach_entry *e =
++					&sheet->reach_index[i];
++
++			if (name == NULL ? !e->always : e->always ||
++					!rs_bloom_may(e, &lo, &hi, 1))
++				continue;
++			if (pass == 1)
++				f->at[n] = i;
++			n++;
++		}
++		if (n == 0)
++			break;
++		if (pass == 0) {
++			f->at = malloc(n * sizeof(*f->at));
++			if (f->at == NULL)
++				return NULL;
++		}
++	}
++	f->n = n;
++	f->kind = kind;
++	f->name = name != NULL ? lwc_string_ref(name) : NULL;
++	f->used = true;
++	return f;
+ }
+ 
+ void css__stylesheet_reach_forget(css_stylesheet *sheet)
+@@ -3771,6 +3848,29 @@ css_error css_stylesheet_reach_subjects(const css_stylesheet *sheet,
+ 				rs_bloom_add(changed[i].kind, changed[i].name,
+ 						&klo[i], &khi[i]);
+ 		}
++		/* what a key's bits let through is kept; the first turn is
++		   for the entries always asked, which look at every key */
++		if (n_changed <= 16) {
++			const struct css_reach_found *f;
++			uint32_t k, j;
++
++			for (k = 0; k <= n_changed; k++) {
++				f = k == 0 ? reach_passing(s, 0, NULL) :
++					reach_passing(s, changed[k - 1].kind,
++						changed[k - 1].name);
++				if (f == NULL)
++					break;	/* walked below */
++				for (j = 0; j < f->n; j++) {
++					if (!rs_selector(s->reach_index[
++							f->at[j]].sel, changed,
++							n_changed, keys, n,
++							alloc, any, children))
++						return CSS_OK;
++				}
++			}
++			if (k > n_changed)
++				return CSS_OK;
++		}
+ 		for (i = 0; i < s->reach_n; i++) {
+ 			const struct css_reach_entry *e = &s->reach_index[i];
+ 
+diff --git a/src/stylesheet.h b/src/stylesheet.h
+index 03ff3b0..76c9bf2 100644
+--- a/src/stylesheet.h
++++ b/src/stylesheet.h
+@@ -377,6 +377,11 @@ struct css_stylesheet {
+ 	struct css_reach_entry *reach_index;
+ 	uint32_t reach_n;
+ 	bool reach_built;
++	/* the entries whose filter lets each of the last keys asked for
++	 * through (VitaSurf; reach_passing), CSS_REACH_FOUND of them, let go
++	 * with the index */
++	struct css_reach_found *reach_found;
++	uint32_t reach_found_next;
+ 
+ 	/* the selectors with a :has() left of a combinator, in order, which
+ 	 * css_stylesheet_has_outer_subjects_for looks at; built when first

@@ -1,0 +1,141 @@
+diff --git a/quickjs.c b/quickjs.c
+index 34a02c1..9920f56 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -4096,7 +4096,9 @@ static bool JS_AtomIsArrayIndex(JSContext *ctx, uint32_t *pval, JSAtom atom)
+ 
+         assert(atom < rt->atom_size);
+         p = rt->atom_array[atom];
+-        if (p->atom_type == JS_ATOM_TYPE_STRING &&
++        /* a name that does not begin with a digit is none (VitaSurf) */
++        if (p->atom_type == JS_ATOM_TYPE_STRING && p->len != 0 &&
++            !p->is_wide_char && (unsigned)(str8(p)[0] - '0') < 10 &&
+             is_num_string(&val, p) && val != -1) {
+             *pval = val;
+             return true;
+@@ -49317,7 +49319,8 @@ static JSValue JS_GetOwnPropertyNames2(JSContext *ctx, JSValueConst obj1,
+                                        int flags, int kind)
+ {
+     JSValue obj, r, val, key, value;
+-    JSObject *p;
++    JSObject *p, *pr;
++    bool settled;
+     JSPropertyEnum *atoms;
+     uint32_t len, i, j;
+ 
+@@ -49329,12 +49332,25 @@ static JSValue JS_GetOwnPropertyNames2(JSContext *ctx, JSValueConst obj1,
+     p = JS_VALUE_GET_OBJ(obj);
+     if (JS_GetOwnPropertyNamesInternal(ctx, &atoms, &len, p, flags & ~JS_GPN_ENUM_ONLY))
+         goto exception;
++    /* the array is seen by nobody until it is returned, so what goes in
++       it is put there and not defined as properties; and where nothing
++       of the page's can run meanwhile, the keys are as enumerable as they
++       were when listed (VitaSurf) */
+     r = JS_NewArray(ctx);
+     if (JS_IsException(r))
+         goto exception;
++    pr = JS_VALUE_GET_OBJ(r);
++    if (len > 0 && expand_fast_array(ctx, pr, len) < 0)
++        goto exception;
++    settled = kind == JS_ITERATOR_KIND_KEY &&
++        p->class_id != JS_CLASS_MODULE_NS &&
++        (!p->is_exotic || p->fast_array || p->class_id == JS_CLASS_STRING);
+     for(j = i = 0; i < len; i++) {
+         JSAtom atom = atoms[i].atom;
+-        if (flags & JS_GPN_ENUM_ONLY) {
++        if (settled) {
++            if ((flags & JS_GPN_ENUM_ONLY) && !atoms[i].is_enumerable)
++                continue;
++        } else if (flags & JS_GPN_ENUM_ONLY) {
+             int desc_flags, res;
+ 
+             /* Check if property is still enumerable */
+@@ -49359,28 +49375,31 @@ static JSValue JS_GetOwnPropertyNames2(JSContext *ctx, JSValueConst obj1,
+                 goto exception;
+             break;
+         case JS_ITERATOR_KIND_KEY_AND_VALUE:
+-            val = JS_NewArray(ctx);
+-            if (JS_IsException(val))
+-                goto exception;
+             key = JS_AtomToValue(ctx, atom);
+             if (JS_IsException(key))
+-                goto exception1;
+-            if (JS_CreateDataPropertyUint32(ctx, val, 0, key, JS_PROP_THROW) < 0)
+-                goto exception1;
++                goto exception;
+             value = JS_GetProperty(ctx, obj, atom);
+-            if (JS_IsException(value))
+-                goto exception1;
+-            if (JS_CreateDataPropertyUint32(ctx, val, 1, value, JS_PROP_THROW) < 0)
+-                goto exception1;
++            if (JS_IsException(value)) {
++                JS_FreeValue(ctx, key);
++                goto exception;
++            }
++            {
++                JSValueConst pair[2] = { key, value };
++
++                val = js_create_array(ctx, 2, pair);
++            }
++            JS_FreeValue(ctx, key);
++            JS_FreeValue(ctx, value);
++            if (JS_IsException(val))
++                goto exception;
+             break;
+         }
+-        if (JS_CreateDataPropertyUint32(ctx, r, j++, val, 0) < 0)
+-            goto exception;
++        pr->u.array.u.values[j++] = val;
++        pr->u.array.count = j;
+     }
++    set_value(ctx, &pr->prop[0].u.value, js_int32(j));
+     goto done;
+ 
+-exception1:
+-    JS_FreeValue(ctx, val);
+ exception:
+     JS_FreeValue(ctx, r);
+     r = JS_EXCEPTION;
+@@ -51381,6 +51400,22 @@ static JSValue js_typed_array___speciesCreate(JSContext *ctx,
+                                               JSValueConst this_val,
+                                               int argc, JSValueConst *argv);
+ 
++/* what map() and filter() put in their array, val freed: the next of a
++   plain one goes on its end, where each had been defined as a property by
++   its descriptor (VitaSurf) */
++static int js_array_result_put(JSContext *ctx, JSValueConst obj, int64_t k,
++                               JSValue val)
++{
++    JSObject *p = JS_VALUE_GET_OBJ(obj);
++
++    if (likely(p->class_id == JS_CLASS_ARRAY && p->fast_array &&
++               p->extensible && k == p->u.array.count &&
++               p->u.array.count < INT32_MAX))
++        return add_fast_array_element(ctx, p, val, JS_PROP_THROW);
++    return JS_DefinePropertyValueInt64(ctx, obj, k, val,
++                                       JS_PROP_C_W_E | JS_PROP_THROW);
++}
++
+ static JSValue js_array_every(JSContext *ctx, JSValueConst this_val,
+                               int argc, JSValueConst *argv, int special)
+ {
+@@ -51481,8 +51516,7 @@ static JSValue js_array_every(JSContext *ctx, JSValueConst this_val,
+                 }
+                 break;
+             case special_map:
+-                if (JS_DefinePropertyValueInt64(ctx, ret, k, res,
+-                                                JS_PROP_C_W_E | JS_PROP_THROW) < 0)
++                if (js_array_result_put(ctx, ret, k, res) < 0)
+                     goto exception;
+                 break;
+             case special_map | special_TA:
+@@ -51492,8 +51526,7 @@ static JSValue js_array_every(JSContext *ctx, JSValueConst this_val,
+             case special_filter:
+             case special_filter | special_TA:
+                 if (JS_ToBoolFree(ctx, res)) {
+-                    if (JS_DefinePropertyValueInt64Const(ctx, ret, n++, val,
+-                                                         JS_PROP_C_W_E | JS_PROP_THROW) < 0)
++                    if (js_array_result_put(ctx, ret, n++, js_dup(val)) < 0)
+                         goto exception;
+                 }
+                 break;

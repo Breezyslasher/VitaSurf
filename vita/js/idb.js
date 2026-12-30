@@ -953,12 +953,13 @@ IDBFactory.prototype = {
    var sym = NV.__vitaSlot(k), d = props[k];
    Object.defineProperty(Ctor.prototype, k, { configurable: true, enumerable: true,
     get: function(){ return sym in this ? this[sym] : d; },
-    set: function(v){ this[sym] = v; } });
+    set: k === 'name' && Ctor !== IDBDatabase ? function(v){ this[sym] = v; } :
+     NV.__vitaOwnSetter(function(v){ this[sym] = v; }) });
   });
  }
- NV.__vitaHideSlots(IDBKeyRange, ['lower', 'upper', 'lowerOpen', 'upperOpen'], null);
+ NV.__vitaHideSlots(IDBKeyRange, ['lower', 'upper', 'lowerOpen', 'upperOpen']);
  NV.__vitaHideSlots(IDBVersionChangeEvent, ['oldVersion', 'newVersion', 'dataLoss',
-                                        'dataLossMessage'], null);
+                                        'dataLossMessage']);
  shape(IDBDatabase, { name: '', version: 0, objectStoreNames: stringList([]) });
  shape(IDBTransaction, { db: null, durability: 'default', error: null,
                          mode: 'readonly', objectStoreNames: stringList([]) });

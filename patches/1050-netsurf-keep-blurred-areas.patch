@@ -1,0 +1,219 @@
+diff --git a/content/handlers/html/redraw.c b/content/handlers/html/redraw.c
+index c56fa81..f8edb7d 100644
+--- a/content/handlers/html/redraw.c
++++ b/content/handlers/html/redraw.c
+@@ -5853,6 +5853,8 @@ static void html_filter_blur_pass(uint8_t *buf, int w, int h, size_t stride,
+ 	free(ring);
+ }
+ 
++struct html_blurred;
++
+ /*
+  * Filtered copies kept for the next redraw (VitaSurf). A picture with a
+  * blur or a colour filter was copied and filtered pixel by pixel at every
+@@ -5870,6 +5872,8 @@ static void html_filter_blur_pass(uint8_t *buf, int w, int h, size_t stride,
+ #define HTML_FILTER_CACHE 4
+ #define HTML_FILTER_CACHE_BYTES (3 * 1024 * 1024)
+ 
++static void html_blurred_drop(struct html_blurred *e);
++
+ static struct html_filter_cached {
+ 	struct bitmap *src;
+ 	uint32_t hash[2];
+@@ -5900,6 +5904,7 @@ void html_filter_cache_drop(void)
+ 
+ 	for (i = 0; i < HTML_FILTER_CACHE; i++)
+ 		html_filter_cache_free(&html_filter_cache[i]);
++	html_blurred_drop(NULL);
+ 	/* and the shadows drawn for rounded boxes */
+ 	html_shadow_cache_drop();
+ }
+@@ -10187,6 +10192,86 @@ static bool html_box_blurs_aside(const struct box *box)
+ 			  !html_redraw_box_has_background((struct box *) box));
+ }
+ 
++/*
++ * Blurred areas kept for the next redraw (VitaSurf). What is in one is still
++ * painted aside each time, and its pixels say whether it is the picture that
++ * was blurred before; blurring it was the most of what a redraw of YouTube's
++ * watch page cost, a picture behind the player 960 pixels wide and a light on
++ * each button, 480 ms of 530 on the Vita. Within a bound, the least recently
++ * used going first, and all of them when a page goes.
++ */
++#define HTML_BLURRED_N 16
++#define HTML_BLURRED_BYTES (3 * 1024 * 1024)
++
++static struct html_blurred {
++	uint32_t hash[2];	/**< of what was painted */
++	int sw, sh;		/**< its size */
++	float sigma;
++	struct rect at;		/**< what is kept, from its corner */
++	struct bitmap *bm;
++	size_t bytes;
++	unsigned int used;
++} html_blurred[HTML_BLURRED_N];
++static size_t html_blurred_bytes;
++static unsigned int html_blurred_clock;
++
++/** Let one go, or all of them for NULL. */
++static void html_blurred_drop(struct html_blurred *e)
++{
++	int i;
++
++	for (i = 0; i < HTML_BLURRED_N; i++) {
++		if ((e == NULL || e == &html_blurred[i]) &&
++				html_blurred[i].bm != NULL) {
++			guit->bitmap->destroy(html_blurred[i].bm);
++			html_blurred_bytes -= html_blurred[i].bytes;
++			memset(&html_blurred[i], 0, sizeof(html_blurred[i]));
++		}
++	}
++}
++
++/** Plot a blurred area that is kept. */
++static bool html_blurred_plot(const struct redraw_context *ctx,
++		struct html_blurred *e, int x, int y)
++{
++	bool ok = ctx->plot->bitmap(ctx, e->bm, x, y, e->at.x1 - e->at.x0,
++			e->at.y1 - e->at.y0, 0, BITMAPF_NONE) == NSERROR_OK;
++
++	/* plotted now, while it is surely kept */
++	if (ctx->plot->flush != NULL)
++		ctx->plot->flush(ctx);
++	e->used = ++html_blurred_clock;
++	return ok;
++}
++
++/** Keep one, making room; NULL if it is not kept, and is the caller's. */
++static struct html_blurred *html_blurred_keep(const struct html_blurred *is)
++{
++	struct html_blurred *e = NULL, *lru;
++	int i;
++
++	if (is->bytes > HTML_BLURRED_BYTES / 2)
++		return NULL;
++	for (;;) {
++		e = lru = NULL;
++		for (i = 0; i < HTML_BLURRED_N; i++) {
++			struct html_blurred *k = &html_blurred[i];
++
++			if (k->bm == NULL)
++				e = k;
++			else if (lru == NULL || k->used < lru->used)
++				lru = k;
++		}
++		if (e != NULL && html_blurred_bytes + is->bytes <=
++				HTML_BLURRED_BYTES)
++			break;
++		html_blurred_drop(lru);
++	}
++	*e = *is;
++	html_blurred_bytes += is->bytes;
++	return e;
++}
++
+ /**
+  * Paint an area aside and plot it blurred (VitaSurf). A wide blur is made of a
+  * picture averaged down first, which holds all it leaves.
+@@ -10205,10 +10290,11 @@ static bool html_blur_area(const struct redraw_context *ctx,
+ 		void *pw, bool *ok)
+ {
+ 	struct bitmap *src = NULL, *out = NULL;
++	struct html_blurred is, *kept;
+ 	uint8_t *buf, *soft = NULL;
+ 	struct rect area;
+ 	size_t stride;
+-	int f, pad, sw, sh, w, h, ox = 0, oy = 0, x, y, c;
++	int f, pad, sw, sh, w, h, ox = 0, oy = 0, x, y, c, sx, sy;
+ 
+ 	if ((long long) (ink->x1 - ink->x0) * (ink->y1 - ink->y0) >
+ 			HTML_COMPOSITE_MAX ||
+@@ -10225,6 +10311,52 @@ static bool html_blur_area(const struct redraw_context *ctx,
+ 	pad = (int) (3 * sigma / f) + 2;
+ 	w = (sw + f - 1) / f + 2 * pad;
+ 	h = (sh + f - 1) / f + 2 * pad;
++
++	/* where the small pixels lie, and what of them is in the clip */
++	sx = ox;
++	sy = oy;
++	area.x0 = ox - pad * f;
++	area.y0 = oy - pad * f;
++	area.x1 = area.x0 + w * f;
++	area.y1 = area.y0 + h * f;
++	ox = area.x0;
++	oy = area.y0;
++	if (area.x0 < clip->x0) area.x0 = clip->x0;
++	if (area.y0 < clip->y0) area.y0 = clip->y0;
++	if (area.x1 > clip->x1) area.x1 = clip->x1;
++	if (area.y1 > clip->y1) area.y1 = clip->y1;
++	if (area.x0 >= area.x1 || area.y0 >= area.y1) {
++		guit->bitmap->destroy(src);
++		return true;
++	}
++
++	memset(&is, 0, sizeof(is));
++	is.sw = sw;
++	is.sh = sh;
++	is.sigma = sigma;
++	is.at.x0 = area.x0 - sx;
++	is.at.y0 = area.y0 - sy;
++	is.at.x1 = area.x1 - sx;
++	is.at.y1 = area.y1 - sy;
++	is.bytes = (size_t) (area.x1 - area.x0) * (area.y1 - area.y0) * 4;
++	if (buf != NULL) {
++		html_filter_hash(buf, sw, sh, stride, is.hash);
++		for (c = 0; c < HTML_BLURRED_N; c++) {
++			kept = &html_blurred[c];
++			if (kept->bm != NULL && kept->hash[0] == is.hash[0] &&
++					kept->hash[1] == is.hash[1] &&
++					kept->sw == sw && kept->sh == sh &&
++					kept->sigma == sigma &&
++					memcmp(&kept->at, &is.at,
++						sizeof(is.at)) == 0) {
++				guit->bitmap->destroy(src);
++				*ok = ctx->plot->clip(ctx, clip) == NSERROR_OK;
++				*ok = html_blurred_plot(ctx, kept, area.x0,
++						area.y0) && *ok;
++				return true;
++			}
++		}
++	}
+ 	soft = buf != NULL ? calloc((size_t) w * h, 4) : NULL;
+ 	if (soft == NULL) {
+ 		guit->bitmap->destroy(src);
+@@ -10258,21 +10390,6 @@ static bool html_blur_area(const struct redraw_context *ctx,
+ 	guit->bitmap->destroy(src);
+ 	html_blur_plane(soft, w, h, 4, 4, (size_t) w * 4, sigma / f, false);
+ 
+-	/* where the small pixels lie */
+-	area.x0 = ox - pad * f;
+-	area.y0 = oy - pad * f;
+-	area.x1 = area.x0 + w * f;
+-	area.y1 = area.y0 + h * f;
+-	ox = area.x0;
+-	oy = area.y0;
+-	if (area.x0 < clip->x0) area.x0 = clip->x0;
+-	if (area.y0 < clip->y0) area.y0 = clip->y0;
+-	if (area.x1 > clip->x1) area.x1 = clip->x1;
+-	if (area.y1 > clip->y1) area.y1 = clip->y1;
+-	if (area.x0 >= area.x1 || area.y0 >= area.y1) {
+-		free(soft);
+-		return true;
+-	}
+ 	out = guit->bitmap->create(area.x1 - area.x0, area.y1 - area.y0,
+ 			BITMAP_NONE);
+ 	buf = out != NULL ? guit->bitmap->get_buffer(out) : NULL;
+@@ -10324,7 +10441,12 @@ static bool html_blur_area(const struct redraw_context *ctx,
+ 	guit->bitmap->set_opaque(out, false);
+ 	guit->bitmap->modified(out);
+ 	*ok = ctx->plot->clip(ctx, clip) == NSERROR_OK;
+-	*ok = html_plot_made(ctx, out, area.x0, area.y0) && *ok;
++	is.bm = out;
++	kept = html_blurred_keep(&is);
++	if (kept != NULL)
++		*ok = html_blurred_plot(ctx, kept, area.x0, area.y0) && *ok;
++	else
++		*ok = html_plot_made(ctx, out, area.x0, area.y0) && *ok;
+ 	return true;
+ }
+ 

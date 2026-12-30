@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<title>What code in no file is called</title>
+<!-- Where an error in eval's code, the Function constructor's, a script a
+     script made or a timer's string is said to be: where the code was made,
+     as V8 writes it, or the name its sourceURL comment gives. The expected
+     values are Chrome's, the page's own lines counted from each case's. -->
+<script>
+var fails = 0, done = 0;
+function same( name, got, want ){ done++; if ( got !== want ) { fails++; console.log( 'FAIL ' + name + ': ' + got + ', not ' + want ) } }
+/* the first frame's place, without the page's address */
+function place( e ){
+  var l = e.stack.split( '\n' )[ 1 ], m = /\((.*)\)$/.exec( l );
+  return ( m ? m[ 1 ] : l.replace( /^ *at /, '' ) ).replace( /(?:http|file)[^ ]*\/eval-code-names\.html:\d+:/g, 'page:' );
+}
+function T( name, want, f ){ var r; try { r = f() } catch( e ){ r = e } same( name, place( r ), want ) }
+T('indirect', 'eval at <anonymous> (page:95), <anonymous>:1:1', function(){ return ( 0, eval )( 'nope(1)' ) });
+T('direct', 'eval at <anonymous> (page:82), <anonymous>:1:1', function(){ return eval( 'nope(1)' ) });
+T('in a named one', 'eval at q (page:87), <anonymous>:2:2', function(){ function q(){ eval( ' \n nope(1)' ) } q() });
+T('a function made', 'eval at <anonymous> (page:105), <anonymous>:1:24', function(){ var h = ( 0, eval )( '(function hh(){ return new Error() })' ); return h() });
+T('an arrow made', 'eval at <anonymous> (page:102), <anonymous>:1:5', function(){ var h = ( 0, eval )( '()=>new Error()' ); return h() });
+T('Function', 'eval at <anonymous> (page:84), <anonymous>:3:8', function(){ return new Function( 'a', 'return new Error()' )() });
+T('nested', 'eval at <anonymous> (eval at <anonymous> (page:105)), <anonymous>:1:1', function(){ return eval( 'eval("nope(1)")' ) });
+T('Function in eval', 'eval at <anonymous> (eval at <anonymous> (page:115)), <anonymous>:3:1', function(){ return eval( 'new Function("nope(1)")()' ) });
+T('in a constructor', 'eval at K (page:98), <anonymous>:1:1', function(){ function K(){ this.e = eval( 'new Error()' ) } return new K().e });
+T('named', 'abc.js:1:1', function(){ return ( 0, eval )( 'nope(1)\n//# sourceURL=abc.js' ) });
+T('named, spaces after', 'webpack://a/b.js?c:1:1', function(){ return ( 0, eval )( 'nope(1)\n//# sourceURL=webpack://a/b.js?c  \n\n' ) });
+T('named, the old way', 'old.js:1:1', function(){ return ( 0, eval )( 'nope(1)\n//@ sourceURL=old.js' ) });
+T('named, on the same line', 'l.js:1:1', function(){ return ( 0, eval )( 'nope(1);//# sourceURL=l.js' ) });
+T('named, before a source map', 'm.js:1:1', function(){ return ( 0, eval )( 'nope(1)\n//# sourceURL=m.js\n//# sourceMappingURL=m.map' ) });
+T('Function named', 'fn.js:3:1', function(){ return new Function( 'nope(1)\n//# sourceURL=fn.js' )() });
+T('not a name', 'eval at <anonymous> (page:97), <anonymous>:1:1', function(){ return ( 0, eval )( 'nope(1)\n//# sourceURL=a b.js' ) });
+function add( text ){ var s = document.createElement( 'script' ); s.textContent = text; document.documentElement.appendChild( s ) }
+add( 'T("a script made", "<anonymous>:1:59", function(){ return new Error() })' );
+add( 'T("a script made and named", "dyn.js:1:64", function(){ return new Error() })\n//# sourceURL=dyn.js' );
+var heard = [];
+window.onerror = function( m, u, l, c ){ heard.push( u + ' ' + l + ' ' + c ); return true };
+setTimeout( function(){ eval( 'nope(1)' ) } );
+setTimeout( function(){ eval( '\n  nope(1)\n//# sourceURL=zz.js' ) } );
+setTimeout( 'T("a timer\'s string", "<anonymous>:1:62", function(){ return new Error() })' );
+setTimeout( ' nope(1)' );
+setTimeout( function(){
+  same( 'window.onerror', heard.join( ', ' ), ' 1 1, zz.js 2 3,  1 2' );
+  if ( !fails ) console.log( 'PASS ' + done );
+}, 50 );
+</script>

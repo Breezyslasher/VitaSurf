@@ -1,0 +1,74 @@
+diff --git a/content/handlers/html/dom_event.c b/content/handlers/html/dom_event.c
+index f3dd159..8a27140 100644
+--- a/content/handlers/html/dom_event.c
++++ b/content/handlers/html/dom_event.c
+@@ -1099,6 +1099,9 @@ static void html_process_inserted_element(html_content *htmlc,
+ 	case DOM_HTML_ELEMENT_TYPE_IFRAME:
+ 		/* a frame loads whether or not layout shows it (VitaSurf) */
+ 		html_frame_doc_note_iframe(htmlc, node);
++		if (htmlc->jsthread != NULL) {
++			js_frame_inserted(htmlc->jsthread, node);
++		}
+ 		break;
+ 
+ 	case DOM_HTML_ELEMENT_TYPE_IMG:
+diff --git a/content/handlers/html/frame_doc.c b/content/handlers/html/frame_doc.c
+index e9e027c..c9c937b 100644
+--- a/content/handlers/html/frame_doc.c
++++ b/content/handlers/html/frame_doc.c
+@@ -360,6 +360,14 @@ bool html_frame_doc_is_blank(nsurl *url)
+ 	return d != NULL && !d->srcdoc;
+ }
+ 
++/* exported interface documented in html/frame_doc.h */
++bool html_frame_doc_is_empty(nsurl *url)
++{
++	struct frame_doc *d = frame_doc_find(url);
++
++	return d != NULL && !d->srcdoc && d->text == NULL;
++}
++
+ /* exported interface documented in html/frame_doc.h */
+ html_content *html_frame_doc_owner(nsurl *url)
+ {
+diff --git a/content/handlers/html/frame_doc.h b/content/handlers/html/frame_doc.h
+index bb7e3e6..3d01afe 100644
+--- a/content/handlers/html/frame_doc.h
++++ b/content/handlers/html/frame_doc.h
+@@ -65,6 +65,15 @@ bool html_frame_doc_arm(struct nsurl *url, struct dom_node *frame_node);
+ /** Whether a URL is one an iframe made for its blank document. */
+ bool html_frame_doc_is_blank(struct nsurl *url);
+ 
++/**
++ * Whether a URL is a frame's blank page, and not one that runs the
++ * javascript: address of its src.
++ *
++ * \param url  the URL a frame has loaded
++ * \return true if there is nothing in it
++ */
++bool html_frame_doc_is_empty(struct nsurl *url);
++
+ /** The page whose iframe made a URL for its blank document or its srcdoc,
+  * or NULL (VitaSurf). */
+ struct html_content *html_frame_doc_owner(struct nsurl *url);
+diff --git a/content/handlers/javascript/js.h b/content/handlers/javascript/js.h
+index d673913..5bd25a1 100644
+--- a/content/handlers/javascript/js.h
++++ b/content/handlers/javascript/js.h
+@@ -369,6 +369,16 @@ bool js_leave_asked(void);
+  */
+ void js_loaded_without_realm(struct html_content *htmlc);
+ 
++/**
++ * An iframe element has come into a page's document. One a script put there
++ * that has nothing to load has its load event before what put it there has
++ * done, as the HTML standard has it.
++ *
++ * \param thread  the page's thread, NULL for none
++ * \param node    the element
++ */
++void js_frame_inserted(struct jsthread *thread, struct dom_node *node);
++
+ /**
+  * A page is being freed, whether it had a realm or not: the script side
+  * keeps its runtimes by their top page's address, and a page made later

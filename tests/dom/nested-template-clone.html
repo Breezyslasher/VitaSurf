@@ -1,0 +1,38 @@
+<!doctype html><meta charset="utf-8"><title>Copies of a template with templates in it</title>
+<script>
+/* A copy has the content of every template in it, whether or not a script had
+   looked in them before. The answers are Chrome's. */
+function t(name, got, want) {
+  console.log((got === want ? 'PASS ' : 'FAIL ') + name + (got === want ? '' : ': ' + got + ', not ' + want));
+}
+function tree(n) {
+  var s = '', k;
+  for (k = n.firstChild; k; k = k.nextSibling)
+    s += k.nodeType === 1 ? k.localName + (k.localName === 'template' ? '{' + tree(k.content) + '}' : '') + '(' + tree(k) + ')' : '#';
+  return s;
+}
+var html = '<p>a</p><div><template id="one"><b>1</b><template id="two"><i>2</i><x-a></x-a></template></template></div><template></template>',
+  want = 'p(#)div(template{b(#)template{i(#)x-a()}()}())template{}()';
+[false, true].forEach(function (read) {
+  var e = document.createElement('template'), d = document.createElement('div'), w = read ? ', read before' : '', x;
+  e.innerHTML = html; d.innerHTML = html;
+  if (read) { tree(e.content); tree(d); }
+  t('importNode of the content' + w, tree(document.importNode(e.content, true)), want);
+  t('cloneNode of the content' + w, tree(e.content.cloneNode(true)), want);
+  t('of the template' + w, tree(e.cloneNode(true).content), want);
+  t('of an element' + w, tree(d.cloneNode(true)), want);
+  t('its markup' + w, d.cloneNode(true).innerHTML, html);
+  t('not deep' + w, tree(e.cloneNode(false).content) + tree(d.cloneNode(false)), '');
+  t('what was copied is as it was' + w, tree(e.content), want);
+  x = d.cloneNode(true).querySelector('#one').content;
+  x.firstChild.textContent = 'changed';
+  t('a copy is its own' + w, d.querySelector('#one').content.firstChild.textContent, '1');
+  t('a copy of a copy' + w, tree(d.cloneNode(true).cloneNode(true)), want);
+  t('its document is its content\'s' + w, x.ownerDocument === d.querySelector('#one').content.ownerDocument, true);
+});
+/* what a script put in one is copied too */
+var o = document.createElement('div'), a = document.createElement('template');
+a.content.appendChild(document.createElement('u'));
+o.appendChild(a);
+t('what a script put in one', tree(o.cloneNode(true)), 'template{u()}()');
+</script>

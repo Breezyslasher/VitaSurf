@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Functions declared in blocks, and variables eval declares again</title></head>
+<body><script>
+/* Each is the body of a function; the answers are Chrome's, and Firefox's
+   are the same. */
+var bad=0,n=0;
+function T(body,want){var got;n++;
+ try{got=String((0,eval)('(function(){'+body+'})()'));}catch(e){got=e.name;}
+ if(got===want)console.log('PASS '+body.slice(0,90).replace(/\n/g,' '));
+ else{bad++;console.log('FAIL '+body+': got '+got+', want '+want);}}
+T('let f=1;{eval("{function f(){return 5}}")}return typeof f',"number");
+T('const g=1;eval("{function g(){};var h=1}");return g+typeof h',"1number");
+T('eval("{function k(){return 5}}");return k()',"5");
+T('try{throw 1}catch(e){eval("var e;var z=1")}return typeof e+typeof z',"undefinednumber");
+T('try{throw [1]}catch([e]){try{eval("var e")}catch(x){return x.name}}',"SyntaxError");
+T('{function arguments(){return 1}}return typeof arguments+arguments()',"function1");
+T('var r=arguments.length;{function arguments(){return 1}}return r',"0");
+T('let a=1;try{eval("function a(){}")}catch(e){return e.name}',"SyntaxError");
+T('eval("let q=1;{function q(){}}");return typeof q',"undefined");
+T('if(0){function n(){}}return typeof n',"undefined");
+T('return typeof m;{function m(){}}',"undefined");
+T('{function a(){}}{let a=1}return typeof a',"function");
+T('switch(1){case 0:function s(){return 1}case 1:return s()}',"1");
+T('l:for(;;){function w(){return w===v}var v=w;break l}return w()',"true");
+T('with({f:1}){function f(){return 2}}return typeof f',"function");
+T('var o={f:1};with(o){{function f(){return 2}}}return o.f+typeof f',"1function");
+T('function a(){return 1}{function a(){return 2}}return a()',"2");
+T('for(var i=0;i<3;i++){function c(){return i}c.n=(c.n||0)+1}return c.n',"1");
+T('var fs=[];for(var i=0;i<2;i++){fs.push(p);function p(){}}return fs[0]===fs[1]',"false");
+T('if(typeof f==="undefined")function f(){return 1}return f()',"1");
+T('if(1){var z=2}else function z(){}return z',"2");
+T('let f=1;if(1)function f(){return 2}return f',"1");
+T('if(0)function f(){return 1}else function f(){return 2}return f()',"2");
+T('if(1)l:function f(){return 3}return typeof f',"SyntaxError");
+T('if(0);else function f(){return 4}return f()',"4");
+T('if(1){let a=1}else{let a=2}return typeof a',"undefined");
+T('"use strict";if(1)function f(){}',"SyntaxError");
+T('if(1)async function f(){}',"SyntaxError");
+T('if(1)class A{}',"SyntaxError");
+T('if(1)let\na',"ReferenceError");
+T('var async=0;if(1)async=3;return async',"3");
+T('eval("var i=1;eval(\'var i\')");return i',"1");
+T('eval("var i=1");eval("var i");return i',"1");
+T('eval("var i=1");eval("var i;i++");return i',"2");
+T('var i=1;eval("var i");return i',"1");
+T('eval("function g(){return 1}");eval("var g");return typeof g',"function");
+T('eval("var i=1");eval("{function i(){}}");return typeof i',"function");
+T('eval("var i=1");eval("if(0){function i(){}}");return typeof i',"number");
+T('var i=1;eval("if(0){function i(){}}");return typeof i',"number");
+T('eval("if(0){function i(){}}");return typeof i',"undefined");
+T('eval("var a=1,b=2");eval("var a,b;b+=a");return [a,b]',"1,3");
+T('return (function(p){eval("var p");return p})(5)',"5");
+T('return (function(p){eval("var p=6");return [p,arguments[0]]})(5)',"6,6");
+T('eval("var arguments");return typeof arguments',"object");
+T('eval("var d=1");var e1=delete d;return [e1,typeof d]',"true,undefined");
+T('eval("var o=1");eval("function o(){}");return typeof o',"function");
+T('(0,eval)("var gg=1");(0,eval)("var gg");return gg',"1");
+T('for(var i=0;i<3;i++)eval("var t=(typeof t===\'undefined\'?0:t)+1;var u");return t',"3");
+T('return (()=>{eval("var z=4;(()=>{eval(\'var z\')})()");return z})()',"4");
+T('return (function(a=eval("var h=1")){eval("var h");return typeof h})()',"undefined");
+T('eval("var x1=1");(function(){eval("var x1");return 1})();return x1',"1");
+T('{function a(){return 11}{function a(){return 12}}}return a()',"12");
+T('{function a(){return 11}if(1)function a(){return 12}}return a()',"12");
+T('switch(1){case 1:function a(){return 11}default:{function a(){return 12}}}return a()',"12");
+T('var a=1;try{throw 1}catch(a){eval("function a(){return 11}")}return typeof a',"function");
+T('var a=1;try{throw 1}catch(a){eval("var a=5")}return a',"1");
+T('{var g=f;function f(){}}return g===f',"true");
+T('if(1){function F(){}F.x=1;F.prototype.y=2}return F.x+new F().y',"3");
+T('{function a(){return 11}function a(){return 12}}return a()',"12");
+T('{a=5;function a(){}}return a',"5");
+T('{function a(){}a=5}return typeof a',"function");
+T('{{function x(){}}let x=1}return typeof x',"undefined");
+T('{function x(){return 7}}let x=1;return x',"1");
+T('var r=[];for(var i=0;i<2;i++){r.push(typeof q);function q(){}}return r',"function,function");
+T('{l:function a(){return 3}}return a()',"3");
+T('return (function(a){{function a(){}}return a})(4)',"4");
+T('{function arguments(){}}return typeof arguments',"function");
+T('{var a;let a}',"SyntaxError");
+T('{var a;function a(){}}',"SyntaxError");
+T('"use strict";{function a(){}}return typeof a',"undefined");
+T('{function*g(){}}return typeof g',"undefined");
+T('{async function g(){}}return typeof g',"undefined");
+T('try{throw 1}catch(e){{function e(){return 9}}}return typeof e',"function");
+T('try{throw 1}catch(e){function e(){return 9}}return typeof e',"SyntaxError");
+T('{class C{}{function C(){}}}return typeof C',"undefined");
+T('for(let f;;){{function f(){}}break}return typeof f',"undefined");
+T('switch(0){case 0:let f=1;default:{function f(){}}}return typeof f',"undefined");
+T('var r=typeof f;{function f(){}}return r',"undefined");
+console.log(bad?'FAIL '+bad+' of '+n:'PASS all '+n);
+</script></body></html>

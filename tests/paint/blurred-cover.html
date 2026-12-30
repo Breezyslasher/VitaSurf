@@ -1,0 +1,25 @@
+<!DOCTYPE html><meta charset=utf-8><title>A large picture, blurred</title>
+<!-- blur() of a picture larger than is blurred at its own size (YouTube's
+     behind its player), of one with clear parts, and of many small ones.
+     The points and colours are Chrome's. -->
+<!-- painted: 245,81=#492531 109,188=#8b1218 409,126=#174a78 162,27=#a30b0f 72,9=#392937 415,144=#0970ca
+  300,208=#0282f2 787,19=#203040 231,137=#86141a 553,96=#ffcc00 287,203=#096fc9
+  180,215=#2a2d3c 112,71=#cc0000 223,245=#203040 30,216=#233242 660,210=#24353f
+  270,208=#174976 282,53=#203040 172,83=#cc0000 300,164=#0281ef 892,191=#203040
+  879,221=#1f3340 905,99=#213141 92,220=#242f3e 624,360=#f8fbf5 691,373=#e0f5e8
+  522,337=#ffea93 186,337=#ec9c9c 95,515=#ffffff 841,495=#ffffff
+  564,489=#fefffe 311,275=#ffffff 302,420=#a7c5ec 725,499=#ceefdb 323,491=#aed9ff
+  787,404=#fefffe 437,427=#b1d6ea 299,384=#e0d1db 466,315=#fffbec
+  269,482=#f9fbfe 820,285=#ffffff 87,285=#ffffff 477,434=#fcedb0
+  291,406=#cfbacc 551,439=#fff0b3 -->
+<style>body{margin:0;background:#fff}.o{position:absolute;overflow:hidden}.f{position:absolute;inset:0;filter:blur(15px)}canvas{display:block}</style>
+<div class=o style="left:0;top:0;width:940px;height:260px"><div class=f><canvas id=a width=1280 height=720 style="width:940px;height:529px;margin-top:-130px"></canvas></div></div>
+<div class=o style="left:0;top:270px;width:940px;height:260px"><div class=f style="filter:blur(24px)"><canvas id=b width=1280 height=720 style="width:700px;height:260px;margin-left:100px"></canvas></div></div>
+<script>
+function draw(id, bg) {
+  var c = document.getElementById(id), x = c.getContext('2d'), i;
+  if (bg) { x.fillStyle = bg; x.fillRect(0, 0, 1280, 720); }
+  ['#cc0000', '#0088ff', '#ffcc00', '#00aa44'].forEach(function (k, i) { x.fillStyle = k; x.fillRect(100 + i * 280, 200 + (i % 2) * 160, 220, 240); });
+}
+draw('a', '#203040'); draw('b');
+</script>

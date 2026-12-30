@@ -60,6 +60,10 @@ bool codec_supported(enum media_codec c, int profile, int level,
  */
 struct vdec *vdec_open(const struct media_track_info *info, char *why,
 		       size_t why_len);
+/** A video decoder that decrypts and decodes inside a Widevine instance. */
+struct vdec *vdec_open_cdm(const struct media_track_info *info, int mk,
+			   char *why, size_t why_len);
+bool vdec_is_cdm(const struct vdec *v);
 
 /**
  * Decode one access unit as the container gives it (AVCC: each NAL
@@ -69,6 +73,12 @@ struct vdec *vdec_open(const struct media_track_info *info, char *why,
  */
 int vdec_decode(struct vdec *v, const uint8_t *data, uint32_t len,
 		int64_t pts_us, bool key, vdec_out_fn out, void *ctx);
+
+/** Decode a sample that is still encrypted, inside the Widevine CDM. */
+int vdec_decode_cdm(struct vdec *v, const uint8_t *data, uint32_t len,
+		    int64_t pts_us, bool key, vdec_out_fn out, void *ctx,
+		    const struct media_crypt *crypt, const uint8_t *iv,
+		    uint8_t iv_size, const uint8_t *subs, uint16_t n_subs);
 
 /** Give out the pictures held for reordering, at the end. */
 void vdec_drain(struct vdec *v, vdec_out_fn out, void *ctx);

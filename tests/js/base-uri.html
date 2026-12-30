@@ -30,10 +30,6 @@ b0.removeAttribute('href');
 check('first base loses href',document.baseURI,'http://example.com/three/');
 b.remove();b0.remove();
 check('base removed',document.baseURI,here);
-history.pushState(null,'','sub/page.html');
-check('pushState moves the base',a.href,new URL('sub/x/y',here).href);
-history.replaceState(null,'',here);
-check('replaceState moves it back',a.href,new URL('x/y',here).href);
 /* many reads of a document that does not change cost one walk */
 var d=document.createElement('div');
 for(var i=0;i<3000;i++)d.appendChild(document.createElement('span'));

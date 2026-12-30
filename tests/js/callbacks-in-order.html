@@ -1,0 +1,43 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>What is told of, and when</title>
+<!-- Frame callbacks and the promises between them, reported errors, a
+     rejection handled late, and images with nothing in them. The answers are
+     both Chrome's and Firefox's. -->
+<body>
+<script>
+var L={},pass=0,fail=0,began=Date.now();
+function log(n){var a=L[n]=[];return function(x){a.push(x);};}
+var f=log('frames');
+requestAnimationFrame(function(){f('1');Promise.resolve().then(function(){f('1p');}).then(function(){f('1q');});
+ requestAnimationFrame(function(){f('3');});});
+requestAnimationFrame(function(){f('2');queueMicrotask(function(){f('2m');});throw new Error('in a frame');});
+var e=log('reported');
+window.addEventListener('error',function(v){if(/in a frame/.test(v.message)){f('e');v.preventDefault();return;}
+ if(v.error){e(v.error.message+' '+(v instanceof ErrorEvent)+v.isTrusted+v.cancelable);v.preventDefault();}});
+reportError(new TypeError('q'));e('after');
+try{reportError();}catch(x){e(x.name);}
+var r=log('rejections'),n=0;
+window.addEventListener('unhandledrejection',function(v){r('un '+v.reason);v.preventDefault();});
+window.addEventListener('rejectionhandled',function(v){r('handled '+v.reason+' '+(v.promise===late)+v.cancelable);});
+window.onunhandledrejection=function(){n++;};
+var late=Promise.reject('R'),soon=Promise.reject('S');soon.catch(function(){});
+setTimeout(function(){late.catch(function(){r('caught');});},60);
+var g=log('images');
+function image(name,src){var i=new Image;i.onload=function(){g(name+' load '+i.naturalWidth+'x'+i.naturalHeight);};i.onerror=function(){g(name+' error');};i.src=src;return i;}
+/* the shortest blank GIF, which ends where its picture would begin */
+var blank=image('blank','data:image/gif;base64,R0lGODlhAQABAAAAACwAAAAAAQABAAA=');
+var L2=log('empty'),em=new Image;em.onerror=function(){L2('error');};em.src='';
+var none=new Image;none.onerror=function(){L2('none');};
+var want={'frames':'1 1p 1q 2 e 2m 3','reported':'q truetruetrue after TypeError','rejections':'un R caught handled R truefalse','images':'blank load 1x1','empty':'error'};
+(function look(){
+ var k,left=0;
+ for(k in want)if(L[k].join(' ')!==want[k])left++;
+ if(left&&Date.now()-began<15000){setTimeout(look,150);return;}
+ setTimeout(function(){
+  for(k in want)if(L[k].join(' ')===want[k])pass++;else{fail++;console.log('FAIL '+k+': '+L[k].join(' ')+', not '+want[k]);}
+  if(n===1)pass++;else{fail++;console.log('FAIL onunhandledrejection called '+n+' times');}
+  var c=document.createElement('canvas');c.width=c.height=1;c=c.getContext('2d');c.drawImage(blank,0,0);
+  if(String(c.getImageData(0,0,1,1).data)==='0,0,0,0')pass++;else{fail++;console.log('FAIL blank drawn');}
+  console.log((fail?'FAIL ':'PASS ')+pass+' cases'+(fail?', '+fail+' failed':''));},400);})();
+</script>

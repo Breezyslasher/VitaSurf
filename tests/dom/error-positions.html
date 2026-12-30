@@ -1,0 +1,103 @@
+<!DOCTYPE html>
+<title>Where an error is</title>
+<!-- The line and column of an error in its stack, in each kind of
+     expression and statement. The expected values are Chrome's, counted
+     from the start of the line each case begins on. -->
+<script>
+var U, G = { a: 1 }, fails = 0;
+function id( x ){ return x }
+function P( name, line, col, f ){
+  var base, m;
+  base = /(\d+):\d+\)?$/.exec( new Error().stack.split( "\n" )[ 2 ] );
+  try { f(); m = null } catch( e ){
+    m = e.stack.split( "\n" ).map( function( l ){ return /positions\.html:(\d+):(\d+)/.exec( l ) } ).filter( Boolean )[ 0 ];
+  }
+  if ( m && m[ 1 ] - base[ 1 ] === line && +m[ 2 ] === col ) return;
+  fails++;
+  console.log( "FAIL " + name + ": " + ( m ? ( m[ 1 ] - base[ 1 ] ) + ":" + m[ 2 ] : "none" ) + ", not " + line + ":" + col );
+}
+P('return', 0, 41, function(){ var q=1; return   nopeA; });
+P('return expr', 0, 59, function(){ var q=1; return   1 + nopeA; });
+P('var init', 0, 45, function(){ var q  =   nopeA; });
+P('var second', 0, 54, function(){ var q  = 1, r  =  nopeA; });
+P('let init', 0, 45, function(){ let q  =   nopeA; });
+P('if', 0, 37, function(){ var z=1; if (  nopeA ) z=2; });
+P('while', 0, 49, function(){ var z=1; while (  nopeA ) z=2; });
+P('for cond', 0, 48, function(){ for (var i=0; nopeA; i++) i=2; });
+P('switch', 0, 41, function(){ var z=1; switch (  nopeA ) { case 1: } });
+P('throw', 0, 40, function(){ var z=1; throw   nopeA; });
+P('expr stmt', 0, 44, function(){ var z=1; z  =  nopeA; });
+P('arg', 0, 46, function(){ var z=1; id( z,  nopeA ); });
+P('arg after prop', 0, 59, function(){ var z=1; id( G.a,  nopeA ); });
+P('after call', 0, 57, function(){ var z=1; z = id(1) + nopeA; });
+P('ternary', 0, 51, function(){ var z=1; z = z ?  nopeA : 2; });
+P('comma', 0, 48, function(){ var z=1; z = 1,  nopeA; });
+P('call it', 0, 42, function(){ var z=1; z =   nopeA( 1 ); });
+P('new it', 0, 41, function(){ var z=1; z =  new nopeA( 1 ); });
+P('new it bare', 0, 46, function(){ var z=1; z =  new nopeA; });
+P('prop of it', 0, 45, function(){ var z=1; z =   nopeA.b; });
+P('index of it', 0, 46, function(){ var z=1; z =   nopeA[1]; });
+P('typeof prop', 0, 46, function(){ var z=1; z = typeof  nopeA.b; });
+P('and', 0, 48, function(){ var z=1; z = z &&  nopeA; });
+P('array lit', 0, 54, function(){ var z=1; z = [ 1,  nopeA ]; });
+P('object lit', 0, 55, function(){ var z=1; z = { a:  nopeA }; });
+P('template', 0, 53, function(){ var z=1; z = `a${  nopeA }`; });
+P('for of', 0, 47, function(){ for (var i of  nopeA) i=1; });
+P('for in', 0, 47, function(){ for (var i in  nopeA) i=1; });
+P('of num', 0, 56, function(){ var n=5; for (var i of  n) i=1; });
+P('of null var', 0, 52, function(){ for (var i of  U) i=1; });
+P('spread', 0, 53, function(){ var n=5; var z=[ ... n ]; });
+P('spread call', 0, 46, function(){ var n=5; id( ... n ); });
+P('destr var', 0, 41, function(){ var { a } =  U; });
+P('destr let 2', 0, 52, function(){ let q=1; let { a, b } =  U; });
+P('destr arr', 0, 48, function(){ var [ a ] =  U; });
+P('destr arr num', 0, 61, function(){ var n=5; var [ a ] =  n; });
+P('destr param', 0, 49, function(){ (function({ a }){ })( U ); });
+P('destr nested', 0, 54, function(){ var { a: { b: { c } } } =  { a: { } }; });
+P('compound', 0, 46, function(){ var z={}; z.y.x  +=  1; });
+P('inc', 0, 41, function(){ var z={}; z.y.x  ++; });
+P('preinc', 0, 48, function(){ var z={}; ++  z.y.x; });
+P('delete frozen', 0, 81, function(){ 'use strict'; var z=Object.freeze({a:1}); delete  z.a; });
+P('set frozen', 0, 83, function(){ 'use strict'; var z=Object.freeze({a:1}); z.a  =  2; });
+P('set prim', 0, 69, function(){ 'use strict'; var z='s'; z.length  =  2; });
+P('set undeclared', 0, 61, function(){ 'use strict'; nopeB  =  2; });
+P('strict index set', 0, 57, function(){ var z; z[ 1 ]  =  2; });
+P('class extends', 0, 65, function(){ var n=5; class A extends  n {} });
+P('super before', 0, 84, function(){ class A {} class B extends A { constructor(){ this.x=1; } } new B; });
+P('null fn arg', 0, 55, function(){ var z={}; id( z.q.r ); });
+P('call in arg', 0, 53, function(){ var z={}; id( z.q( ) ); });
+P('method index', 0, 58, function(){ var z={}; z[ 'q-r' ]( 1 ); });
+P('method index name', 0, 61, function(){ var z={}; z[ 'q' ]( 1 ); });
+P('method index var', 0, 64, function(){ var z={},k='x'; z[ k ]( 1 ); });
+P('kw method', 0, 53, function(){ var z={}; z.delete( 1 ); });
+P('opt call', 0, 50, function(){ var z={a:1}; z?.a( 1 ); });
+P('opt call 2', 0, 54, function(){ var z={a:1}; z.a?.( 1 ); });
+P('paren call', 0, 56, function(){ var z={a:1}; ( z.a )( 1 ); });
+P('fn result call', 0, 47, function(){ id( 1 )( 2 ); });
+P('add sym', 0, 60, function(){ var y=Symbol(); var z = 1  +  y; });
+P('neg sym', 0, 58, function(){ var y=Symbol(); var z =  +  y; });
+P('lt sym', 0, 56, function(){ var y=Symbol(); if ( 1  <  y ) y=1; });
+P('comp assign sym', 0, 73, function(){ var y=Symbol(); var z=1; z  +=  y; });
+P('private', 0, 74, function(){ class A { #p=1; static g( o ){ return  o.#p } } A.g( {} ); });
+P('private set', 0, 74, function(){ class A { #p=1; static g( o ){ o.#p  =  2 } } A.g( {} ); });
+P('tag', 0, 44, function(){ var z={}; z.t  `x`; });
+P('long chain', 0, 62, function(){ var z={a:{b:{}}}; z.a.b.c.d.e; });
+P('call long', 0, 61, function(){ var z={a:{b:{}}}; z.a.b.c.d( ); });
+P('multi arg call', 0, 52, function(){ var z={}; z.f( id( 1 ), id( 2 ) ); });
+P('multi line', 2, 6,function(){ var z={};
+  z
+    .f( 1 ); });
+P('in obj', 0, 53, function(){ var z=1; return 'a'  in  z; });
+P('yield star', 0, 51, function(){ function* g(){ yield*  5 } g().next(); });
+P('gen running', 0, 61, function(){ var g; function* h(){ g.next() } g=h(); g.next(); });
+P('get in obj', 0, 63, function(){ var z={ get a(){ return  U.b } }; z.a; });
+P('return call', 0, 56, function(){ var z={}; return z.f( 1 ); });
+P('return new', 0, 44, function(){ return  new  U( 1 ); });
+P('arrow', 0, 43, function(){ var f=()=>  nopeA; f(); });
+P('arrow prop', 0, 49, function(){ var f=q=>  q.r; f(); });
+P('proto null', 0, 43, function(){ Object.setPrototypeOf( 1 ); });
+P('nested new', 0, 46, function(){ new  Map( new  Set( 5 ) ); });
+P('import meta', 0, 37, function(){ new Array( -1 ); });
+P('callback', 0, 72, function(){ [ 1 ].map( function( q ){ return  q.r.s } ); });
+if ( !fails ) console.log( "PASS" );
+</script>

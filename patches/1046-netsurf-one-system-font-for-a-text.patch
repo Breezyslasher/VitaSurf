@@ -1,0 +1,67 @@
+diff --git a/frontends/framebuffer/font_freetype.c b/frontends/framebuffer/font_freetype.c
+index c6d21ed..bb2da34 100644
+--- a/frontends/framebuffer/font_freetype.c
++++ b/frontends/framebuffer/font_freetype.c
+@@ -2585,6 +2585,9 @@ fb_font_width(const plot_font_style_t *fstyle,
+         /* what laying out a page asks of the font (VitaSurf) */
+         vitasurf_font_calls++;
+         vitasurf_font_chars += (unsigned int) length;
++#ifdef __vita__
++        vita_sysfont_text(string, length);
++#endif
+ 
+         digit_w = fb_digit_width(fstyle, fb_face, slot, &srec);
+         *width = 0;
+@@ -2665,6 +2668,9 @@ fb_font_position(const plot_font_style_t *fstyle,
+         /* what laying out a page asks of the font (VitaSurf) */
+         vitasurf_font_calls++;
+         vitasurf_font_chars += (unsigned int) length;
++#ifdef __vita__
++        vita_sysfont_text(string, length);
++#endif
+ 
+         digit_w = fb_digit_width(fstyle, fb_face, slot, &srec);
+         *actual_x = 0;
+@@ -2774,6 +2780,9 @@ fb_font_split(const plot_font_style_t *fstyle,
+         /* what laying out a page asks of the font (VitaSurf) */
+         vitasurf_font_calls++;
+         vitasurf_font_chars += (unsigned int) length;
++#ifdef __vita__
++        vita_sysfont_text(string, length);
++#endif
+ 
+         digit_w = fb_digit_width(fstyle, fb_face, slot, &srec);
+         *actual_x = 0;
+@@ -2863,6 +2872,9 @@ static nserror fb_font_ink(const plot_font_style_t *fstyle, const char *string,
+ 	bool any = false;
+ 
+ 	memset(ink, 0, sizeof(*ink));
++#ifdef __vita__
++	vita_sysfont_text(string, length);
++#endif
+ 	while (o < length) {
+ 		uint32_t u = utf8_to_ucs4(string + o, length - o);
+ 		size_t next = utf8_next(string, length, o);
+diff --git a/frontends/framebuffer/framebuffer.c b/frontends/framebuffer/framebuffer.c
+index cd8b2fc..6f1e785 100644
+--- a/frontends/framebuffer/framebuffer.c
++++ b/frontends/framebuffer/framebuffer.c
+@@ -59,6 +59,7 @@ static nsfb_t *nsfb;
+  * \return NSERROR_OK on success else error code.
+  */
+ #ifdef __vita__
++#include "vita_sysfont.h"
+ /*
+  * The piece of the screen a page redraw may write to (VitaSurf). The
+  * Vita surface holds a scrolled view from an offset, and a piece of it
+@@ -974,6 +975,10 @@ framebuffer_plot_text(const struct redraw_context *ctx,
+ 	if (alpha == 0 || fstyle->size <= 0)
+ 		return NSERROR_OK;
+ 
++#ifdef __vita__
++	/* its ideographs from one of the system's fonts (VitaSurf) */
++	vita_sysfont_text(text, length);
++#endif
+ 	while (nxtchr < length) {
+ 		size_t start = nxtchr;
+ 		int gx = x;

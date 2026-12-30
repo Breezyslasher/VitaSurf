@@ -1,0 +1,79 @@
+diff --git a/frontends/framebuffer/gui.c b/frontends/framebuffer/gui.c
+index 92e4b6b..75c172a 100644
+--- a/frontends/framebuffer/gui.c
++++ b/frontends/framebuffer/gui.c
+@@ -1736,6 +1736,9 @@ static void framebuffer_run(void)
+ 	unsigned int p_boxes = vitasurf_ms_boxes;
+ 	unsigned int p_layout = vitasurf_ms_layout;
+ 	unsigned int p_image = vitasurf_ms_image;
++	unsigned int p_parse = vitasurf_ms_html_parse;
++	unsigned int p_prelude = vitasurf_ms_prelude;
++	unsigned int p_close = vitasurf_ms_teardown;
+ #endif
+ 
+ 	while (fb_complete != true) {
+@@ -1986,8 +1989,9 @@ static void framebuffer_run(void)
+ 				vita_log("scheduler: %u ms, %u of it image work "
+ 					 "before it; script %u, promise jobs %u, "
+ 					 "style sheets %u, boxes and styles %u, "
+-					 "layout %u, images %u; the longest "
+-					 "callbacks %s",
++					 "layout %u, images %u, html parse %u, "
++					 "prelude %u, closing pages %u; the "
++					 "longest callbacks %s",
+ 					 (unsigned) (sched_us / 1000),
+ 					 (unsigned) (img_us / 1000),
+ 					 vitasurf_since(vitasurf_ms_script, p_script),
+@@ -1996,6 +2000,9 @@ static void framebuffer_run(void)
+ 					 vitasurf_since(vitasurf_ms_boxes, p_boxes),
+ 					 vitasurf_since(vitasurf_ms_layout, p_layout),
+ 					 vitasurf_since(vitasurf_ms_image, p_image),
++					 vitasurf_since(vitasurf_ms_html_parse, p_parse),
++					 vitasurf_since(vitasurf_ms_prelude, p_prelude),
++					 vitasurf_since(vitasurf_ms_teardown, p_close),
+ 					 top[0] != '\0' ? top : "none");
+ 			} else {
+ 				char top[8];
+@@ -2008,6 +2015,9 @@ static void framebuffer_run(void)
+ 			p_boxes = vitasurf_ms_boxes;
+ 			p_layout = vitasurf_ms_layout;
+ 			p_image = vitasurf_ms_image;
++			p_parse = vitasurf_ms_html_parse;
++			p_prelude = vitasurf_ms_prelude;
++			p_close = vitasurf_ms_teardown;
+ 			img_us = 0;
+ 			/* a page that builds itself after it has loaded
+ 			 * is reported again once it goes quiet */
+diff --git a/frontends/framebuffer/schedule.c b/frontends/framebuffer/schedule.c
+index 028c769..ecb7d2f 100644
+--- a/frontends/framebuffer/schedule.c
++++ b/frontends/framebuffer/schedule.c
+@@ -478,7 +478,8 @@ int schedule_run(void)
+                                         s_image = vitasurf_ms_image,
+                                         s_draw = vitasurf_ms_draw,
+                                         s_index = vitasurf_ms_css_index,
+-                                        s_parse = vitasurf_ms_html_parse;
++                                        s_parse = vitasurf_ms_html_parse,
++                                        s_prelude = vitasurf_ms_prelude;
+ 
+                                 vitasurf_phase = NULL;
+                                 gettimeofday(&c0, NULL);
+@@ -510,7 +511,7 @@ int schedule_run(void)
+                                               "index %u), boxes and "
+                                               "styles %u, %u layouts %u, "
+                                               "images %u, drawing %u, "
+-                                              "html parse %u",
++                                              "html parse %u, prelude %u",
+                                               (unsigned int)(uintptr_t)
+                                               unlnk_nscb->callback, took,
+                                               vitasurf_since(vitasurf_ms_script, s_script),
+@@ -524,7 +525,8 @@ int schedule_run(void)
+                                               vitasurf_since(vitasurf_ms_layout, s_layout),
+                                               vitasurf_since(vitasurf_ms_image, s_image),
+                                               vitasurf_since(vitasurf_ms_draw, s_draw),
+-                                              vitasurf_since(vitasurf_ms_html_parse, s_parse));
++                                              vitasurf_since(vitasurf_ms_html_parse, s_parse),
++                                              vitasurf_since(vitasurf_ms_prelude, s_prelude));
+                                 }
+                         }
+ 

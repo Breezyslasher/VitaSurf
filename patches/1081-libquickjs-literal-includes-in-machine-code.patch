@@ -1,0 +1,186 @@
+diff --git a/quickjs-jit.h b/quickjs-jit.h
+index 7c2488c..5bdff62 100644
+--- a/quickjs-jit.h
++++ b/quickjs-jit.h
+@@ -2726,7 +2726,7 @@ static bool jslow_has(int op)
+     case OP_put_var_ref2: case OP_put_var_ref3:
+     case OP_push_atom_value: case OP_to_propkey: case OP_to_propkey_nonnull:
+     case OP_to_propkey_under: case OP_lnot:
+-    case OP_throw: case OP_nip_catch:
++    case OP_throw: case OP_nip_catch: case OP_lit_array_call:
+     case OP_tail_call: case OP_tail_call_method:     /* jit_make_call's, never jit_slow's */
+         return true;
+     }
+@@ -3395,6 +3395,9 @@ static int jit_slow(JitState *st, uint8_t *pc)
+     pc += jit_op_size(pc);
+     sf->cur_pc = pc;
+     switch (op) {
++    case OP_lit_array_call:
++        if (js_lit_array_op(ctx, start + 1, &sp)) goto exception;
++        break;
+     case OP_call0: case OP_call1: case OP_call2: case OP_call3:
+         n = op - OP_call0;
+         goto call;
+diff --git a/quickjs.c b/quickjs.c
+index bd35f1c..daa8b7f 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -20205,6 +20205,70 @@ static JSValue js_lit_array_builtin(JSContext *ctx, JSAtom m)
+     return js_dup(pr->u.value);
+ }
+ 
++/* OP_lit_array_call, whose operands are at pc: [literals].includes(x) and
++   .indexOf(x) without the array (VitaSurf; see quickjs-opcode.h). Before
++   the argument it is the get it stands for, and after it the call. -1 on an
++   exception, the stack what is to be freed. */
++static int js_lit_array_op(JSContext *ctx, const uint8_t *pc, JSValue **psp)
++{
++    JSAtom m = get_u32(pc);
++    int n = get_u16(pc + 4), i, k;
++    JSValue *sp = *psp, *lit, f, ret;
++    bool inc;
++
++    if (!(n & 0x8000)) {
++        f = js_lit_array_builtin(ctx, m);
++        if (JS_IsUndefined(f)) {
++            JSValue arr = JS_NewArrayFrom(ctx, n, sp - n);
++
++            sp -= n;
++            *psp = sp;
++            if (unlikely(JS_IsException(arr)))
++                return -1;
++            for (i = 0; i < n; i++)
++                *sp++ = JS_UNDEFINED;
++            *sp++ = arr;
++            *psp = sp;
++            f = JS_GetPropertyInternal(ctx, arr, m, arr, false);
++            if (unlikely(JS_IsException(f)))
++                return -1;
++        } else {
++            *sp++ = JS_UNDEFINED;
++        }
++        *sp++ = f;
++        *psp = sp;
++        return 0;
++    }
++    /* lits... this func arg */
++    n &= 0x7fff;
++    if (JS_IsUndefined(sp[-3])) {
++        inc = JS_VALUE_GET_OBJ(sp[-2])->u.cfunc.c_function.generic ==
++            (JSCFunction *)js_array_includes;
++        lit = sp - 3 - n;
++        for (k = 0; k < n; k++) {
++            /* two ints are equal both ways when the same */
++            if (JS_VALUE_GET_TAG(sp[-1]) == JS_TAG_INT &&
++                JS_VALUE_GET_TAG(lit[k]) == JS_TAG_INT ?
++                JS_VALUE_GET_INT(lit[k]) == JS_VALUE_GET_INT(sp[-1]) :
++                js_strict_eq2(ctx, sp[-1], lit[k], inc ?
++                              JS_EQ_SAME_VALUE_ZERO : JS_EQ_STRICT))
++                break;
++        }
++        ret = inc ? js_bool(k < n) : js_int32(k < n ? k : -1);
++    } else {
++        ret = JS_CallInternal(ctx, sp[-2], sp[-3], JS_UNDEFINED, 1,
++                              vc(sp - 1), 0);
++        if (unlikely(JS_IsException(ret)))
++            return -1;
++    }
++    for (i = -3 - n; i < 0; i++)
++        JS_FreeValue(ctx, sp[i]);
++    sp -= n + 3;
++    *sp++ = ret;
++    *psp = sp;
++    return 0;
++}
++
+ /*
+  * (VitaSurf) The interpreter drops a reference at nearly every opcode,
+  * and JS_FreeValue is an exported function that gcc does not inline into
+@@ -21225,80 +21289,16 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
+             }
+             BREAK;
+         CASE(OP_lit_array_call):
+-            /* [literals].includes(x) and .indexOf(x) (VitaSurf; see
+-               js_lit_array_builtin and quickjs-opcode.h) */
++            /* [literals].includes(x) and .indexOf(x) (VitaSurf) */
+             {
+-                JSAtom m = get_u32(pc);
+-                int n = get_u16(pc + 4);
++                JSValue *top = sp;
+ 
++                sf->cur_pc = (uint8_t *)pc + 6;
++                i = js_lit_array_op(ctx, pc, &top);
++                sp = top;
+                 pc += 6;
+-                if (!(n & 0x8000)) {
+-                    /* before the argument: the get it stands for */
+-                    JSValue f = js_lit_array_builtin(ctx, m), arr;
+-
+-                    if (!JS_IsUndefined(f)) {
+-                        *sp++ = JS_UNDEFINED;
+-                        *sp++ = f;
+-                        BREAK;
+-                    }
+-                    call_argv = sp - n;
+-                    arr = JS_NewArrayFrom(ctx, n, call_argv);
+-                    sp -= n;
+-                    if (unlikely(JS_IsException(arr)))
+-                        goto exception;
+-                    for (i = 0; i < n; i++)
+-                        *sp++ = JS_UNDEFINED;
+-                    *sp++ = arr;
+-                    sf->cur_pc = pc;
+-                    f = JS_GetPropertyInternal(ctx, arr, m, arr, false);
+-                    if (unlikely(JS_IsException(f)))
+-                        goto exception;
+-                    *sp++ = f;
+-                    BREAK;
+-                }
+-                /* after it: lits... this func arg */
+-                n &= 0x7fff;
+-                call_argv = sp - 1;
+-                if (JS_IsUndefined(call_argv[-2])) {
+-                    JSObject *fo = JS_VALUE_GET_OBJ(call_argv[-1]);
+-                    bool inc = fo->u.cfunc.c_function.generic ==
+-                        (JSCFunction *)js_array_includes;
+-                    JSValue *lit = sp - 3 - n;
+-                    int k;
+-
+-                    if (JS_VALUE_GET_TAG(call_argv[0]) == JS_TAG_INT) {
+-                        /* two ints are equal both ways when the same */
+-                        for (k = 0; k < n; k++) {
+-                            if (JS_VALUE_GET_TAG(lit[k]) == JS_TAG_INT ?
+-                                JS_VALUE_GET_INT(lit[k]) ==
+-                                JS_VALUE_GET_INT(call_argv[0]) :
+-                                js_strict_eq2(ctx, call_argv[0], lit[k],
+-                                              inc ? JS_EQ_SAME_VALUE_ZERO :
+-                                              JS_EQ_STRICT))
+-                                break;
+-                        }
+-                    } else {
+-                        for (k = 0; k < n; k++) {
+-                            if (js_strict_eq2(ctx, call_argv[0], lit[k],
+-                                              inc ? JS_EQ_SAME_VALUE_ZERO :
+-                                              JS_EQ_STRICT))
+-                                break;
+-                        }
+-                    }
+-                    ret_val = inc ? js_bool(k < n) :
+-                        js_int32(k < n ? k : -1);
+-                } else {
+-                    sf->cur_pc = pc;
+-                    ret_val = JS_CallInternal(ctx, call_argv[-1],
+-                                              call_argv[-2], JS_UNDEFINED,
+-                                              1, vc(call_argv), 0);
+-                    if (unlikely(JS_IsException(ret_val)))
+-                        goto exception;
+-                }
+-                for (i = -3 - n; i < 0; i++)
+-                    JS_FreeValue(ctx, sp[i]);
+-                sp -= n + 3;
+-                *sp++ = ret_val;
++                if (unlikely(i))
++                    goto exception;
+             }
+             BREAK;
+         CASE(OP_array_from):

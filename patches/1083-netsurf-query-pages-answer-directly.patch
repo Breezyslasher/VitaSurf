@@ -1,0 +1,43 @@
+diff --git a/content/handlers/html/html.c b/content/handlers/html/html.c
+index f669893..aa5b15c 100644
+--- a/content/handlers/html/html.c
++++ b/content/handlers/html/html.c
+@@ -1941,6 +1941,28 @@ void html_script_commit(html_content *c)
+ 	content_broadcast(&c->base, CONTENT_MSG_GETTHREAD, &msg_data);
+ }
+ 
++/**
++ * Whether this is one of the browser's own questions: a login, a bad
++ * certificate, a site that did not answer. Their forms' answers go to
++ * browser_window__navigate_internal as NetSurf submits them; sent as a
++ * page's script sends a form they arrived with nothing in them, and "Try
++ * again" opened the question itself (VitaSurf).
++ */
++static bool html_is_query(html_content *c)
++{
++	lwc_string *path = nsurl_get_component(content_get_url(&c->base),
++			NSURL_PATH);
++	/* with no slash before it, as only about: has them */
++	bool query = path != NULL && (path == corestring_lwc_query_auth ||
++			path == corestring_lwc_query_ssl ||
++			path == corestring_lwc_query_timeout ||
++			path == corestring_lwc_query_fetcherror);
++
++	if (path != NULL)
++		lwc_string_unref(path);
++	return query;
++}
++
+ bool html_script_realm(html_content *c)
+ {
+ 	union content_msg_data msg_data;
+@@ -1949,7 +1971,8 @@ bool html_script_realm(html_content *c)
+ 		return true;
+ 	}
+ 	/* and not again while the window is making it */
+-	if (!c->enable_scripting || c->aborted || c->realm_making) {
++	if (!c->enable_scripting || c->aborted || c->realm_making ||
++			html_is_query(c)) {
+ 		return false;
+ 	}
+ 	html_script_commit(c);

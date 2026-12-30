@@ -148,9 +148,7 @@ ReadableStream.prototype = {
  },
  values: function(opts){ return streamAsyncIterator(this, opts || {}); }
 };
-ReadableStream.prototype[Symbol.asyncIterator] = function(opts){
- return streamAsyncIterator(this, opts || {});
-};
+ReadableStream.prototype[Symbol.asyncIterator] = ReadableStream.prototype.values;
 
 /* Reading an async iterable, or anything with a Symbol.iterator, as a
    stream. Sites use this to adapt a generator into fetch(). */
@@ -1176,13 +1174,13 @@ W.TextEncoderStream = TextEncoderStream;
 W.CompressionStream = CompressionStream;
 W.DecompressionStream = DecompressionStream;
 /* their attributes are their interfaces', on the prototypes (VitaSurf) */
-NV.__vitaHideSlots(TransformStream, ['readable', 'writable'], null);
-NV.__vitaHideSlots(TextDecoderStream, ['encoding', 'fatal', 'ignoreBOM', 'readable', 'writable'], null);
-NV.__vitaHideSlots(TextEncoderStream, ['encoding', 'readable', 'writable'], null);
-NV.__vitaHideSlots(CompressionStream, ['readable', 'writable'], null);
-NV.__vitaHideSlots(DecompressionStream, ['readable', 'writable'], null);
-NV.__vitaHideSlots(CountQueuingStrategy, ['highWaterMark'], null);
-NV.__vitaHideSlots(ByteLengthQueuingStrategy, ['highWaterMark'], null);
+NV.__vitaHideSlots(TransformStream, ['readable', 'writable']);
+NV.__vitaHideSlots(TextDecoderStream, ['encoding', 'fatal', 'ignoreBOM', 'readable', 'writable']);
+NV.__vitaHideSlots(TextEncoderStream, ['encoding', 'readable', 'writable']);
+NV.__vitaHideSlots(CompressionStream, ['readable', 'writable']);
+NV.__vitaHideSlots(DecompressionStream, ['readable', 'writable']);
+NV.__vitaHideSlots(CountQueuingStrategy, ['highWaterMark']);
+NV.__vitaHideSlots(ByteLengthQueuingStrategy, ['highWaterMark']);
 
 /* what streams-use.js builds Blob.stream and response.body with, which
    a page that replaces the globals does not change */

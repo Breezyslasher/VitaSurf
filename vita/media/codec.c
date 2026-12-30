@@ -22,6 +22,7 @@
 #include "codec.h"
 #include "codec_soft.h"
 #include "media_sys.h"
+#include "../cdm/cdm_eme.h"
 
 void vita_log(const char *fmt, ...);
 
@@ -41,6 +42,8 @@ void vita_log(const char *fmt, ...);
 struct vdec {
 	struct backend_vdec *b;
 	struct soft_vdec *soft;		/* or decoded by the processor */
+	bool cdm;			/* or inside the Widevine CDM */
+	int cdm_mk;
 	int64_t pend[VDEC_PENDING];
 	int n_pend;
 	unsigned fed, given, own_time, lost;
@@ -166,11 +169,40 @@ struct vdec *vdec_open(const struct media_track_info *info, char *why,
 	return v;
 }
 
+struct vdec *vdec_open_cdm(const struct media_track_info *info, int mk,
+			   char *why, size_t why_len)
+{
+	struct vdec *v;
+
+	if (mk <= 0) {
+		snprintf(why, why_len, "no Widevine instance");
+		return NULL;
+	}
+	if (!vita_cdm_video_open(mk, info, why, why_len))
+		return NULL;
+	v = calloc(1, sizeof(*v));
+	if (v == NULL) {
+		vita_cdm_video_close(mk);
+		snprintf(why, why_len, "out of memory");
+		return NULL;
+	}
+	v->cdm = true;
+	v->cdm_mk = mk;
+	return v;
+}
+
+bool vdec_is_cdm(const struct vdec *v)
+{
+	return v != NULL && v->cdm;
+}
+
 int vdec_decode(struct vdec *v, const uint8_t *data, uint32_t len,
 		int64_t pts_us, bool key, vdec_out_fn out, void *ctx)
 {
 	int ret;
 
+	if (v->cdm)
+		return -1;
 	if (v->n_pend == VDEC_PENDING) {
 		/* the decoder kept units it never gave pictures for: the
 		 * earliest waiting is one of them */
@@ -209,10 +241,92 @@ int vdec_decode(struct vdec *v, const uint8_t *data, uint32_t len,
 	return ret;
 }
 
+static void cdm_emit_frame(struct vdec *v, const struct vita_cdm_frame *f)
+{
+	struct media_frame m;
+
+	memset(&m, 0, sizeof(m));
+	m.yuv[0] = f->data + f->offset[0];
+	m.yuv[1] = f->data + f->offset[1];
+	m.yuv[2] = f->data + f->offset[2];
+	m.stride = (int)f->stride[0];
+	m.uv_stride = (int)f->stride[1];
+	m.width = f->width;
+	m.height = f->height;
+	m.pts_us = f->timestamp;
+	m.colour.hd = f->height > 576;
+	vdec_give(v, &m);
+}
+
+int vdec_decode_cdm(struct vdec *v, const uint8_t *data, uint32_t len,
+		    int64_t pts_us, bool key, vdec_out_fn out, void *ctx,
+		    const struct media_crypt *crypt, const uint8_t *iv,
+		    uint8_t iv_size, const uint8_t *subs, uint16_t n_subs)
+{
+	struct vita_cdm_frame f;
+	int ret;
+
+	(void)key;
+	if (!v->cdm)
+		return -1;
+	if (v->n_pend == VDEC_PENDING) {
+		pend_drop(v, pend_min(v));
+		v->lost++;
+	}
+	v->pend[v->n_pend++] = pts_us;
+	v->fed++;
+	v->out = out;
+	v->out_ctx = ctx;
+	{
+		int64_t t0 = media_now_us();
+
+		ret = vita_cdm_video_decode(v->cdm_mk, crypt, data, len,
+					    iv, iv_size, subs, n_subs,
+					    pts_us, &f);
+		t0 = media_now_us() - t0;
+		v->dec_us += t0;
+		if (t0 > v->dec_max_us)
+			v->dec_max_us = t0;
+	}
+	if (ret == 1) {
+		cdm_emit_frame(v, &f);
+		vita_cdm_frame_free(&f);
+		return 0;
+	}
+	if (ret == 0)
+		return 0;
+	{
+		int i;
+
+		for (i = v->n_pend - 1; i >= 0; i--) {
+			if (v->pend[i] == pts_us) {
+				pend_drop(v, i);
+				break;
+			}
+		}
+	}
+	return -1;
+}
+
 void vdec_drain(struct vdec *v, vdec_out_fn out, void *ctx)
 {
 	v->out = out;
 	v->out_ctx = ctx;
+	if (v->cdm) {
+		for (;;) {
+			struct vita_cdm_frame f;
+			int r = vita_cdm_video_decode(v->cdm_mk, NULL, NULL,
+						      0, NULL, 0, NULL, 0,
+						      0, &f);
+
+			if (r != 1)
+				break;
+			cdm_emit_frame(v, &f);
+			vita_cdm_frame_free(&f);
+		}
+		v->n_pend = 0;
+		return;
+	}
 	if (v->b != NULL) {
 		backend_vdec_drain(v->b, vdec_give, v);
 	}
@@ -221,7 +335,9 @@ void vdec_drain(struct vdec *v, vdec_out_fn out, void *ctx)
 
 void vdec_flush(struct vdec *v)
 {
-	if (v->soft != NULL) {
+	if (v->cdm) {
+		vita_cdm_video_reset(v->cdm_mk);
+	} else if (v->soft != NULL) {
 		soft_vdec_flush(v->soft);
 	} else {
 		backend_vdec_flush(v->b);
@@ -240,10 +356,13 @@ void vdec_close(struct vdec *v)
 			 v->lost, (unsigned int)(v->fed > 0 ?
 				v->dec_us / v->fed : 0),
 			 (unsigned int)v->dec_max_us);
-		if (v->b != NULL) {
+		if (v->cdm) {
+			vita_cdm_video_close(v->cdm_mk);
+		} else if (v->b != NULL) {
 			backend_vdec_close(v->b);
+		} else {
+			soft_vdec_close(v->soft);
 		}
-		soft_vdec_close(v->soft);
 		free(v);
 	}
 }

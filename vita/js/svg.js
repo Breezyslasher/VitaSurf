@@ -165,7 +165,7 @@ function lengthProp(p,name,axis,d,attr){
    return make(SVGAnimatedLength,{el:el,a:attr||name,axis:axis,d:d});});});}
 /* a list of values from an attribute, read again at each use */
 function listIface(name,item,parse,write){
- return iface(name,{
+ var F=iface(name,{
   get numberOfItems(){return parse(st(this)).length;},
   get length(){return parse(st(this)).length;},
   getItem:function(i){var l=parse(st(this));
@@ -180,7 +180,10 @@ function listIface(name,item,parse,write){
   removeItem:function(i){var s=st(this),l=parse(s),v;if(s.ro)ro();
    v=item(s,l,i|0);l.splice(i|0,1);write(s,l);return v;},
   replaceItem:function(v,i){var s=st(this),l=parse(s);if(s.ro)ro();
-   l[i|0]=v;write(s,l);return v;}});}
+   l[i|0]=v;write(s,l);return v;}});
+ Object.defineProperty(F.prototype,Symbol.iterator,{value:Array.prototype.values,
+  writable:true,configurable:true});
+ return F;}
 var SVGLengthList=listIface('SVGLengthList',function(s,l,i){
   return make(SVGLength,{el:null,v:l[i],axis:s.axis});},
  function(s){return String(OWN_GET.call(s.el,s.a)||'').trim().split(/[\s,]+/)
@@ -241,6 +244,12 @@ function enumProp(p,name,keys,d,attr){
  getter(p,name,function(){var el=this;
   return animated(el,'E'+name,function(){
    return make(SVGAnimatedEnumeration,{el:el,a:attr||name,k:keys,d:d});});});}
+/* SVGZoomAndPan's: a number, not an animated one */
+function zoomGet(){return OWN_GET.call(this,'zoomAndPan')==='disable'?1:2;}
+function zoomSet(v){
+ v=v&65535;
+ if(v!==1&&v!==2)throw new REAL.DOMException("Failed to set the 'zoomAndPan' property: The value provided ("+v+") is not valid.",'NotSupportedError');
+ OWN_SET.call(this,'zoomAndPan',v===1?'disable':'magnify');}
 var SVGAnimatedString=iface('SVGAnimatedString',{
  get baseVal(){var s=st(this),v=OWN_GET.call(s.el,s.a);
   if(v===null&&s.x)v=s.el.getAttributeNS(XLINK,'href');
@@ -1042,6 +1051,30 @@ if(GRAD){
    return make(SVGAnimatedTransformList,{el:el,a:'gradientTransform'});});});}
 ['SVGClipPathElement'].forEach(function(n){var p=proto(n);
  if(p)enumProp(p,'clipPathUnits',['userSpaceOnUse','objectBoundingBox'],1);});
+[['SVGClipPathElement','transform'],['SVGPatternElement','patternTransform']].forEach(function(e){
+ var p=proto(e[0]);
+ if(p)getter(p,e[1],function(){var el=this;
+  return animated(el,'T'+e[1],function(){
+   return make(SVGAnimatedTransformList,{el:el,a:e[1]});});});});
+(function(){
+ var p=proto('SVGTextPathElement'),v=proto('SVGViewElement'),m=proto('SVGMarkerElement'),
+  s=proto('SVGScriptElement'),i=proto('SVGImageElement');
+ if(p){enumProp(p,'method',['align','stretch'],1);enumProp(p,'spacing',['auto','exact'],2);}
+ if(m)enumProp(m,'markerUnits',['userSpaceOnUse','strokeWidth'],2);
+ if(v)def(v,'zoomAndPan',{get:zoomGet,set:zoomSet});
+ if(s){def(s,'type',{get:function(){var t=OWN_GET.call(this,'type');return t===null?'':t;},
+   set:function(t){OWN_SET.call(this,'type',String(t));}});
+  def(s,'async',{get:function(){return OWN_GET.call(this,'async')!==null;},
+   set:function(a){if(a)OWN_SET.call(this,'async','');else this.removeAttribute('async');}});}
+ if(i){def(i,'decoding',{get:function(){
+   var d=String(OWN_GET.call(this,'decoding')||'').toLowerCase();
+   return d==='sync'||d==='async'?d:'auto';},
+   set:function(d){OWN_SET.call(this,'decoding',String(d));}});
+  def(i,'crossOrigin',{get:function(){var c=OWN_GET.call(this,'crossorigin');
+   return c===null?null:c.toLowerCase()==='use-credentials'?'use-credentials':'anonymous';},
+   set:function(c){if(c===null)this.removeAttribute('crossorigin');
+    else OWN_SET.call(this,'crossorigin',String(c));}});}
+})();
 ['SVGMaskElement'].forEach(function(n){var p=proto(n);
  if(p){enumProp(p,'maskUnits',['userSpaceOnUse','objectBoundingBox'],2);
   enumProp(p,'maskContentUnits',['userSpaceOnUse','objectBoundingBox'],1);}});
@@ -1198,5 +1231,5 @@ if(SV){
   return out;}
  method(SV,'getIntersectionList',function(r,ref){return list(this,r,ref,meets);});
  method(SV,'getEnclosureList',function(r,ref){return list(this,r,ref,within);});
- enumProp(SV,'zoomAndPan',['disable','magnify'],2);}
+ def(SV,'zoomAndPan',{get:zoomGet,set:zoomSet});}
 })();

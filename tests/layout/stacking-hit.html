@@ -34,6 +34,7 @@ body{margin:0;background:#fff}.g{position:absolute;width:140px;height:110px}
 <script>
 var want = 'aaaaaaaaaaaaaaabbbaaxaba', got = '';
 [].forEach.call(document.querySelectorAll('.g'), function (g) {
+  g.scrollIntoView();
   var r = g.getBoundingClientRect(), e = document.elementFromPoint(r.left + 55, r.top + 48);
   got += e ? e.className || 'x' : '-';
 });

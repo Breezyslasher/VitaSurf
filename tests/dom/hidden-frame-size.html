@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<title>The viewport of a frame that is not displayed</title>
+<!-- Nothing by nothing until it has been, as in Chrome; it was an iframe's
+     default 300 by 150. -->
+<style>.off { display: none } iframe { border: 0 } #sized { width: 200px; height: 80px }</style>
+<body>
+<div id=in class=off><iframe id=inner></iframe></div>
+<iframe id=sized></iframe>
+<iframe id=late src="data:text/html,<p>x"></iframe>
+<script>
+var bad = 0;
+function is(what, got, want) {
+	if (String(got) !== String(want)) bad++;
+	console.log((String(got) === String(want) ? 'PASS ' : 'FAIL ') + what +
+		(String(got) === String(want) ? '' : ': ' + got + ', not ' + want));
+}
+function size(f) { var w = f.contentWindow; return [w.innerWidth, w.innerHeight]; }
+function made(css) {
+	var f = document.createElement('iframe');
+	f.style.cssText = css;
+	document.body.appendChild(f);
+	return f;
+}
+var a = made('display: none'), b = made('');
+is('made and not displayed', size(a), '0,0');
+is('made and displayed', size(b), '300,150');
+is('in an element that is not', size(inner), '0,0');
+is('one that is hidden but laid out', size(made('visibility: hidden')), '300,150');
+is('matchMedia in it', a.contentWindow.matchMedia('(width: 0px)').matches, true);
+onload = function () {
+	is('once laid out, not displayed', size(a), '0,0');
+	is('once laid out, displayed', size(b), '300,150');
+	is('once laid out, in one that is not', size(inner), '0,0');
+	sized.className = 'off';
+	is('hidden since keeps it', size(sized), '200,80');
+	sized.className = '';
+	is('and shown again', size(sized), '200,80');
+	document.getElementById('in').className = '';
+	is('shown with what it is in', size(inner), '300,150');
+	console.log(bad ? 'FAIL ' + bad + ' cases' : 'PASS all');
+};
+</script>

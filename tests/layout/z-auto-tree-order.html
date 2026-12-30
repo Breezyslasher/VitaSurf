@@ -49,6 +49,8 @@ body { margin: 0 }
 <pre id="out"></pre>
 <script>
 function at(id) {
+  /* nothing is found out of view */
+  document.getElementById(id).scrollIntoView();
   var r = document.getElementById(id).getBoundingClientRect();
   var e = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
   return e ? e.id : null;

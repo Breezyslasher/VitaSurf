@@ -1,0 +1,28 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Iterators over pairs, and a computed style's map</title>
+<body style="width:200px;opacity:.5;display:block">
+<script>
+var pass=0,fail=0;
+function is(n,got,want){
+ got=JSON.stringify(got);want=JSON.stringify(want);
+ if(got===want)pass++;else{fail++;console.log('FAIL '+n+': '+got+', not '+want);}}
+function threw(f){try{f();return 'no';}catch(e){return e.name;}}
+var h=new Headers({b:1,a:2}),i=h.entries(),r=[i.next().value];
+h.append('c',3);r=r.concat([...i]);
+is('Headers',[r,[...h.keys()],[...h.values()],Object.prototype.toString.call(i),i[Symbol.iterator]()===i,i.next()],
+ [[['a','2'],['b','1'],['c','3']],['a','b','c'],['2','1','3'],'[object Headers Iterator]',true,{done:true}]);
+var f=new FormData;f.append('a','1');f.append('b','2');
+var j=f.keys();r=[j.next().value];f.append('c','3');r=r.concat([...j]);
+is('FormData',[r,[...f],Object.prototype.toString.call(j),Object.getPrototypeOf(j)===Object.getPrototypeOf(f.values())],
+ [['a','b','c'],[['a','1'],['b','2'],['c','3']],'[object FormData Iterator]',true]);
+is('another\'s',threw(function(){Object.getPrototypeOf(j).next.call(i);}),'TypeError');
+is('helpers',[...h.keys().map(function(x){return x+x;})],['aa','bb','cc']);
+var m=document.body.computedStyleMap(),w=m.get('width'),o=m.get('opacity');
+is('map',[Object.prototype.toString.call(m),m instanceof StylePropertyMapReadOnly,Object.keys(m)],['[object StylePropertyMapReadOnly]',true,[]]);
+is('values',[w.value,w.unit,String(w),o.value,o.unit,m.get('display').value,String(m.get('color'))],[200,'px','200px',0.5,'number','block','rgb(0, 0, 0)']);
+is('names',[m.has('width'),m.has('--x'),m.get('--x')===undefined,m.getAll('width').length,threw(function(){m.get('nonsense');})],[true,false,true,1,'TypeError']);
+var e=m.entries(),n=e.next().value;
+is('entries',[Object.prototype.toString.call(e),typeof n[0],Array.isArray(n[1]),[...m].length===m.size,[...m.keys()].indexOf('width')>=0],['[object StylePropertyMapReadOnly Iterator]','string',true,true,true]);
+console.log((fail?'FAIL ':'PASS ')+pass+' cases'+(fail?', '+fail+' failed':''));
+</script>

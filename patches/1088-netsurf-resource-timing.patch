@@ -1,0 +1,104 @@
+diff --git a/content/fetch.c b/content/fetch.c
+index 7abcd8d..24bfd7d 100644
+--- a/content/fetch.c
++++ b/content/fetch.c
+@@ -101,6 +101,11 @@ struct fetch {
+ 	bool opaque;		/**< FETCH_META_OPAQUE (VitaSurf) */
+ 	bool no_cors;		/**< FETCH_META_NO_CORS (VitaSurf) */
+ 	bool cors;		/**< FETCH_META_CORS (VitaSurf) */
++	bool xhr;		/**< FETCH_META_XHR (VitaSurf) */
++	bool told;		/**< its page is not to hear of it (VitaSurf) */
++	unsigned int began_ms;	/**< as it was asked for (VitaSurf) */
++	unsigned int answered_ms; /**< its first header, or 0 (VitaSurf) */
++	unsigned int got_bytes;	/**< of its body (VitaSurf) */
+ 	unsigned int dest;	/**< FETCH_DEST_* (VitaSurf) */
+ 	bool unsafe_method;	/**< not GET or HEAD (VitaSurf) */
+ 	void *p;		/**< Private data for callback. */
+@@ -118,6 +123,11 @@ struct fetch {
+ 	bool extra_stream;	/**< beyond the slots: see fetch_host_multiplexes */
+ };
+ 
++/* exported interface documented in content/fetch.h */
++void (*vitasurf_resource_done)(nsurl *page, nsurl *url, unsigned int dest,
++		bool xhr, unsigned int began, unsigned int answered,
++		unsigned int ended, unsigned int bytes, long status) = NULL;
++
+ static struct fetch *fetch_ring = NULL;	/**< Ring of active fetches. */
+ static struct fetch *queue_ring = NULL;	/**< Ring of queued fetches */
+ /**
+@@ -764,6 +774,9 @@ fetch_start(nsurl *url,
+ 	fetch->opaque = (meta & FETCH_META_OPAQUE) != 0;
+ 	fetch->no_cors = (meta & FETCH_META_NO_CORS) != 0;
+ 	fetch->cors = (meta & FETCH_META_CORS) != 0;
++	fetch->xhr = (meta & FETCH_META_XHR) != 0;
++	fetch->told = (meta & FETCH_META_ASKING) != 0;
++	fetch->began_ms = vitasurf_clock_ms();
+ 	fetch->dest = (meta >> FETCH_META_DEST) & 0x0f;
+ 	fetch->unsafe_method = (post_urlenc != NULL || post_multipart != NULL);
+ 	{
+@@ -782,6 +795,11 @@ fetch_start(nsurl *url,
+ 	}
+ 	fetch->post_len = post_urlenc != NULL ? post_len : 0;
+ 	fetch->p = p;
++	if ((fetch->dest == FETCH_DEST_DOCUMENT ||
++	     fetch->dest == FETCH_DEST_IFRAME) &&
++			vitasurf_resource_done != NULL)
++		vitasurf_resource_done(url, url, fetch->dest, false,
++				fetch->began_ms, 0, 0, 0, 0);
+ 	fetch->host = nsurl_get_component(url, NSURL_HOST);
+ 
+ 	if (referer != NULL) {
+@@ -1079,6 +1097,22 @@ fetch_send_callback(const fetch_msg *msg, struct fetch *fetch)
+ 	/* Bump the last_msg to the greatest seen msg */
+ 	if (msg->type > fetch->last_msg)
+ 		fetch->last_msg = msg->type;
++	/* what its page's resource timing has of it (VitaSurf) */
++	if (msg->type == FETCH_HEADER && fetch->answered_ms == 0) {
++		fetch->answered_ms = vitasurf_clock_ms();
++	} else if (msg->type == FETCH_DATA) {
++		fetch->got_bytes += msg->data.header_or_data.len;
++	} else if ((msg->type == FETCH_FINISHED || msg->type == FETCH_ERROR) &&
++			!fetch->told && !fetch->local &&
++			fetch->referer != NULL &&
++			fetch->dest != FETCH_DEST_DOCUMENT &&
++			vitasurf_resource_done != NULL) {
++		fetch->told = true;
++		vitasurf_resource_done(fetch->referer, fetch->url,
++				fetch->dest, fetch->xhr, fetch->began_ms,
++				fetch->answered_ms, vitasurf_clock_ms(),
++				fetch->got_bytes, fetch->http_code);
++	}
+ 	fetch->callback(msg, fetch->p);
+ }
+ 
+diff --git a/content/fetch.h b/content/fetch.h
+index 9eb94b4..3f534ff 100644
+--- a/content/fetch.h
++++ b/content/fetch.h
+@@ -187,6 +187,17 @@ nserror fetch_start(nsurl *url, nsurl *referer, fetch_callback callback,
+  */
+ size_t fetch_get_post_length(struct fetch *fetch);
+ 
++/**
++ * Something a page asked the network for has ended (VitaSurf), for its
++ * performance.getEntriesByType('resource'); times are vitasurf_clock_ms's,
++ * answered being when its first header came, or 0. The bindings set it. It
++ * is told of a document as its fetch begins too, with ended 0.
++ */
++extern void (*vitasurf_resource_done)(struct nsurl *page, struct nsurl *url,
++		unsigned int dest, bool xhr, unsigned int began,
++		unsigned int answered, unsigned int ended,
++		unsigned int bytes, long status);
++
+ /*
+  * What a fetch is for, as Fetch Metadata names it (VitaSurf): the meta
+  * argument to fetch_start is a FETCH_DEST_* shifted by FETCH_META_DEST,
+@@ -199,6 +210,8 @@ size_t fetch_get_post_length(struct fetch *fetch);
+ #define FETCH_META_DEST      4    /**< shift of the destination */
+ #define FETCH_META_NO_CORS   0x100 /**< a page's no-cors request */
+ #define FETCH_META_CORS      0x200 /**< asked for with CORS (VitaSurf) */
++#define FETCH_META_XHR       0x400 /**< XMLHttpRequest's, not fetch()'s */
++#define FETCH_META_ASKING    0x800 /**< a preflight, no request of a page's */
+ #define FETCH_DEST_EMPTY     0    /**< fetch(), XMLHttpRequest, unknown */
+ #define FETCH_DEST_DOCUMENT  1
+ #define FETCH_DEST_IFRAME    2

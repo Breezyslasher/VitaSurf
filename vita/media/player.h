@@ -115,6 +115,10 @@ void mplayer_status(struct mplayer *p, struct mplayer_status *st);
  *
  * \return true when dst was written
  */
+/** Where the video or sound is now, in seconds, between two ticks too
+ * (VitaSurf). */
+double mplayer_time(struct mplayer *p);
+
 /** Whether a picture is waiting for mplayer_take_frame (VitaSurf). */
 bool mplayer_frame_waiting(struct mplayer *p);
 

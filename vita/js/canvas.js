@@ -894,7 +894,7 @@ var PIXELS=4096*4096;
 function wrapImageData(data,w,h,space,o){
  o=o||Object.create(ImageData.prototype);
  /* its own, as in Chrome, and so quick to read in a loop over it */
- Object.defineProperty(o,'data',{value:data,enumerable:true});
+ Object.defineProperty(o,'data',{value:data,enumerable:true,configurable:true});
  return hold(o,{kind:'ImageData',data:data,width:w,height:h,
   space:space==='display-p3'?space:'srgb'});}
 function newImageData(w,h,o,space){

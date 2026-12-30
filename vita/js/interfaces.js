@@ -43,6 +43,8 @@ AbortSignal|EventTarget|i|0|1|
 EventSource|EventTarget|r|1|1|CONNECTING=0,OPEN=1,CLOSED=2
 AbstractRange|Object|i|0|1|
 Animation|EventTarget|c|0|1|
+CSSAnimation|Animation|i|0|1|
+CSSTransition|Animation|i|0|1|
 AnimationEffect|Object|i|0|1|
 AnimationTimeline|Object|i|0|1|
 Event|Object|r|1|1|NONE=0,CAPTURING_PHASE=1,AT_TARGET=2,BUBBLING_PHASE=3
@@ -224,6 +226,8 @@ HashChangeEvent|Event|r|1|1|
 Headers|Object|c|0|1|
 History|Object|i|0|1|
 Crypto|Object|i|0|1|
+CryptoKey|Object|i|0|1|
+SubtleCrypto|Object|i|0|1|
 IDBCursor|Object|i|0|1|
 IDBCursorWithValue|IDBCursor|i|0|1|
 IDBDatabase|EventTarget|i|0|1|
@@ -401,7 +405,7 @@ SVGStopElement|SVGElement|i|0|1|
 SVGStringList|Object|i|0|1|
 SVGStyleElement|SVGElement|i|0|1|
 SVGSwitchElement|SVGGraphicsElement|i|0|1|
-SVGSymbolElement|SVGElement|i|0|1|
+SVGSymbolElement|SVGGraphicsElement|i|0|1|
 SVGTextContentElement|SVGGraphicsElement|i|0|1|LENGTHADJUST_UNKNOWN=0,LENGTHADJUST_SPACING=1,LENGTHADJUST_SPACINGANDGLYPHS=2
 SVGTextPathElement|SVGTextContentElement|i|0|1|TEXTPATH_METHODTYPE_UNKNOWN=0,TEXTPATH_METHODTYPE_ALIGN=1,TEXTPATH_METHODTYPE_STRETCH=2,TEXTPATH_SPACINGTYPE_UNKNOWN=0,TEXTPATH_SPACINGTYPE_AUTO=1,TEXTPATH_SPACINGTYPE_EXACT=2
 SVGTextPositioningElement|SVGTextContentElement|i|0|1|
@@ -537,7 +541,13 @@ FontFaceSet|EventTarget|i|0|1|
 FontFaceSetLoadEvent|Event|r|1|1|
 MediaSource|EventTarget|r|0|1|
 SourceBuffer|EventTarget|i|0|1|
-SourceBufferList|EventTarget|i|0|1|`;
+SourceBufferList|EventTarget|i|0|1|
+SharedWorker|EventTarget|r|1|1|
+StorageManager|Object|i|0|1|
+MediaCapabilities|Object|i|0|1|
+IdleDeadline|Object|i|0|1|
+Gamepad|Object|i|0|1|
+GamepadButton|Object|i|0|1|`;
 var NODEP=W.Node&&W.Node.prototype;
 var fromPrelude=NV.__vitaFromPrelude||function(){return false;};
 var SHAPE=NV.__vitaShapeInterfaces;
@@ -598,7 +608,29 @@ var ST={win:W,done:Object.create(null),orig:ORIG,claimed:[],nodeP:NODEP,
  'Promise','Date','RegExp','String','Number','Boolean','Symbol','BigInt',
  'ArrayBuffer','DataView','Uint8Array','Proxy'].forEach(function(n){
  var c=globalThis[n];if(c&&c.prototype)ST.claimed.push(c.prototype);});
+/* a script element's alone: the element interfaces were made with one set of
+   statics, and each had it */
+if(W.HTMLScriptElement)W.HTMLScriptElement.supports=function(type){
+ type=String(type);
+ return type==='classic'||type==='module'||type==='importmap';};
 SHAPE(TABLE,ST);
+/* what has a length and indices is iterated as an array is */
+('CSSKeyframesRule DataTransferItemList HTMLFormControlsCollection '+
+ 'HTMLOptionsCollection HTMLSelectElement MediaList Plugin RadioNodeList')
+ .split(' ').forEach(function(n){
+ var p=W[n]&&W[n].prototype;
+ if(p&&!Object.prototype.hasOwnProperty.call(p,Symbol.iterator))
+  define(p,Symbol.iterator,{value:Array.prototype.values,writable:true,configurable:true});});
+/* Audio, Image and Option are functions that make an element, under no
+   interface; and a window is an EventTarget */
+['Audio','Image','Option'].forEach(function(n){
+ if(W[n])Object.setPrototypeOf(W[n],Function.prototype);});
+if(W.Window&&W.EventTarget)Object.setPrototypeOf(W.Window,W.EventTarget);
+/* what every kind of sheet has is StyleSheet's */
+if(W.StyleSheet&&W.CSSStyleSheet)['type','href','ownerNode','parentStyleSheet','title','media',
+ 'disabled'].forEach(function(k){
+ var P=W.CSSStyleSheet.prototype,d=Object.getOwnPropertyDescriptor(P,k);
+ if(d&&delete P[k])define(W.StyleSheet.prototype,k,d);});
 /* the interfaces of a unit that has run since (lazy.js) */
 if(Object.keys(ST.later).length)
  Object.defineProperty(NV,'__vitaShapeLater',{value:function(){
@@ -629,7 +661,7 @@ var OWNED=(
  'Response SVGGraphicsElement SVGUnitTypes SecurityPolicyViolationEvent '+
  'Selection ShadowRoot SharedWorker SourceBuffer SourceBufferList '+
  'SpeechSynthesisErrorEvent SpeechSynthesisEvent '+
- 'SpeechSynthesisUtterance Storage StorageEvent StyleSheetList '+
+ 'SpeechSynthesisUtterance Storage StorageEvent StylePropertyMapReadOnly StyleSheetList '+
  'SubmitEvent TaskPriorityChangeEvent TaskSignal TextDecoder TextEncoder TimeRanges ToggleEvent Touch '+
  'TouchEvent TouchList TrackEvent TransitionEvent UIEvent URL '+
  'URLSearchParams WebSocket WheelEvent Window Worker XMLDocument '+
@@ -648,6 +680,8 @@ Object.defineProperty(NV,'__vitaKeepReal',{value:function(names){
   if(d&&d.value)Object.defineProperty(REAL,n,{value:d.value,writable:true,
    configurable:true});});}});
 NV.__vitaKeepReal();
+/* history's states are copied by it (prelude.js) */
+NV.__vitaClone=W.structuredClone;
 /* the same interface under its old name, as in a browser */
 if(W.MutationObserver)define(W,'WebKitMutationObserver',{value:W.MutationObserver,
  writable:true,enumerable:false,configurable:true});
@@ -655,13 +689,6 @@ if(W.URL)define(W,'webkitURL',{value:W.URL,writable:true,enumerable:false,
  configurable:true});
 if(W.DOMMatrix)define(W,'WebKitCSSMatrix',{value:W.DOMMatrix,
  writable:true,enumerable:false,configurable:true});
-/* Document answers instanceof for every document (the prelude makes the
-   others with a prototype of their own), and XMLDocument, under it,
-   inherited that: none of them is an XMLDocument, as none is one in a
-   browser that parses them, so it asks the ordinary way */
-if(W.XMLDocument)define(W.XMLDocument,Symbol.hasInstance,{configurable:true,
- value:{[Symbol.hasInstance](v){
-  return Function.prototype[Symbol.hasInstance].call(this,v);}}[Symbol.hasInstance]});
 /* interfaces no browser shows on a window, and that do nothing here:
    media tracks (behind flags elsewhere), a callback interface that is
    not an object, the worker-only reader, and SharedArrayBuffer, which a
@@ -672,6 +699,10 @@ if(W.XMLDocument)define(W.XMLDocument,Symbol.hasInstance,{configurable:true,
    back when it becomes a worker (__vitaBecomeWorker) */
 if(W.FileReaderSync)ORIG.FileReaderSync=W.FileReaderSync;
 try{delete W.FileReaderSync;}catch(e){}
+/* the engine's own: an error only it throws, and where a function is written */
+try{delete W.InternalError;}catch(e){}
+['fileName','lineNumber','columnNumber'].forEach(function(k){
+ try{delete Function.prototype[k];}catch(e){}});
 if(!W.crossOriginIsolated)try{delete W.SharedArrayBuffer;}catch(e){}
 /* the prototype every el.dataset is made with (prelude.js) */
 if(W.DOMStringMap)NV.__vitaDatasetProto=W.DOMStringMap.prototype;
@@ -690,9 +721,9 @@ ownMethods();
  /* 0 read only; 1 replaced by what a page puts there; 2 kept from it */
  var HOW={__proto__:null,document:2,window:2,top:2,navigator:0,history:0,customElements:0,crypto:0,
   indexedDB:0,clientInformation:1,crossOriginIsolated:0,originAgentCluster:0,
-  self:1,frames:1,screen:1,external:1,screenX:1,screenY:1,screenLeft:1,screenTop:1,
+  self:1,frames:1,screen:1,external:1,screenX:1,screenY:1,offscreenBuffering:1,screenLeft:1,screenTop:1,
   locationbar:1,menubar:1,personalbar:1,scrollbars:1,statusbar:1,toolbar:1};
- var WAS={__proto__:null},made={__proto__:null},k;
+ var WAS={__proto__:null},made={__proto__:null},within=false,k;
  for(k in HOW)if(HOW[k]!==2&&k!=='indexedDB')WAS[k]=W[k];
  ['document','window','navigator','history','customElements','crypto',
   'crossOriginIsolated','originAgentCluster'].forEach(function(k){
@@ -719,9 +750,19 @@ ownMethods();
    if(how===2)d.configurable=false;
    return undefined;}
   if(how===undefined||name in WAS&&d.value!==WAS[name])return undefined;
+  /* a script that puts back the descriptor it was given (a test, or one
+     that hides a global for a while) makes it the property there is, which
+     asked itself for ever */
   p=made[name]||(made[name]={
-   get:{get(){return whose(this)[name];}}.get,
-   set:how===1?{set(v){whose(this)[name]=v;}}.set:undefined});
+   get:{get(){var w=whose(this),v;
+    if(w!==W)return w[name];
+    if(within)return WAS[name];
+    within=true;
+    try{v=w[name];}finally{within=false;}
+    return v;}}.get,
+   set:how===1?{set(v){var w=whose(this);
+    if(w!==W)w[name]=v;
+    else define(W,name,{value:v,writable:true,enumerable:d.enumerable,configurable:true});}}.set:undefined});
   called(p.get,'get '+name);called(p.set,'set '+name);
   return {get:p.get,set:p.set,enumerable:d.enumerable,configurable:how===2?false:d.configurable};});
  /*
@@ -730,22 +771,13 @@ ownMethods();
   * use on a document it made: Transcend's script parses what the page is given
   * in one, and had the page's own body emptied and filled instead.
   */
- var doc=W.document,DP=doc&&W.Document&&W.Document.prototype,taken=new WeakMap(),
+ var doc=W.document,DP=doc&&W.Document&&W.Document.prototype,
   text=Function.prototype.toString;
  if(!DP)return;
- function other(o){
-  if(o===doc)return false;
-  if(!o||o.nodeType!==9)throw new TypeError('Illegal invocation');
-  return true;}
  NV.__vitaDescribe(DP,function(d,name){
-  var g=d.get,s=d.set,t;
+  var g=d.get,t;
   if(typeof name!=='string'||!g||!/\{\s*\[native code\]\s*\}\s*$/.test(text.call(g)))return undefined;
-  t=taken.get(g);
-  if(!t){
-   t={get:{get(){return other(this)&&name in this?this[name]:g.call(doc);}}.get,
-    set:s?{set(v){if(other(this))this[name]=v;else s.call(doc,v);}}.set:undefined};
-   called(t.get,'get '+name);called(t.set,'set '+name);
-   taken.set(g,t);taken.set(t.get,t);}
+  t=NV.__vitaDocAccessor(name,d);
   return {get:t.get,set:t.set,enumerable:d.enumerable,configurable:d.configurable};});
 })();
 })();

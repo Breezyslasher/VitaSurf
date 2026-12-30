@@ -1,0 +1,346 @@
+diff --git a/quickjs.c b/quickjs.c
+index daa8b7f..3c4ea59 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -7073,6 +7073,7 @@ typedef struct JSCFunctionDataRecord {
+     uint8_t data_len : 7;
+     uint8_t needs_args : 1; /* VitaSurf: see JS_RequireArgs */
+     uint16_t magic;
++    JSObject *home; /* VitaSurf: see js_set_member_home, or NULL */
+     JSValue data[];
+ } JSCFunctionDataRecord;
+ 
+@@ -7090,6 +7091,8 @@ static void js_c_function_data_finalizer(JSRuntime *rt, JSValueConst val)
+         for(i = 0; i < s->data_len; i++) {
+             JS_FreeValueRT(rt, s->data[i]);
+         }
++        if (s->home)
++            JS_FreeValueRT(rt, JS_MKPTR(JS_TAG_OBJECT, s->home));
+         js_free_rt(rt, s);
+     }
+ }
+@@ -7104,6 +7107,8 @@ static void js_c_function_data_mark(JSRuntime *rt, JSValueConst val,
+         for(i = 0; i < s->data_len; i++) {
+             JS_MarkValue(rt, s->data[i], mark_func);
+         }
++        if (s->home)
++            JS_MarkValue(rt, JS_MKPTR(JS_TAG_OBJECT, s->home), mark_func);
+     }
+ }
+ 
+@@ -7183,6 +7188,7 @@ JSValue JS_NewCFunctionData2(JSContext *ctx, JSCFunctionData *func,
+     s->data_len = data_len;
+     s->needs_args = 0;
+     s->magic = magic;
++    s->home = NULL;
+     for(i = 0; i < data_len; i++)
+         s->data[i] = js_dup(data[i]);
+     JS_SetOpaqueInternal(func_obj, s);
+@@ -9050,6 +9056,8 @@ static void bt_put_atom(JSContext *ctx, DynBuf *d, JSAtom atom)
+     JS_FreeCString(ctx, c);
+ }
+ 
++static JSValue js_illegal_invocation(JSContext *ctx, JSValueConst func);
++static bool js_no_object_of(JSContext *ctx, JSObject *p, JSValueConst getter);
+ static bool js_own_code(JSContext *ctx, const JSFunctionBytecode *b);
+ 
+ /* VitaSurf: see quickjs.h */
+@@ -10310,6 +10318,13 @@ static JSValue JS_GetPropertyInternal(JSContext *ctx, JSValueConst obj,
+                         return JS_UNDEFINED;
+                     } else {
+                         JSValue func = JS_MKPTR(JS_TAG_OBJECT, pr->u.getset.getter);
++
++                        /* VitaSurf: a page reads an attribute off its
++                           interface's prototype, which has none */
++                        if (unlikely(JS_VALUE_GET_TAG(this_obj) == JS_TAG_OBJECT &&
++                                     JS_VALUE_GET_OBJ(this_obj) == p) &&
++                            js_no_object_of(ctx, p, func))
++                            return js_illegal_invocation(ctx, func);
+                         /* Note: the field could be removed in the getter */
+                         func = js_dup(func);
+                         return JS_CallFree(ctx, func, this_obj, 0, NULL);
+@@ -11703,6 +11718,8 @@ static inline bool js_is_own_setter(JSObject *p)
+ 
+ static JSValue js_function_call(JSContext *ctx, JSValueConst this_val,
+                                 int argc, JSValueConst *argv);
++static bool js_wrong_this(JSContext *ctx, JSValueConst func,
++                          JSValueConst this_val);
+ 
+ /* VitaSurf: whether a page's script makes the call being begun, by itself or
+  * through its call(), apply() or Reflect.apply() */
+@@ -13888,6 +13905,212 @@ static void js_make_method(JSContext *ctx, JSValueConst f)
+     p->is_constructor = false;
+ }
+ 
++/*
++ * VitaSurf: which interface a member of the browser's own is of, so that a
++ * page that calls it on something else is told so, as a browser does
++ * (js_wrong_this). Kept where a function of script keeps what `super` is
++ * looked up from, which none of these has a use for; one that several
++ * interfaces share is of the nearest that all of them are under. Set as an
++ * interface is given its shape for a method, and as a page is shown an
++ * accessor, which it can call no sooner.
++ */
++static JSObject **js_member_home_slot(JSContext *ctx, JSValueConst f)
++{
++    JSObject *p;
++    JSCFunctionDataRecord *d;
++
++    if (JS_VALUE_GET_TAG(f) != JS_TAG_OBJECT)
++        return NULL;
++    p = JS_VALUE_GET_OBJ(f);
++    if (js_class_has_bytecode(p->class_id)) {
++        JSFunctionBytecode *b = p->u.func.function_bytecode;
++
++        return !b->need_home_object && js_own_code(ctx, b) ?
++            &p->u.func.home_object : NULL;
++    }
++    if (p->class_id != JS_CLASS_C_FUNCTION_DATA)
++        return NULL;
++    d = JS_GetOpaque(f, JS_CLASS_C_FUNCTION_DATA);
++    return d ? &d->home : NULL;
++}
++
++/* whether an object is an interface's prototype: its constructor is its own */
++static bool js_is_interface(JSObject *p)
++{
++    JSProperty *pr;
++
++    return find_own_property(&pr, p, JS_ATOM_constructor) != NULL;
++}
++
++static void js_set_member_home(JSContext *ctx, JSValueConst f, JSObject *home)
++{
++    JSObject **slot = js_member_home_slot(ctx, f), *was, *p, *q;
++
++    if (!slot || *slot == home || !js_is_interface(home))
++        return;
++    was = *slot;
++    p = home;
++    if (was) {
++        for (p = was; p; p = p->shape->proto) {
++            for (q = home; q && q != p; q = q->shape->proto)
++                continue;
++            if (q)
++                break;
++        }
++        if (!p || p == was)
++            return;
++    }
++    *slot = JS_VALUE_GET_OBJ(js_dup(JS_MKPTR(JS_TAG_OBJECT, p)));
++    if (was)
++        JS_FreeValue(ctx, JS_MKPTR(JS_TAG_OBJECT, was));
++}
++
++/* the name an interface's prototype gives its objects, NULL if it has none */
++static JSString *js_interface_tag(JSObject *p)
++{
++    JSProperty *pr;
++    JSShapeProperty *prs = find_own_property(&pr, p,
++                                             JS_ATOM_Symbol_toStringTag);
++
++    return prs && (prs->flags & JS_PROP_TMASK) == JS_PROP_NORMAL &&
++        JS_VALUE_GET_TAG(pr->u.value) == JS_TAG_STRING ?
++        JS_VALUE_GET_STRING(pr->u.value) : NULL;
++}
++
++/* whether func, a member of the browser's own, is called by a page on what
++ * is not of its interface. Another window's of the same one will do, and a
++ * document that is not the window's has a prototype of its own. */
++static bool js_wrong_this(JSContext *ctx, JSValueConst func,
++                          JSValueConst this_val)
++{
++    JSObject **slot = js_member_home_slot(ctx, func), *home, *p, *q;
++    JSString *tag, *t;
++    JSProperty *pr;
++
++    if (likely(!slot || !*slot))
++        return false;
++    home = *slot;
++    p = JS_VALUE_GET_TAG(this_val) == JS_TAG_OBJECT ?
++        JS_VALUE_GET_OBJ(this_val) : NULL;
++    if (JS_IsUndefined(this_val) || JS_IsNull(this_val))
++        p = JS_VALUE_GET_OBJ(ctx->global_obj);
++    if (p) {
++        /* a prototype is not one of its own interface's objects */
++        for (q = p == home ? NULL : p->shape->proto; q; q = q->shape->proto) {
++            if (q == home)
++                return false;
++        }
++        if (p->class_id == JS_CLASS_PROXY)
++            return false;
++    }
++    tag = js_interface_tag(home);
++    if (!tag || !js_page_calls(ctx))
++        return false;
++    if (p) {
++        bool doc = tag->len == 8 && !tag->is_wide_char &&
++            !memcmp(str8(tag), "Document", 8);
++
++        for (q = p->shape->proto; q; q = q->shape->proto) {
++            if (q == home)
++                continue;
++            t = js_interface_tag(q);
++            if (t && (js_string_eq(t, tag) ||
++                      (doc && t->len > 8 && !t->is_wide_char &&
++                       !memcmp(str8(t) + t->len - 8, "Document", 8))))
++                return false;
++            /* the prototype of a document with no window, alone, works out
++               what its objects are called */
++            if (doc && !t && find_own_property(&pr, q,
++                                               JS_ATOM_Symbol_toStringTag))
++                return false;
++        }
++    }
++    return true;
++}
++
++/* whether a page reads, off an interface's prototype itself, an attribute of
++ * the browser's own */
++static bool js_no_object_of(JSContext *ctx, JSObject *p, JSValueConst getter)
++{
++    return js_is_interface(p) && js_member_home_slot(ctx, getter) &&
++        js_interface_tag(p) && js_page_runs(ctx, false);
++}
++
++static JSValue js_promise_resolve(JSContext *ctx, JSValueConst this_val,
++                                  int argc, JSValueConst *argv, int magic);
++
++/* what such a call gives: an error thrown, or for a member that gives a
++ * promise, one that has failed */
++static JSValue js_illegal_invocation(JSContext *ctx, JSValueConst func)
++{
++    /* "get" where it is an attribute; the interface where others have a
++       member of the name that gives no promise */
++    static const char promised[] =
++        " addAll addModule arrayBuffer blob bytes convertToBlob create"
++        " createMediaKeys databases decodeAudioData decodingInfo"
++        " decrypt deriveBits deriveKey digest encodingInfo encrypt"
++        " enumerateDevices estimate exitFullscreen exportKey formData"
++        " generateKey generateRequest get:closed get:committed"
++        " get:finished get:ready getBattery getDirectory"
++        " getDisplayMedia getStatusForPolicy getType getUserMedia"
++        " hasStorageAccess importKey json lock match matchAll"
++        " persisted pipeTo postTask preventSilentAccess query read"
++        " readText release request requestFullscreen"
++        " requestMediaKeySystemAccess requestStorageAccess"
++        " setMediaKeys setServerCertificate setSinkId sign"
++        " startRendering store suspend text unwrapKey verify"
++        " whenDefined wrapKey writeText yield AudioContext.resume"
++        " Cache.add Cache.delete Cache.keys Cache.put"
++        " CacheStorage.delete CacheStorage.has CacheStorage.keys"
++        " CookieStore.delete CookieStore.get CookieStore.getAll"
++        " CookieStore.set CredentialsContainer.get FontFace.get:loaded"
++        " FontFace.load FontFaceSet.load HTMLImageElement.decode"
++        " HTMLMediaElement.play MediaKeySession.load"
++        " MediaKeySession.remove MediaKeySession.update"
++        " OfflineAudioContext.resume ReadableStream.cancel"
++        " ReadableStreamBYOBReader.cancel"
++        " ReadableStreamDefaultReader.cancel StorageManager.persist"
++        " WritableStream.abort WritableStreamDefaultWriter.abort ";
++    JSValue name = JS_GetProperty(ctx, func, JS_ATOM_name), e, r;
++    const char *s;
++    char word[64];
++    bool promise;
++    JSObject **slot;
++    JSString *tag;
++
++    if (JS_IsException(name))
++        return name;
++    s = JS_ToCString(ctx, name);
++    JS_FreeValue(ctx, name);
++    if (!s)
++        return JS_EXCEPTION;
++    snprintf(word, sizeof(word), " %s ", s);
++    if (!strncmp(s, "get ", 4) || !strncmp(s, "set ", 4))
++        word[4] = ':';
++    promise = strstr(promised, word) != NULL;
++    slot = js_member_home_slot(ctx, func);
++    tag = slot && *slot ? js_interface_tag(*slot) : NULL;
++    if (!promise && tag && !tag->is_wide_char) {
++        size_t at = snprintf(word, sizeof(word), " %.*s.", (int)tag->len,
++                             str8(tag));
++
++        if (at < sizeof(word)) {
++            snprintf(word + at, sizeof(word) - at, "%s ", s);
++            if (sizeof(word) - at > 4 && !strncmp(s, "get ", 4))
++                word[at + 3] = ':';
++        }
++        promise = strstr(promised, word) != NULL;
++    }
++    JS_FreeCString(ctx, s);
++    JS_ThrowTypeError(ctx, "Illegal invocation");
++    if (!promise)
++        return JS_EXCEPTION;
++    e = JS_GetException(ctx);
++    r = js_promise_resolve(ctx, ctx->promise_ctor, 1, vc(&e), 1);
++    JS_FreeValue(ctx, e);
++    return r;
++}
++
+ /*
+  * VitaSurf: an accessor of the browser's own script as a page is shown it:
+  * its functions with no prototype and nothing `new` takes, named `get x` and
+@@ -13896,7 +14119,7 @@ static void js_make_method(JSContext *ctx, JSValueConst f)
+  * nothing: named for every realm, they were 14 ms of each on the Vita.
+  */
+ static void js_show_accessor(JSContext *ctx, JSPropertyDescriptor *d,
+-                             JSAtom atom)
++                             JSAtom atom, JSObject *holder)
+ {
+     JSValue *f[2] = { &d->getter, &d->setter };
+     int i;
+@@ -13922,6 +14145,7 @@ static void js_show_accessor(JSContext *ctx, JSPropertyDescriptor *d,
+         }
+         js_make_method(ctx, *f[i]);
+         js_name_member(ctx, *f[i], atom, i ? "set " : "get ");
++        js_set_member_home(ctx, *f[i], holder);
+     }
+ }
+ 
+@@ -13962,6 +14186,8 @@ void JS_NameMembers(JSContext *ctx, JSValueConst obj, bool global)
+         js_make_method(ctx, v);
+         if (js_name_member(ctx, v, atom, ""))
+             return;
++        if (!global)
++            js_set_member_home(ctx, v, p);
+         if (atom != JS_ATOM_toString) {
+             JSProperty *lpr;
+             JSShapeProperty *lprs = find_own_property(&lpr,
+@@ -48962,7 +49188,7 @@ static JSValue js_object_getOwnPropertyDescriptor(JSContext *ctx, JSValueConst t
+             if (JS_IsException(ret))
+                 goto exception1;
+             flags = JS_PROP_C_W_E | JS_PROP_THROW;
+-            js_show_accessor(ctx, &desc, atom);
++            js_show_accessor(ctx, &desc, atom, JS_VALUE_GET_OBJ(obj));
+             if (desc.flags & JS_PROP_GETSET) {
+                 if (JS_DefinePropertyValueConst(ctx, ret, JS_ATOM_get, desc.getter, flags) < 0
+                 ||  JS_DefinePropertyValueConst(ctx, ret, JS_ATOM_set, desc.setter, flags) < 0)
+@@ -49816,7 +50042,7 @@ static JSValue js_object___lookupGetter__(JSContext *ctx, JSValueConst this_val,
+         if (has_prop) {
+             JSProperty *pr;
+ 
+-            js_show_accessor(ctx, &desc, prop);
++            js_show_accessor(ctx, &desc, prop, JS_VALUE_GET_OBJ(obj));
+             if (desc.flags & JS_PROP_GETSET)
+                 res = js_dup(setter ? desc.setter : desc.getter);
+             else
+@@ -50120,6 +50346,8 @@ static JSValue js_function_apply(JSContext *ctx, JSValueConst this_val,
+         return JS_EXCEPTION;
+     this_arg = argv[0];
+     array_arg = argv[1];
++    if (!(magic & 1) && unlikely(js_wrong_this(ctx, this_val, this_arg)))
++        return js_illegal_invocation(ctx, this_val);
+     if ((JS_VALUE_GET_TAG(array_arg) == JS_TAG_UNDEFINED ||
+          JS_VALUE_GET_TAG(array_arg) == JS_TAG_NULL) && magic != 2) {
+         return JS_Call(ctx, this_val, this_arg, 0, NULL);
+@@ -50139,6 +50367,9 @@ static JSValue js_function_apply(JSContext *ctx, JSValueConst this_val,
+ static JSValue js_function_call(JSContext *ctx, JSValueConst this_val,
+                                 int argc, JSValueConst *argv)
+ {
++    if (unlikely(js_wrong_this(ctx, this_val,
++                               argc > 0 ? argv[0] : JS_UNDEFINED)))
++        return js_illegal_invocation(ctx, this_val);
+     if (argc <= 0) {
+         return JS_Call(ctx, this_val, JS_UNDEFINED, 0, NULL);
+     } else {

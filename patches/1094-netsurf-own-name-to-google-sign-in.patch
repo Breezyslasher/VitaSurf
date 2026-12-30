@@ -1,0 +1,114 @@
+diff --git a/content/fetchers/curl.c b/content/fetchers/curl.c
+index e6f15d9..c6e0fe9 100644
+--- a/content/fetchers/curl.c
++++ b/content/fetchers/curl.c
+@@ -1715,7 +1715,7 @@ static CURLcode fetch_curl_set_options(struct curl_fetch_info *f)
+ 	/* the name to go by now (VitaSurf): it changes while the browser runs,
+ 	 * and the one the handles began with was sent until a restart, beside
+ 	 * the new one a page's script was told */
+-	SETOPT(CURLOPT_USERAGENT, user_agent_string());
++	SETOPT(CURLOPT_USERAGENT, user_agent_string_for(f->url));
+ 	/* waiting to share a connection only where it may be HTTP/2, over
+ 	 * TLS (VitaSurf): a plain http request waited for the one before
+ 	 * it to its host, and against an HTTP/1.0 server, whose
+diff --git a/utils/useragent.c b/utils/useragent.c
+index 2b2dd03..17d55b9 100644
+--- a/utils/useragent.c
++++ b/utils/useragent.c
+@@ -20,6 +20,7 @@
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
++#include <strings.h>
+ 
+ #include "utils/config.h"
+ #include "utils/utsname.h"
+@@ -27,9 +28,13 @@
+ #include "utils/log.h"
+ #include "utils/useragent.h"
+ #include "utils/nsoption.h"
++#include "utils/nsurl.h"
+ 
+ static const char *core_user_agent_string = NULL;
+ 
++/** this browser's own, where core_user_agent_string was replaced (VitaSurf) */
++static char *own_user_agent_string = NULL;
++
+ /** the string was replaced at runtime, and stays (VitaSurf) */
+ static bool core_user_agent_overridden = false;
+ 
+@@ -134,7 +139,13 @@ user_agent_override(const char *ua)
+ 
+ 	if (copy == NULL)
+ 		return;
+-	free_user_agent_string();
++	if (own_user_agent_string == NULL) {
++		if (core_user_agent_string == NULL)
++			user_agent_build_string();
++		if (core_user_agent_string != NULL)
++			own_user_agent_string = strdup(core_user_agent_string);
++	}
++	free((void *)core_user_agent_string);
+ 	core_user_agent_string = copy;
+ 	core_user_agent_overridden = true;
+ }
+@@ -153,10 +164,38 @@ user_agent_string(void)
+ 	return core_user_agent_string;
+ }
+ 
++/*
++ * Public API documented in useragent.h
++ *
++ * Google's guidance to those who make browsers (developers.googleblog.com, 28
++ * August 2020) has them name themselves to accounts.google.com and never give
++ * another browser's string there, which the request_mobile_sites option did.
++ */
++const char *
++user_agent_string_for(nsurl *url)
++{
++	lwc_string *host = url != NULL ?
++			nsurl_get_component(url, NSURL_HOST) : NULL;
++	bool named = host != NULL && strcasecmp(lwc_string_data(host),
++			"accounts.google.com") == 0;
++
++	if (host != NULL)
++		lwc_string_unref(host);
++	if (!named)
++		return user_agent_string();
++	if (own_user_agent_string != NULL)
++		return own_user_agent_string;
++	if (core_user_agent_string == NULL)
++		user_agent_build_string();
++	return core_user_agent_string;
++}
++
+ /* Public API documented in useragent.h */
+ void
+ free_user_agent_string(void)
+ {
++	free(own_user_agent_string);
++	own_user_agent_string = NULL;
+ 	if (core_user_agent_string != NULL) {
+ 		/* Nasty cast because we need to de-const it to free it */
+ 		free((void *)core_user_agent_string);
+diff --git a/utils/useragent.h b/utils/useragent.h
+index 72c1826..4cd2e35 100644
+--- a/utils/useragent.h
++++ b/utils/useragent.h
+@@ -27,6 +27,16 @@
+  */
+ const char * user_agent_string(void);
+ 
++/**
++ * The user agent for a host (VitaSurf): user_agent_string's, but this
++ * browser's own to one whose terms refuse another browser's name, whatever
++ * the user asked other sites to be told.
++ *
++ * \param url An address at the host, or NULL.
++ */
++struct nsurl;
++const char *user_agent_string_for(struct nsurl *url);
++
+ /** Free any memory allocated for the user_agent_string
+  *
+  * After calling this, the value returned by \ref user_agent_string()

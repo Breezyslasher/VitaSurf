@@ -1,0 +1,46 @@
+diff --git a/bindings/hubbub/parser.c b/bindings/hubbub/parser.c
+index 6f29a73..37a458b 100644
+--- a/bindings/hubbub/parser.c
++++ b/bindings/hubbub/parser.c
+@@ -158,6 +158,9 @@ static void pend_flush(dom_hubbub_parser *p)
+  * the HTML standard's parser does, before the next script runs. */
+ unsigned int dom_hubbub_shadow_templates;
+ unsigned int dom_hubbub_templates;
++/* and elements that may be custom ones, a hyphen in the name or an is
++ * attribute, that the parsers of documents have made (VitaSurf) */
++unsigned int dom_hubbub_custom;
+ 
+ /* Forward declaration to break reference loop */
+ /* prefix + ":" + local, for an attribute the tokeniser split apart */
+@@ -377,6 +380,18 @@ static hubbub_error create_element(void *parser, const hubbub_tag *tag,
+ 			memcmp(tag->name.ptr, "template", 8) == 0)
+ 		dom_hubbub_templates++;
+ 
++	if (!dom_parser->fragment && tag->ns == HUBBUB_NS_HTML) {
++		uint32_t i;
++		bool custom = memchr(tag->name.ptr, '-', tag->name.len) != NULL;
++
++		for (i = 0; !custom && i < tag->n_attributes; i++)
++			custom = tag->attributes[i].name.len == 2 &&
++				memcmp(tag->attributes[i].name.ptr, "is", 2)
++					== 0;
++		if (custom)
++			dom_hubbub_custom++;
++	}
++
+ 	if (!dom_parser->fragment && tag->ns == HUBBUB_NS_HTML &&
+ 			tag->name.len == 8 &&
+ 			memcmp(tag->name.ptr, "template", 8) == 0) {
+diff --git a/bindings/hubbub/parser.h b/bindings/hubbub/parser.h
+index 5a6f380..1151c0b 100644
+--- a/bindings/hubbub/parser.h
++++ b/bindings/hubbub/parser.h
+@@ -83,6 +83,8 @@ extern unsigned int dom_hubbub_shadow_templates;
+  * made, so the client looks for new ones only when there are some
+  * (VitaSurf) */
+ extern unsigned int dom_hubbub_templates;
++/* and how many elements that may be custom ones the parsers of documents have */
++extern unsigned int dom_hubbub_custom;
+ 
+ dom_hubbub_error dom_hubbub_parser_create(dom_hubbub_parser_params *params,
+ 		dom_hubbub_parser **parser,

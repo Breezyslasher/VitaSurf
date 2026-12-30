@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<!--
+  Work cut into idle callbacks (VitaSurf): a piece that worked and asks for
+  the next with a short timeout is followed by it at once when nothing else is
+  due, where it had idled to the timeout; one that does nothing is not run
+  over and over; and while a video or a sound plays, the pieces run in the
+  rests the page's heavy timers are given. YouTube's check for the token its
+  video needs is cut so, and had come after the video was given up. The
+  last is VitaSurf's own rule, not Chrome's.
+-->
+<html><head><meta charset="utf-8"><title>Work cut into idle callbacks</title></head><body><script>
+function ok(name, good, got) { console.log((good ? 'PASS ' : 'FAIL ') + name + ' (' + got + ')'); }
+function hold(ms) { for (var e = performance.now() + ms; performance.now() < e;); }
+/* what part of the time the pieces had, or how many there were a second */
+function pieces(work, timeout, ms) {
+  return new Promise(function (done) {
+    var t0 = performance.now(), n = 0;
+    (function ask() {
+      requestIdleCallback(function () {
+        hold(work); n++;
+        if (performance.now() - t0 < ms) ask(); else done([n * work / (performance.now() - t0), n * 1000 / (performance.now() - t0)]);
+      }, { timeout: timeout });
+    })();
+  });
+}
+function wav(seconds) {
+  var n = 8000 * seconds, b = new ArrayBuffer(44 + n), v = new DataView(b);
+  function w(at, s) { for (var i = 0; i < s.length; i++) v.setUint8(at + i, s.charCodeAt(i)); }
+  w(0, 'RIFF'); v.setUint32(4, 36 + n, true); w(8, 'WAVEfmt '); v.setUint32(16, 16, true);
+  v.setUint16(20, 1, true); v.setUint16(22, 1, true); v.setUint32(24, 8000, true);
+  v.setUint32(28, 8000, true); v.setUint16(32, 1, true); v.setUint16(34, 8, true);
+  w(36, 'data'); v.setUint32(40, n, true); new Uint8Array(b, 44).fill(128);
+  return URL.createObjectURL(new Blob([b], { type: 'audio/wav' }));
+}
+onload = function () { setTimeout(async function () {
+  var p = await pieces(5, 4, 700);
+  ok('pieces of 5 ms with a timeout of 4 have most of the time', p[0] > 0.8, p[0].toFixed(2));
+  p = await pieces(0, 4, 700);
+  ok('pieces of nothing are not run over and over', p[1] < 700, p[1].toFixed(0) + ' a second');
+  p = await pieces(5, 1000, 700);
+  ok('nor is there one for each moment without a short timeout, but in the period', p[1] < 260, p[1].toFixed(0) + ' a second');
+  var a = new Audio(wav(20)), ids = [], i;
+  a.muted = true;
+  await a.play();
+  for (i = 0; i < 6; i++) ids.push(setInterval(function () { hold(40); }, 60));
+  p = await pieces(5, 4, 1500);
+  ok('playing, beside heavy timers, they have the rests', p[0] > 0.3, p[0].toFixed(2));
+  p = await pieces(40, 4, 1500);
+  ok('but heavy pieces rest too', p[0] < 0.45, p[0].toFixed(2));
+  ids.forEach(clearInterval);
+  a.pause();
+  console.log('PASS end');
+}, 200); };
+</script></body></html>

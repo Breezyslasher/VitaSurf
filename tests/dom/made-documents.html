@@ -1,0 +1,43 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Documents a page makes</title>
+<!-- createHTMLDocument, DOMParser, createDocument and new Document: each has
+     the prototypes and the members the page's own has, and answers for
+     itself. The answers are both Chrome's and Firefox's. -->
+<body style="color:red"><p id="p">the page</p><a href="/x">l</a><img>
+<script>
+var pass=0,fail=0;
+function is(n,got,want){
+ got=JSON.stringify(got);want=JSON.stringify(want);
+ if(got===want)pass++;else{fail++;console.log('FAIL '+n+': '+got+', not '+want);}}
+function chain(d){var r=[],p=d;while((p=Object.getPrototypeOf(p)))r.push(p.constructor.name);return r.join('>');}
+function threw(f){try{f();return 'no';}catch(e){return e.name;}}
+var bodyGet=Object.getOwnPropertyDescriptor(Document.prototype,'body').get;
+var h=document.implementation.createHTMLDocument('t'),
+ q=new DOMParser().parseFromString('<title>q</title><p>one<a href=a>x</a><img><form></form>','text/html'),
+ x=new DOMParser().parseFromString('<a><b/></a>','text/xml'),
+ c=document.implementation.createDocument('http://x/','r'),n=new Document;
+is('chains',[h,q,x,c,n].map(chain),['HTMLDocument>Document>Node>EventTarget>Object','HTMLDocument>Document>Node>EventTarget>Object',
+ 'XMLDocument>Document>Node>EventTarget>Object','XMLDocument>Document>Node>EventTarget>Object','Document>Node>EventTarget>Object']);
+is('prototypes',[Object.getPrototypeOf(h)===HTMLDocument.prototype,Object.getPrototypeOf(x)===XMLDocument.prototype,Object.getPrototypeOf(n)===Document.prototype],[true,true,true]);
+is('instanceof',[h instanceof HTMLDocument,h instanceof XMLDocument,x instanceof HTMLDocument,x instanceof XMLDocument,x instanceof Document,h instanceof Element,document instanceof HTMLDocument],[true,false,false,true,true,false,true]);
+is('toString',[h,x,n].map(function(d){return Object.prototype.toString.call(d);}),['[object HTMLDocument]','[object XMLDocument]','[object Document]']);
+is('own',[h,x,n].map(function(d){return Object.getOwnPropertyNames(d);}),[['location'],['location'],['location']]);
+h.implementation;is('own still',Object.getOwnPropertyNames(h),['location']);
+is('nothing of an element\'s',['classList','innerHTML','getAttribute','offsetWidth'].filter(function(k){return k in h;}),[]);
+is('no window',[h.location,h.defaultView,h.cookie,h.referrer,h.currentScript,h.designMode,h.fullscreen,h.fullscreenElement,h.pointerLockElement,h.customElementRegistry,h.fgColor,h.hidden,h.visibilityState,h.hasFocus(),h.execCommand('bold'),h.elementFromPoint(1,1),h.getSelection(),h.readyState],
+ [null,null,'','',null,'off',false,null,null,null,'',true,'hidden',false,false,null,null,'complete']);
+is('its own collections',[q.images.length,q.links.length,q.forms.length,q.anchors.length,q.embeds.length,h.images.length,document.links.length,q.links===q.links],[1,1,1,0,0,0,1,true]);
+is('its own content',[h.title,q.title,q.body.firstChild.textContent,x.documentElement.nodeName,q.querySelectorAll('p').length,q.getElementsByTagName('p').length,q.children.length,q.firstElementChild.tagName],['t','q','onex','a',1,1,1,'HTML']);
+q.title='other';is('title set',[q.title,document.title],['other','Documents a page makes']);
+q.body.textContent='';is('the page kept',document.getElementById('p').textContent,'the page');
+/* a getter taken from the prototype, before there was any made document too */
+is('getter',[bodyGet.call(q)===q.body,bodyGet.call(document)===document.body,bodyGet===Object.getOwnPropertyDescriptor(Document.prototype,'body').get],[true,true,true]);
+is('getter on no document',[threw(function(){bodyGet.call(document.body);}),threw(function(){bodyGet.call({});}),threw(function(){Document.prototype.body;})],['TypeError','TypeError','TypeError']);
+is('the page\'s',[document.body.tagName,document.implementation===document.implementation,Object.getOwnPropertyNames(document)],['BODY',true,['location']]);
+is('implementation',[h.implementation instanceof DOMImplementation,h.implementation===h.implementation,h.implementation===document.implementation,h.implementation.createDocumentType('a','','').ownerDocument===h],[true,true,false,true]);
+/* a part of one put in the page */
+document.body.appendChild(document.adoptNode(q.createElement('i')));
+is('adopted',document.body.lastChild.ownerDocument===document,true);
+console.log((fail?'FAIL ':'PASS ')+pass+' cases'+(fail?', '+fail+' failed':''));
+</script>

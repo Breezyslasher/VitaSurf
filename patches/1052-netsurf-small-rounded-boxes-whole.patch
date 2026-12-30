@@ -1,0 +1,31 @@
+diff --git a/content/handlers/html/redraw.c b/content/handlers/html/redraw.c
+index c1a1060..359128c 100644
+--- a/content/handlers/html/redraw.c
++++ b/content/handlers/html/redraw.c
+@@ -8373,6 +8373,9 @@ static bool html_composite_turned(const struct redraw_context *ctx,
+ 	return true;
+ }
+ 
++/** Pixels up to which a rounded box is painted aside whole (VitaSurf). */
++#define HTML_WHOLE_MAX (16 * 1024)
++
+ /**
+  * Paint a rounded rectangle's content with only its corners painted
+  * aside (VitaSurf). The straight bands between the corners are painted
+@@ -8404,6 +8407,16 @@ static bool html_composite_corners(const struct redraw_context *ctx,
+ 			r->bl_h + r->br_h > s->x1 - s->x0 ||
+ 			top + bottom > s->y1 - s->y0)
+ 		return false;
++	/* what is small is painted whole: its bands and corners are eleven
++	 * paintings, a corner being painted twice to find what is clear in it,
++	 * where all of it is two, and each doubles again for the next such box
++	 * inside. A button of YouTube's, a blurred light in a pill, was 45 ms
++	 * of each redraw on the Vita */
++	in.x0 = s->x0; in.y0 = s->y0;
++	in.x1 = s->x1; in.y1 = s->y1;
++	if (html_rect_in(&in, clip, &in) && (in.x1 - in.x0) * (in.y1 - in.y0)
++			<= HTML_WHOLE_MAX)
++		return false;
+ 
+ 	/* between the corners, painted where they are */
+ 	band[0].x0 = s->x0;            band[0].y0 = s->y0 + top;

@@ -1,0 +1,670 @@
+diff --git a/src/parse/language.c b/src/parse/language.c
+index 1a7517b..5e5a0d5 100644
+--- a/src/parse/language.c
++++ b/src/parse/language.c
+@@ -19,6 +19,7 @@
+ #include "parse/important.h"
+ #include "parse/language.h"
+ #include "parse/mq.h"
++#include "parse/nesting.h"
+ #include "parse/parse.h"
+ #include "parse/propstrings.h"
+ #include "parse/syntax.h"
+@@ -2876,11 +2877,33 @@ css_error handleEndBlockContent(css_language *c, const parserutils_vector *vecto
+ 	return ret;
+ }
+ 
++/** Whether a declaration is the name of a block held as text, and then its
++ * number, from 1 (VitaSurf). */
++static uint32_t heldBlock(css_language *c, const css_token *ident,
++		const css_token *value)
++{
++	const char *s;
++	uint32_t n = 0;
++	size_t i, len;
++
++	if (lwc_string_length(ident->idata) != CSS_HELD_PROPERTY_LEN ||
++			memcmp(lwc_string_data(ident->idata),
++				css__held_property(),
++				CSS_HELD_PROPERTY_LEN) != 0 ||
++			value == NULL || value->type != CSS_TOKEN_NUMBER)
++		return 0;
++	s = lwc_string_data(value->idata);
++	len = lwc_string_length(value->idata);
++	for (i = 0; i < len && i < 9 && s[i] >= '0' && s[i] <= '9'; i++)
++		n = n * 10 + (uint32_t) (s[i] - '0');
++	return i == len && n <= c->sheet->n_held ? n : 0;
++}
++
++static css_error declare(css_language *c, css_rule *rule,
++		const parserutils_vector *vector);
++
+ css_error handleDeclaration(css_language *c, const parserutils_vector *vector)
+ {
+-	css_error error;
+-	const css_token *token, *ident;
+-	int32_t ctx = 0;
+ 	context_entry *entry;
+ 	css_rule *rule;
+ 
+@@ -2900,6 +2923,75 @@ css_error handleDeclaration(css_language *c, const parserutils_vector *vector)
+ 				rule->type != CSS_RULE_FONT_FACE))
+ 		return CSS_INVALID;
+ 
++	return declare(c, rule, vector);
++}
++
++/** What a held block's text is parsed for. */
++struct held_reader {
++	css_language *c;
++	css_rule *rule;
++};
++
++static css_error heldEvent(css_parser_event type,
++		const parserutils_vector *tokens, void *pw)
++{
++	struct held_reader *h = pw;
++
++	return type == CSS_PARSER_DECLARATION ?
++			declare(h->c, h->rule, tokens) : CSS_OK;
++}
++
++/* exported function documented in stylesheet.h */
++css_error css__rule_read_held(css_rule_selector *rs)
++{
++	const css_rule *top = &rs->base;
++	css_stylesheet *sheet;
++	struct css_held_block *b;
++	struct held_reader h;
++	css_parser_optparams params;
++	css_parser *parser = NULL;
++	css_error error;
++	uint32_t n = rs->held;
++
++	while (top != NULL && top->ptype != CSS_RULE_PARENT_STYLESHEET)
++		top = top->parent;
++	sheet = top != NULL ? top->parent : NULL;
++	if (sheet == NULL || sheet->parser_frontend == NULL)
++		return CSS_OK;
++	rs->held = 0;
++	b = &sheet->held[n - 1];
++	if (b->text == NULL)
++		return CSS_OK;
++
++	h.c = sheet->parser_frontend;
++	h.rule = &rs->base;
++	error = css__parser_create_for_inline_style("UTF-8",
++			CSS_CHARSET_DICTATED, &parser);
++	if (error != CSS_OK) {
++		/* another time */
++		rs->held = n;
++		return error;
++	}
++	params.event_handler.handler = heldEvent;
++	params.event_handler.pw = &h;
++	error = css__parser_setopt(parser, CSS_PARSER_EVENT_HANDLER, &params);
++	if (error == CSS_OK)
++		error = css__parser_parse_chunk(parser,
++				(const uint8_t *) b->text, b->len);
++	if (error == CSS_OK || error == CSS_NEEDDATA)
++		error = css__parser_completed(parser);
++	css__parser_destroy(parser);
++	b->text = NULL;
++	return error == CSS_NOMEM ? error : CSS_OK;
++}
++
++static css_error declare(css_language *c, css_rule *rule,
++		const parserutils_vector *vector)
++{
++	css_error error;
++	const css_token *token, *ident;
++	int32_t ctx = 0;
++
+ 	/* Strip any leading whitespace (can happen if in nested block) */
+ 	consumeWhitespace(vector, &ctx);
+ 
+@@ -2919,6 +3011,17 @@ css_error handleDeclaration(css_language *c, const parserutils_vector *vector)
+ 
+ 	consumeWhitespace(vector, &ctx);
+ 
++	/* the rest of the rule is in the block this names (VitaSurf) */
++	if (c->sheet->n_held != 0 && rule->type == CSS_RULE_SELECTOR) {
++		uint32_t held = heldBlock(c, ident,
++				parserutils_vector_peek(vector, ctx));
++
++		if (held != 0) {
++			((css_rule_selector *) rule)->held = held;
++			return CSS_OK;
++		}
++	}
++
+ 	if (rule->type == CSS_RULE_FONT_FACE) {
+ 		css_rule_font_face * ff_rule = (css_rule_font_face *) rule;
+ 		error = css__parse_font_descriptor(
+diff --git a/src/parse/nesting.c b/src/parse/nesting.c
+index c5b0f86..1fcce47 100644
+--- a/src/parse/nesting.c
++++ b/src/parse/nesting.c
+@@ -33,12 +33,15 @@
+  */
+ 
+ #include <ctype.h>
++#include <stdio.h>
+ #include <string.h>
+ #include <strings.h>
+ #include <stdlib.h>
++#include <time.h>
+ 
+ #include <libcss/stylesheet.h>
+ 
++#include "stylesheet.h"
+ #include "parse/nesting.h"
+ 
+ /** Deepest nesting this will follow; beyond it the input is left alone. */
+@@ -1305,7 +1308,16 @@ css_error css__rewrite_selectors(const char *src, size_t len,
+ 		size_t j;
+ 
+ 		for (j = 0; j + 5 <= len && !any; j++) {
+-			if (src[j] == ':' &&
++			const char *colon = memchr(src + j, ':', len - j);
++
++			if (colon == NULL)
++				break;
++			j = (size_t) (colon - src);
++			if (j + 5 > len)
++				break;
++			/* most are a property's: what follows is no name
++			 * looked for */
++			if (memchr("nN:-", src[j + 1], 4) != NULL &&
+ 			    (strncasecmp(src + j, ":not(", 5) == 0 ||
+ 			     (j + 7 <= len &&
+ 			      strncasecmp(src + j, "::part(", 7) == 0) ||
+@@ -1886,3 +1898,265 @@ const char *css_position_try_rule(const char *name, size_t len)
+ 	}
+ 	return NULL;
+ }
++
++
++/******************************************************************************
++ * Declarations held till their rule matches (VitaSurf)                       *
++ ******************************************************************************/
++
++/* the shortest block worth holding: one shorter costs less than its name */
++#define HOLD_BLOCK_MIN 24
++
++/* what the scan of a block stops at */
++static const uint8_t hold_special[256] = {
++	['{'] = 1, ['}'] = 1, ['"'] = 1, ['\''] = 1, ['\\'] = 1, ['/'] = 1,
++	['('] = 1, [')'] = 1, ['['] = 1, [']'] = 1, ['@'] = 1, ['\0'] = 1,
++	['<'] = 1, ['>'] = 1,
++	/* and any byte of a character that is not ASCII, whose meaning is the
++	 * charset's */
++	[0x80 ... 0xff] = 1,
++};
++
++/**
++ * Where a block of plain declarations ends, or 0 if it is not one: it has
++ * brackets that do not pair, a comment, an escape, a block of its own or
++ * anything not ASCII.
++ */
++static size_t hold_block_end(const char *s, size_t n, size_t i)
++{
++	int paren = 0, square = 0;
++
++	for (;;) {
++		while (i < n && hold_special[(unsigned char) s[i]] == 0)
++			i++;
++		if (i >= n)
++			return 0;
++		switch (s[i]) {
++		case '}':
++			return paren == 0 && square == 0 ? i : 0;
++		case '(':
++			paren++;
++			break;
++		case ')':
++			if (--paren < 0)
++				return 0;
++			break;
++		case '[':
++			square++;
++			break;
++		case ']':
++			if (--square < 0)
++				return 0;
++			break;
++		case '/':
++			if (i + 1 < n && s[i + 1] == '*')
++				return 0;
++			break;
++		case '"':
++		case '\'': {
++			char q = s[i];
++
++			for (i++; i < n && s[i] != q; i++) {
++				if (s[i] == '\\' || s[i] == '\n' ||
++						s[i] == '\r' ||
++						s[i] == '\f' ||
++						(unsigned char) s[i] >= 0x80 ||
++						s[i] == '\0')
++					return 0;
++			}
++			if (i >= n)
++				return 0;
++			break;
++		}
++		default:
++			return 0;
++		}
++		i++;
++	}
++}
++
++/** Whether an at-rule's block holds rules like those at the top. */
++static bool hold_in_at_rule(const char *s, size_t n)
++{
++	static const char *const names[] = {
++		"@media", "@supports", "@layer", "@container",
++	};
++	size_t i, l;
++
++	for (i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
++		l = strlen(names[i]);
++		if (n >= l && strncasecmp(s, names[i], l) == 0 &&
++				(n == l || !(isalnum((unsigned char) s[l]) ||
++					s[l] == '-' || s[l] == '_' ||
++					s[l] == '\\' ||
++					(unsigned char) s[l] >= 0x80)))
++			return true;
++	}
++	return false;
++}
++
++/** Add a block to the sheet's; 0 if there is no room. */
++static uint32_t hold_add(css_stylesheet *sheet, const char *text, size_t len)
++{
++	struct css_held_block *grown;
++
++	if (sheet->n_held == sheet->held_alloc) {
++		uint32_t want = sheet->held_alloc == 0 ? 256 :
++				sheet->held_alloc + sheet->held_alloc / 2;
++
++		grown = realloc(sheet->held, want * sizeof(*grown));
++		if (grown == NULL)
++			return 0;
++		sheet->held = grown;
++		sheet->held_alloc = want;
++	}
++	sheet->held[sheet->n_held].text = text;
++	sheet->held[sheet->n_held].len = (uint32_t) len;
++	return ++sheet->n_held;
++}
++
++/* exported interface documented in parse/nesting.h */
++const char *css__held_property(void)
++{
++	/* where the program was put, too */
++	static const char *const sheets = "";
++	static char name[CSS_HELD_PROPERTY_LEN + 1];
++
++	if (name[0] == '\0') {
++		/* another each run: a page naming it would be given another
++		 * rule's declarations */
++		uint32_t h = (uint32_t) time(NULL) * 2654435761u;
++
++		h ^= (uint32_t) clock() * 40503u;
++		h ^= (uint32_t) ((uintptr_t) sheets >> 4) * 69069u;
++		snprintf(name, sizeof(name), "-v%08x", (unsigned) h);
++	}
++	return name;
++}
++
++css_error css__hold_blocks(css_stylesheet *sheet, const char *src, size_t len,
++		char **out, size_t *outlen)
++{
++	struct sbuf b = { NULL, 0, 0, false };
++	size_t i = 0, start = 0, from = 0, kept = 0;
++	uint32_t first = sheet->n_held, k;
++	/* for each block open, whether the rules in it are style rules */
++	bool plain[32];
++	int depth = 0;
++	char **texts, *text;
++
++	*out = NULL;
++	*outlen = 0;
++	while (i < len) {
++		char c;
++		size_t at, end;
++
++		while (i < len && sel_special[(unsigned char) src[i]] == 0)
++			i++;
++		if (i >= len)
++			break;
++		c = src[i];
++		if (c == '\\') {
++			i += 2;
++			continue;
++		}
++		if (i + 1 < len && nest_in_url(src, start, i)) {
++			i = nest_url_end(src, len, i);
++			continue;
++		}
++		if (c == '/') {
++			if (i + 1 < len && src[i + 1] == '*') {
++				for (i += 2; i + 1 < len && !(src[i] == '*' &&
++						src[i + 1] == '/'); i++)
++					;
++				i += 2;
++			} else {
++				i++;
++			}
++			continue;
++		}
++		if (c == '"' || c == '\'') {
++			for (i++; i < len && src[i] != c && src[i] != '\n' &&
++					src[i] != '\r' && src[i] != '\f'; i++)
++				if (src[i] == '\\')
++					i++;
++			i++;
++			continue;
++		}
++		if (c == ';') {
++			start = ++i;
++			continue;
++		}
++		if (c == '}') {
++			if (depth > 0)
++				depth--;
++			start = ++i;
++			continue;
++		}
++		/* '{': an at-rule's block, or a style rule's */
++		for (at = start; at < i; ) {
++			if (sel_ws(src[at])) {
++				at++;
++			} else if (src[at] == '/' && at + 1 < i &&
++					src[at + 1] == '*') {
++				for (at += 2; at + 1 < i && !(src[at] == '*' &&
++						src[at + 1] == '/'); at++)
++					;
++				at += 2;
++			} else {
++				break;
++			}
++		}
++		if (depth == (int) (sizeof(plain) / sizeof(plain[0])))
++			break;
++		if (at < i && src[at] != '@' &&
++				(depth == 0 || plain[depth - 1]) &&
++				(end = hold_block_end(src, len, i + 1)) != 0) {
++			if (end - i > HOLD_BLOCK_MIN &&
++					(k = hold_add(sheet, src + i + 1,
++						end - i - 1)) != 0) {
++				char name[48];
++
++				sb_put(&b, src + from, i + 1 - from);
++				sb_put(&b, name, (size_t) snprintf(name,
++					sizeof(name), "%s:%u",
++					css__held_property(), (unsigned) k));
++				from = end;
++				kept += end - i - 1;
++			}
++			start = i = end + 1;
++			continue;
++		}
++		plain[depth] = (depth == 0 || plain[depth - 1]) && at < i &&
++				src[at] == '@' &&
++				hold_in_at_rule(src + at, i - at);
++		depth++;
++		start = ++i;
++	}
++	if (sheet->n_held == first)
++		return CSS_OK;
++	if (from < len)
++		sb_put(&b, src + from, len - from);
++
++	/* the texts, in one piece of just their size */
++	text = b.fail ? NULL : malloc(kept);
++	texts = text == NULL ? NULL : realloc(sheet->held_text,
++			(sheet->n_held_text + 1) * sizeof(*texts));
++	if (texts == NULL) {
++		/* read as it is */
++		free(text);
++		free(b.p);
++		sheet->n_held = first;
++		return CSS_OK;
++	}
++	sheet->held_text = texts;
++	texts[sheet->n_held_text++] = text;
++	for (k = first; k < sheet->n_held; k++) {
++		memcpy(text, sheet->held[k].text, sheet->held[k].len);
++		sheet->held[k].text = text;
++		text += sheet->held[k].len;
++	}
++	*out = b.p;
++	*outlen = b.n;
++	return CSS_OK;
++}
+diff --git a/src/parse/nesting.h b/src/parse/nesting.h
+index 6915157..4bc21a4 100644
+--- a/src/parse/nesting.h
++++ b/src/parse/nesting.h
+@@ -50,6 +50,29 @@ css_error css__flatten_nesting(const char *src, size_t len,
+  * \param outlen  Receives the length of \a out
+  * \return CSS_OK on success, CSS_NOMEM on memory exhaustion
+  */
++/**
++ * Keep the declaration blocks of a sheet's rules as text (VitaSurf).
++ *
++ * Each block of a style rule at the top, or in @media, @supports, @layer or
++ * @container, that holds nothing but plain declarations is put in the sheet's
++ * held blocks, with a declaration that names it in its place. A block with
++ * anything else in it stays as it is.
++ *
++ * \param sheet  The sheet
++ * \param src    A run of whole rules
++ * \param len    Its length
++ * \param out    Pointer to location to receive the rewritten source, or
++ *               NULL if nothing was held; the caller frees it
++ * \param outlen Pointer to location to receive its length
++ */
++css_error css__hold_blocks(struct css_stylesheet *sheet, const char *src,
++		size_t len, char **out, size_t *outlen);
++
++/** The property a held block is named by, one no page can know, and its
++ * length. */
++const char *css__held_property(void);
++#define CSS_HELD_PROPERTY_LEN 10
++
+ css_error css__rewrite_selectors(const char *src, size_t len,
+ 				 char **out, size_t *outlen);
+ 
+diff --git a/src/select/hash.c b/src/select/hash.c
+index aa6dfba..3112f6d 100644
+--- a/src/select/hash.c
++++ b/src/select/hash.c
+@@ -344,8 +344,7 @@ static css_error _iterate_attrs(
+  * anything (VitaSurf).
+  */
+ #define RULE_HAS_BYTECODE(r) \
+-	(((css_rule_selector *)(r->sel->rule))->style != NULL || \
+-	 ((css_rule_selector *)(r->sel->rule))->n_deferred > 0)
++	css__rule_has_declarations((css_rule_selector *)(r->sel->rule))
+ 
+ 
+ /**
+diff --git a/src/select/select.c b/src/select/select.c
+index 7c6e3de..eaafef1 100644
+--- a/src/select/select.c
++++ b/src/select/select.c
+@@ -5325,9 +5325,12 @@ css_error match_selector_chain(css_select_ctx *ctx,
+ 	state->computed = state->results->styles[pseudo];
+ 	state->part = part;
+ 
+-	error = record_deferred(state,
+-			(css_rule_selector *) selector->rule, pseudo,
+-			state->order_base);
++	/* its declarations, if this is the first it matches */
++	error = css__rule_ready((css_rule_selector *) selector->rule);
++	if (error == CSS_OK)
++		error = record_deferred(state,
++				(css_rule_selector *) selector->rule, pseudo,
++				state->order_base);
+ 	if (error != CSS_OK) {
+ 		state->part = CSS_PART_ALL;
+ 		return error;
+diff --git a/src/stylesheet.c b/src/stylesheet.c
+index 85fcee2..6d9d366 100644
+--- a/src/stylesheet.c
++++ b/src/stylesheet.c
+@@ -324,6 +324,11 @@ css_error css_stylesheet_destroy(css_stylesheet *sheet)
+ 	}
+ 	free(sheet->layers);
+ 
++	for (gap = 0; gap < sheet->n_held_text; gap++)
++		free(sheet->held_text[gap]);
++	free(sheet->held_text);
++	free(sheet->held);
++
+ 	if (sheet->title != NULL)
+ 		free(sheet->title);
+ 
+@@ -383,6 +388,9 @@ css_error css_stylesheet_destroy(css_stylesheet *sheet)
+  * selector forms the parser does not take first (VitaSurf). The source
+  * is the caller's and is left as it was.
+  */
++/* the least source whose rules' declarations are held till they match */
++#define HOLD_MIN 4096
++
+ static css_error stylesheet_feed(css_stylesheet *sheet, const char *src,
+ 		size_t len)
+ {
+@@ -393,6 +401,8 @@ static css_error stylesheet_feed(css_stylesheet *sheet, const char *src,
+ 	size_t scoped_len = 0;
+ 	char *sel = NULL;
+ 	size_t sel_len = 0;
++	char *held = NULL;
++	size_t held_len = 0;
+ 
+ 	/* the @position-try rules, which the client reads */
+ 	css__note_position_try(src, len);
+@@ -416,9 +426,27 @@ static css_error stylesheet_feed(css_stylesheet *sheet, const char *src,
+ 		len = flat_len;
+ 	}
+ 
++	/* what a page's sheet of any size declares is read as its rules
++	 * match; a sheet made to read one value from has its rule looked at,
++	 * and is not asked to be parsed as it comes */
++	if (len >= HOLD_MIN && sheet->progressive &&
++			!sheet->quirks_allowed) {
++		error = css__hold_blocks(sheet, src, len, &held, &held_len);
++		if (error != CSS_OK) {
++			free(flat);
++			free(scoped);
++			return error;
++		}
++		if (held != NULL) {
++			src = held;
++			len = held_len;
++		}
++	}
++
+ 	/* and the selector forms the parser does not take */
+ 	error = css__rewrite_selectors(src, len, &sel, &sel_len);
+ 	if (error != CSS_OK) {
++		free(held);
+ 		free(flat);
+ 		free(scoped);
+ 		return error;
+@@ -432,6 +460,7 @@ static css_error stylesheet_feed(css_stylesheet *sheet, const char *src,
+ 			(const uint8_t *) src, len);
+ 
+ 	free(sel);
++	free(held);
+ 	free(flat);
+ 	free(scoped);
+ 
+@@ -454,6 +483,11 @@ static css_error stylesheet_feed(css_stylesheet *sheet, const char *src,
+  * the middle of one, or of a comment's opening or close, is scanned
+  * again from there with the next.
+  */
++static const uint8_t scan_special[256] = {
++	['/'] = 1, ['\\'] = 1, ['"'] = 1, ['\''] = 1, ['('] = 1, [')'] = 1,
++	['{'] = 1, ['}'] = 1,
++};
++
+ static void stylesheet_scan(css_stylesheet *sheet)
+ {
+ 	const char *s = sheet->src;
+@@ -463,7 +497,16 @@ static void stylesheet_scan(css_stylesheet *sheet)
+ 	uint8_t mode = sheet->prog_mode;
+ 
+ 	while (i < n) {
+-		char c = s[i];
++		char c;
++
++		/* past what is none of the characters below at once */
++		if (mode == 0) {
++			while (i < n && scan_special[(uint8_t) s[i]] == 0)
++				i++;
++			if (i >= n)
++				break;
++		}
++		c = s[i];
+ 
+ 		if (mode == 1) {
+ 			/* a comment: to its close */
+diff --git a/src/stylesheet.h b/src/stylesheet.h
+index 1a3ba41..f1bc7f2 100644
+--- a/src/stylesheet.h
++++ b/src/stylesheet.h
+@@ -235,6 +235,9 @@ typedef struct css_rule_selector {
+ 	/** Declarations held over for the cascade (VitaSurf) */
+ 	css_deferred_decl *deferred;
+ 	uint32_t n_deferred;
++	/** which of the sheet's held blocks its declarations are, from 1,
++	 * or 0 once they are read: css__rule_ready first (VitaSurf) */
++	uint32_t held;
+ } css_rule_selector;
+ 
+ typedef struct css_rule_media {
+@@ -435,6 +438,20 @@ struct css_stylesheet {
+ 	uint8_t prog_mode;
+ 	size_t prog_fed;
+ 	uint32_t prog_pieces;
++	/**
++	 * The declaration blocks of its rules not read yet (VitaSurf): a
++	 * page uses a few of a large sheet's rules, so a block is kept as
++	 * its text till its rule first matches (css__hold_blocks,
++	 * css__rule_ready). The texts are in held_text, one piece for each
++	 * run of rules parsed.
++	 */
++	struct css_held_block {
++		const char *text;	/**< NULL once read */
++		uint32_t len;
++	} *held;
++	uint32_t n_held, held_alloc;
++	char **held_text;
++	uint32_t n_held_text;
+ 	void *parser_frontend;			/**< Frontend parser */
+ 	lwc_string **propstrings;		/**< Property strings, for parser */
+ 
+@@ -572,6 +589,18 @@ css_error css__stylesheet_rule_destroy(css_stylesheet *sheet, css_rule *rule);
+ css_error css__stylesheet_rule_add_selector(css_stylesheet *sheet,
+ 		css_rule *rule, css_selector *selector);
+ 
++/** Whether a rule has declarations, read or not (VitaSurf). */
++static inline bool css__rule_has_declarations(const css_rule_selector *rs)
++{
++	return rs->style != NULL || rs->n_deferred > 0 || rs->held != 0;
++}
++/** Read a rule's declarations if they are still held (VitaSurf). */
++css_error css__rule_read_held(css_rule_selector *rs);
++static inline css_error css__rule_ready(css_rule_selector *rs)
++{
++	return rs->held != 0 ? css__rule_read_held(rs) : CSS_OK;
++}
++
+ css_error css__stylesheet_rule_append_style(css_stylesheet *sheet,
+ 		css_rule *rule, css_style *style);
+ 

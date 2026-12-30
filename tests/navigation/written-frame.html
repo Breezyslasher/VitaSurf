@@ -1,0 +1,21 @@
+<!DOCTYPE html>
+<!-- What a script in a written document writes goes after the script, as an ad's
+     frame has it: it had opened the document anew, and all else that was
+     written was lost. Each line must say PASS; Chrome's answers. -->
+<html><head><meta charset="utf-8"><title>Written frames</title></head><body><script>
+var left=0;
+function go(n,parts,want){
+ var i=document.createElement('iframe');document.body.appendChild(i);
+ var D=i.contentDocument;left++;
+ D.open();parts.forEach(function(p){D.write(p);});D.close();
+ setTimeout(function(){
+  var got=D.body.innerHTML.replace(/<script.*?<\/script>/g,'S')+' v='+i.contentWindow.v;
+  console.log(got===want?'PASS '+n:'FAIL '+n+': '+got+', not '+want);
+  if(!--left)console.log('PASS done');},600);}
+go('a script writes',['<i>1</i><script>v=1;document.write("<b>2</b>")<\/script><u>3</u>'],'<i>1</i>S<b>2</b><u>3</u> v=1');
+go('in pieces',['<i>1</i><script>v=1;document.write("<b>2");document.write("x</b>")<\/script><u>3</u>'],'<i>1</i>S<b>2x</b><u>3</u> v=1');
+go('a script that writes one',['<script>document.write("<s>a</s><scr"+"ipt>v=(window.v||0)+1;document.write(\'<b>2</b>\')</scr"+"ipt><s>c</s>")<\/script><u>3</u>'],'<s>a</s>S<b>2</b><s>c</s><u>3</u> v=1');
+go('two that write',['<script>document.write("<b>2</b>")<\/script><u>3</u><script>v=1;document.write("<b>4</b>")<\/script><p>5</p>'],'<b>2</b><u>3</u>S<b>4</b><p>5</p> v=1');
+go('one from a file',['<script src="data:text/javascript,v=2;document.write(\'<b>w</b>\')"><\/script><u>3</u>'],'<b>w</b><u>3</u> v=2');
+go('no script',['<b>1','</b><i>2</i>'],'<b>1</b><i>2</i> v=undefined');
+</script></body></html>

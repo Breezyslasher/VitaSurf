@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<!--
+  Control flow flattened, as obfuscators leave it (VitaSurf): loops that go
+  from piece to piece by comparing one small number with constants. The
+  scripts bot checks send are built so. Prints how long each took.
+-->
+<html><head><meta charset="utf-8"><title>Flattened control flow</title></head>
+<body><script>
+/* bytes to 32-bit words, mixed, by states */
+function words(b) {
+	var s = 73, i, w, out, h, a;
+	while (s != 95) {
+		if (s == 12) { w = b[i] << 24 | b[i + 1] << 16 | b[i + 2] << 8 | b[i + 3]; s = 60; }
+		else if (s == 73) { out = []; i = 0; h = 17; s = 31; }
+		else if (s == 31) s = i < b.length ? 12 : 88;
+		else if (s == 60) { h = (h ^ w) * 31 | 0; s = 7; }
+		else if (s == 7) { a = h >>> 7 & 255; s = a & 1 ? 41 : 54; }
+		else if (s == 41) { out.push(a + i); s = 99; }
+		else if (s == 54) { out.push(a ^ i); s = 99; }
+		else if (s == 99) { i += 4; s = 31; }
+		else if (s == 88) s = 95;
+	}
+	return out.length + h;
+}
+/* a small machine whose handlers choose by ternaries */
+function pick(e, R, S, B) {
+	var Z = 35;
+	while (Z != 95) { if (Z == 53) return B; Z == 79 ? Z = (S + 6 & 3) == 1 ? 99 : 30 : Z == 35 ? Z = 79 : Z == 99 ? Z = 30 : Z == 30 && (Z = (S - e ^ 25) >= S && (S - 1 | 8) < S ? 53 : 95); }
+	return R;
+}
+function machine(code, n) {
+	var pc = 0, acc = 1, st = 3, op, k = 0;
+	for (;;) {
+		if (st == 3) { op = code[pc]; pc = (pc + 1) % code.length; st = k++ < n ? 14 : 90; }
+		else if (st == 14) st = op == 20 ? 21 : op == 33 ? 34 : op == 47 ? 48 : op == 58 ? 59 : 70;
+		else if (st == 21) { acc = acc + pick(3, 1, acc & 63, 2) | 0; st = 3; }
+		else if (st == 34) { acc = acc * 5 | 0; st = 3; }
+		else if (st == 48) { acc ^= pc; st = 3; }
+		else if (st === 59) { acc = acc >>> 1; st = 3; }
+		else if (st == 70) { acc = ~acc; st = 3; }
+		else if (st == 90) return acc;
+	}
+}
+var bytes = [], code = [], i, r = [];
+for (i = 0; i < 4096; i++) bytes.push(i * 37 & 255);
+for (i = 0; i < 97; i++) code.push([20, 33, 47, 58, 61][i * 7 % 5]);
+function time(name, f) { var b = 1e9, v; for (var i = 0; i < 5; i++) { var t = performance.now(); v = f(); b = Math.min(b, performance.now() - t); } console.log('flattened: ' + name + ' ' + b.toFixed(1) + ' ms, ' + v); }
+onload = function () { setTimeout(function () {
+	time('words', function () { for (var i = 0, v = 0; i < 60; i++) v = words(bytes); return v; });
+	time('machine', function () { return machine(code, 200000); });
+	console.log('flattened: end');
+}, 200); };
+</script></body></html>

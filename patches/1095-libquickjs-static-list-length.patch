@@ -1,0 +1,95 @@
+diff --git a/quickjs.c b/quickjs.c
+index 9920f56..07b2fa5 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -6841,6 +6841,7 @@ exception:
+ JSValue JS_NewStaticList(JSContext *ctx, JSValue array, JSValueConst proto)
+ {
+     JSObject *a, *p;
++    JSProperty *pr;
+     JSValue obj;
+ 
+     if (JS_VALUE_GET_TAG(array) != JS_TAG_OBJECT)
+@@ -6850,13 +6851,15 @@ JSValue JS_NewStaticList(JSContext *ctx, JSValue array, JSValueConst proto)
+         return array;
+     /* what an arguments object is, whose elements are kept as an array's */
+     obj = JS_NewObjectProtoClass(ctx, proto, JS_CLASS_ARGUMENTS);
+-    if (JS_IsException(obj) ||
+-        JS_DefinePropertyValue(ctx, obj, JS_ATOM_length,
+-                               js_uint32(a->u.array.count), 0) < 0) {
++    pr = JS_IsException(obj) ? NULL :
++        add_property(ctx, JS_VALUE_GET_OBJ(obj), JS_ATOM_length,
++                     JS_PROP_LENGTH);
++    if (!pr) {
+         JS_FreeValue(ctx, array);
+         JS_FreeValue(ctx, obj);
+         return JS_EXCEPTION;
+     }
++    pr->u.value = js_uint32(a->u.array.count);
+     p = JS_VALUE_GET_OBJ(obj);
+     p->u.array = a->u.array;
+     a->u.array.u.values = NULL;
+@@ -10655,6 +10658,16 @@ static void js_free_prop_enum(JSContext *ctx, JSPropertyEnum *tab, uint32_t len)
+ 
+ /* return < 0 in case if exception, 0 if OK. ptab and its atoms must
+    be freed by the user. */
++/* a static list's length (VitaSurf): kept as its own for the engine to read
++   at an array's speed, and its interface's to a script that looks */
++static inline bool static_list_length(const JSObject *p,
++                                      const JSShapeProperty *prs)
++{
++    return unlikely((prs->flags & (JS_PROP_LENGTH | JS_PROP_WRITABLE |
++                                   JS_PROP_TMASK)) == JS_PROP_LENGTH) &&
++        p->class_id == JS_CLASS_ARGUMENTS;
++}
++
+ static int __exception JS_GetOwnPropertyNamesInternal(JSContext *ctx,
+                                                       JSPropertyEnum **ptab,
+                                                       uint32_t *plen,
+@@ -10685,7 +10698,7 @@ static int __exception JS_GetOwnPropertyNamesInternal(JSContext *ctx,
+     sh = p->shape;
+     for(i = 0, prs = sh->prop; i < sh->prop_count; i++, prs++) {
+         atom = prs->atom;
+-        if (atom != JS_ATOM_NULL) {
++        if (atom != JS_ATOM_NULL && !static_list_length(p, prs)) {
+             is_enumerable = ((prs->flags & JS_PROP_ENUMERABLE) != 0);
+             kind = JS_AtomGetKind(ctx, atom);
+             if ((!(flags & JS_GPN_ENUM_ONLY) || is_enumerable) &&
+@@ -10772,7 +10785,7 @@ static int __exception JS_GetOwnPropertyNamesInternal(JSContext *ctx,
+     sh = p->shape;
+     for(i = 0, prs = sh->prop; i < sh->prop_count; i++, prs++) {
+         atom = prs->atom;
+-        if (atom != JS_ATOM_NULL) {
++        if (atom != JS_ATOM_NULL && !static_list_length(p, prs)) {
+             is_enumerable = ((prs->flags & JS_PROP_ENUMERABLE) != 0);
+             kind = JS_AtomGetKind(ctx, atom);
+             if ((!(flags & JS_GPN_ENUM_ONLY) || is_enumerable) &&
+@@ -10867,7 +10880,7 @@ static int JS_GetOwnPropertyInternal2(JSContext *ctx, JSPropertyDescriptor *desc
+ 
+ retry:
+     prs = find_own_property(&pr, p, prop);
+-    if (prs) {
++    if (prs && !static_list_length(p, prs)) {
+         if (desc) {
+             desc->flags = prs->flags & JS_PROP_C_W_E;
+             desc->getter = JS_UNDEFINED;
+@@ -12100,7 +12113,8 @@ retry:
+             /* fast case */
+             set_value(ctx, &pr->u.value, val);
+             return true;
+-        } else if (prs->flags & JS_PROP_LENGTH) {
++        } else if ((prs->flags & JS_PROP_LENGTH) &&
++                   p1->class_id != JS_CLASS_ARGUMENTS) {
+             assert(p->class_id == JS_CLASS_ARRAY);
+             assert(prop == JS_ATOM_length);
+             return set_array_length(ctx, p, val, flags);
+@@ -12890,7 +12904,8 @@ int JS_DefineProperty(JSContext *ctx, JSValueConst this_obj,
+                         pr->u.value = val1;
+                         prs->flags &= ~(JS_PROP_TMASK | JS_PROP_WRITABLE);
+                     }
+-                } else if (prs->flags & JS_PROP_LENGTH) {
++                } else if ((prs->flags & JS_PROP_LENGTH) &&
++                           p->class_id == JS_CLASS_ARRAY) {
+                     if (flags & JS_PROP_HAS_VALUE) {
+                         /* Note: no JS code is executable because
+                            'val' is guaranted to be a Uint32 */

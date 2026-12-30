@@ -1,0 +1,29 @@
+diff --git a/include/libcss/types.h b/include/libcss/types.h
+index 876f3a8..ff598b8 100644
+--- a/include/libcss/types.h
++++ b/include/libcss/types.h
+@@ -266,7 +266,7 @@ typedef struct css_media {
+ 
+ 	/* Interaction media features */
+ 	css_media_pointer pointer;
+-	css_media_pointer any_pointer;
++	css_media_pointer any_pointer; /* one or both (VitaSurf) */
+ 	css_media_hover   hover;
+ 	css_media_hover   any_hover;
+ 
+diff --git a/src/select/mq.h b/src/select/mq.h
+index 79960c6..0fb5429 100644
+--- a/src/select/mq.h
++++ b/src/select/mq.h
+@@ -250,9 +250,9 @@ static inline mq_answer mq_match_feature(
+ 		if (feat->op == CSS_MQ_FEATURE_OP_BOOL)
+ 			return p != CSS_MEDIA_POINTER_NONE;
+ 		if (MQ_IS(coarse))
+-			return p == CSS_MEDIA_POINTER_COARSE;
++			return (p & CSS_MEDIA_POINTER_COARSE) != 0;
+ 		if (MQ_IS(fine))
+-			return p == CSS_MEDIA_POINTER_FINE;
++			return (p & CSS_MEDIA_POINTER_FINE) != 0;
+ 		if (MQ_IS(none))
+ 			return p == CSS_MEDIA_POINTER_NONE;
+ 		return false;

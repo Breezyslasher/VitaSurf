@@ -63,7 +63,7 @@
  * weather.gov, IMDb, craigslist) gave their places to sites the run did
  * not cover, and x.com, which served build 762's run a page without its
  * app, gave its place to msn.com; their last figures are in
- * docs/benchmarks.md */
+ * docs/benchmarks-history.md */
 static const char *const default_sites[] = {
 	"https://en.m.wikipedia.org/wiki/PlayStation_Vita",
 	"https://duckduckgo.com/",

@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<title>Text read section by section while the page is behind its document</title>
+<!-- What a tracking script on eBay does: innerText, innerHTML and the box of
+     each section and of each section inside those, on a page of 1,300 elements
+     and 16,000 rules that has a rebuild waiting. -->
+<body><script>
+var css = '', i, j, k, h = '';
+for ( i = 0; i < 16000; i++ ) css += '.r' + i + ' .q' + ( i % 90 ) + '{color:#' + ( 100 + i % 800 ) + '}' + ( i % 40 ? '' : 'div.k' + ( i % 30 ) + ' span{margin:' + i % 9 + 'px}' );
+var st = document.createElement( 'style' ); st.textContent = css; document.head.append( st );
+for ( i = 0; i < 8; i++ ) {
+  h += '<section>';
+  for ( j = 0; j < 8; j++ ) {
+    h += '<section class="k' + j + '">';
+    for ( k = 0; k < 5; k++ ) h += '<div class="k' + ( k + j ) + ' q' + k + '"><a href="#"><span class="q' + ( i + k ) + '">text ' + i + j + k + '</span></a></div>';
+    h += '</section>';
+  }
+  h += '</section>';
+}
+document.body.insertAdjacentHTML( 'beforeend', h );
+addEventListener( 'load', function(){ setTimeout( function(){
+  /* the time an entry may spend laying the page out, spent */
+  for ( var q = performance.now(), z; performance.now() - q < 700; ) {
+    z = document.createElement( 'i' ); z.textContent = 'x'; document.body.append( z ); z.getBoundingClientRect();
+  }
+  var s = document.createElement( 'p' ); s.innerHTML = '<svg><defs></defs></svg>new'; document.body.append( s );
+  var t = performance.now(), n = 0;
+  document.querySelectorAll( 'section' ).forEach( function( e ){ n += e.innerText.length } );
+  document.querySelectorAll( 'section' ).forEach( function( e ){ n += e.innerText.length } );
+  console.log( 'QQ ' + n + ' characters in ' + Math.round( performance.now() - t ) + ' ms' );
+}, 700 ) } );
+</script>

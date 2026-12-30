@@ -1,0 +1,25 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>A worker's own workers</title>
+<script>
+var pass=0,fail=0;
+function is(n,got,want){got=JSON.stringify(got);want=JSON.stringify(want);
+ if(got===want)pass++;else{fail++;console.log('FAIL '+n+': '+got+', not '+want);}}
+var inner='onmessage=function(e){postMessage([e.data*2,typeof HTMLElement,self.name,typeof Worker]);};'+
+ 'setInterval(function(){new BroadcastChannel("beat").postMessage(self.name);},30);',
+ outer='var w=new Worker(URL.createObjectURL(new Blob(['+JSON.stringify(inner)+'])),{name:"in"});'+
+ 'w.onmessage=function(e){postMessage(["back",e.data,e.target===w]);};w.postMessage(21);'+
+ 'var bad=new Worker("data:text/javascript,throw new Error(%22x%22)");bad.onerror=function(e){e.preventDefault();postMessage(["error",/x/.test(e.message)]);};',
+ beats=0,b=new BroadcastChannel('beat'),got={};
+b.onmessage=function(){beats++;};
+var o=new Worker(URL.createObjectURL(new Blob([outer])),{name:'out'}),began=Date.now();
+o.onmessage=function(e){got[e.data[0]]=e.data.slice(1);};
+(function look(){
+ if((!got.back||!got.error||!beats)&&Date.now()-began<15000){setTimeout(look,50);return;}
+ is('answer',got.back,[[42,'undefined','in','function'],true]);
+ is('its error',got.error,[true]);
+ o.terminate();
+ setTimeout(function(){var n=beats;setTimeout(function(){
+  is('ended with its maker',beats-n,0);is('had run',n>0,true);b.close();
+  console.log((fail?'FAIL ':'PASS ')+pass+' cases'+(fail?', '+fail+' failed':''));},300);},300);})();
+</script>

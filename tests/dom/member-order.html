@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>The order of an interface's members, and members read of the wrong object</title></head>
+<body><script>
+/* Expected values are those Chrome and Firefox agree on. */
+var bad=0,n=0;
+function eq(what,got,want){n++;if(String(got)===String(want))console.log('PASS '+what);
+ else{bad++;console.log('FAIL '+what+': got '+got+', want '+want);}}
+function names(C){return Object.getOwnPropertyNames(C.prototype);}
+/* Chrome puts its newest members after it on Document, HTMLElement and five more */
+['Storage','StorageEvent','URL','URLSearchParams','PerformanceNavigation','PermissionStatus','Permissions','Element','Node','Event','MouseEvent','Request','Response','Headers','DOMTokenList','NodeList','SourceBuffer','ReadableStream','Range','DOMException','MediaError','Notification','IDBDatabase'].forEach(function(k){
+ var C=window[k];if(!C){eq(k+' is there',false,true);return;}
+ var a=names(C);eq(k+': constructor is last',a[a.length-1],'constructor');});
+/* attributes come before the constants, and those before the operations */
+function kinds(C){return names(C).map(function(k){var d=Object.getOwnPropertyDescriptor(C.prototype,k);
+ return k==='constructor'?'C':d.get?'a':typeof d.value==='function'?'f':'k';}).join('').replace(/(.)\1+/g,'$1');}
+eq('Storage',kinds(Storage),'afC');
+eq('Node',kinds(Node),'akfC');
+eq('Event',kinds(Event),'akfC');
+eq('MediaError',kinds(MediaError),'akC');
+/* what a page adds comes last, in the order it adds it */
+Storage.prototype.pageMade=function(){};Storage.prototype.pageNumber=3;
+var a=names(Storage);
+eq('a page\'s own',a.slice(-3),'constructor,pageMade,pageNumber');
+eq('each name once',a.length,new Set(a).size);
+delete Storage.prototype.pageMade;delete Storage.prototype.pageNumber;
+eq('taken away again',names(Storage).slice(-1),'constructor');
+eq('Reflect.ownKeys, symbols after',Reflect.ownKeys(Storage.prototype).slice(-2).map(String),'constructor,Symbol(Symbol.toStringTag)');
+eq('Object.keys leaves the constructor out',Object.keys(Storage.prototype).indexOf('constructor'),-1);
+/* a page's class keeps its own order */
+class P extends HTMLElement{b(){} a(){} get c(){return 1;}}
+eq('a page\'s class',Object.getOwnPropertyNames(P.prototype),'constructor,b,a,c');
+/* the language's own are as the engine has them */
+eq('Array.prototype',Object.getOwnPropertyNames(Array.prototype)[0],'length');
+
+function thrown(f){try{var v=f();return 'gave '+v;}catch(e){return e.name;}}
+function getter(o,k){while(o){var d=Object.getOwnPropertyDescriptor(o,k);if(d)return d.get;o=Object.getPrototypeOf(o);}}
+var made=Object.create(navigator);
+['userAgent','platform','connection','mediaDevices','plugins','mimeTypes','languages'].forEach(function(k){
+ var g=getter(navigator,k);if(!g)return;
+ eq('navigator.'+k+' of an object made from it',thrown(function(){return g.call(made);}),'TypeError');
+ eq('navigator.'+k+' of a plain object',thrown(function(){return g.call({});}),'TypeError');
+ eq('navigator.'+k+' of navigator',thrown(function(){return typeof g.call(navigator);}).slice(0,4),'gave');});
+var f=document.createElement('iframe');document.body.appendChild(f);
+eq('another window\'s navigator',thrown(function(){return getter(navigator,'userAgent').call(f.contentWindow.navigator)===navigator.userAgent;}),'gave true');
+var can=HTMLMediaElement.prototype.canPlayType,v=document.createElement('video');
+eq('canPlayType of an object made from a video',thrown(function(){return can.call(Object.create(v),'video/mp4');}),'TypeError');
+eq('canPlayType of the prototype',thrown(function(){return can.call(HTMLVideoElement.prototype,'video/mp4');}),'TypeError');
+eq('canPlayType of a DIV',thrown(function(){return can.call(document.createElement('div'),'video/mp4');}),'TypeError');
+eq('canPlayType with no type',thrown(function(){return v.canPlayType();}),'TypeError');
+eq('canPlayType of a video',v.canPlayType('video/mp4'),'maybe');
+eq('canPlayType of an Audio',new Audio().canPlayType('audio/mp4'),'maybe');
+console.log(bad?'FAIL '+bad+' of '+n:'PASS all '+n);
+</script></body></html>

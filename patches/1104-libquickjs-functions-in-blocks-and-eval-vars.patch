@@ -1,0 +1,390 @@
+diff --git a/quickjs.c b/quickjs.c
+index 4255a87..805bcb0 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -889,6 +889,9 @@ typedef struct JSVarDef {
+      * get_loc_check, which also lets the peephole passes fuse it.
+      */
+     uint8_t init_seen : 1;
++    /* a 'var' only a function declared in a block has made, while
++       compiling (VitaSurf): see JSDeclNote */
++    uint8_t is_block_func : 1;
+     /* if is_captured = true, provides the index of the corresponding
+        JSVarRef on stack */
+     uint16_t var_ref_idx;
+@@ -25817,10 +25820,27 @@ typedef struct JSGlobalVar {
+     uint8_t force_init : 1; /* force initialization to undefined */
+     uint8_t is_lexical : 1; /* global let/const definition */
+     uint8_t is_const   : 1; /* const definition */
++    uint8_t is_block_func : 1; /* only a function declared in a block has
++                                  made it: see JSDeclNote (VitaSurf) */
+     int scope_level;    /* scope of definition */
+     JSAtom var_name;  /* variable name */
+ } JSGlobalVar;
+ 
++/*
++ * A declaration a later one may contradict (VitaSurf). A 'var' declared
++ * again in another block has nothing in vars[] to say so (put_pos is -1),
++ * and a function declared in a block of sloppy code is a 'var' as well
++ * only while no block around it declares the name with let, const or
++ * class, which may come after it (Annex B.3.2): put_pos is
++ * then where the code that copies it to the 'var' has the scope it writes
++ * to, which js_undo_block_funcs makes the block's own.
++ */
++typedef struct JSDeclNote {
++    JSAtom name;
++    int scope_level;
++    int put_pos;
++} JSDeclNote;
++
+ typedef struct RelocEntry {
+     struct RelocEntry *next;
+     uint32_t addr; /* address to patch */
+@@ -25949,6 +25969,9 @@ typedef struct JSFunctionDef {
+ 
+     int global_var_count;
+     int global_var_size;
++    JSDeclNote *decl_notes; /* VitaSurf */
++    int decl_note_count;
++    int decl_note_size;
+     JSGlobalVar *global_vars;
+ 
+     DynBuf byte_code;
+@@ -28540,6 +28563,7 @@ static JSGlobalVar *add_global_var(JSContext *ctx, JSFunctionDef *s,
+     hf->force_init = false;
+     hf->is_lexical = false;
+     hf->is_const = false;
++    hf->is_block_func = false;
+     hf->scope_level = s->scope_level;
+     hf->var_name = JS_DupAtom(ctx, name);
+     return hf;
+@@ -28555,6 +28579,79 @@ typedef enum {
+     JS_VAR_DEF_VAR,
+ } JSVarDefEnum;
+ 
++/* put_pos as in JSDeclNote */
++static int js_note_decl(JSContext *ctx, JSFunctionDef *fd, JSAtom name,
++                        int put_pos)
++{
++    JSDeclNote *n;
++
++    if (js_resize_array(ctx, (void **)&fd->decl_notes,
++                        sizeof(fd->decl_notes[0]), &fd->decl_note_size,
++                        fd->decl_note_count + 1))
++        return -1;
++    n = &fd->decl_notes[fd->decl_note_count++];
++    n->name = JS_DupAtom(ctx, name);
++    n->scope_level = fd->scope_level;
++    n->put_pos = put_pos;
++    return 0;
++}
++
++/* a lexical declaration of `name` in the current scope: whether a 'var'
++   of it is declared again in here, which is an error. The functions of
++   the name declared in blocks inside this one are then no 'var', unless
++   it is another of them (`func`). */
++static bool js_undo_block_funcs(JSContext *ctx, JSFunctionDef *fd, JSAtom name,
++                                bool func)
++{
++    int i, j, left = 0;
++    bool undone = false;
++
++    for (i = 0; i < fd->decl_note_count; i++) {
++        JSDeclNote *n = &fd->decl_notes[i];
++
++        if (n->name != name)
++            continue;
++        if (n->put_pos < 0) {
++            if (is_child_scope(ctx, fd, n->scope_level, fd->scope_level))
++                return true;
++        } else if (!func && n->scope_level != fd->scope_level &&
++                   is_child_scope(ctx, fd, n->scope_level, fd->scope_level)) {
++            put_u16(fd->byte_code.buf + n->put_pos, n->scope_level);
++            JS_FreeAtom(ctx, n->name);
++            n->name = JS_ATOM_NULL;
++            undone = true;
++            if (fd->is_global_var) {
++                for (j = 0; j < fd->global_var_count; j++) {
++                    JSGlobalVar *hf = &fd->global_vars[j];
++
++                    if (hf->is_block_func && hf->var_name == name) {
++                        JS_FreeAtom(ctx, hf->var_name);
++                        memmove(hf, hf + 1, sizeof(*hf) *
++                                (fd->global_var_count - j - 1));
++                        fd->global_var_count--;
++                        break;
++                    }
++                }
++            }
++        } else {
++            left++;
++        }
++    }
++    if (undone && left == 0 && !fd->is_global_var) {
++        for (i = 0; i < fd->var_count; i++) {
++            JSVarDef *vd = &fd->vars[i];
++
++            if (vd->is_block_func && vd->var_name == name) {
++                /* a name nothing in a script can be */
++                JS_FreeAtom(ctx, vd->var_name);
++                vd->var_name = JS_ATOM_empty_string;
++                vd->is_block_func = 0;
++            }
++        }
++    }
++    return false;
++}
++
+ static int define_var(JSParseState *s, JSFunctionDef *fd, JSAtom name,
+                       JSVarDefEnum var_def_type)
+ {
+@@ -28601,7 +28698,9 @@ static int define_var(JSParseState *s, JSFunctionDef *fd, JSAtom name,
+             return js_parse_error(s, "invalid redefinition of parameter name");
+         }
+ 
+-        if (find_var_in_child_scope(ctx, fd, name, fd->scope_level) >= 0) {
++        if (find_var_in_child_scope(ctx, fd, name, fd->scope_level) >= 0 ||
++            js_undo_block_funcs(ctx, fd, name,
++                                var_def_type == JS_VAR_DEF_FUNCTION_DECL)) {
+             return js_parse_error(s, "invalid redefinition of a variable");
+         }
+ 
+@@ -28673,8 +28772,16 @@ static int define_var(JSParseState *s, JSFunctionDef *fd, JSAtom name,
+         } else {
+             /* if the variable already exists, don't add it again  */
+             idx = find_var(ctx, fd, name);
+-            if (idx >= 0)
++            if (idx >= 0) {
++                if (!(idx & ARGUMENT_VAR_OFFSET))
++                    fd->vars[idx].is_block_func = 0;
++                if (fd->scope_level > 0 &&
++                    ((idx & ARGUMENT_VAR_OFFSET) ||
++                     fd->vars[idx].scope_next != fd->scope_level) &&
++                    js_note_decl(ctx, fd, name, -1))
++                    return -1;
+                 break;
++            }
+             idx = add_var(ctx, fd, name);
+             if (idx >= 0) {
+                 if (name == JS_ATOM_arguments && fd->has_arguments_binding)
+@@ -34938,6 +35045,23 @@ static void set_eval_ret_undefined(JSParseState *s)
+     }
+ }
+ 
++/* What follows if's condition, or else. A function declared there is in a
++   block of its own (Annex B.3.3), and only it needs one: there was one
++   for the condition and both halves, so a name in one half met a function
++   in the other, and the condition saw them (VitaSurf). */
++static __exception int js_parse_if_branch(JSParseState *s, int mask)
++{
++    int ret;
++
++    if (s->token.val != TOK_FUNCTION && !token_is_pseudo_keyword(s, JS_ATOM_async))
++        return js_parse_statement_or_decl(s, mask);
++    push_scope(s);
++    ret = js_parse_statement_or_decl(s, mask);
++    if (!ret)
++        pop_scope(s);
++    return ret;
++}
++
+ static __exception int js_parse_statement_or_decl(JSParseState *s,
+                                                   int decl_mask)
+ {
+@@ -35066,8 +35190,6 @@ static __exception int js_parse_statement_or_decl(JSParseState *s,
+ 
+             if (next_token(s))
+                 goto fail;
+-            /* create a new scope for `let f;if(1) function f(){}` */
+-            push_scope(s);
+             set_eval_ret_undefined(s);
+             emit_statement_loc_at(s, if_line, if_col);
+             if (js_parse_expr_paren(s))
+@@ -35078,7 +35200,7 @@ static __exception int js_parse_statement_or_decl(JSParseState *s,
+             else
+                 mask = DECL_MASK_FUNC; /* Annex B.3.4 */
+ 
+-            if (js_parse_statement_or_decl(s, mask))
++            if (js_parse_if_branch(s, mask))
+                 goto fail;
+ 
+             if (s->token.val == TOK_ELSE) {
+@@ -35087,13 +35209,12 @@ static __exception int js_parse_statement_or_decl(JSParseState *s,
+                     goto fail;
+ 
+                 emit_label(s, label1);
+-                if (js_parse_statement_or_decl(s, mask))
++                if (js_parse_if_branch(s, mask))
+                     goto fail;
+ 
+                 label1 = label2;
+             }
+             emit_label(s, label1);
+-            pop_scope(s);
+         }
+         break;
+     case TOK_WHILE:
+@@ -38451,6 +38572,9 @@ static void js_free_function_def(JSContext *ctx, JSFunctionDef *fd)
+         JS_FreeAtom(ctx, fd->vars[i].var_name);
+     }
+     js_free(ctx, fd->vars);
++    for(i = 0; i < fd->decl_note_count; i++)
++        JS_FreeAtom(ctx, fd->decl_notes[i].name);
++    js_free(ctx, fd->decl_notes);
+     js_free(ctx, fd->vars_htab); // XXX can probably be freed earlier?
+     for(i = 0; i < fd->arg_count; i++) {
+         JS_FreeAtom(ctx, fd->args[i].var_name);
+@@ -40640,7 +40764,8 @@ static void instantiate_hoisted_definitions(JSContext *ctx, JSFunctionDef *s, Dy
+            create a property for the variable there */
+         for(idx = 0; idx < s->closure_var_count; idx++) {
+             JSClosureVar *cv = &s->closure_var[idx];
+-            if (cv->var_name == hf->var_name) {
++            /* a catch parameter is not where 'var' goes (VitaSurf) */
++            if (cv->var_name == hf->var_name && cv->var_kind != JS_VAR_CATCH) {
+                 has_closure = 2;
+                 force_init = false;
+                 break;
+@@ -40690,6 +40815,12 @@ static void instantiate_hoisted_definitions(JSContext *ctx, JSFunctionDef *s, Dy
+                     dbuf_putc(bc, OP_set_name);
+                     dbuf_put_u32(bc, JS_DupAtom(ctx, JS_ATOM_default));
+                 }
++            } else if (has_closure == 1) {
++                /* a 'var' an eval made before keeps its value, and one
++                   that is not there reads as undefined (VitaSurf) */
++                dbuf_putc(bc, OP_dup);
++                dbuf_putc(bc, OP_get_field);
++                dbuf_put_u32(bc, JS_DupAtom(ctx, hf->var_name));
+             } else {
+                 dbuf_putc(bc, OP_undefined);
+             }
+@@ -40818,7 +40949,25 @@ static __exception int resolve_variables(JSContext *ctx, JSFunctionDef *s)
+         /* check if global variable (XXX: simplify) */
+         for(idx = 0; idx < s->closure_var_count; idx++) {
+             JSClosureVar *cv = &s->closure_var[idx];
+-            if (cv->var_name == hf->var_name) {
++            if (cv->var_name == hf->var_name && cv->var_kind != JS_VAR_CATCH) {
++                if (s->eval_type == JS_EVAL_TYPE_DIRECT &&
++                    cv->is_lexical && hf->is_block_func) {
++                    /* no 'var' then, only the block's own (VitaSurf) */
++                    int j;
++
++                    for (j = 0; j < s->decl_note_count; j++) {
++                        if (s->decl_notes[j].name == hf->var_name &&
++                            s->decl_notes[j].put_pos >= 0)
++                            put_u16(bc_buf + s->decl_notes[j].put_pos,
++                                    s->decl_notes[j].scope_level);
++                    }
++                    JS_FreeAtom(ctx, hf->var_name);
++                    memmove(hf, hf + 1, sizeof(*hf) *
++                            (s->global_var_count - i - 1));
++                    s->global_var_count--;
++                    i--;
++                    goto next;
++                }
+                 if (s->eval_type == JS_EVAL_TYPE_DIRECT &&
+                     cv->is_lexical) {
+                     /* Check if a lexical variable is
+@@ -44612,11 +44761,19 @@ static __exception int js_parse_function_decl2(JSParseState *s,
+     }
+ 
+     if (func_type == JS_PARSE_FUNC_VAR) {
++        /* a function of the name in this block or one around it is no
++           obstacle to browsers, let, const and class are (VitaSurf) */
++        int scope_idx = fd->scope_first;
++
++        while (scope_idx >= 0 &&
++               (fd->vars[scope_idx].var_name != func_name ||
++                !fd->vars[scope_idx].is_lexical ||
++                fd->vars[scope_idx].var_kind == JS_VAR_FUNCTION_DECL))
++            scope_idx = fd->vars[scope_idx].scope_next;
+         if (!fd->is_strict_mode
+         && func_kind == JS_FUNC_NORMAL
+-        &&  find_lexical_decl(ctx, fd, func_name, fd->scope_first, false) < 0
+-        &&  !((func_idx = find_var(ctx, fd, func_name)) >= 0 && (func_idx & ARGUMENT_VAR_OFFSET))
+-        &&  !(func_name == JS_ATOM_arguments && fd->has_arguments_binding)) {
++        &&  find_lexical_decl(ctx, fd, func_name, scope_idx, false) < 0
++        &&  !((func_idx = find_var(ctx, fd, func_name)) >= 0 && (func_idx & ARGUMENT_VAR_OFFSET))) {
+             create_func_var = true;
+         }
+         /* Create the lexical name here so that the function closure
+@@ -45065,8 +45222,14 @@ done:
+                 }
+             }
+         } else if (func_type == JS_PARSE_FUNC_VAR) {
+-            emit_op(s, OP_fclosure);
+-            emit_u32(s, idx);
++            /* The block made the function as it was entered, and its
++               declaration copies what the block's name now holds to the
++               'var'. A second function had been made here for that
++               (VitaSurf). */
++            if (lexical_func_idx < 0) {
++                emit_op(s, OP_fclosure);
++                emit_u32(s, idx);
++            }
+             if (create_func_var) {
+                 if (s->cur_func->is_global_var) {
+                     JSGlobalVar *hf;
+@@ -45080,11 +45243,7 @@ done:
+                        checks) */
+                     hf->scope_level = 0;
+                     hf->force_init = s->cur_func->is_strict_mode;
+-                    /* store directly into global var, bypass lexical scope */
+-                    emit_op(s, OP_dup);
+-                    emit_op(s, OP_scope_put_var);
+-                    emit_atom(s, func_name);
+-                    emit_u16(s, 0);
++                    hf->is_block_func = true;
+                 } else {
+                     /* do not call define_var to bypass lexical scope check */
+                     func_idx = find_var(ctx, s->cur_func, func_name);
+@@ -45092,18 +45251,31 @@ done:
+                         func_idx = add_var(ctx, s->cur_func, func_name);
+                         if (func_idx < 0)
+                             goto fail;
++                        s->cur_func->vars[func_idx].is_block_func = 1;
++                        if (func_name == JS_ATOM_arguments &&
++                            s->cur_func->has_arguments_binding)
++                            s->cur_func->arguments_var_idx = func_idx;
+                     }
+-                    /* store directly into local var, bypass lexical catch scope */
+-                    emit_op(s, OP_dup);
+-                    emit_op(s, OP_scope_put_var);
++                }
++                if (lexical_func_idx >= 0) {
++                    emit_op(s, OP_scope_get_var);
+                     emit_atom(s, func_name);
+-                    emit_u16(s, 0);
++                    emit_u16(s, s->cur_func->scope_level);
++                } else {
++                    emit_op(s, OP_dup);
+                 }
++                /* store directly into the variable, bypass lexical scope */
++                emit_op(s, OP_scope_put_var);
++                emit_atom(s, func_name);
++                emit_u16(s, 0);
++                if (lexical_func_idx >= 0 &&
++                    js_note_decl(ctx, s->cur_func, func_name,
++                                 s->cur_func->byte_code.size - 2))
++                    goto fail;
+             }
+             if (lexical_func_idx >= 0) {
+                 /* lexical variable will be initialized upon entering scope */
+                 s->cur_func->vars[lexical_func_idx].func_pool_idx = idx;
+-                emit_op(s, OP_drop);
+             } else {
+                 /* store function object into its lexical name */
+                 /* XXX: could use OP_put_loc directly */
+@@ -45130,6 +45302,13 @@ done:
+                     func_var_name = JS_ATOM__default_; /* export default */
+                 else
+                     func_var_name = func_name;
++                /* a let or class of the name before it (VitaSurf) */
++                if (!s->cur_func->module &&
++                    find_lexical_decl(ctx, s->cur_func, func_var_name,
++                                      s->cur_func->scope_first, false) >= 0) {
++                    js_parse_error(s, "invalid redefinition of lexical identifier");
++                    goto fail;
++                }
+                 /* the variable will be assigned at the top of the function */
+                 hf = add_global_var(ctx, s->cur_func, func_var_name);
+                 if (!hf)
