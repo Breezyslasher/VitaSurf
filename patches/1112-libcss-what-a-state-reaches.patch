@@ -1,0 +1,502 @@
+diff --git a/include/libcss/stylesheet.h b/include/libcss/stylesheet.h
+index da14343..dd56195 100644
+--- a/include/libcss/stylesheet.h
++++ b/include/libcss/stylesheet.h
+@@ -218,26 +218,6 @@ uint32_t css_stylesheet_gap_count(const css_stylesheet *sheet);
+ #define CSS_DYNAMIC_FOCUS   (1u << 2)	/**< :focus and its kin */
+ #define CSS_DYNAMIC_TARGET  (1u << 3)	/**< :target, :target-within */
+ 
+-/**
+- * Which of the CSS_DYNAMIC_ states a selector in the sheet asks of an
+- * element other than the one it styles (VitaSurf): ".menu:hover .sub"
+- * restyles more than the element hovered. A client restyling after a
+- * change of state restyles only the element and its ancestors unless
+- * the state's bit is set here.
+- */
+-uint32_t css_stylesheet_dynamic_ancestor(const css_stylesheet *sheet);
+-
+-/**
+- * What an ancestor has to be for a state on it to matter (VitaSurf).
+- *
+- * For each ancestor compound that asks for a CSS_DYNAMIC_ state -- the
+- * ".menu:hover" of ".menu:hover .sub" -- one thing an element must have
+- * to match it: its id if it names one, else its first class, else its
+- * element name. A client restyles what is under an element whose state
+- * changed only if the element has one of these. *any is set when some
+- * such compound cannot be keyed (":hover .sub", or the state inside
+- * :is() or :not()), and then every element counts.
+- */
+ enum css_dynamic_key_kind {
+ 	CSS_DYNAMIC_KEY_ELEMENT,
+ 	CSS_DYNAMIC_KEY_CLASS,
+@@ -263,15 +243,36 @@ typedef struct css_dynamic_key {
+ 	lwc_string *name;
+ } css_dynamic_key;
+ 
++/** Something other than the element a state is of that a rule styles for it
++ * (VitaSurf): the ".sub" of ".menu:hover .sub". */
++typedef struct css_state_reach {
++	/** what an element must have to be the one the state is asked of, its
++	 * id if one is named, else its first class, else its element name,
++	 * else an attribute; no name where the compound has none of those, or has them in a
++	 * :not() or an :is() alone */
++	css_dynamic_key from;
++	/** what an element must have to be styled, as
++	 * css_stylesheet_reach_subjects gives it; no name for any element */
++	css_dynamic_key to;
++	/** it is under a sibling after that element, or is one, not under
++	 * the element itself */
++	bool beside;
++} css_state_reach;
++
+ /**
+- * \param sheet  The stylesheet
++ * What a sheet's rules style for a state of another element (VitaSurf), each
++ * once. A client restyling after a change of state need select again only
++ * what these find from the elements whose state changed, and those
++ * themselves.
++ *
++ * \param sheet  The stylesheet, whose imports have rules of their own
+  * \param bit    One CSS_DYNAMIC_ bit
+- * \param keys   Set to the keys, owned by the sheet
++ * \param reach  Set to them, the sheet's, good until a rule comes or goes
+  * \param n      Set to how many
+- * \param any    Set to whether any element counts
++ * \return CSS_OK, or CSS_NOMEM
+  */
+-void css_stylesheet_dynamic_keys(const css_stylesheet *sheet, uint32_t bit,
+-		const css_dynamic_key **keys, uint32_t *n, bool *any);
++css_error css_stylesheet_state_reach(const css_stylesheet *sheet, uint32_t bit,
++		const css_state_reach **reach, uint32_t *n);
+ 
+ /*
+  * What a change to an element's attributes can restyle besides the
+diff --git a/src/stylesheet.c b/src/stylesheet.c
+index fe78722..7dcbf1a 100644
+--- a/src/stylesheet.c
++++ b/src/stylesheet.c
+@@ -1336,11 +1336,6 @@ uint32_t css_grid_line_name_find(const char *name, size_t len)
+ 	return 0;
+ }
+ 
+-uint32_t css_stylesheet_dynamic_ancestor(const css_stylesheet *sheet)
+-{
+-	return sheet != NULL ? sheet->dynamic_ancestor : 0;
+-}
+-
+ static int dynamic_bit_index(uint32_t bit)
+ {
+ 	switch (bit) {
+@@ -1352,23 +1347,6 @@ static int dynamic_bit_index(uint32_t bit)
+ 	}
+ }
+ 
+-/* exported function documented in libcss/stylesheet.h */
+-void css_stylesheet_dynamic_keys(const css_stylesheet *sheet, uint32_t bit,
+-		const css_dynamic_key **keys, uint32_t *n, bool *any)
+-{
+-	int i = dynamic_bit_index(bit);
+-
+-	if (sheet == NULL || i < 0) {
+-		*keys = NULL;
+-		*n = 0;
+-		*any = false;
+-		return;
+-	}
+-	*keys = sheet->dynamic_keys[i].keys;
+-	*n = sheet->dynamic_keys[i].n;
+-	*any = sheet->dynamic_keys[i].any;
+-}
+-
+ /* exported function documented in libcss/stylesheet.h */
+ void css_stylesheet_reach_keys(const css_stylesheet *sheet, uint32_t reach,
+ 		const css_dynamic_key **keys, uint32_t *n, bool *any)
+@@ -2318,38 +2296,6 @@ static uint32_t dynamic_bits(const css_selector *sel, bool chain)
+ 	return bits;
+ }
+ 
+-/** The CSS_DYNAMIC_ bits of one compound's own pseudo-classes. */
+-static uint32_t dynamic_bits_own(const css_selector *sel)
+-{
+-	const css_selector_detail *d = &sel->data;
+-	uint32_t bits = 0;
+-
+-	for (;;) {
+-		if (d->type == CSS_SELECTOR_PSEUDO_CLASS &&
+-				d->value_type != CSS_SELECTOR_DETAIL_VALUE_SELECTOR) {
+-			const char *n = lwc_string_data(d->qname.name);
+-
+-			if (strcasecmp(n, "hover") == 0)
+-				bits |= CSS_DYNAMIC_HOVER;
+-			else if (strcasecmp(n, "active") == 0)
+-				bits |= CSS_DYNAMIC_ACTIVE;
+-			else if (strcasecmp(n, "focus") == 0 ||
+-					strcasecmp(n, "focus-within") == 0 ||
+-					strcasecmp(n, "focus-visible") == 0)
+-				bits |= CSS_DYNAMIC_FOCUS;
+-			else if (strcasecmp(n, "target") == 0 ||
+-					strcasecmp(n, "target-within") == 0)
+-				bits |= CSS_DYNAMIC_TARGET;
+-		}
+-		if (d->next == 0)
+-			break;
+-		d++;
+-	}
+-	return bits;
+-}
+-
+-/** Note what an element must have to match an ancestor compound. */
+-
+ /*
+  * Whether a key set has a key, and adding one (VitaSurf). Each test had
+  * read the whole set, so a sheet whose rules name a few thousand
+@@ -2441,93 +2387,6 @@ static void dyn_key_index_last(css_stylesheet *sheet, int set)
+ 	}
+ }
+ 
+-static void dynamic_key_add(css_stylesheet *sheet, uint32_t bits,
+-		const css_selector *sel)
+-{
+-	const css_selector_detail *d = &sel->data;
+-	const css_selector_detail *id = NULL, *cls = NULL, *el = NULL;
+-	int i;
+-
+-	for (;;) {
+-		if (d->type == CSS_SELECTOR_ID && id == NULL)
+-			id = d;
+-		else if (d->type == CSS_SELECTOR_CLASS && cls == NULL)
+-			cls = d;
+-		else if (d->type == CSS_SELECTOR_ELEMENT &&
+-				!(lwc_string_length(d->qname.name) == 1 &&
+-				  lwc_string_data(d->qname.name)[0] == '*'))
+-			el = d;
+-		if (d->next == 0)
+-			break;
+-		d++;
+-	}
+-	if (id != NULL)
+-		d = id;
+-	else if (cls != NULL)
+-		d = cls;
+-	else
+-		d = el;
+-
+-	for (i = 0; i < 4; i++) {
+-		uint32_t kind, j;
+-
+-		if (!(bits & (1u << i)))
+-			continue;
+-		if (d == NULL) {
+-			sheet->dynamic_keys[i].any = true;
+-			continue;
+-		}
+-		kind = d == id ? CSS_DYNAMIC_KEY_ID :
+-			d == cls ? CSS_DYNAMIC_KEY_CLASS :
+-			CSS_DYNAMIC_KEY_ELEMENT;
+-		(void) j;
+-		if (dyn_key_has(sheet, i, kind, d->qname.name))
+-			continue;
+-		if (sheet->dynamic_keys[i].n == sheet->dynamic_keys[i].alloc) {
+-			uint32_t want = sheet->dynamic_keys[i].alloc ?
+-				sheet->dynamic_keys[i].alloc * 2 : 8;
+-			css_dynamic_key *k = realloc(
+-					sheet->dynamic_keys[i].keys,
+-					want * sizeof(*k));
+-
+-			if (k == NULL) {
+-				/* unkeyed, so every element counts */
+-				sheet->dynamic_keys[i].any = true;
+-				continue;
+-			}
+-			sheet->dynamic_keys[i].keys = k;
+-			sheet->dynamic_keys[i].alloc = want;
+-		}
+-		sheet->dynamic_keys[i].keys[sheet->dynamic_keys[i].n].kind =
+-			kind;
+-		sheet->dynamic_keys[i].keys[sheet->dynamic_keys[i].n].name =
+-			lwc_string_ref(d->qname.name);
+-		sheet->dynamic_keys[i].n++;
+-		dyn_key_index_last(sheet, i);
+-	}
+-}
+-
+-/** Key every ancestor compound of a selector that asks for a state. */
+-static void dynamic_keys_note(css_stylesheet *sheet,
+-		const css_selector *selector)
+-{
+-	const css_selector *sel;
+-
+-	for (sel = selector->combinator; sel != NULL; sel = sel->combinator) {
+-		uint32_t all = dynamic_bits(sel, false);
+-		uint32_t own = dynamic_bits_own(sel);
+-		int i;
+-
+-		if (own != 0)
+-			dynamic_key_add(sheet, own, sel);
+-		/* inside :is(), :not(), :has() and the like: not keyed */
+-		for (i = 0; i < 4; i++) {
+-			if ((all & ~own) & (1u << i))
+-				sheet->dynamic_keys[i].any = true;
+-		}
+-	}
+-}
+-
+ /*
+  * What a change to an element's attributes can restyle besides the
+  * element itself (VitaSurf); see css_stylesheet_reach_keys.
+@@ -3781,9 +3640,12 @@ static const struct css_reach_found *reach_passing(css_stylesheet *sheet,
+ 	return f;
+ }
+ 
++static void state_forget(css_stylesheet *sheet);
++
+ void css__stylesheet_reach_forget(css_stylesheet *sheet)
+ {
+ 	reach_index_forget(sheet);
++	state_forget(sheet);
+ 	free(sheet->ho_index);
+ 	sheet->ho_index = NULL;
+ 	sheet->ho_n = 0;
+@@ -3887,6 +3749,199 @@ css_error css_stylesheet_reach_subjects(const css_stylesheet *sheet,
+ 	return CSS_OK;
+ }
+ 
++/** Whether two keys are one. */
++static bool state_key_same(const css_dynamic_key *a, const css_dynamic_key *b)
++{
++	return a->name == b->name && (a->name == NULL || a->kind == b->kind);
++}
++
++/** What an element must have for a compound to be asked of it, or no name. */
++static css_dynamic_key state_from(const css_selector *sel)
++{
++	const css_selector_detail *d = &sel->data;
++	css_dynamic_key k = { CSS_DYNAMIC_KEY_ELEMENT, NULL };
++	lwc_string *attr = NULL;
++
++	for (;;) {
++		if (d->negate == 0 && d->type == CSS_SELECTOR_ID) {
++			k.kind = CSS_DYNAMIC_KEY_ID;
++			k.name = d->qname.name;
++			break;
++		} else if (d->negate == 0 && d->type == CSS_SELECTOR_CLASS &&
++				k.kind != CSS_DYNAMIC_KEY_CLASS) {
++			k.kind = CSS_DYNAMIC_KEY_CLASS;
++			k.name = d->qname.name;
++		} else if (d->type == CSS_SELECTOR_ELEMENT &&
++				k.name == NULL && d->qname.name != NULL &&
++				lwc_string_length(d->qname.name) > 0 &&
++				lwc_string_data(d->qname.name)[0] != '*') {
++			k.name = d->qname.name;
++		} else if (d->negate == 0 && attr == NULL &&
++				d->type >= CSS_SELECTOR_ATTRIBUTE &&
++				d->type <= CSS_SELECTOR_ATTRIBUTE_SUBSTRING) {
++			attr = d->qname.name;
++		}
++		if (d->next == 0)
++			break;
++		d++;
++	}
++	if (k.name == NULL && attr != NULL) {
++		k.kind = CSS_DYNAMIC_KEY_ATTRIBUTE;
++		k.name = attr;
++	}
++	return k;
++}
++
++/** Where one is found again as they are gathered. */
++struct state_seen {
++	uint32_t *slots;	/**< its place + 1, open addressed */
++	uint32_t n_slots;	/**< a power of two, or 0 */
++};
++
++static uint32_t state_hash(const css_state_reach *r)
++{
++	return dyn_key_hash(r->from.kind, r->from.name) * 31 +
++			dyn_key_hash(r->to.kind, r->to.name) + r->beside;
++}
++
++/** Add one, once; false for want of memory. */
++static bool state_add(css_stylesheet *sheet, int i, struct state_seen *seen,
++		const css_state_reach *r)
++{
++	css_state_reach *at;
++	uint32_t j, n = sheet->state_reach[i].n;
++
++	if (n * 2 >= seen->n_slots) {
++		uint32_t want = seen->n_slots ? seen->n_slots * 2 : 64, k;
++		uint32_t *slots = calloc(want, sizeof(*slots));
++
++		if (slots == NULL)
++			return false;
++		free(seen->slots);
++		seen->slots = slots;
++		seen->n_slots = want;
++		for (k = 0; k < n; k++) {
++			j = state_hash(&sheet->state_reach[i].at[k]);
++			for (j &= want - 1; slots[j] != 0;
++					j = (j + 1) & (want - 1))
++				;
++			slots[j] = k + 1;
++		}
++	}
++	for (j = state_hash(r) & (seen->n_slots - 1); seen->slots[j] != 0;
++			j = (j + 1) & (seen->n_slots - 1)) {
++		at = &sheet->state_reach[i].at[seen->slots[j] - 1];
++		if (at->beside == r->beside &&
++				state_key_same(&at->from, &r->from) &&
++				state_key_same(&at->to, &r->to))
++			return true;
++	}
++	if (n == sheet->state_reach[i].alloc) {
++		uint32_t want = n ? n * 2 : 16;
++
++		at = realloc(sheet->state_reach[i].at, want * sizeof(*at));
++		if (at == NULL)
++			return false;
++		sheet->state_reach[i].at = at;
++		sheet->state_reach[i].alloc = want;
++	}
++	sheet->state_reach[i].at[n] = *r;
++	seen->slots[j] = ++sheet->state_reach[i].n;
++	return true;
++}
++
++/** Gather those of a list of rules, nested ones too; false for want of
++ * memory. */
++static bool state_rules(css_stylesheet *sheet, const css_rule *rule,
++		struct state_seen seen[4], css_dynamic_key **key,
++		uint32_t *alloc)
++{
++	for (; rule != NULL; rule = rule->next) {
++		const css_rule_selector *r = (const css_rule_selector *) rule;
++		uint32_t s;
++
++		if (rule->type == CSS_RULE_MEDIA && !state_rules(sheet,
++				((const css_rule_media *) rule)->first_child,
++				seen, key, alloc))
++			return false;
++		if (rule->type != CSS_RULE_SELECTOR)
++			continue;
++		for (s = 0; s < rule->items; s++) {
++			const css_selector *sel = r->selectors[s], *at;
++			css_state_reach e;
++			uint32_t bits, n = 0;
++			int i;
++
++			memset(&e, 0, sizeof(e));
++			for (at = sel; at->combinator != NULL;
++					at = at->combinator) {
++				bits = dynamic_bits(at->combinator, false);
++				if (bits == 0)
++					continue;
++				/* what it styles, once it is known to */
++				if (n == 0 && rs_subject(sel, key, &n, alloc))
++					e.to = (*key)[0];
++				n = 1;
++				e.from = state_from(at->combinator);
++				e.beside = at->data.comb !=
++						CSS_COMBINATOR_ANCESTOR &&
++						at->data.comb !=
++						CSS_COMBINATOR_PARENT;
++				for (i = 0; i < 4; i++)
++					if ((bits & (1u << i)) && !state_add(
++							sheet, i, &seen[i], &e))
++						return false;
++			}
++		}
++	}
++	return true;
++}
++
++static void state_forget(css_stylesheet *sheet)
++{
++	int i;
++
++	for (i = 0; i < 4; i++)
++		free(sheet->state_reach[i].at);
++	memset(sheet->state_reach, 0, sizeof(sheet->state_reach));
++	sheet->state_built = false;
++}
++
++/* exported function documented in libcss/stylesheet.h */
++css_error css_stylesheet_state_reach(const css_stylesheet *sheet, uint32_t bit,
++		const css_state_reach **reach, uint32_t *n)
++{
++	css_stylesheet *s = (css_stylesheet *) sheet;
++	int i = dynamic_bit_index(bit);
++
++	*reach = NULL;
++	*n = 0;
++	if (sheet == NULL || i < 0)
++		return CSS_OK;
++	if (!s->state_built) {
++		struct state_seen seen[4];
++		css_dynamic_key *key = NULL;
++		uint32_t alloc = 0;
++		bool ok;
++
++		state_forget(s);
++		memset(seen, 0, sizeof(seen));
++		ok = state_rules(s, s->rule_list, seen, &key, &alloc);
++		for (i = 0; i < 4; i++)
++			free(seen[i].slots);
++		free(key);
++		if (!ok) {
++			state_forget(s);
++			return CSS_NOMEM;
++		}
++		s->state_built = true;
++		i = dynamic_bit_index(bit);
++	}
++	*reach = s->state_reach[i].at;
++	*n = s->state_reach[i].n;
++	return CSS_OK;
++}
++
+ /** What is asked of each :has() of a compound, by its arguments; true ends
+  * the walk. */
+ typedef bool (*ho_visit)(const css_selector *args, void *pw);
+@@ -4573,8 +4628,6 @@ css_error css__stylesheet_rule_add_selector(css_stylesheet *sheet,
+ 	assert(rule->type == CSS_RULE_SELECTOR);
+ 
+ 	name_hidden_types(selector);
+-	sheet->dynamic_ancestor |= dynamic_bits(selector->combinator, true);
+-	dynamic_keys_note(sheet, selector);
+ 	reach_chain(sheet, selector);
+ 	subject_note(sheet, selector);
+ 
+diff --git a/src/stylesheet.h b/src/stylesheet.h
+index b5a1624..3286baa 100644
+--- a/src/stylesheet.h
++++ b/src/stylesheet.h
+@@ -344,14 +344,10 @@ struct css_stylesheet {
+ 	lwc_string **layers;
+ 	uint32_t n_layers;
+ 
+-	/* the CSS_DYNAMIC_ states some selector asks of an element other
+-	 * than its subject, as ".menu:hover .submenu" does (VitaSurf) */
+-	uint32_t dynamic_ancestor;
+ 	/* where its :has() pseudo-classes are: css_stylesheet_has_shape
+ 	 * (VitaSurf) */
+ 	uint32_t has_shape;
+-	/* and what those ancestors have to be, per state: see
+-	 * css_stylesheet_dynamic_keys (VitaSurf) */
++	/* the keys of each of these sets, 0 to 3 being none (VitaSurf) */
+ 	struct {
+ 		css_dynamic_key *keys;
+ 		uint32_t n, alloc;
+@@ -400,6 +396,13 @@ struct css_stylesheet {
+ 	const struct css_selector **ho_index;
+ 	uint32_t ho_n;
+ 	bool ho_built;
++	/* what css_stylesheet_state_reach gives for each state, built for all
++	 * when first wanted, let go with the reach index (VitaSurf) */
++	struct {
++		css_state_reach *at;
++		uint32_t n, alloc;
++	} state_reach[4];
++	bool state_built;
+ 	/* and those css_stylesheet_order_outer_subjects goes by (VitaSurf) */
+ 	const css_selector **oo_index;
+ 	uint32_t oo_n;
