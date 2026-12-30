@@ -1,0 +1,22 @@
+<!doctype html><title>An inline cut in two, restyled</title>
+<!-- A block inside an inline, its ::before too, cuts it in two, and the piece
+     after it took no new style: a larger font on the body left the ::before
+     as small as it was (VitaSurf). Chrome gives the same offsets. -->
+<style>
+body { margin: 0; font: 16px/20px sans-serif; }
+.a::before { content: "q"; display: grid; }
+.big { font-size: 30px; line-height: 40px; }
+</style>
+<div id="o"><b id="h"><b class="a" id="a"><b id="j">word</b><ul id="u" style="margin:0">word</ul></b> txt</b></div>
+<script>
+function $(i) { return document.getElementById(i); }
+function ok(name, got, want) { console.log((got === want ? 'PASS ' : 'FAIL ') + name + (got === want ? '' : ': ' + got + ', not ' + want)); }
+function now() { return Math.round($('o').getBoundingClientRect().height) + ' ' + Math.round($('u').getBoundingClientRect().top); }
+var steps = [
+	function () { ok('as built', now(), '80 40'); document.documentElement.style.setProperty('--x', '1px'); },
+	function () { ok('with another variable', now(), '80 40'); document.body.className = 'big'; },
+	function () { ok('larger', now(), '160 80'); document.body.className = ''; },
+	function () { ok('and back', now(), '80 40'); }
+];
+addEventListener('load', function () { steps.forEach(function (f, i) { setTimeout(f, 200 + i * 200); }); });
+</script>

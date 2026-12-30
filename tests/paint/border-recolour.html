@@ -1,0 +1,25 @@
+<!doctype html><title>Borders given another colour alone</title>
+<!-- painted: 2,14=#ff0000 34,2=#ff0000 2,42=#ff0000 2,70=#ff0000 2,100=#ff0000 34,126=#ff0000 2,174=#ff0000 36,174=#ff0000 -->
+<!-- A border whose colour alone changes is drawn in the new one (VitaSurf):
+     the box had kept the colours it was laid out with, so an input's border on
+     :focus, or a button's on :hover, stayed as it was. A box, an inline one, a
+     ::before, a table, a cell of borders that collapse and one of its own. -->
+<style>
+body { margin: 0; font: 16px/20px sans-serif; }
+.b { border: 4px solid #008888; height: 20px; width: 60px; }
+.i { display: inline-block; vertical-align: top; }
+.l { height: 28px; }
+.g { margin: 0; height: 28px; width: 68px; }
+.g::before { content: ""; display: block; height: 20px; border: 4px solid #008888; }
+table { border-spacing: 0; width: 68px; height: 28px; table-layout: fixed; }
+.t { border: 4px solid #008888; }
+.c { border-collapse: collapse; }
+td { border: 4px solid #008888; padding: 0; line-height: 12px; }
+.t td { border: 0; }
+.on .b, .on td, .on .t, .on .g::before { border-color: #ff0000; }
+</style>
+<body><div class="b"></div><div class="l"><span class="b i"></span></div><p class="g"></p>
+<table class="t"><tr><td></table><table class="c"><tr><td><td></table><table style="margin-top:20px"><tr><td><td></table>
+<script>
+addEventListener('load', function () { setTimeout(function () { document.body.className = 'on'; }, 200); });
+</script>
