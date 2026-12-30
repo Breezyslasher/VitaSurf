@@ -749,6 +749,9 @@ struct jsthread {
 	uint16_t *style_memo_slots; /**< open addressing, 0 is empty */
 	uint32_t style_memo_n;
 	uint32_t style_memo_dom_gen, style_memo_motion_gen, style_memo_css_gen, style_memo_entry_gen;
+	/* what changes_inside() said at a vita_dom_gen */
+	uint32_t inside_gen;
+	bool inside;
 	uint32_t style_memo_sheets, style_memo_done;
 	const void *style_memo_ctx, *style_memo_layout;
 	uint32_t shown_entry;     /**< the script entry shown_reads is of */
@@ -24352,7 +24355,8 @@ static void sm_len_prop(JSContext *ctx, JSValue obj, const char *name,
 #define STYLE_MEMO_MAX 2048u
 #define STYLE_MEMO_BITS 12
 #define STYLE_MEMO_SLOTS (1u << STYLE_MEMO_BITS) /* over MAX by half or more */
-#define STYLE_MEMO_CHAIN 64          /* the deepest chain selected */
+#define STYLE_MEMO_CHAIN 512u        /* the deepest chain selected: as deep
+				      * as parsing nests elements */
 
 struct style_memo {
 	struct dom_node *node;            /**< a reference */
@@ -24518,13 +24522,25 @@ static int style_read_scopes(struct dom_node *node, void **out, int max)
 	return count;
 }
 
+static bool changes_inside(jsthread *thread);
+static bool changed_above(const jsthread *thread, struct dom_node *node);
+
+/** The box of an element, if the style on it is the one the element would be
+ * selected again to have (VitaSurf). */
+static struct box *box_as_styled(jsthread *thread, struct dom_node *node)
+{
+	if (!(layout_current(thread) && !style_stale(thread)) &&
+	    (!changes_inside(thread) || changed_above(thread, node)))
+		return NULL;
+	return box_for_node(node);
+}
+
 /** The style of what an element's box is in, if it is at hand: its parent's,
  * past any with display: contents. */
 static const css_computed_style *style_around(jsthread *thread,
 		struct dom_node *node)
 {
 	const css_computed_style *s = NULL;
-	bool boxes = layout_current(thread) && !style_stale(thread);
 	struct dom_node *n = dom_node_ref(node), *up;
 
 	while (s == NULL && n != NULL) {
@@ -24542,8 +24558,8 @@ static const css_computed_style *style_around(jsthread *thread,
 			dom_node_unref(n);
 			n = host;
 		}
-		b = boxes ? box_for_node(n) : NULL;
-		if (b != NULL) {
+		b = box_as_styled(thread, n);
+		if (b != NULL && b->style != NULL) {
 			s = b->style;
 		} else {
 			struct style_memo *m = style_memo_find(thread, n);
@@ -24630,6 +24646,53 @@ static uint8_t used_display(jsthread *thread, struct dom_node *node,
 	return display;
 }
 
+/** The most changes looked through for a style read. */
+#define INSIDE_MAX 24
+
+/*
+ * Whether all that is waiting to be put on the boxes is attributes that
+ * change the style of their own elements and of what is under them alone
+ * (VitaSurf). The boxes of the others have the styles they would be selected
+ * again to have: a handler of Apple Music's writes a style and reads one 52
+ * times, and each read selected everything above the element, 110 ms a read.
+ */
+static bool changes_inside(jsthread *thread)
+{
+	html_content *htmlc = thread->htmlc;
+
+	if (thread->tree_dirty || thread->attr_slots || !thread->dom_dirty ||
+	    thread->attr_n == 0 || thread->attr_n > INSIDE_MAX ||
+	    htmlc->layout == NULL || htmlc->layout_provisional ||
+	    htmlc->select_ctx == NULL || !html_select_ctx_current(htmlc) ||
+	    htmlc->container_restyle_pending || html_dynamic_waiting(htmlc)) {
+		return false;
+	}
+	if (thread->inside_gen != vita_dom_gen) {
+		thread->inside_gen = vita_dom_gen;
+		thread->inside = html_changes_stay_inside(htmlc,
+				thread->attr_changes, thread->attr_n);
+	}
+	return thread->inside;
+}
+
+/* Whether an element, or one above it, is among those that changed. */
+static bool changed_above(const jsthread *thread, struct dom_node *node)
+{
+	struct dom_node *n = dom_node_ref(node), *up;
+	bool found = false;
+	unsigned i;
+
+	while (n != NULL && !found) {
+		for (i = 0; i < thread->attr_n && !found; i++) {
+			found = thread->attr_changes[i].node == n;
+		}
+		up = found ? NULL : tree_up(n);
+		dom_node_unref(n);
+		n = up;
+	}
+	return found;
+}
+
 static const css_select_results *select_without_box(jsthread *thread,
 		struct dom_node *node)
 {
@@ -24647,6 +24710,8 @@ static const css_select_results *select_without_box(jsthread *thread,
 	uint64_t t0, t_ctx;
 	unsigned int css0, index0;
 	bool parent_from_box = false;
+	/* the boxes above it are as they would be */
+	bool inside = false, asked = false;
 
 	/* before conversion html_select_style uses the sheets loaded so
 	 * far */
@@ -24672,8 +24737,14 @@ static const css_select_results *select_without_box(jsthread *thread,
 			break;
 		}
 		if (depth > 0) {
-			struct box *b = have_layout ? box_for_node(n) : NULL;
+			struct box *b;
 
+			if (!have_layout && !asked) {
+				asked = true;
+				inside = changes_inside(thread);
+			}
+			b = have_layout || (inside && !changed_above(thread,
+					n)) ? box_for_node(n) : NULL;
 			if (b != NULL && b->style != NULL) {
 				parent_from_box = true;
 				parent = b->style;
@@ -24693,7 +24764,7 @@ static const css_select_results *select_without_box(jsthread *thread,
 				break;
 			}
 		}
-		if (depth == STYLE_MEMO_CHAIN) {
+		if ((unsigned int) depth == STYLE_MEMO_CHAIN) {
 			dom_node_unref(n);
 			goto out;
 		}
@@ -24788,7 +24859,7 @@ static const css_select_results *select_without_box(jsthread *thread,
 				 vitasurf_ms_css_index - index0,
 				 depth, (unsigned)(t1 - t_ctx),
 				 parent_from_box ? "up to an element with a box" :
-				 depth == STYLE_MEMO_CHAIN ? "the most it takes" :
+				 (unsigned int) depth == STYLE_MEMO_CHAIN ? "the most it takes" :
 				 "up to one already selected or the root",
 				 htmlc->stylesheet_count);
 		}
@@ -26955,9 +27026,9 @@ static JSValue win_vita_style_more(JSContext *ctx, JSValueConst this_val,
 			if (at != node) {
 				struct style_memo *kept =
 						style_memo_find(thread, at);
-				struct box *b = kept == NULL &&
-						layout_current(thread) ?
-						box_for_node(at) : NULL;
+				struct box *b = kept == NULL ?
+						box_as_styled(thread, at) :
+						NULL;
 
 				as = kept != NULL ? kept->res->styles[
 						CSS_PSEUDO_ELEMENT_NONE] :
@@ -27746,8 +27817,7 @@ static const css_computed_style *style_above(jsthread *thread,
 	}
 	dom_node_get_node_type(up, &type);
 	if (type == DOM_ELEMENT_NODE) {
-		box = layout_current(thread) && !style_stale(thread) ?
-				box_for_node(up) : NULL;
+		box = box_as_styled(thread, up);
 		kept = style_memo_find(thread, up);
 		if (box != NULL && box->style != NULL) {
 			style = box->style;
@@ -45953,6 +46023,12 @@ bool js_navigating(jsthread *thread, const char *href, struct dom_node *node)
 	JS_FreeValue(ctx, fn);
 	end_script(thread);
 	return stop;
+}
+
+/* exported interface documented in js.h */
+uint32_t js_dom_changes(void)
+{
+	return vita_dom_gen;
 }
 
 /* exported interface documented in js.h (VitaSurf) */

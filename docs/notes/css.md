@@ -133,6 +133,25 @@ What a child put in or taken out restyles under its siblings is asked for each s
 
 `tests/css/computed-values.html` holds 72 values read back as Chrome writes them. Not yet as Chrome has them: `repeat()` with a number is written out, `grid-auto-rows` keeps its first size alone, and a clamped `-webkit-box` reads as itself where Chrome says `flow-root`. `orphans` and `widows` had never been set from a sheet: the cascade's number helper gave them the type that means inherit.
 
+### One style for elements that are alike (patches 1114 and 1115)
+
+libcss shared a style only between siblings and near relations, and only when no rule had asked anything of the one it was taken from. Apple Music's sheets have hundreds of `:lang()` rules, which ask every element, so none of 28,929 was shared on the Vita and selecting took 19 s of its load.
+
+- An element has a **twin** number (`css_cousin`, `cousin_at` in `select.c`): the same as another's when both have the same name, classes, attribute names and voice (below), and their parents have the same twin number. Every rule is then offered to the one as to the other. The last style selected for each number is kept, up to `CSS_COUSINS`, and holds its node data.
+- What a rule asked beyond names is asked again of the new element (`asked[]`, `asked_same`): `:lang()`, `:dir()`, places among siblings. Past `CSS_ASKED` questions there is no sharing. **A new test in `match_detail` must either note its question (`note_asked`) or set a taint flag**, or two elements that differ by it get one style.
+- What a rule asked of an element around it (its place, its attribute's value) sets `CSS_NODE_FLAGS_FAR` through `note_far`: that style goes only to children of the same parent.
+- The client says whether an element is plain, and what its voice is (`node_is_plain`): an element with presentational hints, an inline style, or an animation is not. The voice stands for what the client answers that is in no attribute.
+- `css_select_has_answer` asks a `:has()` with no element being selected. It gives its state node data of its own to note things in; the notes had been written through nothing there, a crash on every page with a `:has()` left of a combinator.
+- `css_select_share_forget` drops them all. NetSurf calls it when a state (hover, focus) changes and when the document has changed since the last selection (`js_dom_changes`), as an answer kept may no longer be so.
+
+The saved Apple Music page went from no shared styles to 3,510 of 7,425 elements, and selecting from 796M to 617M instructions. `tests/css/style-sharing.html` fails with any of the three questions left out. Random pages of repeated cards, changed at random and read against Chrome, are what finds a fault here; pages where nothing repeats share nothing and prove nothing.
+
+### A read after a write
+
+A read while the document is ahead of the boxes selects the element and what is above it, up to a box or a style kept from another read. Any write dropped the kept ones and distrusted every box, so a handler of Apple Music's that writes a style and reads one, 52 times, took 110 ms a read on the Vita. The boxes above the element are now used when what waits can only change the styles of the elements it was written on and of what is under them (`changes_inside`, `html_changes_stay_inside`: attributes alone, none that a rule for siblings or a `:has()` reads) and none of those is above (`changed_above`). Natively 60 reads at 60 deep went from 193 ms to 4 ms (`tests/css/style-read-depth.html`). Code that wants the style of an element around another asks `box_as_styled` for its box: the style memo no longer has it when a box answered.
+
+A read selects as many as `STYLE_MEMO_CHAIN` levels, 512 as the parser's own limit; over 64 it had given the style from before the write.
+
 ### Used values (`tests/dom/computed-used-values.html`)
 
 A margin, padding or offset in percent, or `auto`, reads as the length layout makes of it, and as it was written for a box that has none (`display: none`, an inline). `__vitaStyleMore` lays a changed page out first for those alone (`sm_sides_used`); a plain length needs no layout and keeps its fraction. They had been the box's from before the change, `width` had been that of the padding box (so jQuery's `width()` was an element's and its padding), and an inline's was `0px` where scripts look for `auto`. A width that is a length just set reads as it was set, without a layout, only where nothing may make it another (`sm_size_stands`: no least or greatest size, no flex or grid container).
