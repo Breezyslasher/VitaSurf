@@ -14250,25 +14250,22 @@ static bool page_is_home_assistant(jsthread *thread)
 	return false;
 }
 
-/** Whether a value is a page's navigator: this one's, or by what it has, as
- * neither its interface's prototype nor any other object has, a frame's. */
+/** Whether a value is a page's navigator: this one's or a frame's. */
 static bool is_navigator(JSContext *ctx, JSValueConst v)
 {
 	jsthread *thread = JS_GetContextOpaque(ctx);
-	JSAtom atom;
-	bool has;
+	struct jsthread *t;
 
 	if (!JS_IsObject(v))
 		return false;
 	if (thread != NULL && JS_VALUE_GET_PTR(v) == thread->nav_obj)
 		return true;
-	atom = JS_NewAtom(ctx, "javaEnabled");
-	has = JS_HasProperty(ctx, v, atom) > 0;
-	JS_FreeAtom(ctx, atom);
-	atom = JS_NewAtom(ctx, "constructor");
-	has = has && JS_GetOwnProperty(ctx, NULL, v, atom) == 0;
-	JS_FreeAtom(ctx, atom);
-	return has;
+	/* another window's; an object made from navigator is none */
+	for (t = all_threads; t != NULL; t = t->all_next) {
+		if (JS_VALUE_GET_PTR(v) == t->nav_obj)
+			return true;
+	}
+	return false;
 }
 
 /** What a page is told this browser is called: what its own requests say. */

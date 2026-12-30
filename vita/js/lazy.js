@@ -182,6 +182,8 @@ Object.defineProperty(NV,'__vitaRunUnit',{value:run});
 function device(o,k,replaced){
  var g={};
  g['get '+k]=function(){
+  /* one of a navigator is not one of an object made from it */
+  if(o===W.navigator&&this!==o)throw new TypeError('Illegal invocation');
   if(!NV.__vitaDevices)run('devices',k);
   return NV.__vitaDevices[k];};
  Object.defineProperty(o,k,{configurable:true,enumerable:true,get:g['get '+k],

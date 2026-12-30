@@ -13874,6 +13874,8 @@ P.assignedElements=function(o){return this.assignedNodes(o).filter(function(n){r
 
  P.load=function(){if(isMedia(this))load(this);};
  P.canPlayType=function(type){
+  if(!(NV.__vitaIsNode?NV.__vitaIsNode(this):isNode(this))||!isMedia(this))throw new TypeError('Illegal invocation');
+  if(!arguments.length)throw new TypeError("Failed to execute 'canPlayType' on 'HTMLMediaElement': 1 argument required, but only 0 present.");
   var v=NV.__vitaMediaCanPlay(String(type),false);
   return v===2?'probably':(v===1?'maybe':'');};
  P.play=function(){
