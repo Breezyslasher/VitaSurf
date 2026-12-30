@@ -1,0 +1,173 @@
+diff --git a/content/handlers/css/select.c b/content/handlers/css/select.c
+index 69f50de..50d8c00 100644
+--- a/content/handlers/css/select.c
++++ b/content/handlers/css/select.c
+@@ -2744,6 +2744,9 @@ unsigned nscss_dynamic_chain(enum nscss_dynamic which, dom_node ***chain)
+ 	return dynamic[which].n;
+ }
+ 
++/* exported interface documented in css/select.h */
++uint32_t nscss_dynamic_moves;
++
+ /* exported interface documented in css/select.h */
+ bool nscss_set_dynamic(enum nscss_dynamic which, dom_node *node,
+ 		bool visible)
+@@ -2751,10 +2754,14 @@ bool nscss_set_dynamic(enum nscss_dynamic which, dom_node *node,
+ 	dom_node *n;
+ 	unsigned i;
+ 
+-	if (which == NSCSS_FOCUS)
++	if (which == NSCSS_FOCUS) {
++		if (focus_visible != visible)
++			nscss_dynamic_moves++;
+ 		focus_visible = visible;
++	}
+ 	if (node == nscss_dynamic_node(which))
+ 		return false;
++	nscss_dynamic_moves++;
+ 	css_select_share_forget();
+ 
+ 	for (i = 0; i < dynamic[which].n; i++)
+diff --git a/content/handlers/css/select.h b/content/handlers/css/select.h
+index c51bc12..b618307 100644
+--- a/content/handlers/css/select.h
++++ b/content/handlers/css/select.h
+@@ -192,6 +192,9 @@ enum nscss_dynamic {
+ bool nscss_set_dynamic(enum nscss_dynamic which, dom_node *node,
+ 		bool visible);
+ 
++/** How many times an element has come into one of those states or out. */
++extern uint32_t nscss_dynamic_moves;
++
+ /** The element in a state, or NULL; not referenced. */
+ dom_node *nscss_dynamic_node(enum nscss_dynamic which);
+ 
+diff --git a/content/handlers/html/box_special.c b/content/handlers/html/box_special.c
+index facb857..3c1f77c 100644
+--- a/content/handlers/html/box_special.c
++++ b/content/handlers/html/box_special.c
+@@ -4509,8 +4509,11 @@ dom_node *box_svg_node_at(html_content *content, struct box *box, int x, int y)
+ 		svg_hits.svg = box->node;
+ 		svg_hits.width = box->width;
+ 		svg_hits.height = box->height;
++		/* the document it makes is the picture's, not the page's */
++		dom_vita_count_changes(false);
+ 		svgtiny_parse(svg_hits.diagram, text, len, "", box->width,
+ 				box->height);
++		dom_vita_count_changes(true);
+ 		free(text);
+ 	}
+ 	hit = svg_diagram_hit(svg_hits.diagram, box->width, box->height,
+diff --git a/content/handlers/html/html.c b/content/handlers/html/html.c
+index 10b1c47..0b725fd 100644
+--- a/content/handlers/html/html.c
++++ b/content/handlers/html/html.c
+@@ -2642,6 +2642,7 @@ static void html_containers_note(html_content *c, dom_node *n)
+ {
+ 	unsigned i;
+ 
++	c->container_moves++;
+ 	for (i = 0; i < c->n_cchanged; i++)
+ 		if (c->cchanged[i].node == n)
+ 			return;
+@@ -5255,6 +5256,30 @@ bool html_pins_to_viewport(hlcache_handle *h)
+ }
+ 
+ 
++/**
++ * The element the window's address names is the :target (VitaSurf), shown or
++ * not: a dialog that its own rule shows once it is, with no script, had no box
++ * to be found by. Until a script says what it is.
++ */
++static void html_fragment_target(html_content *c, lwc_string *frag_id)
++{
++	dom_element *found = NULL;
++	dom_string *id = NULL;
++
++	if (c == NULL || c->target_scripted || c->document == NULL ||
++			dom_string_create_interned((const uint8_t *)
++				lwc_string_data(frag_id),
++				lwc_string_length(frag_id), &id) != DOM_NO_ERR)
++		return;
++	if (dom_document_get_element_by_id(c->document, id, &found) ==
++			DOM_NO_ERR && found != NULL) {
++		html_set_dynamic(c, NSCSS_TARGET, (dom_node *) found, false);
++		dom_node_unref(found);
++	}
++	dom_string_unref(id);
++}
++
++
+ /**
+  * Retrieve layout coordinates of box with given id
+  *
+@@ -5272,18 +5297,17 @@ bool html_get_id_offset(hlcache_handle *h, lwc_string *frag_id, int *x, int *y)
+ 	if (content_get_type(h) != CONTENT_HTML)
+ 		return false;
+ 
++	html_fragment_target((html_content *) hlcache_handle_get_content(h),
++			frag_id);
+ 	layout = html_get_box_tree(h);
+ 
+ 	if ((pos = box_find_by_id(layout, frag_id)) != 0) {
+ 		box_coords(pos, x, y);
+-		/* the element the fragment names is the :target
+-		 * (VitaSurf) */
+ 		if (pos->node != NULL) {
+ 			html_content *c = (html_content *)
+ 					hlcache_handle_get_content(h);
+ 			dom_node *n = dom_node_ref(pos->node);
+ 
+-			html_set_dynamic(c, NSCSS_TARGET, n, false);
+ 			(void) js_fragment_offset(c->jsthread, n, x, y);
+ 			dom_node_unref(n);
+ 		}
+diff --git a/content/handlers/html/private.h b/content/handlers/html/private.h
+index d314c3a..c1f111c 100644
+--- a/content/handlers/html/private.h
++++ b/content/handlers/html/private.h
+@@ -623,6 +623,12 @@ typedef struct html_content {
+ 	unsigned n_cchanged, cchanged_alloc;
+ 	bool cchanged_all;
+ 	bool container_restyle_pending;
++	/** The page's script says what :target is (VitaSurf), not the
++	 * window's address, which stays as it was. */
++	bool target_scripted;
++	/** How many times one came out another size than a query was told
++	 * (VitaSurf): what a script keeps of a style is told by it. */
++	uint32_t container_moves;
+ 	/** an async script has waited while the page was being left,
+ 	 * which the log has said (VitaSurf) */
+ 	bool async_held;
+diff --git a/content/handlers/image/svg.c b/content/handlers/image/svg.c
+index 41f0381..9d1229b 100644
+--- a/content/handlers/image/svg.c
++++ b/content/handlers/image/svg.c
+@@ -28,6 +28,7 @@
+ #include <string.h>
+ #include <stdlib.h>
+ 
++#include <dom/dom.h>
+ #include <svgtiny.h>
+ 
+ #include "utils/messages.h"
+@@ -613,12 +614,19 @@ static bool svg_parse_at(svg_content *svg, int width, int height)
+ 
+ 	source_data = content__get_source_data(c, &source_size);
+ 
++	/* the document made is the picture's alone, and gone after it
++	 * (VitaSurf): an SVG in a page that animates is parsed each frame, and
++	 * every one had let go of all that was kept by the page's document
++	 * being as it was, the styles read of cnn.com's 160 hidden pictures
++	 * among them, which it asks for ten times a second */
++	dom_vita_count_changes(false);
+ 	svgtiny_parse(svg->diagram,
+ 		      (const char *)source_data,
+ 		      source_size,
+ 		      nsurl_access(content_get_url(c)),
+ 		      width,
+ 		      height);
++	dom_vita_count_changes(true);
+ 	svg_paint_make(svg);
+ 	svg_raster_free(svg);
+ 	svg_places_make(svg);

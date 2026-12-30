@@ -774,13 +774,26 @@ function pseudoOk(el,p){
    return radioGroup(el).every(function(r){return !NV.__vitaChecked(r);});
   return inputType(el)==='checkbox'&&NV.__vitaIndeterminate(el);
  case 'target':
-  return !!el.id&&W.location.hash.length>1&&(el.id===W.location.hash.slice(1)||el.id===hashText());
+  return el===(aimed===undefined?fragmentOf(AIM0):aimed);
  /* and the rest name what nothing here is in: :hover, :visited, the
     parts of a scroll bar */
  default:return false;}}
 var DISABLEABLE=' BUTTON INPUT SELECT TEXTAREA OPTGROUP OPTION FIELDSET ';
 var REQUIRABLE=/^(?:INPUT|SELECT|TEXTAREA)$/;
-function hashText(){try{return decodeURIComponent(W.location.hash.slice(1));}catch(e){return '';}}
+/* The element a fragment names, by its id or as an anchor, and the page's
+   :target (VitaSurf): what the address it was opened with names until it
+   goes to another of itself. replaceState and pushState leave it. */
+function fragmentOf(url){
+ var i=url.indexOf('#'),t=i<0?'':url.slice(i+1),e,l,k;
+ if(!t)return null;
+ for(k=0;k<2;k++){
+  if(e=D.getElementById(t))return e;
+  l=D.getElementsByName(t);
+  for(i=0;i<l.length;i++)if(l[i].tagName==='A')return l[i];
+  try{t=decodeURIComponent(t);}catch(x){return null;}}
+ return null;}
+var AIM0=location.href,aimed;
+function aimAt(url){aimed=fragmentOf(url);NV.__vitaSetTarget(aimed);return aimed;}
 function stateDisabled(el){
  if(el.tagName==='OPTION')return OWN_HAS.call(el,'disabled')||
   (!!el.parentNode&&el.parentNode.tagName==='OPTGROUP'&&OWN_HAS.call(el.parentNode,'disabled'));
@@ -1389,10 +1402,8 @@ function goTo(url,replace,el){
  if(abs===here)return;
  if(navAsk(replace?'replace':'push',abs,{same:sameDocFragment(here,abs),hash:sameDocFragment(here,abs),el:el}))return;
  if(sameDocFragment(here,abs)){
-  var hash=abs.slice(abs.indexOf('#'));
   NV.__vitaFragment(here,abs,!!replace);
-  try{target=hash.length>1?
-   (D.getElementById(decodeURIComponent(hash.slice(1)))||null):null;}catch(e){}
+  target=aimed;
   if(target&&target.scrollIntoView)try{target.scrollIntoView();}catch(e){}
   return;}
  setTimeout(function(){navAsked=true;try{if(replace)location.replace(abs);else location.href=abs;}catch(e){}navAsked=false;},0);}
@@ -1445,7 +1456,7 @@ function hashChanged(from,to){
    if(abs&&!navAsked&&navAsk(k==='replace'||abs===h?'replace':'push',abs,{}))return;
    NV.__vitaHref=null;return f.call(location,v);}});});
  Object.defineProperty(location,'hash',{configurable:true,
-  get:function(){var h=location.href,i=h.indexOf('#');return i<0?'':h.slice(i);},
+  get:function(){var h=location.href,i=h.indexOf('#');return i<0||i===h.length-1?'':h.slice(i);},
   set:function(v){
    v=String(v);
    goTo(v.charAt(0)==='#'?v:'#'+v);}});})();
@@ -3489,12 +3500,14 @@ W.localStorage=new Storage();W.sessionStorage=new Storage();
   if(!quiet&&navAsk('traverse',stack[i].url,{same:true,hash:sameDocFragment(was.url,stack[i].url)||
     sameDocFragment(stack[i].url,was.url),index:i,user:quiet===false}))return;
   leave();apply(i);came=acts();
+  if(sameDocFragment(was.url,stack[i].url)||sameDocFragment(stack[i].url,was.url))aimAt(stack[i].url);
   tellPage(stack[i],was.url,true,quiet===true);
   tell(false);
   moved('traverse',was);}
  /* the document moved to another fragment of itself */
  NV.__vitaFragment=function(from,url,replace){
   var was=stack[at],e={state:null,url:url,navState:was.navState};
+  aimAt(url);
   if(replace){e.key=was.key;stack[at]=e;apply(at);}else push(e);
   tell(replace);
   moved(replace?'replace':'push',was);
@@ -3563,9 +3576,9 @@ location.reload=function(){if(navAsk('reload',location.href,{}))return;if(locati
 ['protocol','host','hostname','port','pathname','search','hash','origin'].forEach(function(k){Object.defineProperty(location,k,{configurable:true,get:function(){var h=location.href,m=h.match(/^([a-z][a-z0-9+.-]*:)\/\/((\[[^\]]*\]|[^\/:?#]*)(?::(\d+))?)([^?#]*)(\?[^#]*)?(#.*)?/i);if(!m){
  /* about:blank, or a blob's, whose origin is that of the page that made it */
  m=/^([a-z][a-z0-9+.-]*:)([^?#]*)(\?[^#]*)?(#.*)?/i.exec(h)||[];
- return {protocol:m[1]||'',host:'',hostname:'',port:'',pathname:m[2]||'',search:m[3]||'',hash:m[4]||'',
+ return {protocol:m[1]||'',host:'',hostname:'',port:'',pathname:m[2]||'',search:m[3]||'',hash:m[4]==='#'?'':m[4]||'',
   origin:/^blob:$/i.test(m[1])?new URL(h).origin:'null'}[k];}
-return {protocol:m[1]||'',host:m[2]||'',hostname:m[3]||'',port:m[4]||'',pathname:m[5]||'/',search:m[6]||'',hash:m[7]||'',origin:m[1]?m[1]+'//'+(m[2]||''):'null'}[k];}});});
+return {protocol:m[1]||'',host:m[2]||'',hostname:m[3]||'',port:m[4]||'',pathname:m[5]||'/',search:m[6]||'',hash:m[7]==='#'?'':m[7]||'',origin:m[1]?m[1]+'//'+(m[2]||''):'null'}[k];}});});
 location.toString=function(){return location.href;};
 /* an event's timeStamp is a DOMHighResTimeStamp, on performance.now()'s
    clock as Chrome has it (VitaSurf): it had been Date.now() for an Event

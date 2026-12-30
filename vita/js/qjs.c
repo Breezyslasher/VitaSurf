@@ -749,6 +749,9 @@ struct jsthread {
 	uint16_t *style_memo_slots; /**< open addressing, 0 is empty */
 	uint32_t style_memo_n;
 	uint32_t style_memo_dom_gen, style_memo_motion_gen, style_memo_css_gen, style_memo_entry_gen;
+	uint32_t style_memo_states; /**< nscss_dynamic_moves then */
+	uint32_t style_memo_containers; /**< the page's container_moves */
+	css_fixed style_memo_view[2]; /**< its viewport, for vw and vh */
 	/* what changes_inside() said at a vita_dom_gen */
 	uint32_t inside_gen;
 	bool inside;
@@ -15362,9 +15365,10 @@ static void end_script(jsthread *thread)
 	thread->overrun_count = 0;
 	thread->deadline_ms = 0;
 	thread->aborting = false;
-	/* the next script starts with a new count, so what was selected
-	 * for this one is only memory now */
-	style_memo_free(thread);
+	/* what was selected is only memory once the page has changed; else
+	 * the next script may ask for the same (VitaSurf) */
+	if (thread->style_memo_dom_gen != vita_dom_gen)
+		style_memo_free(thread);
 	if (thread->dom_dirty) {
 		schedule_relayout(thread, RELAYOUT_DELAY_MS);
 	}
@@ -24389,9 +24393,9 @@ static void sm_len_prop(JSContext *ctx, JSValue obj, const char *name,
  *
  * What was selected is kept, the element's and each ancestor's, until
  * anything selection reads changes: the tree or an attribute
- * (vita_dom_gen), a script entry (vita_entry_gen, so a layout or a
- * :hover between scripts is seen), the sheets, or the box
- * tree. Home Assistant's cards read theme colours from elements their
+ * (vita_dom_gen), a container's size or a :hover, the sheets, or the box
+ * tree. From one script entry or animation frame to the next it is
+ * looked over (style_memo_holds). Home Assistant's cards read theme colours from elements their
  * script has just made, getComputedStyle and then one getPropertyValue
  * per colour, and every read selected the whole chain again from the
  * nearest box: a fifth of the 20 s promise jobs on the Vita that cost
@@ -24415,15 +24419,30 @@ struct style_memo {
 	struct dom_node *node;            /**< a reference */
 	css_select_results *res;
 	const css_computed_style *root;   /**< the root style it used */
+	/* what it was selected under, the nearest element above with a box,
+	 * which it keeps alive no more than the tree does; the style that
+	 * had, a reference, and the root's then, one too; or NULL */
+	struct dom_node *base;
+	css_computed_style *base_style, *base_root;
+	bool moves;	/**< it, or one above it up to that, is animated */
 };
+
+static void style_memo_let_go(struct style_memo *m)
+{
+	dom_node_unref(m->node);
+	css_select_results_destroy(m->res);
+	if (m->base_style != NULL)
+		css_computed_style_destroy(m->base_style);
+	if (m->base_root != NULL)
+		css_computed_style_destroy(m->base_root);
+}
 
 static void style_memo_free(jsthread *thread)
 {
 	uint32_t i;
 
 	for (i = 0; i < thread->style_memo_n; i++) {
-		dom_node_unref(thread->style_memo[i].node);
-		css_select_results_destroy(thread->style_memo[i].res);
+		style_memo_let_go(&thread->style_memo[i]);
 	}
 	thread->style_memo_n = 0;
 	if (thread->style_memo_slots != NULL) {
@@ -24460,7 +24479,9 @@ static struct style_memo *style_memo_find(jsthread *thread,
 /* Keep a selection; false when there is no room, and then the caller
  * still owns res. */
 static bool style_memo_add(jsthread *thread, struct dom_node *node,
-		css_select_results *res, const css_computed_style *root)
+		css_select_results *res, const css_computed_style *root,
+		struct dom_node *base, const css_computed_style *base_style,
+		const css_computed_style *base_root, bool moves)
 {
 	uint32_t h = style_memo_hash(node);
 	struct style_memo *e;
@@ -24473,7 +24494,49 @@ static bool style_memo_add(jsthread *thread, struct dom_node *node,
 	e->node = dom_node_ref(node);
 	e->res = res;
 	e->root = root;
+	e->base = base;
+	e->base_style = base_style == NULL ? NULL :
+			css_computed_style_ref((css_computed_style *)
+				base_style);
+	e->base_root = base_root == NULL ? NULL :
+			css_computed_style_ref((css_computed_style *)
+				base_root);
+	e->moves = moves;
 	thread->style_memo_slots[h] = (uint16_t)thread->style_memo_n;
+	return true;
+}
+
+/*
+ * Whether what is kept holds at another script entry, or another frame of an
+ * animation, with the page, its sheets, its states and its layout as they
+ * were (VitaSurf): none of it is animated, and what it was selected under
+ * has the styles it had. It had been let go at each, and cnn.com's scripts,
+ * which ask for the styles of its 160 hidden pictures ten times a second,
+ * had them all selected again each time, a twelfth of the main thread.
+ */
+static bool style_memo_holds(jsthread *thread)
+{
+	const css_computed_style *root = thread->htmlc->unit_len_ctx.root_style;
+	const struct dom_node *base = NULL;
+	const css_computed_style *base_style = NULL;
+	uint32_t i;
+
+	for (i = 0; i < thread->style_memo_n; i++) {
+		const struct style_memo *m = &thread->style_memo[i];
+
+		if (m->moves)
+			return false;
+		if (m->base == NULL)
+			continue;
+		if (m->base != base) {
+			struct box *b = box_for_node(m->base);
+
+			base = m->base;
+			base_style = b != NULL ? b->style : NULL;
+		}
+		if (m->base_style != base_style || m->base_root != root)
+			return false;
+	}
 	return true;
 }
 
@@ -24507,24 +24570,37 @@ static bool style_memo_check(jsthread *thread)
 			done++;
 	}
 	if (thread->style_memo_dom_gen != vita_dom_gen ||
-	    thread->style_memo_motion_gen != vita_motion_gen ||
-	    thread->style_memo_entry_gen != vita_entry_gen ||
+	    thread->style_memo_states != nscss_dynamic_moves ||
+	    thread->style_memo_containers != htmlc->container_moves ||
+	    thread->style_memo_view[0] !=
+			htmlc->unit_len_ctx.viewport_width ||
+	    thread->style_memo_view[1] !=
+			htmlc->unit_len_ctx.viewport_height ||
 	    thread->style_memo_css_gen != htmlc->css_generation ||
 	    thread->style_memo_sheets != htmlc->stylesheet_count ||
 	    thread->style_memo_done != done ||
 	    thread->style_memo_ctx != (const void *)htmlc->select_ctx ||
 	    thread->style_memo_layout != (const void *)htmlc->layout ||
-	    thread->style_memo_n + STYLE_MEMO_CHAIN > STYLE_MEMO_MAX) {
+	    thread->style_memo_n + STYLE_MEMO_CHAIN > STYLE_MEMO_MAX ||
+	    ((thread->style_memo_motion_gen != vita_motion_gen ||
+	      thread->style_memo_entry_gen != vita_entry_gen) &&
+	     !style_memo_holds(thread))) {
 		style_memo_free(thread);
 		thread->style_memo_dom_gen = vita_dom_gen;
-		thread->style_memo_motion_gen = vita_motion_gen;
-		thread->style_memo_entry_gen = vita_entry_gen;
+		thread->style_memo_states = nscss_dynamic_moves;
+		thread->style_memo_containers = htmlc->container_moves;
+		thread->style_memo_view[0] =
+				htmlc->unit_len_ctx.viewport_width;
+		thread->style_memo_view[1] =
+				htmlc->unit_len_ctx.viewport_height;
 		thread->style_memo_css_gen = htmlc->css_generation;
 		thread->style_memo_sheets = htmlc->stylesheet_count;
 		thread->style_memo_done = done;
 		thread->style_memo_ctx = htmlc->select_ctx;
 		thread->style_memo_layout = htmlc->layout;
 	}
+	thread->style_memo_motion_gen = vita_motion_gen;
+	thread->style_memo_entry_gen = vita_entry_gen;
 	return true;
 }
 
@@ -24765,6 +24841,9 @@ static const css_select_results *select_without_box(jsthread *thread,
 	bool parent_from_box = false;
 	/* the boxes above it are as they would be */
 	bool inside = false, asked = false;
+	struct dom_node *base = NULL;
+	const css_computed_style *base_style = NULL, *base_root = NULL;
+	bool moves = false;
 
 	/* before conversion html_select_style uses the sheets loaded so
 	 * far */
@@ -24805,6 +24884,9 @@ static const css_select_results *select_without_box(jsthread *thread,
 				 * inheritance read, once box construction
 				 * has made it */
 				root = htmlc->unit_len_ctx.root_style;
+				base = n;
+				base_style = parent;
+				base_root = root;
 				dom_node_unref(n);
 				break;
 			}
@@ -24813,6 +24895,10 @@ static const css_select_results *select_without_box(jsthread *thread,
 				parent = kept->res->styles[
 						CSS_PSEUDO_ELEMENT_NONE];
 				root = kept->root;
+				base = kept->base;
+				base_style = kept->base_style;
+				base_root = kept->base_root;
+				moves = kept->moves;
 				dom_node_unref(n);
 				break;
 			}
@@ -24863,7 +24949,9 @@ static const css_select_results *select_without_box(jsthread *thread,
 	for (i = depth - 1; i >= 0; i--) {
 		css_select_results *got;
 
+		css_select_animated = false;
 		got = html_select_style(htmlc, parent, root, chain[i]);
+		moves |= css_select_animated;
 		thread->style_memo_selected++;
 		if (got == NULL) {
 			res = NULL;
@@ -24878,7 +24966,8 @@ static const css_select_results *select_without_box(jsthread *thread,
 		 * had a style */
 		if (root == NULL)
 			root = got->styles[CSS_PSEUDO_ELEMENT_NONE];
-		if (!style_memo_add(thread, chain[i], got, root)) {
+		if (!style_memo_add(thread, chain[i], got, root, base,
+				base_style, base_root, moves)) {
 			/* style_memo_check left room for a whole chain */
 			css_select_results_destroy(got);
 			res = NULL;
@@ -28356,6 +28445,23 @@ static JSValue win_vita_parsed_templates(JSContext *ctx,
 	(void)argc;
 	(void)argv;
 	return JS_NewUint32(ctx, dom_hubbub_templates);
+}
+
+/* __vitaSetTarget(element or null): what :target is from here on */
+static JSValue win_vita_set_target(JSContext *ctx, JSValueConst this_val,
+				   int argc, JSValueConst *argv)
+{
+	C_WHERE;
+	jsthread *thread = JS_GetContextOpaque(ctx);
+
+	(void)this_val;
+	if (thread != NULL && thread->htmlc != NULL && argc > 0) {
+		thread->htmlc->target_scripted = true;
+		html_set_dynamic(thread->htmlc, NSCSS_TARGET,
+				 JS_IsNull(argv[0]) ? NULL :
+				 JS_GetOpaque(argv[0], node_class_id), false);
+	}
+	return JS_UNDEFINED;
 }
 
 static JSValue win_vita_set_focus(JSContext *ctx, JSValueConst this_val,
@@ -37949,6 +38055,9 @@ static bool setup_globals(jsthread *thread)
 	JS_SetPropertyStr(ctx, global, "__vitaParsedTemplates",
 			  JS_NewCFunction(ctx, win_vita_parsed_templates,
 					  "__vitaParsedTemplates", 0));
+	JS_SetPropertyStr(ctx, global, "__vitaSetTarget",
+			  JS_NewCFunction(ctx, win_vita_set_target,
+					  "__vitaSetTarget", 1));
 	JS_SetPropertyStr(ctx, global, "__vitaSetFocus",
 			  JS_NewCFunction(ctx, win_vita_set_focus,
 					  "__vitaSetFocus", 2));

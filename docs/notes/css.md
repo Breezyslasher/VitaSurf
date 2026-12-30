@@ -152,6 +152,16 @@ A read while the document is ahead of the boxes selects the element and what is 
 
 A read selects as many as `STYLE_MEMO_CHAIN` levels, 512 as the parser's own limit; over 64 it had given the style from before the write.
 
+### Styles kept from task to task
+
+What `select_without_box` selected is kept (`style_memo`) until something it was made from changes: the document (`vita_dom_gen`), the sheets, the boxes, a state (`nscss_dynamic_moves`), a container's size as a query was told it (`container_moves`), or the viewport. At a new script entry or animation frame `style_memo_holds` looks it over: nothing in it may be animated (`css_select_animated`), and the boxes it was selected under must have the styles they had. It had been let go at each entry, each frame and the end of each script, and cnn.com's scripts ask for the styles of 160 hidden pictures ten times a second: 371 samples of 4 ms in 25 s natively, now 71 (`tests/css/style-reads-kept.html`).
+
+A new thing a selection can read that changes without `vita_dom_gen` must be added to `style_memo_check`.
+
+An SVG in a page that animates is written out and parsed anew each frame. That document is the picture's alone, so nothing in it counts as a change (`dom_vita_count_changes`, patch 1122); each frame had let go of everything kept by the counters.
+
+Known: a style read after a container is resized, before the layout that follows, still answers `@container` for the old size.
+
 ### Used values (`tests/dom/computed-used-values.html`)
 
 A margin, padding or offset in percent, or `auto`, reads as the length layout makes of it, and as it was written for a box that has none (`display: none`, an inline). `__vitaStyleMore` lays a changed page out first for those alone (`sm_sides_used`); a plain length needs no layout and keeps its fraction. They had been the box's from before the change, `width` had been that of the padding box (so jQuery's `width()` was an element's and its padding), and an inline's was `0px` where scripts look for `auto`. A width that is a length just set reads as it was set, without a layout, only where nothing may make it another (`sm_size_stands`: no least or greatest size, no flex or grid container).

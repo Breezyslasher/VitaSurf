@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>:target, of what is shown and what is not</title>
+<style>
+#modal, #two { display: none; }
+#modal:target, #two:target { display: block; }
+#modal:target ~ #after { color: rgb(1, 2, 3); }
+a[name]:target { color: rgb(4, 5, 6); }
+</style></head>
+<body><a id="open" href="#modal">open</a> <a id="shut" href="#">shut</a> <a name="an" id="x">anchor</a>
+<div id="modal">modal</div><div id="two">two</div><p id="after">after</p>
+<script>
+/* A dialog or a tab with no script is an element shown while it is the
+ * :target. One with no box could not become it, and one a script's move named
+ * was it for matches() alone. */
+var fails = 0, inner = location.search === '?inner';
+function $(id) { return document.getElementById(id); }
+function state() {
+	return getComputedStyle($('modal')).display + ' ' + getComputedStyle($('two')).display + ' ' +
+		getComputedStyle($('after')).color + ' ' + ($('modal').offsetHeight > 0) + ' ' +
+		$('modal').matches(':target') + ' ' + JSON.stringify(location.hash);
+}
+function is(got, want, what) {
+	if (String(got) === want) return;
+	fails++;
+	console.log('FAIL ' + what + ': ' + got + ', not ' + want);
+}
+var none = 'none none rgb(0, 0, 0) false false ';
+var modal = 'block none rgb(1, 2, 3) true true "#modal"';
+var steps = [
+	[function () { $('open').click(); }, modal, 'a link to it'],
+	[function () { $('shut').click(); }, none + '""', 'a link to nothing'],
+	[function () { location.hash = 'two'; }, 'none block rgb(0, 0, 0) false false "#two"', 'the hash set'],
+	[function () { location.hash = '#modal'; }, modal, 'from one to the other'],
+	[function () { history.replaceState(null, '', '#two'); }, 'block none rgb(1, 2, 3) true true "#two"',
+		'an address replaced leaves it'],
+	[function () { history.replaceState(null, '', '#modal'); }, modal, 'and again'],
+	[function () { history.back(); }, 'none block rgb(0, 0, 0) false false "#two"', 'back'],
+	[function () { history.forward(); }, modal, 'and forward'],
+	[function () { location.hash = 'nowhere'; }, none + '"#nowhere"', 'none of the name'],
+	[function () { location.hash = 'an'; }, none + '"#an"', 'an anchor'],
+	[function () { is(getComputedStyle($('x')).color, 'rgb(4, 5, 6)', 'the anchor'); location.hash = '%6dodal'; },
+		modal.replace('#modal', '#%6dodal'), 'an escaped one']
+];
+function next() {
+	var s = steps.shift();
+	if (!s) {
+		console.log(fails ? 'FAIL ' + fails + ' targets' : 'PASS each :target');
+		return;
+	}
+	s[0]();
+	setTimeout(function () { is(state(), s[1], s[2]); next(); }, 120);
+}
+if (inner) {
+	setTimeout(function () { parent.postMessage(state(), '*'); }, 300);
+} else {
+	var f = document.createElement('iframe');
+	f.src = location.href.replace(/[?#].*/, '') + '?inner#modal';
+	addEventListener('message', function (e) {
+		is(e.data, modal, 'a page opened at it');
+		f.remove();
+		setTimeout(next, 50);
+	});
+	document.body.appendChild(f);
+}
+</script></body></html>
