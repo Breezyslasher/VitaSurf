@@ -1,0 +1,32 @@
+<!doctype html><html><!-- A page made at random from a seed, and changed at random by step(n): for redraw-areas-check.py (VitaSurf) --><head><meta charset=utf-8><style>
+body{margin:6px;font:14px DejaVu Sans;background:#fff}
+.f{display:flex;gap:4px;flex-wrap:wrap}.g{display:grid;grid-template-columns:1fr 1fr 80px;gap:3px}.i{display:inline-block}
+.s{overflow:auto;height:70px;border:1px solid #888}.h{overflow:hidden}.r{position:relative;left:3px;top:2px}.a{position:absolute;right:10px;top:20px;width:90px}
+.x{position:fixed;left:300px;bottom:10px;width:120px}.k{position:sticky;top:0}.l{float:left;width:60px;margin:2px}.R{float:right;width:50px}
+.t{transform:translate(8px,3px) rotate(4deg)}.o{opacity:.5}.b{box-shadow:2px 3px 5px #000a}.c{color:#a00}.B{background:#cdf}.G{background:linear-gradient(90deg,#fda,#adf)}
+.p{padding:5px;border:2px solid #393}.m{margin:7px 3px}.n{display:none}.w{border-radius:8px;background:#fdc}.u{text-decoration:underline}.q{outline:3px solid #06c}.v{visibility:hidden}
+.H:has(.c){background:#ffd}.c+div{border-left:4px solid #f0f}table{border-collapse:collapse}td{border:1px solid #555;padding:2px}li::before{content:"* "}.T{text-align:center}
+</style></head><body><div id=root></div><script>
+var seed=+location.search.slice(1)||1,s=seed*7919+13;function R(n){s=(s*1103515245+12345)&0x7fffffff;return (s>>8)%n}
+var C='f g i s h r a x k l R t o b c B G p m w u q v H T'.split(' '),W='one two three four five six seven eight nine ten words here'.split(' ');
+function txt(){var a=[],n=1+R(7);while(n--)a.push(W[R(12)]);return a.join(' ')}
+function el(d){var k=R(12),e;if(k===0){e=document.createElement('table');var h='';for(var i=0;i<2;i++)h+='<tr><td>'+txt()+'<td>'+txt();e.innerHTML=h;return e}
+ if(k===1){e=document.createElement('ul');e.innerHTML='<li>'+txt()+'<li>'+txt();return e}
+ if(k===2){e=document.createElement('p');e.innerHTML=txt()+' <b>'+txt()+'</b> '+txt();return e}
+ if(k===3){e=document.createElement('input');e.value=txt();return e}
+ e=document.createElement(k===4?'span':'div');cls(e);if(d>0){var n=1+R(4);while(n--)e.appendChild(R(3)?el(d-1):document.createTextNode(txt()+' '))}else e.textContent=txt();return e}
+function cls(e){var n=R(4),c=[];while(n--)c.push(C[R(C.length)]);e.className=c.join(' ')}
+var root=document.getElementById('root');for(var i=0;i<7;i++)root.appendChild(el(3));
+function any(){var a=root.querySelectorAll('*');return a[R(a.length)]||root}
+function one(){var e=any(),k=R(20),n;switch(k){
+case 0:case 1:n=[].filter.call(e.childNodes,function(x){return x.nodeType===3})[0];if(n){n.data=txt();return 'text of '+e.className}e.appendChild(document.createTextNode(txt()));return 'append text';
+case 2:e.style.width=(20+R(200))+'px';return 'width';case 3:e.style.height=(5+R(80))+'px';return 'height';
+case 4:e.classList.toggle('n');return 'hide/show <'+e.tagName+' '+e.className+'>';case 5:case 6:n=C[R(C.length)];e.classList.toggle(n);return 'class '+n+' <'+e.tagName+' '+e.className+'>';
+case 7:if(e.parentNode!==root||root.children.length>4){e.remove();return 'remove '+e.className}return 'none';
+case 8:case 9:e.parentNode.insertBefore(el(R(2)),R(2)?e:null);return 'insert';case 10:e.style.color=['red','green','#00f'][R(3)];return 'colour';
+case 11:e.style.marginTop=R(20)+'px';return 'margin';case 12:e.style.transform=R(3)?'translateX('+R(40)+'px)':'';return 'transform';case 13:e.style.opacity=R(2)?'.4':'';return 'opacity';
+case 14:n=root.querySelector('.s');if(n){n.scrollTop=R(60);return 'scroll in'}return 'none';case 15:e.style.order=R(3);return 'order';case 16:e.style.left=R(30)+'px';return 'left';
+case 17:e.style.backgroundColor=['#eee','#afa',''][R(3)];return 'background';case 18:e.style.fontSize=(10+R(14))+'px';return 'font size';default:e.parentNode.appendChild(e);return 'move'}}
+function step(i){var n=1+R(3),a=[];while(n--)a.push(one());console.log('STEP '+i+' '+a.join('; '));setTimeout(function(){requestAnimationFrame(function(){setTimeout(function(){console.log('QUIET '+i)},30)})},40)}
+onload=function(){setTimeout(function(){console.log('QUIET 0')},150)}
+</script></body></html>
