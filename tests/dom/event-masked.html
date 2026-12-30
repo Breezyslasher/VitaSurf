@@ -1,0 +1,69 @@
+<!doctype html>
+<title>An event with a page's own properties over its attributes</title>
+<div id=o><button id=b>b</button><button id=c>c</button></div><script>
+/* The web components polyfill, as others do, puts a currentTarget and an
+   eventPhase of its own on an event while it runs a listener, with no setter.
+   How the event goes on is the browser's: which listeners hear it, whether it
+   was cancelled and what its attributes say once the page's are off it. Every
+   answer Chrome's. */
+var WANT = {
+ "currentTarget focus": "w,dtrue,o,w,dtrue,o,btrue undefined b",
+ "currentTarget click": "w,dtrue,o,btrue,o2,w2,clicktruetrue3 undefined c",
+ "currentTarget q": "w,dtrue,o,btrue,o2,w2,qtruetrue3 false c",
+ "currentTarget keydown": "w,dtrue,o,btrue,o2,w2,keydowntruetrue3 false c",
+ "eventPhase focus": "w,dfalse,o,btrue undefined b",
+ "eventPhase click": "w,dfalse,o,btrue,o2,w2,clicktruetrue3 undefined c",
+ "eventPhase q": "w,dfalse,o,btrue,o2,w2,qtruetrue3 false c",
+ "eventPhase keydown": "w,dfalse,o,btrue,o2,w2,keydowntruetrue3 false c",
+ "target focus": "w,dfalse,o,btrue undefined b",
+ "target click": "w,dfalse,o,btrue,o2,w2,clicktruetrue3 undefined c",
+ "target q": "w,dfalse,o,btrue,o2,w2,qtruetrue3 false c",
+ "target keydown": "w,dfalse,o,btrue,o2,w2,keydowntruetrue3 false c",
+ "type focus": "w,dfalse,o,btrue undefined b",
+ "type click": "w,dfalse,o,btrue,o2,w2,clicktruetrue3 undefined c",
+ "type q": "w,dfalse,o,btrue,o2,w2,qtruetrue3 false c",
+ "type keydown": "w,dfalse,o,btrue,o2,w2,keydowntruetrue3 false c",
+ "currentTarget,eventPhase,target,defaultPrevented,relatedTarget focus": "w,dtrue,o,btrue undefined b",
+ "currentTarget,eventPhase,target,defaultPrevented,relatedTarget click": "w,dtrue,o,btrue,o2,w2,clicktruetrue3 undefined c",
+ "currentTarget,eventPhase,target,defaultPrevented,relatedTarget q": "w,dtrue,o,btrue,o2,w2,qtruetrue3 false c",
+ "currentTarget,eventPhase,target,defaultPrevented,relatedTarget keydown": "w,dtrue,o,btrue,o2,w2,keydowntruetrue3 false c"
+};
+function mask(e, k) { Object.defineProperty(e, k, {configurable: true, enumerable: true, get: function () { return 'M'; }}); }
+[['currentTarget'], ['eventPhase'], ['target'], ['type'],
+ ['currentTarget', 'eventPhase', 'target', 'defaultPrevented', 'relatedTarget']].forEach(function (ks) {
+  ['focus', 'click', 'q', 'keydown'].forEach(function (t) {
+    var l = [], un = [], r, name = ks + ' ' + t, got;
+    function on(n, f, c) { n.addEventListener(t, f, c); un.push(function () { n.removeEventListener(t, f, c); }); }
+    on(window, function (e) { ks.forEach(function (k) { mask(e, k); }); l.push('w'); }, true);
+    on(document, function (e) { l.push('d' + (e.currentTarget === 'M')); }, true);
+    on(o, function (e) { l.push('o'); }, true);
+    on(b, function (e) { l.push('b' + (this === b)); e.preventDefault(); });
+    on(o, function (e) { l.push('o2'); });
+    on(window, function (e) {
+      l.push('w2'); ks.forEach(function (k) { delete e[k]; });
+      l.push(e.type + (e.target === b) + (e.currentTarget === window) + e.eventPhase);
+    });
+    try {
+      c.focus();
+      if (t === 'focus') b.focus();
+      else if (t === 'click') b.click();
+      else r = b.dispatchEvent(t === 'q' ? new CustomEvent('q', {bubbles: true, cancelable: true}) :
+        new KeyboardEvent('keydown', {bubbles: true, cancelable: true}));
+    } catch (e) { r = 'THREW ' + e.message; }
+    un.forEach(function (f) { f(); });
+    got = l + ' ' + r + ' ' + document.activeElement.id;
+    console.log((got === WANT[name] ? 'PASS ' : 'FAIL ') + name + (got === WANT[name] ? '' : ': ' + got + ', not ' + WANT[name]));
+  });
+});
+/* and on the prototype */
+(function () {
+  var d = Object.getOwnPropertyDescriptor(Event.prototype, 'defaultPrevented'), r, e;
+  Object.defineProperty(Event.prototype, 'defaultPrevented', {configurable: true, get: function () { return false; }, set: undefined});
+  b.addEventListener('z', function (e) { e.preventDefault(); });
+  r = b.dispatchEvent(new Event('z', {cancelable: true}));
+  Object.defineProperty(Event.prototype, 'defaultPrevented', d);
+  console.log((r === false ? 'PASS' : 'FAIL') + ' cancelled with the prototype\'s replaced');
+  e = Object.getOwnPropertyNames(new Event('z'));
+  console.log((e.join() === 'isTrusted' ? 'PASS' : 'FAIL') + ' nothing of ours on an event: ' + e);
+})();
+</script>

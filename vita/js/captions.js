@@ -87,11 +87,9 @@ members(TextTrackCueList.prototype, {
   return null;
  }
 });
-[TextTrackList, TextTrackCueList].forEach(function(F, i){
+[TextTrackList, TextTrackCueList].forEach(function(F){
  Object.defineProperty(F.prototype, Symbol.iterator, { configurable: true, writable: true,
-  value: function values(){
-   return own(this, i ? 'cues' : 'tracks').items().slice()[Symbol.iterator]();
-  } });
+  value: Array.prototype.values });
 });
 
 /* -------------------------------------------------------------- the cues */

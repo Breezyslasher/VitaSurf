@@ -1,0 +1,1053 @@
+diff --git a/include/libcss/select.h b/include/libcss/select.h
+index 677df57..4f62805 100644
+--- a/include/libcss/select.h
++++ b/include/libcss/select.h
+@@ -551,11 +551,15 @@ bool css_select_ctx_media_differs(css_select_ctx *ctx,
+  * it. It says how many sheets went in, counting imports, how many
+  * rules the index holds and roughly how many bytes it takes.
+  *
++ * \param like  A context whose index may hold much of the same, or NULL: what
++ *              it merged of sheets that are here too is shared, and only the
++ *              rest is merged
+  * 
+ eturn CSS_OK, or CSS_NOMEM, after which selection carries on sheet
+  *         by sheet.
+  */
+ css_error css_select_ctx_build_index(css_select_ctx *ctx,
++		const css_select_ctx *like,
+ 		uint32_t *sheets, uint32_t *entries, uint32_t *bytes);
+ css_error css_select_ctx_get_sheet(css_select_ctx *ctx, uint32_t index,
+ 		const css_stylesheet **sheet);
+diff --git a/src/select/hash.c b/src/select/hash.c
+index 644ab84..b043c99 100644
+--- a/src/select/hash.c
++++ b/src/select/hash.c
+@@ -120,8 +120,13 @@ struct css_selector_hash {
+ 	 * allocated as one (VitaSurf) */
+ 	hash_entry *block;
+ 	size_t block_used;
++
++	/* see css__selector_hash_version (VitaSurf) */
++	uint32_t version;
+ };
+ 
++static uint32_t last_version;
++
+ static hash_entry empty_slot;
+ 
+ /*
+@@ -473,6 +478,7 @@ css_error css__selector_hash_create(css_selector_hash **hash)
+ 	h->hash_size = sizeof(css_selector_hash) +
+ 			3 * DEFAULT_SLOTS * sizeof(hash_entry) +
+ 			CSS_SELECTOR_HASH_SLOTS * sizeof(hash_entry);
++	h->version = ++last_version;
+ 
+ 	*hash = h;
+ 
+@@ -762,6 +768,8 @@ css_error css__selector_hash_insert(css_selector_hash *hash,
+ 	if (hash == NULL || selector == NULL)
+ 		return CSS_BADPARM;
+ 
++	hash->version = ++last_version;
++
+ 	/* Work out which hash to insert into */
+ 	if ((name = _id_name(selector)) != NULL) {
+ 		/* Named ID */
+@@ -880,6 +888,8 @@ css_error css__selector_hash_remove(css_selector_hash *hash,
+ 	if (hash == NULL || selector == NULL)
+ 		return CSS_BADPARM;
+ 
++	hash->version = ++last_version;
++
+ 	/* Work out which hash to remove from */
+ 	if ((name = _id_name(selector)) != NULL) {
+ 		/* Named ID */
+@@ -2265,6 +2275,11 @@ fail:
+ }
+ 
+ /* exported: see select/hash.h (VitaSurf) */
++uint32_t css__selector_hash_version(const css_selector_hash *hash)
++{
++	return hash->version;
++}
++
+ void css__selector_hash_stats(const css_selector_hash *hash,
+ 		uint32_t *entries, uint32_t *bytes)
+ {
+diff --git a/src/select/hash.h b/src/select/hash.h
+index b876124..d94341b 100644
+--- a/src/select/hash.h
++++ b/src/select/hash.h
+@@ -233,6 +233,12 @@ css_error css__selector_hash_merge(css_selector_hash **out,
+ 		const css_selector_hash *const *parts, const uint32_t *seqs,
+ 		uint32_t n);
+ 
++/**
++ * A number that no other hash has or had, nor this one before its rules last
++ * changed (VitaSurf); what was merged from a hash is good while it is the same.
++ */
++uint32_t css__selector_hash_version(const css_selector_hash *hash);
++
+ /** How many entries a hash holds and how many bytes it takes. */
+ void css__selector_hash_stats(const css_selector_hash *hash,
+ 		uint32_t *entries, uint32_t *bytes);
+diff --git a/src/select/select.c b/src/select/select.c
+index f69844f..a825e91 100644
+--- a/src/select/select.c
++++ b/src/select/select.c
+@@ -108,16 +108,27 @@ struct css_select_ctx {
+ 	 *
+ 	 * flat[] is the sheets in the order selection used to reach
+ 	 * them: a sheet's imports before the sheet itself. Each entry's
+-	 * seq is its place in that order, and that is the number the
+-	 * index tags its rules with. active[] has one bit per seq saying
+-	 * whether the sheet applies to the media being selected for; it
+-	 * is worked out once per media and unit context, not per element.
++	 * seq is its place in that order. active[] has one bit per seq
++	 * saying whether the sheet applies to the media being selected
++	 * for; it is worked out once per media and unit context, not per
++	 * element.
++	 *
++	 * An origin's index is one or two parts, matched as if they were
++	 * one: what an earlier context merged, shared with it, and what
++	 * has come since. reddit.com's components add a sheet each and
++	 * read a style, and all 9,500 rules were merged again for each,
++	 * 25 ms at a time.
+ 	 */
+ 	struct css_select_flat *flat;
+ 	uint32_t n_flat;
+-	/* each seq's top-level sheet's scope (VitaSurf) */
+-	const void **seq_scope;
+-	css_selector_hash *index[CSS_ORIGIN_AUTHOR + 1];
++	struct index_use {
++		struct index_part *part;	/* NULL for none */
++		/* by the number the part has for a sheet: its seq here,
++		 * its top-level sheet's scope, and its bit of active[] */
++		uint32_t *seq;
++		const void **scope;
++		uint32_t *active;
++	} index[CSS_ORIGIN_AUTHOR + 1][2];
+ 	bool index_valid;
+ 	bool index_failed;	/* out of memory: selection stays per sheet */
+ 	uint32_t *active;
+@@ -128,6 +139,19 @@ struct css_select_ctx {
+ 	uint32_t index_bytes;
+ };
+ 
++/**
++ * What some sheets of one origin merge to (VitaSurf), for each context that
++ * has them all in this order. Its rules are tagged with their sheet's place
++ * in it.
++ */
++typedef struct index_part {
++	uint32_t refs;
++	css_selector_hash *hash;
++	uint32_t entries, bytes;
++	uint32_t n;
++	uint32_t version[];	/* css__selector_hash_version of each's hash */
++} index_part;
++
+ /** One sheet of a context, top level or imported (VitaSurf). */
+ typedef struct css_select_flat {
+ 	const css_stylesheet *sheet;
+@@ -364,10 +388,12 @@ struct css_select_pseudo_name css_select_pseudo_names[PSEUDO_NAME_SLOTS];
+ unsigned int css_select_pseudo_unnamed;
+ 
+ static css_error match_selectors_in_sheet(css_select_ctx *ctx,
+-		css_selector_hash *hash, const uint32_t *active,
+-		css_select_state *state);
++		css_selector_hash *hash, css_select_state *state);
++static css_error match_selectors_in_index(css_select_ctx *ctx,
++		const struct index_use *use, css_select_state *state);
+ static void css__select_ctx_drop_index(css_select_ctx *ctx);
+-static css_error css__select_ctx_build_index(css_select_ctx *ctx);
++static css_error css__select_ctx_build_index(css_select_ctx *ctx,
++		const css_select_ctx *like);
+ static css_error css__select_ctx_refresh_active(css_select_ctx *ctx,
+ 		const css_unit_ctx *unit_ctx, const css_media *media);
+ static css_error match_selector_chain(css_select_ctx *ctx,
+@@ -3085,21 +3111,33 @@ static bool note_reverts(const css_select_state *state,
+  * The merged selector index (VitaSurf). See the context struct.
+  */
+ 
++static void index_part_unref(index_part *p)
++{
++	if (p == NULL || --p->refs > 0)
++		return;
++	css__selector_hash_destroy(p->hash);
++	free(p);
++}
++
+ static void css__select_ctx_drop_index(css_select_ctx *ctx)
+ {
+ 	css_origin o;
++	int k;
+ 
+ 	for (o = CSS_ORIGIN_UA; o <= CSS_ORIGIN_AUTHOR; o++) {
+-		if (ctx->index[o] != NULL) {
+-			css__selector_hash_destroy(ctx->index[o]);
+-			ctx->index[o] = NULL;
++		for (k = 0; k < 2; k++) {
++			struct index_use *u = &ctx->index[o][k];
++
++			index_part_unref(u->part);
++			free(u->seq);
++			free(u->scope);
++			free(u->active);
++			memset(u, 0, sizeof(*u));
+ 		}
+ 	}
+ 	free(ctx->flat);
+ 	ctx->flat = NULL;
+ 	ctx->n_flat = 0;
+-	free(ctx->seq_scope);
+-	ctx->seq_scope = NULL;
+ 	free(ctx->active);
+ 	ctx->active = NULL;
+ 	ctx->active_valid = false;
+@@ -3302,6 +3340,9 @@ static void select_ctx_rank_layers(css_select_ctx *ctx)
+ 		css_stylesheet *s = (css_stylesheet *) ctx->flat[i].sheet;
+ 		uint16_t local[256], *map = local;
+ 
++		/* its rules are in none, as they were made */
++		if (s->n_layers == 0)
++			continue;
+ 		if (s->n_layers > 256) {
+ 			map = malloc(s->n_layers * sizeof(*map));
+ 			if (map == NULL)
+@@ -3328,11 +3369,189 @@ out:
+ 	free(rank_of);
+ }
+ 
+-static css_error css__select_ctx_build_index(css_select_ctx *ctx)
++/** Merge some of a context's sheets, those of flat[] at[0] to at[n - 1]. */
++static css_error index_part_make(const css_select_ctx *ctx,
++		const uint32_t *at, uint32_t n, index_part **out)
++{
++	index_part *p = malloc(sizeof(*p) + n * sizeof(p->version[0]));
++	const css_selector_hash **from = malloc(n * sizeof(*from));
++	uint32_t *seqs = malloc(n * sizeof(*seqs));
++	css_error error = CSS_NOMEM;
++	uint32_t i;
++
++	if (p == NULL || from == NULL || seqs == NULL)
++		goto out;
++	for (i = 0; i < n; i++) {
++		from[i] = ctx->flat[at[i]].sheet->selectors;
++		seqs[i] = i;
++		p->version[i] = css__selector_hash_version(from[i]);
++	}
++	p->refs = 1;
++	p->n = n;
++	error = css__selector_hash_merge(&p->hash, from, seqs, n);
++	if (error == CSS_OK)
++		css__selector_hash_stats(p->hash, &p->entries, &p->bytes);
++out:
++	free(from);
++	free(seqs);
++	if (error != CSS_OK)
++		free(p);
++	else
++		*out = p;
++	return error;
++}
++
++/** Have a part, whose reference this takes, be one of a context's. */
++static css_error index_use_set(css_select_ctx *ctx, struct index_use *u,
++		index_part *p, const uint32_t *at)
++{
++	uint32_t i;
++
++	u->part = p;
++	u->seq = malloc(p->n * sizeof(*u->seq));
++	u->scope = malloc(p->n * sizeof(*u->scope));
++	u->active = malloc((p->n + 31) / 32 * sizeof(*u->active));
++	if (u->seq == NULL || u->scope == NULL || u->active == NULL)
++		return CSS_NOMEM;
++	for (i = 0; i < p->n; i++) {
++		u->seq[i] = ctx->flat[at[i]].seq;
++		u->scope[i] = ctx->sheets[ctx->flat[at[i]].top].scope;
++	}
++	ctx->index_entries += p->entries;
++	ctx->index_bytes += p->bytes;
++	return CSS_OK;
++}
++
++/** How many rules the sheets of flat[] at[0] to at[n - 1] file. */
++static uint32_t index_rules(const css_select_ctx *ctx, const uint32_t *at,
++		uint32_t n)
++{
++	uint32_t i, sum = 0, entries, bytes;
++
++	for (i = 0; i < n; i++) {
++		css__selector_hash_stats(ctx->flat[at[i]].sheet->selectors,
++				&entries, &bytes);
++		sum += entries;
++	}
++	return sum;
++}
++
++/**
++ * Part a context's sheets into those another has a part of, or has in
++ * either, and the rest, both in the order they were in.
++ *
++ * \param whole  Only a sheet of that part of other's, or -1 for of either
++ * eturn How many of the first there are, which go first in split[]
++ */
++static uint32_t index_split(const css_select_ctx *ctx,
++		const struct index_use *other, int whole, const uint32_t *at,
++		uint32_t n, uint32_t *split)
++{
++	uint32_t next[2] = { 0, 0 }, i, k, n_same = 0, n_rest = 0;
++	uint32_t *rest = split + n;
++	int q;
++
++	for (i = 0; i < n; i++) {
++		uint32_t v = css__selector_hash_version(
++				ctx->flat[at[i]].sheet->selectors);
++		bool same = false;
++
++		for (q = 0; q < 2 && !same; q++) {
++			const index_part *p = other[q].part;
++
++			if (p == NULL || (whole >= 0 && q != whole))
++				continue;
++			/* most come in the order they had there */
++			for (k = 0; k < p->n && !same; k++) {
++				uint32_t w = next[q] + k;
++
++				if (w >= p->n)
++					w -= p->n;
++				if (p->version[w] != v)
++					continue;
++				same = true;
++				next[q] = w + 1 == p->n ? 0 : w + 1;
++			}
++		}
++		if (same)
++			split[n_same++] = at[i];
++		else
++			rest[n_rest++] = at[i];
++	}
++	memmove(split + n_same, rest, n_rest * sizeof(*rest));
++	return n_same;
++}
++
++/** Whether the few rules beside many are few enough to be kept apart. */
++static bool index_few(uint32_t few, uint32_t many)
++{
++	return few <= many / 4;
++}
++
++/**
++ * Merge a context's sheets of one origin, in cascade order in at[], sharing
++ * what it can with another context.
++ */
++static css_error index_origin(css_select_ctx *ctx, css_origin o,
++		const css_select_ctx *like, const uint32_t *at, uint32_t n)
++{
++	struct index_use *use = ctx->index[o];
++	index_part *p = NULL, *rest = NULL;
++	uint32_t *split = NULL, n_same = 0, i;
++	css_error error;
++
++	if (like != NULL && like->index_valid && like->index[o][0].part != NULL)
++		split = malloc(2 * n * sizeof(*split));
++	if (split != NULL) {
++		index_part *was = like->index[o][0].part;
++
++		n_same = index_split(ctx, like->index[o], 0, at, n, split);
++		/* all of it, and in the same order? */
++		for (i = 0; n_same == was->n && i < n_same; i++) {
++			if (css__selector_hash_version(ctx->flat[split[i]].
++					sheet->selectors) != was->version[i])
++				break;
++		}
++		if (n_same == was->n && i == n_same && index_few(index_rules(
++				ctx, split + n_same, n - n_same),
++				was->entries)) {
++			p = was;
++			p->refs++;
++		} else {
++			/* a sheet changes or goes: those that did not, for
++			 * the next time, and the rest */
++			n_same = index_split(ctx, like->index[o], -1, at, n,
++					split);
++			if (n_same == n || !index_few(index_rules(ctx,
++					split + n_same, n - n_same),
++					index_rules(ctx, split, n_same)))
++				n_same = 0;
++		}
++	}
++	if (n_same == 0) {
++		n_same = n;
++	} else {
++		at = split;
++	}
++	if (p == NULL) {
++		error = index_part_make(ctx, at, n_same, &p);
++		if (error != CSS_OK)
++			goto out;
++	}
++	error = index_use_set(ctx, &use[0], p, at);
++	if (error == CSS_OK && n_same != n)
++		error = index_part_make(ctx, at + n_same, n - n_same, &rest);
++	if (error == CSS_OK && n_same != n)
++		error = index_use_set(ctx, &use[1], rest, at + n_same);
++out:
++	free(split);
++	return error;
++}
++
++static css_error css__select_ctx_build_index(css_select_ctx *ctx,
++		const css_select_ctx *like)
+ {
+-	uint32_t alloc = 0, seq = 0, i;
+-	const css_selector_hash **parts = NULL;
+-	uint32_t *seqs = NULL;
++	uint32_t alloc = 0, seq = 0, i, *by_seq = NULL, *at;
+ 	css_origin o;
+ 	css_error error = CSS_OK;
+ 
+@@ -3350,53 +3569,32 @@ static css_error css__select_ctx_build_index(css_select_ctx *ctx)
+ 
+ 	select_ctx_rank_layers(ctx);
+ 
+-	ctx->seq_scope = malloc((ctx->n_flat + 1) * sizeof(*ctx->seq_scope));
+-	if (ctx->seq_scope == NULL) {
+-		error = CSS_NOMEM;
+-		goto fail;
+-	}
+-	for (i = 0; i < ctx->n_flat; i++)
+-		ctx->seq_scope[ctx->flat[i].seq] =
+-				ctx->sheets[ctx->flat[i].top].scope;
+-
+-	parts = malloc((ctx->n_flat + 1) * sizeof(*parts));
+-	seqs = malloc((ctx->n_flat + 1) * sizeof(*seqs));
++	by_seq = malloc((2 * ctx->n_flat + 1) * sizeof(*by_seq));
+ 	ctx->active = calloc((ctx->n_flat + 31) / 32 + 1, sizeof(uint32_t));
+-	if (parts == NULL || seqs == NULL || ctx->active == NULL) {
++	if (by_seq == NULL || ctx->active == NULL) {
+ 		error = CSS_NOMEM;
+ 		goto fail;
+ 	}
++	at = by_seq + ctx->n_flat;
++	for (i = 0; i < ctx->n_flat; i++)
++		by_seq[ctx->flat[i].seq] = i;
+ 
+ 	for (o = CSS_ORIGIN_UA; o <= CSS_ORIGIN_AUTHOR; o++) {
+ 		uint32_t n = 0;
+ 
+ 		for (i = 0; i < ctx->n_flat; i++) {
+-			if (ctx->flat[i].origin != o)
+-				continue;
+-			parts[n] = ctx->flat[i].sheet->selectors;
+-			seqs[n] = ctx->flat[i].seq;
+-			n++;
++			if (ctx->flat[by_seq[i]].origin == o)
++				at[n++] = by_seq[i];
+ 		}
+ 		if (n == 0)
+ 			continue;
+-
+-		error = css__selector_hash_merge(&ctx->index[o], parts,
+-				seqs, n);
++		error = index_origin(ctx, o, like, at, n);
+ 		if (error != CSS_OK)
+ 			goto fail;
+ 	}
+-
+-	for (o = CSS_ORIGIN_UA; o <= CSS_ORIGIN_AUTHOR; o++) {
+-		uint32_t entries, bytes;
+-
+-		css__selector_hash_stats(ctx->index[o], &entries, &bytes);
+-		ctx->index_entries += entries;
+-		ctx->index_bytes += bytes;
+-	}
+ 	ctx->index_bytes += (uint32_t) (ctx->n_flat * sizeof(*ctx->flat));
+ 
+-	free(parts);
+-	free(seqs);
++	free(by_seq);
+ 	ctx->index_valid = true;
+ 	css_select_index_builds++;
+ 	css_select_index_entries = ctx->index_entries;
+@@ -3406,8 +3604,7 @@ static css_error css__select_ctx_build_index(css_select_ctx *ctx)
+ 	return CSS_OK;
+ 
+ fail:
+-	free(parts);
+-	free(seqs);
++	free(by_seq);
+ 	css__select_ctx_drop_index(ctx);
+ 	if (error == CSS_NOMEM) {
+ 		ctx->index_failed = true;
+@@ -3427,6 +3624,7 @@ static css_error css__select_ctx_refresh_active(css_select_ctx *ctx,
+ 		const css_unit_ctx *unit_ctx, const css_media *media)
+ {
+ 	uint32_t i;
++	int o, k;
+ 	bool same = ctx->active_valid &&
+ 			memcmp(&ctx->active_media, media,
+ 					sizeof(*media)) == 0 &&
+@@ -3470,6 +3668,21 @@ static css_error css__select_ctx_refresh_active(css_select_ctx *ctx,
+ 		if (on)
+ 			ctx->active[f->seq >> 5] |= 1u << (f->seq & 31);
+ 	}
++	for (o = CSS_ORIGIN_UA; o <= CSS_ORIGIN_AUTHOR; o++) {
++		for (k = 0; k < 2; k++) {
++			struct index_use *u = &ctx->index[o][k];
++
++			if (u->part == NULL)
++				continue;
++			memset(u->active, 0, (u->part->n + 31) / 32 *
++					sizeof(*u->active));
++			for (i = 0; i < u->part->n; i++) {
++				if ((ctx->active[u->seq[i] >> 5] >>
++						(u->seq[i] & 31)) & 1u)
++					u->active[i >> 5] |= 1u << (i & 31);
++			}
++		}
++	}
+ 
+ 	ctx->active_media = *media;
+ 	memcpy(&ctx->active_unit, unit_ctx, sizeof(*unit_ctx));
+@@ -3480,6 +3693,7 @@ static css_error css__select_ctx_refresh_active(css_select_ctx *ctx,
+ 
+ /* exported: see libcss/select.h (VitaSurf) */
+ css_error css_select_ctx_build_index(css_select_ctx *ctx,
++		const css_select_ctx *like,
+ 		uint32_t *sheets, uint32_t *entries, uint32_t *bytes)
+ {
+ 	css_error error;
+@@ -3487,7 +3701,7 @@ css_error css_select_ctx_build_index(css_select_ctx *ctx,
+ 	if (ctx == NULL)
+ 		return CSS_BADPARM;
+ 
+-	error = css__select_ctx_build_index(ctx);
++	error = css__select_ctx_build_index(ctx, like);
+ 	if (sheets != NULL)
+ 		*sheets = ctx->n_flat;
+ 	if (entries != NULL)
+@@ -3894,7 +4108,7 @@ static css_error select_style(css_select_ctx *ctx, void *node,
+ 	}
+ #endif
+ 	if (ctx->n_sheets > 0 && !ctx->index_valid && !ctx->index_failed) {
+-		error = css__select_ctx_build_index(ctx);
++		error = css__select_ctx_build_index(ctx, NULL);
+ 		if (error != CSS_OK && error != CSS_NOMEM)
+ 			goto cleanup;
+ 	}
+@@ -3905,15 +4119,13 @@ static css_error select_style(css_select_ctx *ctx, void *node,
+ 			goto cleanup;
+ 
+ 		for (o = CSS_ORIGIN_UA; o <= CSS_ORIGIN_AUTHOR; o++) {
+-			if (ctx->index[o] == NULL)
++			if (ctx->index[o][0].part == NULL)
+ 				continue;
+ 
+ 			state.sheet = NULL;
+ 			state.current_origin = o;
+-			state.seq_scope = ctx->seq_scope;
+-			error = match_selectors_in_sheet(ctx, ctx->index[o],
+-					ctx->active, &state);
+-			state.seq_scope = NULL;
++			error = match_selectors_in_index(ctx, ctx->index[o],
++					&state);
+ 			if (error != CSS_OK)
+ 				goto cleanup;
+ 		}
+@@ -4471,7 +4683,7 @@ css_error select_from_sheet(css_select_ctx *ctx, const css_stylesheet *sheet,
+ 			state->current_origin = origin;
+ 
+ 			error = match_selectors_in_sheet(ctx, s->selectors,
+-					NULL, state);
++					state);
+ 			if (error != CSS_OK)
+ 				return error;
+ 
+@@ -4619,29 +4831,6 @@ static css_error select_font_faces_from_sheet(
+ 
+ #undef IMPORT_STACK_SIZE
+ 
+-static inline bool _selectors_pending(const css_selector **node,
+-		const css_selector **id, const css_selector ***classes,
+-		uint32_t n_classes, const css_selector **univ,
+-		const css_selector ***attrs, uint32_t n_attrs)
+-{
+-	bool pending = false;
+-	uint32_t i;
+-
+-	pending |= *node != NULL;
+-	pending |= *id != NULL;
+-	pending |= *univ != NULL;
+-
+-	if (classes != NULL && n_classes > 0) {
+-		for (i = 0; i < n_classes; i++)
+-			pending |= *(classes[i]) != NULL;
+-	}
+-
+-	for (i = 0; i < n_attrs; i++)
+-		pending |= *(attrs[i]) != NULL;
+-
+-	return pending;
+-}
+-
+ static inline bool _selector_less_specific(const css_selector **ref_entry,
+ 		const css_selector **cand_entry)
+ {
+@@ -4734,18 +4923,24 @@ static const css_selector *_selector_next(const css_selector **node,
+ 	return *ret;
+ }
+ 
+-css_error match_selectors_in_sheet(css_select_ctx *ctx,
+-		css_selector_hash *hash, const uint32_t *active,
+-		css_select_state *state)
+-{
+-	static const css_selector *empty_selector = NULL;
+-	const uint32_t n_classes = state->n_classes;
+-	uint32_t i = 0;
+-	const css_selector **node_selectors = &empty_selector;
++/**
++ * The chains of a hash that a node's rules are in, matched together in the
++ * order the cascade takes them (VitaSurf).
++ */
++typedef struct chain_walk {
++	/* the first rule left in the cascade's order, or NULL, and its entry */
++	const css_selector *selector;
++	const css_selector **entry;
++	css_select_rule_source src;
++
++	struct css_hash_selection_requirments req;
++	uint32_t n_classes;
++	uint32_t n_attrs;
++	const css_selector **node_selectors;
+ 	css_selector_hash_iterator node_iterator;
+-	const css_selector **id_selectors = &empty_selector;
++	const css_selector **id_selectors;
+ 	css_selector_hash_iterator id_iterator;
+-	const css_selector ***class_selectors = NULL;
++	const css_selector ***class_selectors;
+ 	/*
+ 	 * Room for the class chains without a heap allocation (VitaSurf).
+ 	 * This runs once per element per sheet -- 2,565,620 times on a
+@@ -4755,16 +4950,38 @@ css_error match_selectors_in_sheet(css_select_ctx *ctx,
+ 	 */
+ 	const css_selector **class_room[16];
+ 	css_selector_hash_iterator class_iterator;
+-	const css_selector **univ_selectors = &empty_selector;
++	const css_selector **univ_selectors;
+ 	css_selector_hash_iterator univ_iterator;
+-	/* one chain per attribute bucket the node can be in (VitaSurf) */
+-	/* the buckets, plus one more chain when the node is in a state
+-	 * that a universal rule can ask for */
++	/* one chain per attribute bucket the node can be in, plus one more
++	 * when the node is in a state that a universal rule can ask for
++	 * (VitaSurf) */
+ 	const css_selector **attr_selectors[CSS_SELECTOR_HASH_SLOTS + 1];
+-	css_selector_hash_iterator attr_iterator = NULL;
+-	uint32_t n_attrs = state->n_attr_slots;
+-	css_select_rule_source src = { CSS_SELECT_RULE_SRC_ELEMENT, 0, 0 };
+-	struct css_hash_selection_requirments req;
++	css_selector_hash_iterator attr_iterator;
++} chain_walk;
++
++/* Selectors must be matched in ascending order of specificity and rule index.
++ * (c.f. css__outranks_existing()) */
++static inline void walk_pick(chain_walk *w)
++{
++	w->selector = _selector_next(w->node_selectors, w->id_selectors,
++			w->class_selectors, w->n_classes, w->univ_selectors,
++			w->attr_selectors, w->n_attrs, &w->src, &w->entry);
++}
++
++static void walk_end(chain_walk *w)
++{
++	if (w->class_selectors != NULL && w->class_selectors != w->class_room)
++		free(w->class_selectors);
++}
++
++/** Find a node's chains in a hash; walk_end is owed whatever this returns. */
++static css_error walk_begin(css_select_ctx *ctx, chain_walk *w,
++		css_selector_hash *hash, const uint32_t *active,
++		css_select_state *state)
++{
++	static const css_selector *empty_selector = NULL;
++	const uint32_t n_classes = state->n_classes;
++	uint32_t i = 0;
+ 	css_error error;
+ 
+ 	/*
+@@ -4774,81 +4991,93 @@ css_error match_selectors_in_sheet(css_select_ctx *ctx,
+ 	 */
+ 	const uint32_t tables = css__selector_hash_tables(hash);
+ 
++	w->selector = NULL;
++	w->class_selectors = NULL;
+ 	if (tables == 0) {
+ 		css_select_sheets_empty++;
+ 		return CSS_OK;
+ 	}
++	w->node_selectors = &empty_selector;
++	w->id_selectors = &empty_selector;
++	w->univ_selectors = &empty_selector;
++	w->n_classes = n_classes;
++	w->n_attrs = state->n_attr_slots;
++	w->attr_iterator = NULL;
++	w->src.source = CSS_SELECT_RULE_SRC_ELEMENT;
+ 
+ 	/* Set up general selector chain requirments */
+-	req.media = state->media;
+-	req.unit_ctx = state->unit_ctx;
+-	req.node_bloom = state->node_data->bloom;
+-	req.str = &ctx->str;
+-	req.node_state = state->node_state;
+-	req.attr_bloom = state->attr_bloom;
+-	req.attr_slot = 0;
+-	req.active = active;
++	w->req.media = state->media;
++	w->req.unit_ctx = state->unit_ctx;
++	w->req.node_bloom = state->node_data->bloom;
++	w->req.str = &ctx->str;
++	w->req.node_state = state->node_state;
++	w->req.attr_bloom = state->attr_bloom;
++	w->req.attr_slot = 0;
++	w->req.active = active;
+ 
+ 	/* Find hash chain that applies to current node */
+-	req.qname = state->element;
++	w->req.qname = state->element;
+ 	if (tables & CSS_HASH_HAS_ELEMENTS) {
+ 		error = css__selector_hash_find(hash,
+-				&req, &node_iterator,
+-				&node_selectors);
++				&w->req, &w->node_iterator,
++				&w->node_selectors);
+ 		if (error != CSS_OK)
+-			goto cleanup;
++			return error;
+ 	}
+ 
+ 	if ((tables & CSS_HASH_HAS_CLASSES) &&
+ 			state->classes != NULL && n_classes > 0) {
+ 		/* Find hash chains for node classes */
+-		if (n_classes <= sizeof(class_room) / sizeof(class_room[0])) {
+-			class_selectors = class_room;
++		if (n_classes <= sizeof(w->class_room) /
++				sizeof(w->class_room[0])) {
++			w->class_selectors = w->class_room;
+ 		} else {
+-			class_selectors = malloc(
++			w->class_selectors = malloc(
+ 					n_classes * sizeof(css_selector **));
+-			if (class_selectors == NULL) {
++			if (w->class_selectors == NULL) {
+ 				error = CSS_NOMEM;
+-				goto cleanup;
++				return error;
+ 			}
+ 		}
+ 
+ 		for (i = 0; i < n_classes; i++) {
+-			req.class = state->classes[i];
++			w->req.class = state->classes[i];
+ 			error = css__selector_hash_find_by_class(
+-					hash, &req,
+-					&class_iterator, &class_selectors[i]);
++					hash, &w->req,
++					&w->class_iterator,
++					&w->class_selectors[i]);
+ 			if (error != CSS_OK)
+-				goto cleanup;
++				return error;
+ 		}
+ 	}
+ 
+ 	if ((tables & CSS_HASH_HAS_IDS) && state->id != NULL) {
+ 		/* Find hash chain for node ID */
+-		req.id = state->id;
++		w->req.id = state->id;
+ 		error = css__selector_hash_find_by_id(hash,
+-				&req, &id_iterator, &id_selectors);
++				&w->req, &w->id_iterator, &w->id_selectors);
+ 		if (error != CSS_OK)
+-			goto cleanup;
++			return error;
+ 	}
+ 
+ 	/* Find hash chain for universal selector */
+ 	if (tables & CSS_HASH_HAS_UNIVERSAL) {
+ 		error = css__selector_hash_find_universal(hash,
+-				&req, &univ_iterator, &univ_selectors);
++				&w->req, &w->univ_iterator, &w->univ_selectors);
+ 		if (error != CSS_OK)
+-			goto cleanup;
++			return error;
+ 	}
+ 
+ 	/* And one for each attribute bucket the node falls in (VitaSurf) */
+ 	if ((tables & CSS_HASH_HAS_ATTRS) == 0)
+-		n_attrs = 0;
+-	for (i = 0; i < n_attrs; i++) {
+-		req.attr_slot = state->attr_slots[i];
++		w->n_attrs = 0;
++	for (i = 0; i < w->n_attrs; i++) {
++		w->req.attr_slot = state->attr_slots[i];
+ 		error = css__selector_hash_find_by_attr(hash,
+-				&req, &attr_iterator, &attr_selectors[i]);
++				&w->req, &w->attr_iterator,
++				&w->attr_selectors[i]);
+ 		if (error != CSS_OK)
+-			goto cleanup;
++			return error;
+ 	}
+ 
+ 	/*
+@@ -4859,109 +5088,142 @@ css_error match_selectors_in_sheet(css_select_ctx *ctx,
+ 	 */
+ 	if ((tables & CSS_HASH_HAS_STATE) && state->node_state != 0) {
+ 		error = css__selector_hash_find_by_state(hash,
+-				&req, &attr_iterator,
+-				&attr_selectors[n_attrs]);
++				&w->req, &w->attr_iterator,
++				&w->attr_selectors[w->n_attrs]);
+ 		if (error != CSS_OK)
+-			goto cleanup;
+-		n_attrs++;
++			return error;
++		w->n_attrs++;
+ 	}
+ 
+ 	css_select_sheets_seen++;
++	walk_pick(w);
+ 
+-	/* Process matching selectors, if any */
+-	while (_selectors_pending(node_selectors, id_selectors,
+-			class_selectors, n_classes, univ_selectors,
+-			attr_selectors, n_attrs)) {
+-		const css_selector *selector;
+-		const css_selector **entry = NULL;
+-
++	return CSS_OK;
++}
+ 
+-		/* Selectors must be matched in ascending order of specificity
+-		 * and rule index. (c.f. css__outranks_existing())
+-		 *
+-		 * Pick the least specific/earliest occurring selector.
+-		 */
+-		selector = _selector_next(node_selectors, id_selectors,
+-				class_selectors, n_classes, univ_selectors,
+-				attr_selectors, n_attrs, &src, &entry);
+-		/* the tree its sheet is for (VitaSurf) */
+-		if (state->seq_scope != NULL)
+-			state->rule_scope = state->seq_scope[
+-				css__selector_hash_entry_seq(entry)];
+-
+-		/* We know there are selectors pending, so should have a
+-		 * selector here */
+-		assert(selector != NULL);
+-
+-		/* which chain offered it (VitaSurf) */
+-		css_select_selectors_considered++;
+-		switch (src.source) {
+-		case CSS_SELECT_RULE_SRC_ELEMENT:
+-			css_select_from_element++;
+-			break;
+-		case CSS_SELECT_RULE_SRC_CLASS:
+-			css_select_from_class++;
+-			break;
+-		case CSS_SELECT_RULE_SRC_ID:
+-			css_select_from_id++;
+-			break;
+-		case CSS_SELECT_RULE_SRC_UNIVERSAL:
+-			css_select_from_universal++;
+-			break;
+-		case CSS_SELECT_RULE_SRC_ATTRIBUTE:
+-			css_select_from_attr++;
+-			break;
+-		}
++/** Match a walk's first rule against the node and go on to its next. */
++static css_error walk_step(css_select_ctx *ctx, chain_walk *w,
++		css_select_state *state)
++{
++	css_error error;
+ 
+-		/* Match and handle the selector chain */
+-		error = match_selector_chain(ctx, selector, state);
+-		if (error != CSS_OK)
+-			goto cleanup;
++	/* which chain offered it (VitaSurf) */
++	css_select_selectors_considered++;
++	switch (w->src.source) {
++	case CSS_SELECT_RULE_SRC_ELEMENT:
++		css_select_from_element++;
++		break;
++	case CSS_SELECT_RULE_SRC_CLASS:
++		css_select_from_class++;
++		break;
++	case CSS_SELECT_RULE_SRC_ID:
++		css_select_from_id++;
++		break;
++	case CSS_SELECT_RULE_SRC_UNIVERSAL:
++		css_select_from_universal++;
++		break;
++	case CSS_SELECT_RULE_SRC_ATTRIBUTE:
++		css_select_from_attr++;
++		break;
++	}
+ 
+-		/* Advance to next selector in whichever chain we extracted
+-		 * the processed selector from. */
+-		switch (src.source) {
+-		case CSS_SELECT_RULE_SRC_ELEMENT:
+-			error = node_iterator(&req, node_selectors,
+-					&node_selectors);
+-			break;
++	/* Match and handle the selector chain */
++	error = match_selector_chain(ctx, w->selector, state);
++	if (error != CSS_OK)
++		return error;
+ 
+-		case CSS_SELECT_RULE_SRC_ID:
+-			error = id_iterator(&req, id_selectors,
+-					&id_selectors);
+-			break;
++	/* Advance to next selector in whichever chain we extracted
++	 * the processed selector from. */
++	switch (w->src.source) {
++	case CSS_SELECT_RULE_SRC_ELEMENT:
++		error = w->node_iterator(&w->req, w->node_selectors,
++				&w->node_selectors);
++		break;
+ 
+-		case CSS_SELECT_RULE_SRC_UNIVERSAL:
+-			error = univ_iterator(&req, univ_selectors,
+-					&univ_selectors);
+-			break;
++	case CSS_SELECT_RULE_SRC_ID:
++		error = w->id_iterator(&w->req, w->id_selectors,
++				&w->id_selectors);
++		break;
+ 
+-		case CSS_SELECT_RULE_SRC_CLASS:
+-			req.class = state->classes[src.class];
+-			error = class_iterator(&req, class_selectors[src.class],
+-					&class_selectors[src.class]);
+-			break;
++	case CSS_SELECT_RULE_SRC_UNIVERSAL:
++		error = w->univ_iterator(&w->req, w->univ_selectors,
++				&w->univ_selectors);
++		break;
+ 
+-		case CSS_SELECT_RULE_SRC_ATTRIBUTE:
+-			/* the state chain, when there is one, sits past
+-			 * the buckets and needs no slot */
+-			if (src.attr < state->n_attr_slots) {
+-				req.attr_slot =
+-					state->attr_slots[src.attr];
+-			}
+-			error = attr_iterator(&req, attr_selectors[src.attr],
+-					&attr_selectors[src.attr]);
+-			break;
+-		}
++	case CSS_SELECT_RULE_SRC_CLASS:
++		w->req.class = state->classes[w->src.class];
++		error = w->class_iterator(&w->req,
++				w->class_selectors[w->src.class],
++				&w->class_selectors[w->src.class]);
++		break;
+ 
+-		if (error != CSS_OK)
+-			goto cleanup;
++	case CSS_SELECT_RULE_SRC_ATTRIBUTE:
++		/* the state chain, when there is one, sits past
++		 * the buckets and needs no slot */
++		if (w->src.attr < state->n_attr_slots)
++			w->req.attr_slot = state->attr_slots[w->src.attr];
++		error = w->attr_iterator(&w->req,
++				w->attr_selectors[w->src.attr],
++				&w->attr_selectors[w->src.attr]);
++		break;
+ 	}
++	if (error == CSS_OK)
++		walk_pick(w);
+ 
+-	error = CSS_OK;
+-cleanup:
+-	if (class_selectors != NULL && class_selectors != class_room)
+-		free(class_selectors);
++	return error;
++}
++
++css_error match_selectors_in_sheet(css_select_ctx *ctx,
++		css_selector_hash *hash, css_select_state *state)
++{
++	chain_walk w;
++	css_error error = walk_begin(ctx, &w, hash, NULL, state);
++
++	while (error == CSS_OK && w.selector != NULL)
++		error = walk_step(ctx, &w, state);
++	walk_end(&w);
++
++	return error;
++}
++
++/** Match an origin's rules, those of both parts of its index in one order. */
++static css_error match_selectors_in_index(css_select_ctx *ctx,
++		const struct index_use *use, css_select_state *state)
++{
++	chain_walk w[2];
++	const int n = use[1].part != NULL ? 2 : 1;
++	int k, begun;
++	css_error error = CSS_OK;
++
++	for (begun = 0; begun < n && error == CSS_OK; begun++)
++		error = walk_begin(ctx, &w[begun], use[begun].part->hash,
++				use[begun].active, state);
++
++	while (error == CSS_OK) {
++		uint32_t at[2];
++
++		for (k = 0; k < n; k++) {
++			if (w[k].selector != NULL)
++				at[k] = css__selector_hash_entry_seq(
++						w[k].entry);
++		}
++		k = 0;
++		if (n == 2 && w[1].selector != NULL &&
++				(w[0].selector == NULL ||
++				 w[1].selector->specificity <
++				 w[0].selector->specificity ||
++				 (w[1].selector->specificity ==
++				  w[0].selector->specificity &&
++				  use[1].seq[at[1]] < use[0].seq[at[0]])))
++			k = 1;
++		if (w[k].selector == NULL)
++			break;
++		/* the tree its sheet is for (VitaSurf) */
++		state->rule_scope = use[k].scope[at[k]];
++		error = walk_step(ctx, &w[k], state);
++	}
++	for (k = 0; k < begun; k++)
++		walk_end(&w[k]);
+ 
+ 	return error;
+ }
+diff --git a/src/select/select.h b/src/select/select.h
+index 34b0414..acc82c2 100644
+--- a/src/select/select.h
++++ b/src/select/select.h
+@@ -303,10 +303,9 @@ typedef struct css_select_state {
+ 	 * (VitaSurf); else NULL */
+ 	const css_prop_set *only;
+ 
+-	/* The tree the rule being matched is for, from its sheet, and
+-	 * each seq's while the index is matched (VitaSurf) */
++	/* The tree the rule being matched is for, from its sheet
++	 * (VitaSurf) */
+ 	const void *rule_scope;
+-	const void **seq_scope;
+ 	/* and the tree the node is in, asked once */
+ 	void *node_scope;
+ 	bool node_scope_known;

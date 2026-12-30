@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Numbers written with as few digits as tell them apart</title></head>
+<body><script>
+/* Expected values are Chrome's, and Firefox's are the same. */
+var bad=0,n=0;
+function eq(what,got,want){n++;if(String(got)===String(want))console.log('PASS '+what);
+ else{bad++;console.log('FAIL '+what+': got '+got+', want '+want);}}
+eq('2^-24',Math.pow(2,-24),'5.960464477539063e-8');
+eq('2^-44',Math.pow(2,-44),'5.684341886080802e-14');
+eq('2^89',Math.pow(2,89),'6.189700196426902e+26');
+eq('2^149',Math.pow(2,149),'7.1362384635298e+44');
+eq('2^-1017',Math.pow(2,-1017),'7.120236347223045e-307');
+eq('2^-1022',Math.pow(2,-1022),'2.2250738585072014e-308');
+eq('2^-1023',Math.pow(2,-1023),'1.1125369292536007e-308');
+eq('2^-1074',Math.pow(2,-1074),'5e-324');
+eq('the largest',Number.MAX_VALUE,'1.7976931348623157e+308');
+eq('-2^-24',-Math.pow(2,-24),'-5.960464477539063e-8');
+eq('JSON',JSON.stringify([Math.pow(2,-24)]),'[5.960464477539063e-8]');
+eq('toFixed is unchanged',Math.pow(2,-24).toFixed(24),'0.000000059604644775390625');
+eq('toPrecision is unchanged',Math.pow(2,-24).toPrecision(17),'5.9604644775390625e-8');
+/* every power of two is read back as itself, and all of them hashed */
+var h=0,back=0;
+for(var e=-1074;e<1024;e++){var v=Math.pow(2,e),s=String(v);if(Number(s)!==v)back++;
+ for(var i=0;i<s.length;i++)h=(Math.imul(h,31)+s.charCodeAt(i))|0;}
+eq('powers of two not read back',back,0);
+eq('all powers of two',h,'-1989571956');
+console.log(bad?'FAIL '+bad+' of '+n:'PASS all '+n);
+</script></body></html>

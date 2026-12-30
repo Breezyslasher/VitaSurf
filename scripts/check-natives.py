@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Fail when the prelude assigns NV.__vitaX over a native C makes, or has two
-functions of one name in its one scope, where the later silently takes the
-earlier's place: a selector's selEnd took the text boxes' caret with it.
+functions or variables of one name in its one scope, where the later silently
+takes the earlier's place: a selector's selEnd took the text boxes' caret with
+it, and a worker's tellWindow had every page a finger had touched ask before it
+was left.
 
 The prelude's NV.__vitaSlots = ... replaced the binding of that name, which
 tells layout what each <slot> holds, and every page of web components was
@@ -68,9 +70,9 @@ twice = 0
 for p in sorted(glob.glob(os.path.join(R, 'vita/js/*.js'))):
     seen = {}
     for i, line in enumerate(open(p, encoding='utf-8'), 1):
-        m = re.match(r'function (\w+)', line)
+        m = re.match(r'(?:function|var|let|const|class) (\w+)', line)
         if m and m.group(1) in seen:
-            print('%s:%d: function %s is on line %d too' % (
+            print('%s:%d: %s is on line %d too' % (
                 os.path.relpath(p, R), i, m.group(1), seen[m.group(1)]))
             twice += 1
         elif m:

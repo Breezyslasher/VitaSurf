@@ -1,0 +1,144 @@
+<!DOCTYPE html>
+<title>Variables a rule gives every element</title>
+<!-- "*, ::before, ::after { --a: ... }" declares its variables again on each
+     element: what one of them inherits is never seen past an element the rule
+     is for, whatever its ancestors did. An element given the declarations its
+     inherited map was made of shares that map (VitaSurf). Expected values are
+     Chrome's. -->
+<style id=base>
+*, ::before, ::after { --a: 1px; --b: var(--out, none); --c: calc(var(--a) + 2px); --d: ; --e: initial; --f: inherit; --g: x }
+#top { --out: red; --f: from-top }
+.theme { --a: 10px; --g: themed; --only: theme }
+.again { --out: blue }
+.scheme { color-scheme: dark }
+.back { --a: inherit }
+</style>
+<div id=top><div id=p1><div id=p2><i id=p3>x</i></div></div>
+<div class=theme id=t0><div id=t1><b id=t2>x</b></div></div>
+<div class=again id=o0><div id=o1><b id=o2>x</b></div></div>
+<div class=scheme id=s0><div id=s1><b id=s2>x</b></div></div>
+<div class=theme><div class=back id=k0><div class=back id=k1><b id=k2>x</b></div></div></div>
+<div style="--a: 7px" id=y0><div id=y1><b id=y2 style="--a: 8px"><u id=y3>x</u></b></div></div></div>
+<script>
+var bad = 0;
+function read(id, pe) {
+	var s = getComputedStyle(document.getElementById(id), pe || null);
+	return ['--a', '--b', '--c', '--d', '--e', '--f', '--g', '--only', '--out']
+		.map(function (n) { return s.getPropertyValue(n); }).join('|');
+}
+function is(what, got, want) {
+	if (got !== want) bad++;
+	console.log((got === want ? 'PASS ' : 'FAIL ') + what +
+		(got === want ? '' : ': ' + got + ' where Chrome has ' + want));
+}
+var want = {
+	first: {
+		p1: '1px|red|calc(1px + 2px)|||from-top|x||red',
+		p2: '1px|red|calc(1px + 2px)|||from-top|x||red',
+		p3: '1px|red|calc(1px + 2px)|||from-top|x||red',
+		t0: '10px|red|calc(10px + 2px)|||from-top|themed|theme|red',
+		t1: '1px|red|calc(1px + 2px)|||from-top|x|theme|red',
+		t2: '1px|red|calc(1px + 2px)|||from-top|x|theme|red',
+		o0: '1px|blue|calc(1px + 2px)|||from-top|x||blue',
+		o1: '1px|blue|calc(1px + 2px)|||from-top|x||blue',
+		o2: '1px|blue|calc(1px + 2px)|||from-top|x||blue',
+		s0: '1px|red|calc(1px + 2px)|||from-top|x||red',
+		s1: '1px|red|calc(1px + 2px)|||from-top|x||red',
+		s2: '1px|red|calc(1px + 2px)|||from-top|x||red',
+		k0: '10px|red|calc(10px + 2px)|||from-top|x|theme|red',
+		k1: '10px|red|calc(10px + 2px)|||from-top|x|theme|red',
+		k2: '1px|red|calc(1px + 2px)|||from-top|x|theme|red',
+		y0: '7px|red|calc(7px + 2px)|||from-top|x||red',
+		y1: '1px|red|calc(1px + 2px)|||from-top|x||red',
+		y2: '8px|red|calc(8px + 2px)|||from-top|x||red',
+		y3: '1px|red|calc(1px + 2px)|||from-top|x||red',
+		p3b: '1px|red|calc(1px + 2px)|||from-top|x||red'
+	},
+	replaced: {
+		p1: '1px|red|calc(1px + 2px)|||from-top|y||red',
+		p2: '1px|red|calc(1px + 2px)|||from-top|y||red',
+		p3: '1px|red|calc(1px + 2px)|||from-top|y||red',
+		t0: '10px|red|calc(10px + 2px)|||from-top|themed|theme|red',
+		t1: '1px|red|calc(1px + 2px)|||from-top|y|theme|red',
+		t2: '1px|red|calc(1px + 2px)|||from-top|y|theme|red',
+		o0: '1px|blue|calc(1px + 2px)|||from-top|y||blue',
+		o1: '1px|blue|calc(1px + 2px)|||from-top|y||blue',
+		o2: '1px|blue|calc(1px + 2px)|||from-top|y||blue',
+		s0: '1px|red|calc(1px + 2px)|||from-top|y||red',
+		s1: '1px|red|calc(1px + 2px)|||from-top|y||red',
+		s2: '1px|red|calc(1px + 2px)|||from-top|y||red',
+		k0: '10px|red|calc(10px + 2px)|||from-top|y|theme|red',
+		k1: '10px|red|calc(10px + 2px)|||from-top|y|theme|red',
+		k2: '1px|red|calc(1px + 2px)|||from-top|y|theme|red',
+		y0: '7px|red|calc(7px + 2px)|||from-top|y||red',
+		y1: '1px|red|calc(1px + 2px)|||from-top|y||red',
+		y2: '8px|red|calc(8px + 2px)|||from-top|y||red',
+		y3: '1px|red|calc(1px + 2px)|||from-top|y||red',
+		p3b: '1px|red|calc(1px + 2px)|||from-top|y||red'
+	},
+	changed: {
+		p1: '1px|blue|calc(1px + 2px)|||from-top|y||blue',
+		p2: '1px|blue|calc(1px + 2px)|||from-top|y||blue',
+		p3: '1px|blue|calc(1px + 2px)|||from-top|y||blue',
+		t0: '1px|red|calc(1px + 2px)|||from-top|y||red',
+		t1: '1px|red|calc(1px + 2px)|||from-top|y||red',
+		t2: '1px|red|calc(1px + 2px)|||from-top|y||red',
+		o0: '1px|blue|calc(1px + 2px)|||from-top|y||blue',
+		o1: '1px|blue|calc(1px + 2px)|||from-top|y||blue',
+		o2: '1px|blue|calc(1px + 2px)|||from-top|y||blue',
+		s0: '1px|red|calc(1px + 2px)|||from-top|y||red',
+		s1: '1px|red|calc(1px + 2px)|||from-top|y||red',
+		s2: '1px|red|calc(1px + 2px)|||from-top|y||red',
+		k0: '10px|red|calc(10px + 2px)|||from-top|y|theme|red',
+		k1: '10px|red|calc(10px + 2px)|||from-top|y|theme|red',
+		k2: '1px|red|calc(1px + 2px)|||from-top|y|theme|red',
+		y0: '7px|red|calc(7px + 2px)|||from-top|y||red',
+		y1: '1px|red|calc(1px + 2px)|||from-top|y||red',
+		y2: '8px|red|calc(8px + 2px)|||from-top|y||red',
+		y3: '1px|red|calc(1px + 2px)|||from-top|y||red',
+		p3b: '1px|blue|calc(1px + 2px)|||from-top|y||blue'
+	},
+	moved: {
+		p1: '1px|blue|calc(1px + 2px)|||from-top|y||blue',
+		p2: '1px|none|calc(1px + 2px)||||y||',
+		p3: '1px|none|calc(1px + 2px)||||y||',
+		t0: '1px|red|calc(1px + 2px)|||from-top|y||red',
+		t1: '1px|red|calc(1px + 2px)|||from-top|y||red',
+		t2: '1px|red|calc(1px + 2px)|||from-top|y||red',
+		o0: '1px|blue|calc(1px + 2px)|||from-top|y||blue',
+		o1: '1px|blue|calc(1px + 2px)|||from-top|y||blue',
+		o2: '1px|blue|calc(1px + 2px)|||from-top|y||blue',
+		s0: '1px|red|calc(1px + 2px)|||from-top|y||red',
+		s1: '1px|red|calc(1px + 2px)|||from-top|y||red',
+		s2: '1px|red|calc(1px + 2px)|||from-top|y||red',
+		k0: '10px|red|calc(10px + 2px)|||from-top|y|theme|red',
+		k1: '10px|red|calc(10px + 2px)|||from-top|y|theme|red',
+		k2: '1px|red|calc(1px + 2px)|||from-top|y|theme|red',
+		y0: '7px|red|calc(7px + 2px)|||from-top|y||red',
+		y1: '1px|red|calc(1px + 2px)|||from-top|y||red',
+		y2: '8px|red|calc(8px + 2px)|||from-top|y||red',
+		y3: '1px|red|calc(1px + 2px)|||from-top|y||red',
+		p3b: '1px|none|calc(1px + 2px)||||y||'
+	}
+};
+function all(when) {
+	['p1', 'p2', 'p3', 't0', 't1', 't2', 'o0', 'o1', 'o2', 's0', 's1', 's2',
+	 'k0', 'k1', 'k2', 'y0', 'y1', 'y2', 'y3'].forEach(function (id) {
+		is(when + ' ' + id, read(id), want[when][id]);
+	});
+	is(when + ' p3 ::before', read('p3', '::before'), want[when].p3b);
+}
+all('first');
+// the same rules in a new sheet, one value changed
+base.textContent = base.textContent.replace('--g: x', '--g: y');
+all('replaced');
+// a parent whose own variables change under children that share a map
+document.getElementById('p1').className = 'again';
+document.getElementById('t0').className = '';
+all('changed');
+// put in where another's map is, and taken out of it
+document.getElementById('t0').appendChild(document.getElementById('o0'));
+document.getElementById('top').after(document.getElementById('p2'));
+all('moved');
+console.log(bad ? 'FAIL ' + bad + ' cases' : 'PASS all');
+</script>

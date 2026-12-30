@@ -1,0 +1,252 @@
+diff --git a/content/handlers/html/box_construct.c b/content/handlers/html/box_construct.c
+index 7ba60fc..8bd6b1f 100644
+--- a/content/handlers/html/box_construct.c
++++ b/content/handlers/html/box_construct.c
+@@ -10033,6 +10033,7 @@ enum box_restyle box_restyle_keyed_under(html_content *c, dom_node *from,
+ 
+ /* see box_restyle_deadline (VitaSurf) */
+ static uint64_t restyle_deadline;
++static unsigned restyle_cap;
+ /* see box_restyle_estimate: when the deadline was set, the elements the
+  * restyle will select at least, and those it has (VitaSurf) */
+ static uint64_t restyle_began, restyle_sel_began;
+@@ -10066,13 +10067,14 @@ static unsigned restyle_count_boxes(const struct box *b, unsigned cap)
+ }
+ 
+ /* exported interface documented in html/box_construct.h */
+-void box_restyle_deadline(uint64_t ms)
++void box_restyle_deadline(uint64_t began, unsigned cap)
+ {
+-	restyle_deadline = ms;
++	restyle_cap = cap;
++	restyle_deadline = cap != 0 ? began + (uint64_t) cap * 2 : 0;
+ 	restyle_est = 0;
+ 	restyle_done = 0;
+ 	restyle_counted = false;
+-	if (ms != 0)
++	if (cap != 0)
+ 		nsu_getmonotonic_ms(&restyle_began);
+ }
+ 
+@@ -10106,26 +10108,29 @@ enum box_restyle box_restyle(html_content *c, dom_node *n, bool subtree,
+ 		uint64_t now;
+ 
+ 		nsu_getmonotonic_ms(&now);
+-		if (now > restyle_deadline) {
++		/* half as long again as a rebuild where what is left is not
++		 * known */
++		if (now > restyle_deadline || (restyle_est <= restyle_done &&
++				now - restyle_began > restyle_cap +
++				restyle_cap / 2)) {
+ 			restyle_why = "longer than building the page again "
+ 					"took";
+ 			return BOX_RESTYLE_LAYOUT;
+ 		}
+-		/* what is left at the rate so far would take it past the
+-		 * deadline: CNN's batches in build 975's log restyled for
++		/* what is left at the rate so far would take longer than a
++		 * rebuild: CNN's batches in build 975's log restyled for
+ 		 * about a second each, as long as a rebuild, before the
+ 		 * page was built again all the same (VitaSurf) */
+ 		if (restyle_est > restyle_done && restyle_done >= 256 &&
+-				restyle_deadline > now &&
+ 				/* a rate over half the time: the first
+ 				 * elements of a kind cost several times what
+ 				 * the rest do, before their styles are
+ 				 * shared */
+ 				(now - restyle_sel_began) * 2 >=
+-				restyle_deadline - restyle_began &&
++				restyle_cap &&
+ 				(now - restyle_sel_began) *
+ 				(restyle_est - restyle_done) /
+-				restyle_done > restyle_deadline - now) {
++				restyle_done > restyle_cap) {
+ 			restyle_why = "longer than building the page again "
+ 					"takes, from the rate so far";
+ 			return BOX_RESTYLE_LAYOUT;
+diff --git a/content/handlers/html/box_construct.h b/content/handlers/html/box_construct.h
+index f4ad100..de2e913 100644
+--- a/content/handlers/html/box_construct.h
++++ b/content/handlers/html/box_construct.h
+@@ -286,12 +286,13 @@ enum box_restyle box_restyle(struct html_content *c, struct dom_node *n,
+ 		bool subtree, unsigned *budget);
+ 
+ /**
+- * When a restyle in place stops being worth it (VitaSurf): past this
+- * monotonic time box_restyle gives up as at the end of its budget, so a
+- * batch that would cost more than building the page again does not run
+- * on to its budget first. 0 for none.
++ * When a restyle in place stops being worth it (VitaSurf): when what is
++ * left of it, at the rate so far, would take longer than building the page
++ * again, \a cap ms, whatever has been spent on it by then, and at twice that
++ * in any case. box_restyle then gives up as at the end of its budget. A cap
++ * of 0 is none.
+  */
+-void box_restyle_deadline(uint64_t ms);
++void box_restyle_deadline(uint64_t began, unsigned cap);
+ 
+ /**
+  * How many elements a restyle in place under a deadline will select at
+diff --git a/content/handlers/html/html.c b/content/handlers/html/html.c
+index f97119e..d5f2848 100644
+--- a/content/handlers/html/html.c
++++ b/content/handlers/html/html.c
+@@ -9418,6 +9418,82 @@ static bool html_subtree_has_iframe(dom_node *n)
+ 	return html_subtree_has_tag(n, "IFRAME");
+ }
+ 
++/**
++ * New content, or another attribute, in a graphic that is not drawn
++ * (VitaSurf): it makes no boxes, and shows only in the drawn ones that name
++ * something outside themselves, which are made again alone. A page's hidden
++ * store of icons is one, and ebay.com's was filled as its icons were first
++ * shown, the page built again for each, 1.3 s on the Vita.
++ *
++ * \param n      what changed, an element or a text, or what was put into
++ * \param child  what was put in or taken out, or NULL
++ * \return   false if it is in no graphic, or in one that has a box
++ */
++static bool html_svg_undrawn(html_content *c, dom_node *n, dom_node *child)
++{
++	/* what a drawn graphic names in a url(), from a sheet as well as in
++	 * its own markup; the rest it can only <use> */
++	static const char *const paints[] = { "linearGradient",
++		"radialGradient", "pattern", "clipPath", "mask", "filter",
++		"marker",
++	};
++	struct content_html_object *o;
++	dom_node_type type = DOM_ELEMENT_NODE;
++	dom_node *at, *up = NULL;
++	bool boxed = false, all = false, outer = c->svg_stale_outer;
++	size_t i;
++
++	if (dom_node_get_node_type(n, &type) != DOM_NO_ERR)
++		return false;
++	at = type == DOM_ELEMENT_NODE ? dom_node_ref(n) : NULL;
++	if (at == NULL && dom_node_get_parent_node(n, &at) != DOM_NO_ERR)
++		at = NULL;
++	if (at == NULL || !html_node_is_svg(at)) {
++		if (at != NULL)
++			dom_node_unref(at);
++		return false;
++	}
++	for (i = 0; i < sizeof(paints) / sizeof(paints[0]) && !all; i++)
++		all = html_subtree_has_tag(at, paints[i]) || (child != NULL &&
++				html_subtree_has_tag(child, paints[i]));
++	/* up to the outermost <svg>, and what of a paint it is inside */
++	while (at != NULL && html_node_is_svg(at) && !boxed) {
++		dom_string *name = NULL;
++
++		boxed = box_for_node(at) != NULL;
++		if (!all && dom_node_get_node_name(at, &name) == DOM_NO_ERR &&
++				name != NULL) {
++			for (i = 0; i < sizeof(paints) / sizeof(paints[0]) &&
++					!all; i++)
++				all = strcasecmp(dom_string_data(name),
++						paints[i]) == 0;
++			dom_string_unref(name);
++		}
++		up = NULL;
++		if (dom_node_get_parent_node(at, &up) != DOM_NO_ERR)
++			up = NULL;
++		dom_node_unref(at);
++		at = up;
++	}
++	if (at != NULL)
++		dom_node_unref(at);
++	if (boxed)
++		return false;
++
++	for (o = c->object_list; o != NULL; o = o->next) {
++		if (o->box == NULL || o->background || o->mask ||
++				o->box->node == NULL ||
++				(o->box->flags & IS_REPLACED) == 0 ||
++				!html_node_is_svg(o->box->node))
++			continue;
++		if (all || html_subtree_has_tag(o->box->node, "use"))
++			html_svg_note(c, o->box->node);
++	}
++	/* none of those has another size for it */
++	c->svg_stale_outer = outer;
++	return true;
++}
++
+ /** Whether a node is an HTML element of a name. */
+ static bool html_node_is(dom_node *n, const char *tag)
+ {
+@@ -9705,7 +9781,7 @@ static bool html_restyle_attrs_batch(html_content *c,
+ 	 * build 936's log before its budget ran out and the page was
+ 	 * built again, in 2.7 s: an element selected again alone costs
+ 	 * some four times what a rebuild pays for it (VitaSurf) */
+-	box_restyle_deadline(max_ms != 0 ? t_start + max_ms : 0);
++	box_restyle_deadline(t_start, max_ms);
+ 
+ #define ATTR_WHY(...) snprintf(why, why_len, __VA_ARGS__)
+ 
+@@ -9757,20 +9833,24 @@ static bool html_restyle_attrs_batch(html_content *c,
+ 			uint64_t t_now;
+ 
+ 			nsu_getmonotonic_ms(&t_now);
+-			if (t_now > t_start + max_ms) {
+-				ATTR_WHY("past %u ms, what building the page "
+-						"again took, at change %u of %u",
+-						max_ms, i, n);
++			if (t_now > t_start + (uint64_t) max_ms * 2) {
++				ATTR_WHY("past twice the %u ms building the "
++						"page again took, at change "
++						"%u of %u", max_ms, i, n);
+ 				res = BOX_RESTYLE_LAYOUT;
+ 				break;
+ 			}
+-			/* and at the rate of those done, once half the time
+-			 * is gone: youtube.com's batches were given up 250 ms
+-			 * in, seven in a load, at change 10 of 72 or 29 of 91
+-			 * (VitaSurf) */
+-			if (i >= 4 && (t_now - t_start) * 2 >= max_ms &&
++			/* once half the time a rebuild takes is gone, where
++			 * what is left would take longer than one at the
++			 * rate of those done: youtube.com's batches were
++			 * given up 250 ms in, seven in a load, at change 10
++			 * of 72 or 29 of 91. What is spent is spent:
++			 * weather.com's page was built again, 1.3 s, for the
++			 * last of 95 changes (VitaSurf) */
++			if ((t_now - t_start) * 2 >= max_ms &&
++					(i >= 4 || t_now > t_start + max_ms) &&
+ 					(t_now - t_start) * (n - i) / i >
+-					(t_start + max_ms - t_now) * 2) {
++					max_ms) {
+ 				ATTR_WHY("longer than the %u ms building the "
+ 						"page again took, from the "
+ 						"rate at change %u of %u",
+@@ -9794,6 +9874,10 @@ static bool html_restyle_attrs_batch(html_content *c,
+ 				keep_abs = was_abs;
+ 				goto content_done;
+ 			}
++			if (html_svg_undrawn(c, ch->node, ch->child)) {
++				keep_abs = was_abs;
++				goto content_done;
++			}
+ 			/* a letter alone in an mi is in italics, which its
+ 			 * style says by its text (VitaSurf) */
+ 			r = html_math_restyle_text(c, ch->node, &budget);
+@@ -10521,6 +10605,11 @@ content_done:
+ 				(box == NULL || html_svg_attr_paints(name))) {
+ 			html_svg_note(c, ch->node);
+ 			special = false;
++		} else if (html_node_is_svg(ch->node) &&
++				!html_svg_attr_quiet(name) &&
++				strcasecmp(name, "slot") != 0 &&
++				html_svg_undrawn(c, ch->node, NULL)) {
++			special = false;
+ 		} else if ((html_node_is_svg(ch->node) &&
+ 				!html_svg_attr_quiet(name)) ||
+ 				strcasecmp(name, "slot") == 0 ||
+@@ -10835,7 +10924,7 @@ content_done:
+ 				html_reflow_ms_last : 0,
+ 				(unsigned) (t_built - t_start),
+ 				(unsigned) (t_settled - t_built), why, why_len);
+-	box_restyle_deadline(0);
++	box_restyle_deadline(0, 0);
+ 	free(has_cache.hk);
+ 	*result = (int) res;
+ 	return true;

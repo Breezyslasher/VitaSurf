@@ -22,6 +22,7 @@ Object.getOwnPropertyNames(from.svg).forEach(function(n){
 function MathMLElement(){ throw new TypeError("Failed to construct 'MathMLElement': Illegal constructor"); }
 Object.defineProperty(proto, Symbol.toStringTag, { value: 'MathMLElement', configurable: true });
 MathMLElement.prototype = proto;
+Object.defineProperty(proto, 'constructor', { value: MathMLElement, writable: true, configurable: true });
 window.MathMLElement = MathMLElement;
 NV.__vitaMathProto = proto;
 })();

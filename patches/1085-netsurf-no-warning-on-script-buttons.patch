@@ -1,0 +1,16 @@
+diff --git a/content/handlers/html/interaction.c b/content/handlers/html/interaction.c
+index d58ef75..43afd85 100644
+--- a/content/handlers/html/interaction.c
++++ b/content/handlers/html/interaction.c
+@@ -1179,8 +1179,9 @@ gadget_mouse_action(html_content *html,
+ 		break;
+ 
+ 	case GADGET_BUTTON:
+-		/* This gadget cannot be activated */
+-		mas->result.status = messages_get("FormButton");
++		/* its click is its page's script's, and works: that it could
++		 * not be activated was said of every such button, "Next" of
++		 * Google's sign-in among them (VitaSurf) */
+ 		break;
+ 
+ 	case GADGET_RANGE:

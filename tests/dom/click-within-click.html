@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<title>click() of an element whose click() is under way</title>
+<!-- The HTML standard's click in progress flag: the second does nothing. A
+     button of Google's sign-in, whose handler clicks the link in it and hears
+     that click as well, went round until the stack ended. Counts are Chrome's. -->
+<div id=w><a id=a href="#x"><span id=s>go</span></a></div><button id=b>b</button><button id=c>c</button>
+<script>
+var n = 0, tests = 0;
+function is( what, got, want ) { console.log( ( got === want ? 'PASS ' : 'FAIL ' ) + what + ( got === want ? '' : ': ' + got + ', not ' + want ) ); n = 0; }
+w.onclick = function () { n++; if ( n < 50 ) a.click(); };
+a.click(); is( 'a link clicked by what is around it', n, 1 );
+b.onclick = function () { n++; if ( n < 50 ) b.click(); };
+b.click(); is( 'a button by itself', n, 1 );
+b.click(); is( 'and again once it is over', n, 1 );
+s.dispatchEvent( new MouseEvent( 'click', { bubbles: true } ) ); is( 'a click the page sends its child, then the link', n, 2 );
+b.onclick = function () { n++; if ( n < 50 ) c.click(); };
+c.onclick = function () { n++; if ( n < 50 ) b.click(); };
+b.click(); is( 'two that click each other', n, 2 );
+b.onclick = function () { n++; throw 1; };
+addEventListener( 'error', function ( e ) { e.preventDefault(); } );
+b.click(); b.click(); is( 'one whose handler throws', n, 2 );
+is( 'what it returns', b.click(), undefined );
+</script>

@@ -504,6 +504,37 @@ var left = ['/lie-offset/v.mp4', '/lie-near/v.mp4', '/lie-size/v.mp4'];
   v.muted = true; v.src = src; v.load();
 })();
 </script>"""
+PAGES['/clock'] = COMMON + r"""<video id=v src="/v.mp4" muted autoplay></video>
+<script>
+// a script that holds the page while a video plays: currentTime stays as it is
+// for that script, and what comes after it is told the time now: its promise
+// jobs, each later one, and the next script, though it was asked for before
+var v = document.getElementById('v'), ch = new MessageChannel(), was, held;
+function hold(ms) { for (var x = performance.now(); performance.now() - x < ms;); }
+v.addEventListener('timeupdate', function first() {
+  if (v.currentTime < 0.4) return;
+  v.removeEventListener('timeupdate', first);
+  ch.port2.postMessage(0);
+});
+ch.port1.onmessage = function () {
+  ch.port1.onmessage = function () {
+    near('the next script', v.currentTime - was, 1.8, 0.35);
+    console.log('media: done');
+  };
+  ch.port2.postMessage(0);
+  was = v.currentTime;
+  hold(600);
+  held = v.currentTime;
+  t('one time for one script', held, was);
+  Promise.resolve().then(function () {
+    near('a promise job after it', v.currentTime - was, 0.6, 0.25);
+    hold(600);
+  }).then(function () {
+    near('and one after that', v.currentTime - was, 1.2, 0.3);
+    hold(600);
+  });
+};
+</script>"""
 PAGES['/close-in-events'] = COMMON + r"""<video id=a src="/v.mp4" muted autoplay></video>
 <video id=b src="/v.mp4" muted autoplay></video>
 <video id=c src="/v.mp4" muted autoplay></video>

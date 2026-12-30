@@ -33,24 +33,44 @@ if(typeof load!=='function')return;
 /* QuickJS's property flags: configurable 1, writable 2, enumerable 4 */
 var CW=3,CWE=7;
 var canLazy=typeof lazy==='function'&&typeof isLazy==='function';
+/* the functions of an object that is no interface's made what a browser's
+   are, as interfaces.js has the interfaces' made: no prototype, not
+   constructors, named for what holds them */
+var members=NV.__vitaMembers;
+function shown(o,k,v){if(k in o)Object.defineProperty(o,k,{enumerable:v});}
+/* Intl is itself a namespace object, out of a for-in over the window */
+if(I){
+ Object.defineProperty(W,'Intl',{enumerable:false});
+ Object.defineProperty(I,Symbol.toStringTag,{configurable:true,value:'Intl'});}
 /* each unit: whether it has what it needs, and what it installs, with
-   the attributes it leaves them with */
+   the attributes it leaves them with, and what is done when it has run */
 var UNITS={};
 var KEYS=['index','aliases','k:meta','g:meta','l:und','dt:index','tz:index'];
 UNITS.intl={lazy:!!I&&!!N&&typeof N.has==='function'&&
  KEYS.every(function(k){return N.has(k);}),props:function(){
  var p=[
-  [I,'Collator',CWE],[I,'DateTimeFormat',CWE],[I,'DisplayNames',CWE],
-  [I,'ListFormat',CWE],[I,'Locale',CWE],[I,'NumberFormat',CWE],
-  [I,'PluralRules',CWE],[I,'RelativeTimeFormat',CWE],[I,'Segmenter',CWE],
-  [I,'getCanonicalLocales',CWE],[I,'supportedValuesOf',CW],
-  [I,'DurationFormat',CWE],
+  [I,'Collator',CW],[I,'DateTimeFormat',CW],[I,'DisplayNames',CW],
+  [I,'ListFormat',CW],[I,'Locale',CW],[I,'NumberFormat',CW],
+  [I,'PluralRules',CW],[I,'RelativeTimeFormat',CW],[I,'Segmenter',CW],
+  [I,'getCanonicalLocales',CW],[I,'supportedValuesOf',CW],
+  [I,'DurationFormat',CW],
   [Date.prototype,'toLocaleString',CW],[Date.prototype,'toLocaleDateString',CW],
   [Date.prototype,'toLocaleTimeString',CW],
   [Number.prototype,'toLocaleString',CW],
   [String.prototype,'localeCompare',CW]];
  if(typeof BigInt==='function')p.push([BigInt.prototype,'toLocaleString',CW]);
- return p;}};
+ return p;},done:function(){
+ var L={supportedLocalesOf:1};
+ ['Collator','DateTimeFormat','DisplayNames','ListFormat','Locale','NumberFormat',
+  'PluralRules','RelativeTimeFormat','Segmenter','DurationFormat'].forEach(function(n){
+  if(typeof I[n]!=='function')return;
+  shown(I,n,false);members(I[n],L);members(I[n].prototype);});
+ [['DisplayNames',2],['Locale',1]].forEach(function(n){
+  if(typeof I[n[0]]==='function')Object.defineProperty(I[n[0]],'length',{value:n[1]});});
+ shown(I,'getCanonicalLocales',false);members(I,null,true);
+ members(Date.prototype,{toLocaleString:0,toLocaleDateString:0,toLocaleTimeString:0});
+ members(Number.prototype);
+ if(typeof BigInt==='function')members(BigInt.prototype);}};
 /* the interfaces end writable, configurable and not enumerable, as
    interfaces.js leaves every interface */
 function onWindow(names,flags){
@@ -73,7 +93,12 @@ UNITS.cache={lazy:!!NV.__vitaCacheNeeds,props:function(){
  return onWindow(['CacheStorage','Cache'],CW)
   .concat(onWindow(['caches'],CWE));}};
 UNITS.wasm={lazy:!!NV.__vitaWasm,props:function(){
- return onWindow(['WebAssembly'],CW);}};
+ return onWindow(['WebAssembly'],CW);},done:function(){
+ var A=W.WebAssembly;
+ if(!A)return;
+ members(A,null,true);
+ ['Module','Instance','Memory','Table','Global'].forEach(function(n){
+  if(typeof A[n]==='function'){members(A[n]);members(A[n].prototype);}});}};
 UNITS.webaudio={lazy:!!NV.__vitaWaNew,props:function(){
  return onWindow(['BaseAudioContext','AudioContext','OfflineAudioContext',
   'AudioNode','AudioScheduledSourceNode','AudioDestinationNode','AudioParam',
@@ -144,16 +169,21 @@ function run(name,reason){
  try{load(name,reason,NV);}
  finally{
   u.state=2;
+  if(u.done)u.done();
   if(typeof NV.__vitaShapeLater==='function')NV.__vitaShapeLater();
   if(typeof NV.__vitaKeepReal==='function')
    NV.__vitaKeepReal(u.props().filter(function(p){return p[0]===W;})
-    .map(function(p){return p[1];}));}}
+    .map(function(p){return p[1];}));
+  /* a worker's global, which has not all a unit makes (prelude.js) */
+  if(NV.__vitaUnitRun)NV.__vitaUnitRun();}}
 Object.defineProperty(NV,'__vitaRunUnit',{value:run});
 /* navigator's member is an accessor on its prototype (singletons.js) */
 /* what of a device a page may ask for, its unit run as one is read */
 function device(o,k,replaced){
  var g={};
  g['get '+k]=function(){
+  /* one of a navigator is not one of an object made from it */
+  if(o===W.navigator&&this!==o)throw new TypeError('Illegal invocation');
   if(!NV.__vitaDevices)run('devices',k);
   return NV.__vitaDevices[k];};
  Object.defineProperty(o,k,{configurable:true,enumerable:true,get:g['get '+k],

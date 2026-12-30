@@ -1,0 +1,81 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Which interface has each member</title>
+<!-- What a script that lists an interface's members finds: each where WebIDL
+     puts it and nowhere else. Every answer here is both Chrome's and
+     Firefox's. -->
+<body><p id="p" class="c">text</p><select id="s"><option>a<option>b</select>
+<script>
+var pass=0,fail=0;
+function is(n,got,want){
+ got=JSON.stringify(got);want=JSON.stringify(want);
+ if(got===want)pass++;else{fail++;console.log('FAIL '+n+': '+got+', not '+want);}}
+function own(I,list){return list.split(' ').filter(function(k){
+ return Object.prototype.hasOwnProperty.call(window[I].prototype,k);});}
+function threw(f){try{f();return 'no';}catch(e){return e.name;}}
+var NODE='nodeType nodeName baseURI parentNode parentElement firstChild lastChild nextSibling '+
+ 'previousSibling childNodes nodeValue textContent ownerDocument isConnected contains cloneNode '+
+ 'appendChild insertBefore removeChild replaceChild compareDocumentPosition hasChildNodes normalize '+
+ 'isEqualNode isSameNode lookupPrefix lookupNamespaceURI isDefaultNamespace getRootNode';
+is('Node has them',own('Node',NODE).length,NODE.split(' ').length);
+is('Document does not',own('Document',NODE),[]);
+is('Attr does not',own('Attr',NODE),[]);
+is('Element does not',own('Element',NODE),[]);
+is('Event.isTrusted',own('Event','isTrusted type'),['type']);
+is('an event\'s own',Object.getOwnPropertyNames(new Event('x')),['isTrusted']);
+is('HTMLElement',own('HTMLElement','onpagereveal onpageswap commandFor scrollParent ownerSVGElement viewportElement customElementRegistry shadowRootSlotAssignment ongamepadconnected title'),['title']);
+is('HTMLBodyElement',own('HTMLBodyElement','ongamepadconnected ongamepaddisconnected'),['ongamepadconnected','ongamepaddisconnected']);
+is('SVGElement',own('SVGElement','ownerSVGElement viewportElement'),['ownerSVGElement','viewportElement']);
+is('Element',own('Element','customElementRegistry ariaNotify ariaLabelledByElements ariaActiveDescendantElement').length,4);
+is('HTMLScriptElement',own('HTMLScriptElement','textContent innerText'),['textContent','innerText']);
+is('hasInstance',['Document','HTMLDocument','XMLDocument'].filter(function(n){
+ return Object.prototype.hasOwnProperty.call(window[n],Symbol.hasInstance);}),[]);
+/* an attribute node, by Node's own members */
+(function(){
+ var a=document.getElementById('p').attributes[0],N=Node.prototype;
+ function g(k){return Object.getOwnPropertyDescriptor(N,k).get.call(a);}
+ is('attr',[g('nodeType'),g('nodeName'),g('nodeValue'),g('textContent'),g('parentNode'),g('firstChild'),
+  g('childNodes').length,g('ownerDocument')===document,g('isConnected'),g('baseURI')===document.baseURI],
+  [2,'id','p','p',null,null,0,true,false,true]);
+ is('attr itself',[a.nodeType,a.nodeName,a.nodeValue,a.constructor===Attr,Attr.length],[2,'id','p',true,0]);
+ is('attr clone',[N.cloneNode.call(a).name,N.cloneNode.call(a).value],['id','p']);
+ is('attr takes no child',threw(function(){N.appendChild.call(a,document.createElement('b'));}),'HierarchyRequestError');
+ Object.getOwnPropertyDescriptor(N,'nodeValue').set.call(a,'q');
+ is('attr set',[!!document.getElementById('q'),a.value],[true,'q']);
+ is('no node',[threw(function(){Object.getOwnPropertyDescriptor(N,'nodeType').get.call({});}),
+  threw(function(){Object.getOwnPropertyDescriptor(N,'nodeType').get.call(Object.create(Attr.prototype));})],['TypeError','TypeError']);})();
+/* a list's length is its interface's */
+(function(){
+ var l=document.querySelectorAll('p'),v;
+ is('list',[l.length,Object.getOwnPropertyNames(l),l.hasOwnProperty('length'),'length' in l,Object.keys(l)],[1,['0'],false,true,['0']]);
+ is('list getter',Object.getOwnPropertyDescriptor(NodeList.prototype,'length').get.call(l),1);
+ l.length=7;is('list length stays',l.length,1);
+ is('strict',threw(function(){'use strict';l.length=7;}),'TypeError');
+ is('arguments',(function(){return [arguments.length,Object.getOwnPropertyNames(arguments)];})(1),[1,['0','length','callee']]);})();
+is('lengths',['CSSRuleList','DOMStringList','FileList','HTMLAllCollection','NodeList','HTMLCollection','StyleSheetList'].map(function(n){
+ var d=Object.getOwnPropertyDescriptor(window[n].prototype,'length');return [!!d&&!!d.get,threw(function(){window[n].prototype.length;})];}),
+ [[true,'TypeError'],[true,'TypeError'],[true,'TypeError'],[true,'TypeError'],[true,'TypeError'],[true,'TypeError'],[true,'TypeError']]);
+is('iterators',['CSSKeyframesRule','DataTransferItemList','FileList','HTMLAllCollection','HTMLFormControlsCollection','HTMLOptionsCollection',
+ 'HTMLSelectElement','MediaList','Plugin','RadioNodeList','SVGLengthList','SVGNumberList','SVGPointList','SVGStringList','SVGTransformList'].filter(function(n){
+ return window[n].prototype[Symbol.iterator]!==Array.prototype.values||!Object.prototype.hasOwnProperty.call(window[n].prototype,Symbol.iterator);}),[]);
+is('a select is iterated',Array.from(document.getElementById('s')).map(function(o){return o.text;}),['a','b']);
+is('document.all',[document.all instanceof HTMLAllCollection,document.all.item(0).tagName,Object.prototype.toString.call(document.all)],[true,'HTML','[object HTMLAllCollection]']);
+/* a subclass's own factory */
+is('statics',[DOMMatrix.fromMatrix({a:2}) instanceof DOMMatrix,DOMMatrixReadOnly.fromMatrix({}) instanceof DOMMatrix,
+ DOMPoint.fromPoint({x:1}) instanceof DOMPoint,DOMRect.fromRect({x:1}) instanceof DOMRect,
+ DOMMatrix.fromFloat32Array(new Float32Array(6)) instanceof DOMMatrix],[true,false,true,true,true]);
+/* what a page may assign to */
+is('setters',['fullscreenEnabled','fullscreen','fullscreenElement','rootElement','pointerLockElement'].map(function(k){
+ return !!Object.getOwnPropertyDescriptor(Document.prototype,k).set;}),[true,true,true,false,false]);
+/* the elements ARIA's attributes name */
+(function(){
+ var p=document.querySelector('p'),b=document.createElement('b');
+ is('aria none',p.ariaLabelledByElements,null);
+ p.setAttribute('aria-labelledby','s nothing q');
+ is('aria ids',p.ariaLabelledByElements.map(function(e){return e.id;}),['s','q']);
+ p.after(b);p.ariaLabelledByElements=[b];
+ is('aria set',[p.getAttribute('aria-labelledby'),p.ariaLabelledByElements[0]===b],['',true]);
+ p.ariaLabelledByElements=null;is('aria gone',p.hasAttribute('aria-labelledby'),false);
+ is('aria wrong',threw(function(){p.ariaActiveDescendantElement='x';}),'TypeError');})();
+console.log((fail?'FAIL ':'PASS ')+pass+' cases'+(fail?', '+fail+' failed':''));
+</script>

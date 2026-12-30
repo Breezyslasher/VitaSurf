@@ -1,0 +1,74 @@
+diff --git a/content/handlers/html/object.c b/content/handlers/html/object.c
+index 978dd96..2246c0d 100644
+--- a/content/handlers/html/object.c
++++ b/content/handlers/html/object.c
+@@ -441,7 +441,7 @@ const struct html_loose_image *html_loose_image(dom_node *img)
+ }
+ 
+ /* exported interface documented in html/object.h */
+-void html_loose_image_ask(html_content *c, dom_node *img)
++void html_loose_image_ask(html_content *c, dom_node *img, bool given)
+ {
+ 	struct html_loose_image *l;
+ 	void *old = NULL;
+@@ -451,8 +451,10 @@ void html_loose_image_ask(html_content *c, dom_node *img)
+ 			&loose_key) != DOM_NO_ERR))
+ 		return;
+ 	l = (struct html_loose_image *) html_loose_image(img);
+-	if (l != NULL && l->state == LOOSE_QUEUED && l->c == c)
++	if (l != NULL && l->state == LOOSE_QUEUED && l->c == c) {
++		l->given |= given;
+ 		return;
++	}
+ 	if (l != NULL)
+ 		loose_drop(l);
+ 	l = calloc(1, sizeof(*l));
+@@ -461,6 +463,7 @@ void html_loose_image_ask(html_content *c, dom_node *img)
+ 	l->c = c;
+ 	l->node = dom_node_ref(img);
+ 	l->state = LOOSE_QUEUED;
++	l->given = given;
+ 	if (dom_node_set_user_data(img, loose_key, l, loose_user_data,
+ 			&old) != DOM_NO_ERR) {
+ 		dom_node_unref(img);
+@@ -660,7 +663,15 @@ bool html_loose_images_run(html_content *c, bool laid_out)
+ 		}
+ 		if (html_image_source(c, l->node, &url) != NSERROR_OK ||
+ 				url == NULL) {
+-			loose_drop(l);
++			bool has = false;
++
++			/* a src that names nothing is an error */
++			if (l->given && dom_element_has_attribute(l->node,
++					corestring_dom_src, &has) ==
++					DOM_NO_ERR && has)
++				loose_end(l, false);
++			else
++				loose_drop(l);
+ 			continue;
+ 		}
+ 		child.charset = html_get_encoding(c);
+diff --git a/content/handlers/html/object.h b/content/handlers/html/object.h
+index 6911b2e..0bc524d 100644
+--- a/content/handlers/html/object.h
++++ b/content/handlers/html/object.h
+@@ -106,13 +106,18 @@ struct html_loose_image {
+ 		LOOSE_FAILED
+ 	} state;
+ 	int width, height;	/**< natural, once done */
++	bool given;		/**< its source was given by script */
+ };
+ 
+ /**
+  * An image's source was given, or something waits for its events: have it
+  * fetched by the next html_loose_images_run if it has no box by then.
++ *
++ * \param given  its source was given just now: one that names nothing is an
++ *               error, which it is told of
+  */
+-void html_loose_image_ask(struct html_content *c, struct dom_node *img);
++void html_loose_image_ask(struct html_content *c, struct dom_node *img,
++		bool given);
+ 
+ /** What is known of an image with no box, or NULL. */
+ const struct html_loose_image *html_loose_image(struct dom_node *img);

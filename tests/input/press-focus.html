@@ -1,0 +1,12 @@
+<!doctype html><title>What a press focuses</title>
+<style>body{margin:0}button,input,p{position:absolute;margin:0;width:100px;height:40px}</style>
+<button id=a style="left:0;top:0">a</button><button id=b style="left:0;top:50px">b</button>
+<input id=c style="left:0;top:100px"><p id=d style="left:0;top:150px">d</p><button id=e style="left:0;top:200px"><i id=f>e</i></button>
+<script>
+var L = [];
+for (var t of ['pointerdown', 'mousedown', 'focus', 'blur', 'mouseup', 'click', 'input', 'selectionchange'])
+  addEventListener(t, e => L.push(e.type + ':' + (e.target.id || 'document')), true);
+document.getElementById('b').onmousedown = e => e.preventDefault();
+document.getElementById('e').onpointerdown = e => e.preventDefault();
+function told(name) { console.log('press ' + name + ': ' + L.join(' ') + ' | ' + (document.activeElement.id || 'body')); L = []; }
+</script>

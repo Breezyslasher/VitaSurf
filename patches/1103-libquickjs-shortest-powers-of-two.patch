@@ -1,0 +1,44 @@
+diff --git a/dtoa.c b/dtoa.c
+index a89e824..7fb55a4 100644
+--- a/dtoa.c
++++ b/dtoa.c
+@@ -1182,7 +1182,8 @@ int js_dtoa(char *buf, double d, int radix, int n_digits, int flags,
+     
+     if (fmt == JS_DTOA_FORMAT_FREE) {
+         int P_max, E0, e1, E_found, P_found;
+-        uint64_t m1, mant_found, mant, mant_max1;
++        uint64_t m1, mant_found, mant, mant_max1, mant0;
++        int P0;
+         /* P_max is guarranteed to work by construction */
+         P_max = dtoa_max_digits_table[radix - 2];
+         E0 = E;
+@@ -1204,6 +1205,9 @@ int js_dtoa(char *buf, double d, int radix, int n_digits, int flags,
+                     break;
+                 E++; /* at most one iteration is possible */
+             }
++            mant0 = mant;
++            P0 = P;
++        next_above:
+             /* remove useless trailing zero digits */
+             while ((mant % radix) == 0) {
+                 mant /= radix;
+@@ -1226,6 +1230,19 @@ int js_dtoa(char *buf, double d, int radix, int n_digits, int flags,
+                 if (P == 1)
+                     break;
+                 P--; /* try lower exponent */
++            } else if (m == (uint64_t)1 << 52 && mant0 != 0) {
++                /* the numbers below a power of two are twice as close as
++                   those above it, so where the nearest of P digits is
++                   below it and another number's, the next above may still
++                   be its own: 2^-24 is 5.960464477539063e-8 (VitaSurf) */
++                mant = mant0 + 1;
++                mant0 = 0;
++                P = P0;
++                if (mant == mant_max1) {
++                    mant /= radix;
++                    E++;
++                }
++                goto next_above;
+             } else {
+                 break;
+             }

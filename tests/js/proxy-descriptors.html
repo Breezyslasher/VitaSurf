@@ -1,0 +1,26 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>What a proxy says a property is</title>
+<script>
+var pass=0,fail=0;
+function is(n,got,want){
+ got=JSON.stringify(got);want=JSON.stringify(want);
+ if(got===want)pass++;else{fail++;console.log('FAIL '+n+': '+got+', not '+want);}}
+function g(){return 5;}function s(v){}
+function desc(d,target){return Object.getOwnPropertyDescriptor(new Proxy(target||{},{getOwnPropertyDescriptor:function(){return d;}}),'x');}
+var d=desc({get:g,set:s,configurable:true});
+is('accessor',[d.get===g,d.set===s,'value' in d,'writable' in d,d.enumerable,d.configurable],[true,true,false,false,false,true]);
+d=desc({get:g,configurable:true,enumerable:true});
+is('getter',[d.get===g,d.set===undefined,'set' in d,'value' in d,d.enumerable],[true,true,true,false,true]);
+d=desc({set:s,configurable:true});
+is('setter',['get' in d,d.get===undefined,d.set===s],[true,true,true]);
+d=desc({value:3,configurable:true,writable:true});
+is('value',[d.value,d.writable,'get' in d],[3,true,false]);
+d=desc({configurable:true});
+is('nothing',['value' in d,d.value===undefined,d.writable],[true,true,false]);
+is('all',Object.keys(Object.getOwnPropertyDescriptors(new Proxy({a:1},{getOwnPropertyDescriptor:function(){return {get:g,configurable:true};}})).a),['get','set','enumerable','configurable']);
+var o={};Object.defineProperty(o,'x',{get:g,configurable:false});
+d=desc({get:g,configurable:false},o);is('fixed',[d.get===g,d.configurable],[true,false]);
+is('Reflect',Reflect.getOwnPropertyDescriptor(new Proxy({},{getOwnPropertyDescriptor:function(){return {get:g,configurable:true};}}),'x').get===g,true);
+console.log((fail?'FAIL ':'PASS ')+pass+' cases'+(fail?', '+fail+' failed':''));
+</script>

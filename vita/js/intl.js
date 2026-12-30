@@ -613,10 +613,12 @@ NV.__vitaIntlDate = function (W, N, C, X, P, Z, K, R) {
 	function defaultZone() {
 		if (DEFAULT_ZONE)
 			return DEFAULT_ZONE;
-		/* the zone Date works in: the Vita's clock runs on UTC */
-		var off = -new Date().getTimezoneOffset(), name;
+		/* the zone Date works in (timezone.c), or what is known of it */
+		var off = -new Date().getTimezoneOffset(), name = N.zone();
 
-		if (off === 0) {
+		if (name) {
+			/* as the system says */
+		} else if (off === 0) {
 			name = 'UTC';
 		} else if (off % 60 === 0 && Math.abs(off) <= 14 * 60) {
 			name = 'Etc/GMT' + (off > 0 ? '-' : '+') + Math.abs(off / 60);

@@ -1,0 +1,174 @@
+diff --git a/quickjs.c b/quickjs.c
+index adea640..bd35f1c 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -9272,7 +9272,10 @@ static void build_backtrace(JSContext *ctx, JSValueConst error_val,
+             goto done;
+         if (filename) {
+             i++;
+-            dbuf_putstr(&dbuf, "    at ");
++            /* eval's code, whose name is more than an address */
++            bool of_eval = !strncmp(filename, "eval at ", 8);
++
++            dbuf_putstr(&dbuf, of_eval ? "    at <eval> (" : "    at ");
+             dbuf_putstr(&dbuf, filename);
+             if (line_num != -1) {
+                 dbuf_putc(&dbuf, ':');
+@@ -9280,7 +9283,7 @@ static void build_backtrace(JSContext *ctx, JSValueConst error_val,
+                 dbuf_putc(&dbuf, ':');
+                 bt_put_int(&dbuf, col_num);
+             }
+-            dbuf_putc(&dbuf, '\n');
++            dbuf_putstr(&dbuf, of_eval ? ")\n" : "\n");
+         }
+     }
+ 
+@@ -45230,9 +45233,123 @@ void JS_SetEvalCodeOf(JSContext *ctx, JSEvalCodeOf *code_of)
+     ctx->eval_code_of = code_of;
+ }
+ 
++/* VitaSurf: see quickjs.h. A comment's among the last lines, each after it
++   a comment of the kind too, so nothing is read of a script without one but
++   its last line, or its last 4 KB */
++bool JS_GetSourceURL(const char *src, size_t len, char *buf, size_t size)
++{
++    static const char key[] = "# sourceURL=";
++    size_t start, i, end, n;
++    int lines;
++
++    for (lines = 0; lines < 4; lines++) {
++        while (len > 0 && (src[len - 1] == '\n' || src[len - 1] == '\r' ||
++                           src[len - 1] == ' ' || src[len - 1] == '\t'))
++            len--;
++        for (start = len; start > 0 && len - start < 4096 &&
++             src[start - 1] != '\n' && src[start - 1] != '\r'; start--)
++            continue;
++        for (i = start; i + 2 + countof(key) - 1 < len; i++) {
++            if (src[i] != '/' || src[i + 1] != '/' ||
++                (src[i + 2] != '#' && src[i + 2] != '@') ||
++                memcmp(src + i + 3, key + 1, countof(key) - 2))
++                continue;
++            i += 2 + countof(key) - 1;
++            for (end = i; end < len && src[end] != ' ' && src[end] != '\t' &&
++                 src[end] != '"' && src[end] != '\''; end++)
++                continue;
++            n = end - i;
++            if (end != len || n == 0 || n >= size)
++                return false;
++            memcpy(buf, src + i, n);
++            buf[n] = '\0';
++            return true;
++        }
++        /* a line that is only another such comment, a source map's say */
++        for (i = start; i < len && (src[i] == ' ' || src[i] == '\t'); i++)
++            continue;
++        if ((len - i < 3 || src[i] != '/' || src[i + 1] != '/' ||
++             (src[i + 2] != '#' && src[i + 2] != '@')) &&
++            /* or the end the Function constructor puts round a body */
++            (len - i != 2 || src[i] != '}' || src[i + 1] != ')'))
++            return false;
++        len = start;
++    }
++    return false;
++}
++
++/* VitaSurf: what eval's code or the Function constructor's is called in a
++   stack: the name it gives itself, or where it was made, as V8 writes it:
++   "eval at f (https://a.b/c.js:1:2), <anonymous>" */
++static void js_eval_name(JSContext *ctx, const char *src, size_t len,
++                         char *buf, size_t size)
++{
++    static const char tail[] = ", <anonymous>";
++    JSStackFrame *sf;
++    DynBuf d;
++
++    if (JS_GetSourceURL(src, len, buf, size))
++        return;
++    snprintf(buf, size, "<anonymous>");
++    for (sf = ctx->rt->current_stack_frame; sf; sf = sf->prev_frame) {
++        JSFunctionBytecode *b;
++        JSObject *p;
++        const char *file;
++        size_t n;
++
++        if (JS_VALUE_GET_TAG(sf->cur_func) != JS_TAG_OBJECT)
++            return;
++        p = JS_VALUE_GET_OBJ(sf->cur_func);
++        if (!js_class_has_bytecode(p->class_id))
++            continue;
++        b = p->u.func.function_bytecode;
++        if (js_own_code(ctx, b))
++            continue;
++        file = JS_AtomToCString(ctx, js_shown_file(ctx, b));
++        if (!file) {
++            JS_FreeValue(ctx, JS_GetException(ctx));
++            return;
++        }
++        js_dbuf_init(ctx, &d);
++        dbuf_putstr(&d, "eval at ");
++        if (b->func_name == JS_ATOM__eval_)
++            dbuf_putstr(&d, "<anonymous>");
++        else
++            bt_put_func_name(ctx, &d, sf->cur_func);
++        dbuf_putstr(&d, " (");
++        n = strlen(file);
++        if (!strncmp(file, "eval at ", 8) && n > sizeof(tail) &&
++            !strcmp(file + n - (sizeof(tail) - 1), tail)) {
++            /* made by such code itself: only where that was made */
++            dbuf_put(&d, (const uint8_t *)file, n - (sizeof(tail) - 1));
++        } else {
++            dbuf_put(&d, (const uint8_t *)file, n);
++            if (sf->cur_pc) {
++                int line, col;
++
++                line = find_line_num(ctx, b, sf->cur_pc - b->byte_code_buf - 1,
++                                     &col);
++                dbuf_putc(&d, ':');
++                bt_put_int(&d, line);
++                dbuf_putc(&d, ':');
++                bt_put_int(&d, col);
++            }
++        }
++        dbuf_putc(&d, ')');
++        dbuf_put(&d, (const uint8_t *)tail, sizeof(tail));  /* and its NUL */
++        /* too long, as code nested without end would make it: unnamed */
++        if (!dbuf_error(&d) && d.size <= size)
++            memcpy(buf, d.buf, d.size);
++        dbuf_free(&d);
++        JS_FreeCString(ctx, file);
++        return;
++    }
++}
++
+ static JSValue JS_EvalObject(JSContext *ctx, JSValueConst this_obj,
+                              JSValueConst val, int flags, int scope_idx)
+ {
++    char name[512];
+     JSValue ret;
+     const char *str;
+     size_t len;
+@@ -45265,7 +45382,8 @@ static JSValue JS_EvalObject(JSContext *ctx, JSValueConst this_obj,
+             return JS_Throw(ctx, JS_MakeError2(ctx, JS_EVAL_ERROR, true, why));
+         }
+     }
+-    ret = JS_EvalInternal(ctx, this_obj, str, len, "<input>", 1, flags, scope_idx);
++    js_eval_name(ctx, str, len, name, sizeof(name));
++    ret = JS_EvalInternal(ctx, this_obj, str, len, name, 1, flags, scope_idx);
+     JS_FreeCString(ctx, str);
+     return ret;
+ 
+diff --git a/quickjs.h b/quickjs.h
+index fb9f011..f1384f9 100644
+--- a/quickjs.h
++++ b/quickjs.h
+@@ -1293,6 +1293,10 @@ JS_EXTERN void JS_SetOwnSetter(JSContext *ctx, JSValueConst func);
+ /* VitaSurf: the address of the page a realm is for, which its inline scripts
+    ("?inline script?" here and in the log) are from in the stacks it sees */
+ JS_EXTERN void JS_SetPageName(JSContext *ctx, const char *name);
++/* VitaSurf: the name a script's last lines give it, as "//# sourceURL=x.js",
++ * into buf; false if there is none */
++JS_EXTERN bool JS_GetSourceURL(const char *src, size_t len, char *buf,
++                               size_t size);
+ /* VitaSurf: the time zone Date works in, where the system's own localtime does
+    not know it: what it is ahead of UTC at a time, in minutes, and what it is
+    called then ("Eastern Standard Time"), which a date's text ends with and is

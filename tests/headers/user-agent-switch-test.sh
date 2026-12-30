@@ -2,7 +2,9 @@
 # The user agent as "Ask for mobile sites" is switched while the browser runs:
 # each page and each script's request after it sends the name that page's
 # script reads (VitaSurf, fetch_curl_set_options). It was the first page's
-# until a restart.
+# until a restart. accounts.google.com, whose terms refuse another browser's
+# name, is told this browser's own whatever the option says; the server stands
+# in for it as a proxy.
 # Usage: tests/headers/user-agent-switch-test.sh path/to/nsmonkey
 bin=$(cd "$(dirname "${1:?usage: user-agent-switch-test.sh nsmonkey}")" && pwd)/$(basename "$1")
 port=$((20000 + $$ % 20000))
@@ -28,7 +30,7 @@ class H(BaseHTTPRequestHandler):
     def do_GET(self):
         import json
         ua = self.headers.get('User-Agent', '')
-        if self.path == '/ua':
+        if self.path.endswith('/ua'):
             kind, body = 'text/plain', ua.encode()
         else:
             kind, body = 'text/html', PAGE % json.dumps(ua).encode()
@@ -56,9 +58,16 @@ cd "$(dirname "$0")/../../deps/netsurf" || exit 1
   echo QUIT; } | HOME="$home" NO_PROXY='*' no_proxy='*' \
 	timeout 40 "$bin" --enable_javascript=1 > "$out" 2>&1
 code=$?
+{ echo "WINDOW NEW http://example.test/?other"; sleep 2
+  echo "WINDOW GO 0 http://accounts.google.com/?named"; sleep 2
+  echo QUIT; } | env -u NO_PROXY -u no_proxy HOME="$home" \
+	http_proxy="http://127.0.0.1:$port" timeout 40 "$bin" \
+	--enable_javascript=1 --request_mobile_sites=1 >> "$out" 2>&1
 want='first own page same fetch same
 on mobile page same fetch same
-off own page same fetch same'
+off own page same fetch same
+other mobile page same fetch same
+named own page same fetch same'
 got=$(grep -a "console: UA " "$out" | sed 's/.*console: UA //')
 if [ $code = 0 ] && [ "$got" = "$want" ]; then
 	echo "user agent switched: PASS"; exit 0

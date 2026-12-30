@@ -1,0 +1,105 @@
+diff --git a/quickjs.c b/quickjs.c
+index 3c4ea59..34a02c1 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -13942,11 +13942,39 @@ static bool js_is_interface(JSObject *p)
+     return find_own_property(&pr, p, JS_ATOM_constructor) != NULL;
+ }
+ 
++/* whether an object is a realm's global, which a page knows as a window */
++static bool js_is_window(JSRuntime *rt, JSObject *p)
++{
++    struct list_head *el;
++
++    list_for_each(el, &rt->context_list) {
++        JSContext *c = list_entry(el, JSContext, link);
++
++        if (JS_VALUE_GET_TAG(c->global_obj) == JS_TAG_OBJECT &&
++            JS_VALUE_GET_OBJ(c->global_obj) == p)
++            return true;
++    }
++    return false;
++}
++
++bool JS_IsWindow(JSContext *ctx, JSValueConst obj)
++{
++    return JS_VALUE_GET_TAG(obj) == JS_TAG_OBJECT &&
++        js_is_window(ctx->rt, JS_VALUE_GET_OBJ(obj));
++}
++
+ static void js_set_member_home(JSContext *ctx, JSValueConst f, JSObject *home)
+ {
+     JSObject **slot = js_member_home_slot(ctx, f), *was, *p, *q;
+ 
+-    if (!slot || *slot == home || !js_is_interface(home))
++    if (!slot)
++        return;
++    /* the window's own are for windows; what is on an object of an
++       interface, as location's are, is for that interface's */
++    if (!js_is_interface(home) && !js_is_window(ctx->rt, home))
++        home = home->shape->proto;
++    if (!home || *slot == home ||
++        !(js_is_interface(home) || js_is_window(ctx->rt, home)))
+         return;
+     was = *slot;
+     p = home;
+@@ -14000,9 +14028,12 @@ static bool js_wrong_this(JSContext *ctx, JSValueConst func,
+             if (q == home)
+                 return false;
+         }
+-        if (p->class_id == JS_CLASS_PROXY)
+-            return false;
++        if (p == home || p->class_id == JS_CLASS_PROXY)
++            /* another window is seen through one, and home is the window */
++            return p == home && js_is_interface(home) && js_page_calls(ctx);
+     }
++    if (js_is_window(ctx->rt, home))
++        return !(p && js_is_window(ctx->rt, p)) && js_page_calls(ctx);
+     tag = js_interface_tag(home);
+     if (!tag || !js_page_calls(ctx))
+         return false;
+@@ -14047,6 +14078,7 @@ static JSValue js_illegal_invocation(JSContext *ctx, JSValueConst func)
+        member of the name that gives no promise */
+     static const char promised[] =
+         " addAll addModule arrayBuffer blob bytes convertToBlob create"
++        " createImageBitmap fetch"
+         " createMediaKeys databases decodeAudioData decodingInfo"
+         " decrypt deriveBits deriveKey digest encodingInfo encrypt"
+         " enumerateDevices estimate exitFullscreen exportKey formData"
+@@ -14101,6 +14133,13 @@ static JSValue js_illegal_invocation(JSContext *ctx, JSValueConst func)
+         }
+         promise = strstr(promised, word) != NULL;
+     }
++    /* WebIDL's [LegacyLenientThis] */
++    if (strlen(s) > 4 && s[3] == ' ' &&
++        (!strcmp(s + 4, "onmouseenter") || !strcmp(s + 4, "onmouseleave") ||
++         !strcmp(s + 4, "onreadystatechange"))) {
++        JS_FreeCString(ctx, s);
++        return JS_UNDEFINED;
++    }
+     JS_FreeCString(ctx, s);
+     JS_ThrowTypeError(ctx, "Illegal invocation");
+     if (!promise)
+@@ -14186,8 +14225,7 @@ void JS_NameMembers(JSContext *ctx, JSValueConst obj, bool global)
+         js_make_method(ctx, v);
+         if (js_name_member(ctx, v, atom, ""))
+             return;
+-        if (!global)
+-            js_set_member_home(ctx, v, p);
++        js_set_member_home(ctx, v, p);
+         if (atom != JS_ATOM_toString) {
+             JSProperty *lpr;
+             JSShapeProperty *lprs = find_own_property(&lpr,
+diff --git a/quickjs.h b/quickjs.h
+index f1384f9..4148927 100644
+--- a/quickjs.h
++++ b/quickjs.h
+@@ -1281,6 +1281,8 @@ JS_EXTERN void JS_SetExoticObject(JSValueConst obj, bool on);
+    being its interfaces. A function already used as a constructor is left
+    alone. An accessor's are made so as a page asks for them. */
+ JS_EXTERN void JS_NameMembers(JSContext *ctx, JSValueConst obj, bool global);
++/* VitaSurf: whether a value is a realm's global object */
++JS_EXTERN bool JS_IsWindow(JSContext *ctx, JSValueConst obj);
+ /* VitaSurf: func, and every closure of its code in this realm, is a setter the
+    browser's own code writes a read-only attribute through: a page's script
+    finds the attribute has none, and its writes do what they do then */

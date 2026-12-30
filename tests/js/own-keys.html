@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<!-- Object.keys, values, entries and getOwnPropertyNames: what they list, in
+     what order, and what a getter or a proxy may do meanwhile. Chrome's. -->
+<html><head><title>own keys</title></head><body><script>
+function is(name, f, want) {
+  var got; try { got = f(); } catch (e) { got = e.name; }
+  got = JSON.stringify(got); want = JSON.stringify(want);
+  console.log((got === want ? 'PASS ' : 'FAIL ') + name + (got === want ? '' : ': ' + got + ', not ' + want));
+}
+var O = Object, o = { b: 1, a: 2, 10: 3, 2: 4, '01': 5, '-1': 6, '4294967295': 7, '4294967294': 8, '1e3': 9 };
+is('in order', function () { return [O.keys(o), O.values(o), O.entries({ x: 1, y: [2] })]; },
+  [['2', '10', '4294967294', 'b', 'a', '01', '-1', '4294967295', '1e3'], [4, 3, 8, 1, 2, 5, 6, 7, 9], [['x', 1], ['y', [2]]]]);
+O.defineProperty(o, 'hid', { value: 1, configurable: true });
+is('what is not enumerable', function () { return [O.keys(o).includes('hid'), O.getOwnPropertyNames(o).pop()]; }, [false, 'hid']);
+is('an array and a string', function () { return [O.keys([5, , 7]), O.getOwnPropertyNames([1]), O.keys('ab'), O.getOwnPropertyNames('ab'), O.entries('ab')]; },
+  [['0', '2'], ['0', 'length'], ['0', '1'], ['0', '1', 'length'], [['0', 'a'], ['1', 'b']]]);
+is('of nothing', function () { return [O.keys({}), O.keys(5), O.getOwnPropertyNames(O.create({ a: 1 }))]; }, [[], [], []]);
+is('of null', function () { O.keys(null); }, 'TypeError');
+is('a list like any', function () { var k = O.keys({ a: 1, b: 2 }); k.push('c'); k[5] = 'f'; k.length = 4; return [k.length, k.join(), Array.isArray(k), O.getOwnPropertyDescriptor(k, 0)]; },
+  [4, 'a,b,c,', true, { value: 'a', writable: true, enumerable: true, configurable: true }]);
+is('a getter that takes others off', function () { var p = { get a() { delete this.b; return 1; }, b: 2, c: 3 }; return O.values(p); }, [1, 3]);
+is('or hides them', function () { var p = { get a() { O.defineProperty(this, 'b', { enumerable: false }); return 1; }, b: 2, c: 3 }; return O.entries(p); }, [['a', 1], ['c', 3]]);
+is('or throws', function () { return O.values({ a: 1, get b() { throw new RangeError; } }); }, 'RangeError');
+is('or adds', function () { var p = { get a() { this.z = 1; return 1; }, b: 2 }; return O.keys(p).concat(O.values(p)); }, ['a', 'b', 1, 2]);
+is('a proxy is asked', function () { var log = [], p = new Proxy({ a: 1, b: 2 }, { ownKeys: function () { log.push('keys'); return ['a', 'b', 'c']; },
+  getOwnPropertyDescriptor: function (t, k) { log.push(k); return k === 'c' ? undefined : { value: 1, enumerable: k === 'b', configurable: true }; } });
+  return [O.keys(p), log]; }, [['b'], ['keys', 'a', 'b', 'c']]);
+is('symbols apart', function () { var s = Symbol('s'), p = { a: 1 }; p[s] = 2; return [O.keys(p), O.getOwnPropertyNames(p), O.getOwnPropertySymbols(p).length]; }, [['a'], ['a'], 1]);
+is('setters on Array.prototype', function () { var hit = 0; O.defineProperty(Array.prototype, 0, { set: function () { hit++; }, configurable: true });
+  var k = O.keys({ q: 1 }); delete Array.prototype[0]; return [k, hit]; }, [['q'], 0]);
+is('many', function () { var p = {}, i; for (i = 0; i < 3000; i++) p['k' + i] = i; var k = O.keys(p); return [k.length, k[2999], O.entries(p)[1234]]; }, [3000, 'k2999', ['k1234', 1234]]);
+is('map and filter', function () { var a = [1, 2, , 4], m = a.map(function (x) { return x * 2; }), f = a.filter(function (x) { return x > 1; }); m.push(9); f.push(9);
+  return [m.length, 2 in m, m.join(), f.length, f.join(), O.keys(m).join()]; }, [5, false, '2,4,,8,9', 3, '2,4,9', '0,1,3,4']);
+is('of a class of its own', function () { class A extends Array {} var a = A.from([1, 2, 3]), m = a.map(function (x) { return x; }); return [m instanceof A, m.length, a.filter(function (x) { return x > 1; }) instanceof A]; }, [true, 3, true]);
+is('into one that is sealed', function () { var a = [1, 2]; a.constructor = { [Symbol.species]: function () { return O.preventExtensions([]); } }; return a.filter(function () { return true; }); }, 'TypeError');
+is('into one whose length is fixed', function () { var a = [1, 2]; a.constructor = { [Symbol.species]: function () { return O.defineProperty([], 'length', { writable: false }); } }; return a.map(function (x) { return x; }); }, 'TypeError');
+is('into what is no array', function () { var a = [1, 2]; a.constructor = { [Symbol.species]: function () { return {}; } }; return a.map(function (x) { return x + 1; }); }, { 0: 2, 1: 3 });
+is('a callback that shortens it', function () { var a = [1, 2, 3], n = 0; return [a.filter(function (x) { if (!n++) a.length = 2; return true; }), n]; }, [[1, 2], 2]);
+</script></body></html>

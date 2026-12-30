@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<meta charset=utf-8>
+<title>Markup that begins with U+FEFF</title>
+<!-- A script's text has no byte order mark: a U+FEFF it begins with is a
+     character of it, as in Chrome, but for srcdoc and XML. The Verge's
+     headlines begin with one, and React, which sets their markup to compare
+     it with the page's, took the page for another and built it again. -->
+<body>
+<script>
+var B = '\uFEFF', bad = 0;
+function is(what, got, want) {
+	var show = function (s) { return String(s).replace(/\uFEFF/g, '[feff]'); };
+	if (got !== want) bad++;
+	console.log((got === want ? 'PASS ' : 'FAIL ') + what +
+		(got === want ? '' : ': ' + show(got) + ', not ' + show(want)));
+}
+var x = document.createElement('div');
+x.innerHTML = B + 'a<b>' + B + 'c</b>';
+is('innerHTML', x.innerHTML, B + 'a<b>' + B + 'c</b>');
+is('its text', x.firstChild.data, B + 'a');
+x.innerHTML = B + B + 'a';
+is('two of them', x.innerHTML, B + B + 'a');
+x.innerHTML = B;
+is('nothing else', x.innerHTML, B);
+x.insertAdjacentHTML('beforeend', B + 'z');
+is('insertAdjacentHTML', x.innerHTML, B + B + 'z');
+x.innerHTML = '<i>q</i>';
+x.firstChild.outerHTML = B + 'w';
+is('outerHTML', x.innerHTML, B + 'w');
+is('createContextualFragment', document.createRange()
+	.createContextualFragment(B + 'r').textContent, B + 'r');
+var t = document.createElement('template');
+t.innerHTML = B + '<p>k';
+is('a template', t.innerHTML, B + '<p>k</p>');
+x.setHTMLUnsafe(B + 'u');
+is('setHTMLUnsafe', x.innerHTML, B + 'u');
+var parse = function (s, type) { return new DOMParser().parseFromString(s, type); };
+is('DOMParser', parse(B + '<p>k', 'text/html').body.innerHTML, B + '<p>k</p>');
+is('DOMParser, a character before the doctype',
+	parse(B + '<!DOCTYPE html><p>k', 'text/html').compatMode, 'BackCompat');
+is('DOMParser, XML', new XMLSerializer().serializeToString(
+	parse(B + '<a>' + B + 'k</a>', 'text/xml')), '<a>' + B + 'k</a>');
+var f = document.createElement('iframe');
+document.body.appendChild(f);
+f.contentDocument.open();
+f.contentDocument.write(B + 'm');
+f.contentDocument.write(B + 'n');
+f.contentDocument.close();
+is('document.write', f.contentDocument.body.innerHTML, B + 'm' + B + 'n');
+var g = document.createElement('iframe');
+g.onload = function () {
+	is('srcdoc', g.contentDocument.body.innerHTML, 's');
+	console.log(bad ? 'FAIL ' + bad + ' cases' : 'PASS all');
+};
+g.srcdoc = B + 's';
+document.body.appendChild(g);
+</script>

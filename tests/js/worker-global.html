@@ -1,0 +1,34 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>What a worker's global has</title>
+<!-- A worker is told from a page by what is there; the answers are Chrome's
+     and Firefox's. -->
+<script id="w" type="x">
+var out=[];
+function is(n,f,want){var got;try{got=JSON.stringify(f());}catch(e){got='threw '+e.name;}
+ want=JSON.stringify(want);out.push(got===want?'':n+': '+got+', not '+want);}
+var PAGE='window document HTMLElement Element Node Image Audio Option getComputedStyle matchMedia localStorage sessionStorage alert history screen innerWidth scrollTo onclick onload customElements MutationObserver DOMParser Navigator Location MouseEvent CanvasRenderingContext2D Range Selection CSSStyleSheet parent top frames focus requestIdleCallback'.split(' ');
+is('nothing of a page\'s',function(){return PAGE.filter(function(k){return k in self;});},[]);
+var c=new OffscreenCanvas(2,2).getContext('2d');c.fillRect(0,0,1,1);
+is('nor once a canvas has been drawn',function(){return [c.getImageData(0,0,1,1).data[3],'CanvasRenderingContext2D' in self,typeof OffscreenCanvasRenderingContext2D];},[255,false,'function']);
+is('what it has',function(){return 'fetch setTimeout atob crypto caches indexedDB performance queueMicrotask structuredClone XMLHttpRequest WebSocket FileReaderSync importScripts postMessage close name self navigator location URL Blob FontFace'.split(' ').filter(function(k){return typeof self[k]==='undefined';});},[]);
+is('chain',function(){var r=[],q=self;while((q=Object.getPrototypeOf(q)))r.push(q.constructor.name+' '+Object.prototype.toString.call(q));return r;},
+ ['DedicatedWorkerGlobalScope [object DedicatedWorkerGlobalScope]','WorkerGlobalScope [object WorkerGlobalScope]','EventTarget [object EventTarget]','Object [object Object]']);
+is('own',function(){return ['postMessage','close','onmessage','name','fetch','setTimeout','self','navigator','atob'].map(function(k){return Object.prototype.hasOwnProperty.call(self,k);});},[true,true,true,true,false,false,false,false,false]);
+is('scope',function(){var d=Object.getOwnPropertyDescriptor(WorkerGlobalScope.prototype,'navigator');return [!!d.get,d.enumerable,typeof WorkerGlobalScope.prototype.fetch,self instanceof WorkerGlobalScope,self instanceof EventTarget,Object.getPrototypeOf(DedicatedWorkerGlobalScope)===WorkerGlobalScope];},[true,true,'function',true,true,true]);
+is('navigator',function(){return [navigator instanceof WorkerNavigator,'plugins' in navigator,'webdriver' in navigator,'vendor' in navigator,typeof navigator.userAgent,'geolocation' in navigator,'onLine' in navigator];},[true,false,false,false,'string',false,true]);
+is('location',function(){return [Object.getOwnPropertyNames(location),location instanceof WorkerLocation,String(location)===location.href,Object.prototype.toString.call(location),'assign' in location,'pathname' in WorkerLocation.prototype];},[[],true,true,'[object WorkerLocation]',false,true]);
+is('performance',function(){return ['timing' in performance,'navigation' in performance,performance.now()>=0];},[false,false,true]);
+is('names',function(){return [postMessage.name,importScripts.name,close.name,postMessage.length,importScripts.length];},['postMessage','importScripts','close',1,0]);
+is('a page can replace one',function(){setTimeout;var was=self.fetch;self.fetch=5;var r=[fetch,Object.prototype.hasOwnProperty.call(self,'fetch')];delete self.fetch;return r.concat(self.fetch===was);},[5,true,true]);
+addEventListener('unhandledrejection',function(e){e.preventDefault();out.push(e.reason==='r'&&e.isTrusted?'':'rejection '+e.reason);postMessage(out);});
+Promise.reject('r');
+</script>
+<script>
+var u=URL.createObjectURL(new Blob([document.getElementById('w').textContent],{type:'text/javascript'})),w=new Worker(u,{name:'nm'});
+w.onerror=function(e){console.log('FAIL '+e.message);};
+w.onmessage=function(e){
+ var bad=e.data.filter(Boolean);
+ bad.forEach(function(b){console.log('FAIL '+b);});
+ console.log((bad.length?'FAIL ':'PASS ')+(e.data.length-bad.length)+' cases'+(bad.length?', '+bad.length+' failed':''));};
+</script>

@@ -700,60 +700,94 @@ static void worker_compile(struct pc_worker *w, struct pc_job *j)
 		JS_FreeValue(w->ctx, fn);
 }
 
-/* the one file being written (precompile_write_file) */
+/* the files being written (precompile_write_file), one of each kind */
 #define PC_WRITE_PATH 256
 #define PC_WRITE_HEAD 64
 #define PC_WRITE_STEP (256u * 1024)
-static struct {
+static struct pc_write {
 	enum { PW_NONE, PW_QUEUED, PW_RUNNING, PW_DONE, PW_FAILED } state;
 	char path[PC_WRITE_PATH];
 	uint8_t head[PC_WRITE_HEAD];
 	size_t head_len;
 	uint8_t *data;
 	size_t len;
+	char *drop;		/* files to remove first, one a line */
+	char index_path[PC_WRITE_PATH];
+	char *index;
 	uint32_t ms;
-} pc_write;
+} pc_writes[PC_WRITE_KINDS];
 
-/* on a worker, which has set the state to PW_RUNNING */
-static void worker_write_file(void)
+/* the entry itself, beside its place and renamed over it when whole */
+static bool worker_write_entry(const struct pc_write *w)
 {
 	char tmp[PC_WRITE_PATH + 8];
-	uint32_t t0 = pc_now();
 	size_t at = 0;
 	bool ok;
 	FILE *f;
 
-	/* as bc_write_entry: beside it, and renamed over it when whole */
-	snprintf(tmp, sizeof(tmp), "%s.new", pc_write.path);
+	snprintf(tmp, sizeof(tmp), "%s.new", w->path);
 	f = fopen(tmp, "wb");
-	ok = f != NULL;
-	if (f != NULL) {
-		/* the pieces are large, so no buffer between */
-		setvbuf(f, NULL, _IONBF, 0);
-		ok = fwrite(pc_write.head, 1, pc_write.head_len, f) ==
-			pc_write.head_len;
-		while (ok && at < pc_write.len) {
-			size_t n = pc_write.len - at;
+	if (f == NULL)
+		return false;
+	/* the pieces are large, so no buffer between */
+	setvbuf(f, NULL, _IONBF, 0);
+	ok = fwrite(w->head, 1, w->head_len, f) ==
+		w->head_len;
+	while (ok && at < w->len) {
+		size_t n = w->len - at;
 
-			if (n > PC_WRITE_STEP)
-				n = PC_WRITE_STEP;
-			ok = fwrite(pc_write.data + at, 1, n, f) == n;
-			at += n;
-		}
-		if (fclose(f) != 0)
-			ok = false;
-		if (ok) {
-			remove(pc_write.path);
-			ok = rename(tmp, pc_write.path) == 0;
-		}
-		if (!ok)
-			remove(tmp);
+		if (n > PC_WRITE_STEP)
+			n = PC_WRITE_STEP;
+		ok = fwrite(w->data + at, 1, n, f) == n;
+		at += n;
 	}
-	free(pc_write.data);
+	if (fclose(f) != 0)
+		ok = false;
+	if (ok) {
+		remove(w->path);
+		ok = rename(tmp, w->path) == 0;
+	}
+	if (!ok)
+		remove(tmp);
+	return ok;
+}
+
+/* on a worker, which has set the state to PW_RUNNING */
+static void worker_write_file(struct pc_write *w)
+{
+	uint32_t t0 = pc_now();
+	bool ok = true;
+	char *at, *end;
+	FILE *f;
+
+	for (at = w->drop; at != NULL && *at != '\0'; at = end) {
+		end = strchr(at, '\n');
+		if (end != NULL)
+			*end++ = '\0';
+		remove(at);
+	}
+	if (w->path[0] != '\0')
+		ok = worker_write_entry(w);
+	if (ok && w->index != NULL) {
+		size_t n = strlen(w->index);
+
+		f = fopen(w->index_path, "wb");
+		if (f != NULL) {
+			setvbuf(f, NULL, _IONBF, 0);
+			/* one cut short ends where it was cut */
+			fwrite(w->index, 1, n, f);
+			fclose(f);
+		}
+	}
+	free(w->data);
+	free(w->drop);
+	free(w->index);
 	pc_lock();
-	pc_write.data = NULL;
-	pc_write.ms = pc_now() - t0;
-	pc_write.state = ok ? PW_DONE : PW_FAILED;
+	w->data = NULL;
+	w->drop = NULL;
+	w->index = NULL;
+	w->ms = pc_now() - t0;
+	w->state = ok ? PW_DONE : PW_FAILED;
 	pc_unlock();
 }
 
@@ -772,7 +806,9 @@ static void *worker_main(void *argp)
 #endif
 	for (;;) {
 		struct pc_job *j, *next = NULL;
-		bool more = false, write = false;
+		struct pc_write *write = NULL;
+		bool more = false;
+		int k;
 
 		/* a second pass waiting goes on without a new offer */
 		if (w->deep_list == NULL)
@@ -790,14 +826,18 @@ static void *worker_main(void *argp)
 			next->state = PC_RUNNING;
 			next->started_ms = pc_now();
 			next->worker = w->index + 1;
-		} else if (pc_write.state == PW_QUEUED) {
-			pc_write.state = PW_RUNNING;
-			write = true;
+		} else {
+			for (k = 0; k < PC_WRITE_KINDS && write == NULL; k++) {
+				if (pc_writes[k].state == PW_QUEUED)
+					write = &pc_writes[k];
+			}
+			if (write != NULL)
+				write->state = PW_RUNNING;
 		}
 		pc_unlock();
-		if (write) {
+		if (write != NULL) {
 			/* and round again for what came meanwhile */
-			worker_write_file();
+			worker_write_file(write);
 			if (w->deep_list == NULL)
 				pc_signal();
 			continue;
@@ -917,22 +957,33 @@ static bool worker_start(void)
 }
 
 /* exported interface documented in precompile.h */
-bool precompile_write_file(const char *path, const void *head, size_t head_len,
-			   uint8_t *data, size_t len)
+bool precompile_write_file(enum pc_write_kind kind, const char *path,
+			   const void *head, size_t head_len,
+			   uint8_t *data, size_t len, char *drop,
+			   const char *index_path, char *index)
 {
+	struct pc_write *w = &pc_writes[kind];
 	bool taken = false;
 
+	if (path == NULL)
+		path = "";
 	if (strlen(path) >= PC_WRITE_PATH || head_len > PC_WRITE_HEAD ||
+	    (index != NULL && strlen(index_path) >= PC_WRITE_PATH) ||
 	    getenv("VITASURF_NO_PRECOMPILE") != NULL || !worker_start())
 		return false;
 	pc_lock();
-	if (pc_write.state == PW_NONE) {
-		strcpy(pc_write.path, path);
-		memcpy(pc_write.head, head, head_len);
-		pc_write.head_len = head_len;
-		pc_write.data = data;
-		pc_write.len = len;
-		pc_write.state = PW_QUEUED;
+	if (w->state == PW_NONE) {
+		strcpy(w->path, path);
+		if (head_len > 0)
+			memcpy(w->head, head, head_len);
+		w->head_len = head_len;
+		w->data = data;
+		w->len = len;
+		w->drop = drop;
+		w->index = index;
+		if (index != NULL)
+			strcpy(w->index_path, index_path);
+		w->state = PW_QUEUED;
 		taken = true;
 	}
 	pc_unlock();
@@ -942,22 +993,38 @@ bool precompile_write_file(const char *path, const void *head, size_t head_len,
 }
 
 /* exported interface documented in precompile.h */
-int precompile_write_result(unsigned int *ms)
+int precompile_write_result(enum pc_write_kind kind, unsigned int *ms)
 {
+	struct pc_write *w = &pc_writes[kind];
 	int r = 1;
 
 	if (!pc_started)
 		return 1;
 	pc_lock();
-	if (pc_write.state == PW_QUEUED || pc_write.state == PW_RUNNING) {
+	if (w->state == PW_QUEUED || w->state == PW_RUNNING) {
 		r = 0;
-	} else if (pc_write.state != PW_NONE) {
-		r = pc_write.state == PW_DONE ? 1 : -1;
-		*ms = pc_write.ms;
-		pc_write.state = PW_NONE;
+	} else if (w->state != PW_NONE) {
+		r = w->state == PW_DONE ? 1 : -1;
+		*ms = w->ms;
+		w->state = PW_NONE;
 	}
 	pc_unlock();
 	return r;
+}
+
+/* exported interface documented in precompile.h */
+void precompile_write_wait(enum pc_write_kind kind)
+{
+	bool busy = pc_started;
+
+	while (busy) {
+		pc_lock();
+		busy = pc_writes[kind].state == PW_QUEUED ||
+			pc_writes[kind].state == PW_RUNNING;
+		pc_unlock();
+		if (busy)
+			pc_nap();
+	}
 }
 
 /* with the lock held: let go of what has waited too long, and of the

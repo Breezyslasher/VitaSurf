@@ -1,0 +1,18 @@
+<!DOCTYPE html>
+<!-- save-test.sh's: ?write and ?more leave 600 KB and 900 KB behind, and
+     ?read1 and ?read2 say whether it is there, whole. -->
+<html><head><title>save</title></head><body><script>
+var step = location.search.slice(1);
+function text(n) { var s = ''; for (var i = 0; i < n; i++) s += String.fromCharCode(97 + i * 7 % 26); return s; }
+function want(n, k) {
+  var l = localStorage, ok = l.length === k;
+  for (var i = 0; i < k; i++) ok = ok && l.getItem('k' + i) === i + text(n);
+  console.log((ok ? 'PASS ' : 'FAIL ') + step + ' ' + l.length);
+}
+if (step === 'read1') want(100000, 6);
+if (step === 'read2') want(100000, 9);
+onload = function () {
+  if (step === 'write') { localStorage.clear(); for (var i = 0; i < 6; i++) localStorage.setItem('k' + i, i + text(100000)); }
+  if (step === 'more') for (i = 6; i < 9; i++) localStorage.setItem('k' + i, i + text(100000));
+};
+</script></body></html>

@@ -1,0 +1,179 @@
+diff --git a/content/fetch.c b/content/fetch.c
+index 24bfd7d..b6af387 100644
+--- a/content/fetch.c
++++ b/content/fetch.c
+@@ -111,6 +111,7 @@ struct fetch {
+ 	void *p;		/**< Private data for callback. */
+ 	lwc_string *host;	/**< Host part of URL, interned */
+ 	http_response_code http_code;	/**< HTTP response code, or 0. */
++	int http_version;	/**< 10, 11, 20, 30 or 0 (VitaSurf) */
+ 	int fetcherd;           /**< Fetcher descriptor for this fetch */
+ 	void *fetcher_handle;	/**< The handle for the fetcher. */
+ 	bool fetch_is_active;	/**< This fetch is active. */
+@@ -126,7 +127,11 @@ struct fetch {
+ /* exported interface documented in content/fetch.h */
+ void (*vitasurf_resource_done)(nsurl *page, nsurl *url, unsigned int dest,
+ 		bool xhr, unsigned int began, unsigned int answered,
+-		unsigned int ended, unsigned int bytes, long status) = NULL;
++		unsigned int ended, unsigned int bytes, long status,
++		int version) = NULL;
++void (*vitasurf_document_timing)(nsurl *url, unsigned int began,
++		unsigned int answered, unsigned int ended,
++		unsigned int bytes, long status, int version) = NULL;
+ 
+ static struct fetch *fetch_ring = NULL;	/**< Ring of active fetches. */
+ static struct fetch *queue_ring = NULL;	/**< Ring of queued fetches */
+@@ -799,7 +804,7 @@ fetch_start(nsurl *url,
+ 	     fetch->dest == FETCH_DEST_IFRAME) &&
+ 			vitasurf_resource_done != NULL)
+ 		vitasurf_resource_done(url, url, fetch->dest, false,
+-				fetch->began_ms, 0, 0, 0, 0);
++				fetch->began_ms, 0, 0, 0, 0, 0);
+ 	fetch->host = nsurl_get_component(url, NSURL_HOST);
+ 
+ 	if (referer != NULL) {
+@@ -1090,6 +1095,25 @@ fetch_multipart_data_new_kv(struct fetch_multipart_data **list,
+ }
+ 
+ 
++/** Tell the bindings how far a document's fetch is (VitaSurf). */
++static void fetch_document_timing(struct fetch *fetch, unsigned int ended)
++{
++	if ((fetch->dest == FETCH_DEST_DOCUMENT ||
++	     fetch->dest == FETCH_DEST_IFRAME) && !fetch->local &&
++			vitasurf_document_timing != NULL)
++		vitasurf_document_timing(fetch->url, fetch->began_ms,
++				fetch->answered_ms, ended, fetch->got_bytes,
++				fetch->http_code, fetch->http_version);
++}
++
++
++/* exported interface documented in content/fetch.h */
++void fetch_set_http_version(struct fetch *fetch, int version)
++{
++	fetch->http_version = version;
++}
++
++
+ /* exported interface documented in content/fetch.h */
+ void
+ fetch_send_callback(const fetch_msg *msg, struct fetch *fetch)
+@@ -1101,6 +1125,8 @@ fetch_send_callback(const fetch_msg *msg, struct fetch *fetch)
+ 	if (msg->type == FETCH_HEADER && fetch->answered_ms == 0) {
+ 		fetch->answered_ms = vitasurf_clock_ms();
+ 	} else if (msg->type == FETCH_DATA) {
++		if (fetch->got_bytes == 0)
++			fetch_document_timing(fetch, 0);
+ 		fetch->got_bytes += msg->data.header_or_data.len;
+ 	} else if ((msg->type == FETCH_FINISHED || msg->type == FETCH_ERROR) &&
+ 			!fetch->told && !fetch->local &&
+@@ -1111,8 +1137,11 @@ fetch_send_callback(const fetch_msg *msg, struct fetch *fetch)
+ 		vitasurf_resource_done(fetch->referer, fetch->url,
+ 				fetch->dest, fetch->xhr, fetch->began_ms,
+ 				fetch->answered_ms, vitasurf_clock_ms(),
+-				fetch->got_bytes, fetch->http_code);
++				fetch->got_bytes, fetch->http_code,
++				fetch->http_version);
+ 	}
++	if (msg->type == FETCH_FINISHED)
++		fetch_document_timing(fetch, vitasurf_clock_ms());
+ 	fetch->callback(msg, fetch->p);
+ }
+ 
+diff --git a/content/fetch.h b/content/fetch.h
+index 3f534ff..0e5cc12 100644
+--- a/content/fetch.h
++++ b/content/fetch.h
+@@ -196,7 +196,18 @@ size_t fetch_get_post_length(struct fetch *fetch);
+ extern void (*vitasurf_resource_done)(struct nsurl *page, struct nsurl *url,
+ 		unsigned int dest, bool xhr, unsigned int began,
+ 		unsigned int answered, unsigned int ended,
+-		unsigned int bytes, long status);
++		unsigned int bytes, long status, int version);
++
++/**
++ * A document has begun to come, with ended 0, or is all here (VitaSurf), for
++ * its own performance timing; otherwise as vitasurf_resource_done.
++ */
++extern void (*vitasurf_document_timing)(struct nsurl *url, unsigned int began,
++		unsigned int answered, unsigned int ended,
++		unsigned int bytes, long status, int version);
++
++/** What HTTP a fetch is answered with (VitaSurf): 10, 11, 20 or 30. */
++void fetch_set_http_version(struct fetch *fetch, int version);
+ 
+ /*
+  * What a fetch is for, as Fetch Metadata names it (VitaSurf): the meta
+diff --git a/content/fetchers/curl.c b/content/fetchers/curl.c
+index e7c09a7..e6f15d9 100644
+--- a/content/fetchers/curl.c
++++ b/content/fetchers/curl.c
+@@ -2404,6 +2404,28 @@ static void fetch_curl_log_refused(struct curl_fetch_info *f, long code)
+ }
+ 
+ 
++/** What HTTP the response came by, for the page's timing (VitaSurf). */
++static void fetch_curl_tell_version(struct curl_fetch_info *f)
++{
++	int v = 0;
++
++	switch (f->cap.version) {
++	case CURL_HTTP_VERSION_1_0:
++		v = 10;
++		break;
++	case CURL_HTTP_VERSION_1_1:
++		v = 11;
++		break;
++	case CURL_HTTP_VERSION_2_0:
++		v = 20;
++		break;
++	case CURL_HTTP_VERSION_3:
++		v = 30;
++		break;
++	}
++	fetch_set_http_version(f->fetch_handle, v);
++}
++
+ /**
+  * Find the status code and content type and inform the caller.
+  *
+@@ -2419,6 +2441,7 @@ static bool fetch_curl_process_headers(struct curl_fetch_info *f)
+ 	if (!f->http_code) {
+ 		f->http_code = f->cap.code;
+ 		fetch_set_http_code(f->fetch_handle, f->http_code);
++		fetch_curl_tell_version(f);
+ 	}
+ 	http_code = f->http_code;
+ 	NSLOG(netsurf, INFO, "HTTP status code %li", http_code);
+@@ -3116,6 +3139,7 @@ static size_t fetch_curl_data_deliver(char *data, size_t size, size_t nmemb,
+ 	if (!f->http_code) {
+ 		f->http_code = f->cap.code;
+ 		fetch_set_http_code(f->fetch_handle, f->http_code);
++		fetch_curl_tell_version(f);
+ 	}
+ 
+ 	/* ignore body if this is a 401 reply by skipping it and reset
+diff --git a/content/handlers/html/html.c b/content/handlers/html/html.c
+index b087925..30113d8 100644
+--- a/content/handlers/html/html.c
++++ b/content/handlers/html/html.c
+@@ -1235,13 +1235,15 @@ html_create_html_data(html_content *c, const http_parameter *params)
+ 	c->select_ctx = NULL;
+ 	c->media.type = CSS_MEDIA_SCREEN;
+ 	/* what the media features say about this screen (VitaSurf): a
+-	 * touch screen with no hover, a colour display drawn at one
+-	 * device pixel per CSS pixel, scripts on */
++	 * touch screen with no hover first, and pointer mode's pointer, a
++	 * colour display drawn at one device pixel per CSS pixel, scripts
++	 * on */
+ 	c->media.orientation = CSS_MEDIA_ORIENTATION_LANDSCAPE;
+ 	c->media.pointer = CSS_MEDIA_POINTER_COARSE;
+-	c->media.any_pointer = CSS_MEDIA_POINTER_COARSE;
++	c->media.any_pointer = CSS_MEDIA_POINTER_COARSE |
++			CSS_MEDIA_POINTER_FINE;
+ 	c->media.hover = CSS_MEDIA_HOVER_NONE;
+-	c->media.any_hover = CSS_MEDIA_HOVER_NONE;
++	c->media.any_hover = CSS_MEDIA_HOVER_HOVER;
+ 	c->media.color = INTTOFIX(8);
+ 	c->media.scripting = CSS_MEDIA_SCRIPTING_ENABLED;
+ 	c->media.update = CSS_MEDIA_UPDATE_FREQUENCY_NORMAL;

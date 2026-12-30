@@ -122,7 +122,7 @@ scripts() {
 
 native() {
     scripts native '' tests/media/run.sh tests/surface/run.sh \
-        tests/net/run.sh tests/scheduler/run.sh \
+        tests/net/run.sh tests/scheduler/run.sh tests/timezone/run.sh \
         tests/input/fbtk-test.sh tests/input/ime-test.sh tests/input/picker-test.sh \
         tests/input/logins-test.sh \
         tests/cdm/fetch-test.sh tests/cdm/run.sh \

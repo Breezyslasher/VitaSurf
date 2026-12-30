@@ -1,0 +1,404 @@
+diff --git a/quickjs.c b/quickjs.c
+index f7a90fb..f2ac776 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -631,6 +631,7 @@ struct JSContext {
+     JSValue error_ctor;
+     JSValue error_back_trace;
+     JSAtom page_name; /* VitaSurf: see JS_SetPageName */
++    JSAtom inline_name; /* VitaSurf: see JS_SetInlineName */
+     /* names of Error's options (VitaSurf); an atom of quickjs-atom.h would
+        move those the built-ins' bytecode was compiled with */
+     JSAtom stack_limit_name, stack_prepare_name;
+@@ -3228,6 +3229,7 @@ void JS_FreeContext(JSContext *ctx)
+     }
+     JS_FreeValue(ctx, ctx->error_ctor);
+     JS_FreeValue(ctx, ctx->error_back_trace);
++    JS_FreeAtom(ctx, ctx->inline_name);
+     JS_FreeAtom(ctx, ctx->page_name);
+     JS_FreeAtom(ctx, ctx->stack_limit_name);
+     JS_FreeAtom(ctx, ctx->stack_prepare_name);
+@@ -9078,6 +9080,48 @@ void JS_SetPageName(JSContext *ctx, const char *name)
+     ctx->page_name = a;
+ }
+ 
++void JS_SetInlineName(JSContext *ctx, const char *name)
++{
++    JSAtom a = JS_ATOM_NULL;
++
++    if (name) {
++        a = JS_NewAtom(ctx, name);
++        if (a == JS_ATOM_NULL)
++            JS_FreeValue(ctx, JS_GetException(ctx));
++    }
++    JS_FreeAtom(ctx, ctx->inline_name);
++    ctx->inline_name = a;
++}
++
++#define INLINE_NAME "?inline script?"
++#define INLINE_NAME_LEN 15
++
++/* VitaSurf: whether a name is an inline script's, whatever its place */
++static bool js_inline_name(const JSString *a)
++{
++    return !a->is_wide_char && a->len >= INLINE_NAME_LEN &&
++        !memcmp(str8(a), INLINE_NAME, INLINE_NAME_LEN);
++}
++
++/* VitaSurf: a place in an inline script, name being its file, as one in its
++   page */
++static void js_inline_place(const char *name, size_t len, int *line, int *col)
++{
++    int l = 0, c = 0;
++    size_t i = INLINE_NAME_LEN;
++
++    for (; i < len && name[i] >= '0' && name[i] <= '9'; i++)
++        l = l * 10 + (name[i] - '0');
++    if (i < len && name[i] == ':') {
++        for (i++; i < len && name[i] >= '0' && name[i] <= '9'; i++)
++            c = c * 10 + (name[i] - '0');
++    }
++    if (*line == 1)
++        *col += c;
++    if (*line > 0)
++        *line += l;
++}
++
+ /* VitaSurf: the file a function's code is from, as a page is told it: its
+  * inline scripts are the page's own */
+ static JSAtom js_shown_file(JSContext *ctx, const JSFunctionBytecode *b)
+@@ -9088,9 +9132,23 @@ static JSAtom js_shown_file(JSContext *ctx, const JSFunctionBytecode *b)
+         b->filename == JS_ATOM_NULL || __JS_AtomIsTaggedInt(b->filename))
+         return b->filename;
+     a = ctx->rt->atom_array[b->filename];
+-    return !a->is_wide_char && a->len == 15 &&
+-        !memcmp(str8(a), "?inline script?", 15) ? b->realm->page_name :
+-        b->filename;
++    return js_inline_name(a) ? b->realm->page_name : b->filename;
++}
++
++/* VitaSurf: and the place in it */
++static int js_shown_line(JSContext *ctx, JSFunctionBytecode *b, uint32_t pc,
++                         int *col)
++{
++    int line = find_line_num(ctx, b, pc, col);
++    JSAtomStruct *a;
++
++    if (b->realm && b->realm->page_name != JS_ATOM_NULL &&
++        b->filename != JS_ATOM_NULL && !__JS_AtomIsTaggedInt(b->filename)) {
++        a = ctx->rt->atom_array[b->filename];
++        if (js_inline_name(a))
++            js_inline_place((const char *)str8(a), a->len, &line, col);
++    }
++    return line;
+ }
+ 
+ /* VitaSurf: what a page has as one of Error's stack options, a value of its
+@@ -9284,7 +9342,18 @@ static void build_backtrace(JSContext *ctx, JSValueConst error_val,
+         if (stack_trace_limit == 0)
+             goto done;
+         if (filename) {
++            char *page = NULL;
++
+             i++;
++            /* one that is an inline script's is its page's (VitaSurf) */
++            if (ctx->page_name != JS_ATOM_NULL &&
++                !strncmp(filename, INLINE_NAME, INLINE_NAME_LEN)) {
++                js_inline_place(filename, strlen(filename), &line_num,
++                                &col_num);
++                page = (char *)JS_AtomToCString(ctx, ctx->page_name);
++                if (page)
++                    filename = page;
++            }
+             /* eval's code, whose name is more than an address */
+             bool of_eval = !strncmp(filename, "eval at ", 8);
+ 
+@@ -9297,6 +9366,7 @@ static void build_backtrace(JSContext *ctx, JSValueConst error_val,
+                 bt_put_int(&dbuf, col_num);
+             }
+             dbuf_putstr(&dbuf, of_eval ? ")\n" : "\n");
++            JS_FreeCString(ctx, page);
+         }
+     }
+ 
+@@ -9348,7 +9418,7 @@ static void build_backtrace(JSContext *ctx, JSValueConst error_val,
+                 uint32_t pc;
+ 
+                 pc = sf->cur_pc - b->byte_code_buf - 1;
+-                line_num1 = find_line_num(ctx, b, pc, &col_num1);
++                line_num1 = js_shown_line(ctx, b, pc, &col_num1);
+                 dbuf_putstr(&dbuf, " (");
+                 if (b->filename)
+                     bt_put_atom(ctx, &dbuf, js_shown_file(ctx, b));
+@@ -11705,6 +11775,23 @@ static bool js_own_code(JSContext *ctx, const JSFunctionBytecode *b)
+          (a->len == 6 && !memcmp(str8(a), "<intl>", 6)));
+ }
+ 
++bool JS_PageOnStack(JSContext *ctx)
++{
++    JSStackFrame *sf;
++
++    for (sf = ctx->rt->current_stack_frame; sf; sf = sf->prev_frame) {
++        JSObject *p;
++
++        if (JS_VALUE_GET_TAG(sf->cur_func) != JS_TAG_OBJECT)
++            continue;
++        p = JS_VALUE_GET_OBJ(sf->cur_func);
++        if (js_class_has_bytecode(p->class_id) &&
++            !js_own_code(ctx, p->u.func.function_bytecode))
++            return true;
++    }
++    return false;
++}
++
+ /* VitaSurf: whether a page's script is what runs now; under a native, when
+  * through, what called it */
+ static bool js_page_runs(JSContext *ctx, bool through)
+@@ -26114,8 +26201,19 @@ int JS_PRINTF_FORMAT_ATTR(2, 3) js_parse_error(JSParseState *s, JS_PRINTF_FORMAT
+     backtrace_flags = 0;
+     if (s->cur_func && s->cur_func->backtrace_barrier)
+         backtrace_flags = JS_BACKTRACE_FLAG_SINGLE_LEVEL;
+-    build_backtrace(ctx, ctx->rt->current_exception, JS_UNDEFINED, s->filename,
+-                    s->line_num, s->col_num, backtrace_flags);
++    {
++        /* at the token that is wrong, whose column the lexer gives once it
++           is read whole (VitaSurf): it had been the first of the line */
++        int line_num = s->token.line_num, col_num = s->token.col_num;
++
++        if (line_num <= 0)
++            line_num = s->line_num;
++        if (col_num <= s->col_num && line_num == s->line_num &&
++            s->token.ptr && s->eol && s->token.ptr > s->eol)
++            col_num = s->token.ptr - s->eol + (s->eol == s->buf_start);
++        build_backtrace(ctx, ctx->rt->current_exception, JS_UNDEFINED,
++                        s->filename, line_num, col_num, backtrace_flags);
++    }
+     return -1;
+ }
+ 
+@@ -28381,11 +28479,17 @@ static int define_var(JSParseState *s, JSFunctionDef *fd, JSAtom name,
+         }
+ 
+         if (fd->is_global_var) {
+-            JSGlobalVar *hf;
+-            hf = find_global_var(fd, name);
+-            if (hf && is_child_scope(ctx, fd, hf->scope_level,
+-                                     fd->scope_level)) {
+-                return js_parse_error(s, "invalid redefinition of global identifier");
++            int i;
++
++            /* any of the vars of that name, not only the first, which may
++               be in a scope around this one (VitaSurf) */
++            for (i = 0; i < fd->global_var_count; i++) {
++                JSGlobalVar *hf = &fd->global_vars[i];
++
++                if (hf->var_name == name &&
++                    is_child_scope(ctx, fd, hf->scope_level,
++                                   fd->scope_level))
++                    return js_parse_error(s, "invalid redefinition of global identifier");
+             }
+         }
+ 
+@@ -45608,7 +45712,7 @@ static void js_eval_name(JSContext *ctx, const char *src, size_t len,
+             if (sf->cur_pc) {
+                 int line, col;
+ 
+-                line = find_line_num(ctx, b, sf->cur_pc - b->byte_code_buf - 1,
++                line = js_shown_line(ctx, b, sf->cur_pc - b->byte_code_buf - 1,
+                                      &col);
+                 dbuf_putc(&d, ':');
+                 bt_put_int(&d, line);
+@@ -46815,7 +46919,18 @@ static int JS_WriteObjectAtoms(BCWriterState *s)
+             uint8_t type = p->atom_type;
+             assert(type != JS_ATOM_TYPE_PRIVATE);
+             bc_put_u8(s, type);
+-            JS_WriteString(s, p);
++            if (js_inline_name(p) && p->len > INLINE_NAME_LEN) {
++                /* the place is this page's (VitaSurf) */
++                JSValue v = js_new_string8_len(s->ctx, INLINE_NAME,
++                                               INLINE_NAME_LEN);
++
++                if (JS_IsException(v))
++                    goto fail;
++                JS_WriteString(s, JS_VALUE_GET_STRING(v));
++                JS_FreeValue(s->ctx, v);
++            } else {
++                JS_WriteString(s, p);
++            }
+         }
+     }
+     /* XXX: should check for OOM in above phase */
+@@ -48315,7 +48430,13 @@ static int JS_ReadObjectAtoms(BCReaderState *s)
+             p = JS_ReadString(s);
+             if (!p)
+                 return -1;
+-            atom = __JS_NewAtom(s->ctx->rt, p, type);
++            /* an inline script's, at the place it has now (VitaSurf) */
++            if (s->ctx->inline_name != JS_ATOM_NULL && js_inline_name(p)) {
++                js_free_string(s->ctx->rt, p);
++                atom = JS_DupAtom(s->ctx, s->ctx->inline_name);
++            } else {
++                atom = __JS_NewAtom(s->ctx->rt, p, type);
++            }
+         }
+         if (atom == JS_ATOM_NULL)
+             return s->error_state = -1;
+@@ -54118,6 +54239,121 @@ exception:
+     return JS_EXCEPTION;
+ }
+ 
++/* VitaSurf: Iterator.prototype.join(separator), as the array's */
++static JSValue js_iterator_proto_join(JSContext *ctx, JSValueConst this_val,
++                                      int argc, JSValueConst *argv)
++{
++    JSValue sep = JS_UNDEFINED, method = JS_UNDEFINED, item;
++    StringBuffer b_s, *b = &b_s;
++    bool first = true;
++    int done, ret;
++
++    if (check_iterator(ctx, this_val) < 0)
++        return JS_EXCEPTION;
++    if (argc > 0 && !JS_IsUndefined(argv[0])) {
++        sep = JS_ToString(ctx, argv[0]);
++        if (JS_IsException(sep)) {
++            JS_IteratorClose(ctx, this_val, true);
++            return JS_EXCEPTION;
++        }
++    }
++    method = JS_GetProperty(ctx, this_val, JS_ATOM_next);
++    if (JS_IsException(method)) {
++        JS_FreeValue(ctx, sep);
++        return JS_EXCEPTION;
++    }
++    string_buffer_init(ctx, b, 0);
++    for (;;) {
++        item = JS_IteratorNext(ctx, this_val, method, 0, NULL, &done);
++        if (JS_IsException(item))
++            goto fail;
++        if (done)
++            break;
++        if (!first) {
++            if (JS_IsUndefined(sep))
++                string_buffer_putc8(b, ',');
++            else
++                string_buffer_concat_value(b, sep);
++        }
++        first = false;
++        if (JS_IsUndefined(item) || JS_IsNull(item))
++            continue;
++        ret = string_buffer_concat_value_free(b, item);
++        if (ret) {
++            JS_IteratorClose(ctx, this_val, true);
++            goto fail;
++        }
++    }
++    JS_FreeValue(ctx, sep);
++    JS_FreeValue(ctx, method);
++    return string_buffer_end(b);
++fail:
++    JS_FreeValue(ctx, sep);
++    JS_FreeValue(ctx, method);
++    string_buffer_free(b);
++    return JS_EXCEPTION;
++}
++
++/* VitaSurf: Iterator.prototype.includes(searchElement[, skipped]) */
++static JSValue js_iterator_proto_includes(JSContext *ctx, JSValueConst this_val,
++                                          int argc, JSValueConst *argv)
++{
++    JSValue method, item;
++    double skip = 0;
++    int done;
++    bool same;
++
++    if (check_iterator(ctx, this_val) < 0)
++        return JS_EXCEPTION;
++    if (argc > 1 && !JS_IsUndefined(argv[1])) {
++        if (!JS_IsNumber(argv[1])) {
++            JS_ThrowTypeError(ctx, "skipped elements is not a number");
++            goto close;
++        }
++        if (JS_ToFloat64(ctx, &skip, argv[1]))
++            goto close;
++        if (isnan(skip) || (!isinf(skip) && skip != trunc(skip))) {
++            JS_ThrowTypeError(ctx, "skipped elements is not an integer");
++            goto close;
++        }
++        if (skip < 0) {
++            JS_ThrowRangeError(ctx, "skipped elements must be positive");
++            goto close;
++        }
++    }
++    method = JS_GetProperty(ctx, this_val, JS_ATOM_next);
++    if (JS_IsException(method))
++        return JS_EXCEPTION;
++    for (;;) {
++        item = JS_IteratorNext(ctx, this_val, method, 0, NULL, &done);
++        if (JS_IsException(item)) {
++            JS_FreeValue(ctx, method);
++            return JS_EXCEPTION;
++        }
++        if (done)
++            break;
++        if (skip > 0) {
++            skip--;
++            JS_FreeValue(ctx, item);
++            continue;
++        }
++        same = js_same_value_zero(ctx, item, argc > 0 ? argv[0] :
++                                  JS_UNDEFINED);
++        JS_FreeValue(ctx, item);
++        if (same) {
++            JS_FreeValue(ctx, method);
++            if (JS_IteratorClose(ctx, this_val, false) < 0)
++                return JS_EXCEPTION;
++            return JS_TRUE;
++        }
++    }
++    JS_FreeValue(ctx, method);
++    return JS_FALSE;
++close:
++    JS_IteratorClose(ctx, this_val, true);
++    return JS_EXCEPTION;
++}
++
+ static JSValue js_iterator_proto_iterator(JSContext *ctx, JSValueConst this_val,
+                                           int argc, JSValueConst *argv)
+ {
+@@ -54445,6 +54681,8 @@ static const JSCFunctionListEntry js_iterator_proto_funcs[] = {
+     JS_CFUNC_MAGIC_DEF("forEach", 1, js_iterator_proto_func, JS_ITERATOR_HELPER_KIND_FOR_EACH ),
+     JS_CFUNC_MAGIC_DEF("some", 1, js_iterator_proto_func, JS_ITERATOR_HELPER_KIND_SOME ),
+     JS_CFUNC_DEF("reduce", 1, js_iterator_proto_reduce ),
++    JS_CFUNC_DEF("join", 1, js_iterator_proto_join ),
++    JS_CFUNC_DEF("includes", 1, js_iterator_proto_includes ),
+     JS_CFUNC_DEF("toArray", 0, js_iterator_proto_toArray ),
+     JS_CFUNC_DEF("[Symbol.iterator]", 0, js_iterator_proto_iterator ),
+     JS_CGETSET_DEF("[Symbol.toStringTag]", js_iterator_proto_get_toStringTag, js_iterator_proto_set_toStringTag),
+@@ -73094,7 +73332,7 @@ static void js_new_callsite_data(JSContext *ctx, JSCallSiteData *csd, JSStackFra
+     if (js_class_has_bytecode(p->class_id)) {
+         JSFunctionBytecode *b = p->u.func.function_bytecode;
+         int line_num1, col_num1;
+-        line_num1 = find_line_num(ctx, b,
++        line_num1 = js_shown_line(ctx, b,
+                                   sf->cur_pc - b->byte_code_buf - 1,
+                                   &col_num1);
+         csd->native = false;
+diff --git a/quickjs.h b/quickjs.h
+index 4148927..6cadb6d 100644
+--- a/quickjs.h
++++ b/quickjs.h
+@@ -1295,6 +1295,14 @@ JS_EXTERN void JS_SetOwnSetter(JSContext *ctx, JSValueConst func);
+ /* VitaSurf: the address of the page a realm is for, which its inline scripts
+    ("?inline script?" here and in the log) are from in the stacks it sees */
+ JS_EXTERN void JS_SetPageName(JSContext *ctx, const char *name);
++/* VitaSurf: whether any script of a page's is running, and not only the
++   browser's own */
++JS_EXTERN bool JS_PageOnStack(JSContext *ctx);
++/* VitaSurf: what an inline script's code read back from here on is named:
++   "?inline script?" and, after it, how many lines of its page are before it
++   and how many columns of its line, as "12:8", which the stacks a page sees
++   have added. It is written without. NULL leaves the name as written. */
++JS_EXTERN void JS_SetInlineName(JSContext *ctx, const char *name);
+ /* VitaSurf: the name a script's last lines give it, as "//# sourceURL=x.js",
+  * into buf; false if there is none */
+ JS_EXTERN bool JS_GetSourceURL(const char *src, size_t len, char *buf,

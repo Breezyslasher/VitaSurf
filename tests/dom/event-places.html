@@ -1,0 +1,37 @@
+<!doctype html><title>Where a mouse event is</title>
+<style>body{margin:0;height:3000px}#b{position:absolute;left:40px;top:30px;width:100px;height:50px;border:5px solid}</style>
+<div id=b></div>
+<script>
+// What is expected is what Chrome and Firefox both give.
+function is(name, got, want) {
+  got = JSON.stringify(got); want = JSON.stringify(want);
+  console.log((got === want ? 'PASS ' : 'FAIL ') + name +
+    (got === want ? '' : ' got ' + got + ' want ' + want));
+}
+var all = e => [e.clientX, e.x, e.pageX, e.clientY, e.y, e.pageY, e.button, e.which];
+var init = {clientX: 61.5, clientY: 50.5, button: 1, bubbles: true};
+for (var n of ['MouseEvent', 'WheelEvent', 'DragEvent'])
+  is(n + ' in whole pixels', all(new window[n]('q', init)), [61, 61, 61, 50, 50, 50, 1, 2]);
+is('PointerEvent in parts of one', all(new PointerEvent('q', init)), [61.5, 61.5, 61.5, 50.5, 50.5, 50.5, 1, 2]);
+is('with nothing said', all(new PointerEvent('q')), [0, 0, 0, 0, 0, 0, 0, 1]);
+is('a move with no button', new PointerEvent('pointermove', {button: -1}).which, 0);
+is('a key', (e => [e.key, e.keyCode, 'x' in e])(new KeyboardEvent('keydown', {key: 'a', keyCode: 65})), ['a', 65, false]);
+is('which of an input event', new InputEvent('input', {which: 9}).which, 0);
+var b = document.getElementById('b'), got = [];
+b.addEventListener('pointerdown', e => got.push(e.offsetX, e.offsetY));
+b.dispatchEvent(new PointerEvent('pointerdown', {clientX: 60, clientY: 50, bubbles: true}));
+is('offset, from inside the border', got, [15, 15]);
+b.addEventListener('click', e => got = [e.offsetX, e.offsetY, e.x, e.pageY, typeof e.layerX]);
+b.dispatchEvent(new MouseEvent('click', {clientX: 50, clientY: 60, bubbles: true}));
+is('a click', got, [5, 25, 50, 60, 'number']);
+is('own keys', Object.keys(new PointerEvent('q', init)), ['isTrusted']);
+is('a read only one', (() => { var e = new MouseEvent('q', init); e.x = 5; e.pageX = 7; return [e.x, e.pageX]; })(), [61, 61]);
+// a frame's first page was never loading
+var f = document.createElement('iframe');
+document.body.append(f);
+is('a blank frame', [f.contentDocument.readyState, f.contentDocument.URL], ['complete', 'about:blank']);
+f.remove();
+// a worker's navigator
+var w = new Worker(URL.createObjectURL(new Blob(['postMessage([navigator.constructor.name, String(navigator), typeof Navigator, navigator instanceof WorkerNavigator])'])));
+w.onmessage = e => is('WorkerNavigator', e.data, ['WorkerNavigator', '[object WorkerNavigator]', 'undefined', true]);
+</script>

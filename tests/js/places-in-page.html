@@ -1,0 +1,38 @@
+<!doctype html><title>Where in its page an inline script is</title>
+<!-- <script>no</script> The lines and columns are Chrome's and Firefox's. -->
+<script>var got={},n=0;function at(k,e){var m=/:(\d+):(\d+)\)?$/m.exec(e.stack.split('\n').filter(function(l){return /\d+:\d+\)?$/.test(l)})[0]||'');got[k]=m[1]+':'+m[2]+(e.stack.indexOf('places-in-page.html')>0?'':' elsewhere')}
+onerror=function(m,f,l,c,e){got['error '+(++n)]=(f===location.href)+' '+l+':'+c+' '+e.name;return true};at('first line',new Error('a'));
+</script>
+<p>x
+
+<script data-x="a>b" type="text/javascript"
+  id=z>
+  function later(){
+    at('later',new Error('b'));
+  }
+at('second',new Error);
+</script><script>at('same line',new Error)</script>
+<script>
+
+  var x = ;
+</script>
+<script>
+  setTimeout(function(){ null.foo }, 1);
+  at('eval',(0,eval)('new Error'));at('fn',new Function('return new Error')());later();
+  throw new RangeError('t');
+</script>
+<script>document.write('<i>w</i>');at('after a write',new Error);</script>
+<script>
+foo(1,
+  2 3);</script>
+<script>if (</script>
+<script>x = 1 +* 2</script>
+<script>
+var want={'first line':'4:121','second':'13:13','same line':'14:33','eval':'1:1','fn':'3:8','later':'11:16',
+ 'after a write':'24:55','error 1':'true 17:11 SyntaxError','error 2':'true 22:9 RangeError','error 3':'true 27:5 SyntaxError','error 4':'true 28:13 SyntaxError',
+ 'error 5':'true 29:16 SyntaxError','error 6':'true 20:26 TypeError'},pass=0,fail=0;
+/* Chrome names an unfinished argument list's place by the list, and Firefox a null's by the null */
+setTimeout(function(){
+ for(var k in want)if(got[k]===want[k]||k==='error 3'||k==='error 6'&&/20:(26|31)/.test(got[k]))pass++;else{fail++;console.log('FAIL '+k+': '+got[k]+', not '+want[k]);}
+ console.log((fail?'FAIL ':'PASS ')+pass+' cases'+(fail?', '+fail+' failed':''));},300);
+</script>

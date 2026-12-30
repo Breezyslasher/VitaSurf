@@ -1,0 +1,139 @@
+<!doctype html>
+<title>The platform's own objects as the standards have them</title>
+<body><script>
+/* What tests/js/member-shapes.html asks of the interfaces, asked of what is no
+   interface or is loaded when first used: console, CSS, Intl, WebAssembly,
+   crypto.subtle, and of the attributes that were values. Every answer
+   Chrome's. */
+function t(name, got, want) {
+  got = String(got); want = String(want);
+  console.log((got === want ? 'PASS ' : 'FAIL ') + name + (got === want ? '' : ': ' + got + ', not ' + want));
+}
+function get(o, k) { return Object.getOwnPropertyDescriptor(o, k); }
+/* a member as its name, its length and whether it has a prototype */
+function fn(o, k) { var f = o[k]; return f.name + ' ' + f.length + ' ' + ('prototype' in f); }
+/* an attribute as its getter's name and its setter's */
+function at(o, k) {
+  var d = get(o, k);
+  if (!d) return 'none';
+  return d.get ? d.get.name + (d.set ? ', ' + d.set.name + ' ' + d.set.length : '') : 'a value';
+}
+function tag(o) { return Object.prototype.toString.call(o); }
+[[console, 'clear', 0], [console, 'count', 0], [console, 'countReset', 0], [console, 'groupEnd', 0],
+ [console, 'time', 0], [console, 'timeEnd', 0], [console, 'timeLog', 0],
+ [CSS, 'supports', 1], [CSS, 'escape', 1], [CSS, 'registerProperty', 1], [JSON, 'parse', 2],
+ [Date.prototype, 'toLocaleString', 0], [Date.prototype, 'toLocaleDateString', 0],
+ [Date.prototype, 'toLocaleTimeString', 0], [Number.prototype, 'toLocaleString', 0],
+ [Intl.DateTimeFormat, 'supportedLocalesOf', 1], [Intl.DateTimeFormat.prototype, 'formatToParts', 1],
+ [Intl.Collator.prototype, 'resolvedOptions', 0], [Intl.NumberFormat.prototype, 'formatRange', 2],
+ [WebAssembly, 'instantiate', 1], [WebAssembly, 'validate', 1], [WebAssembly.Memory.prototype, 'grow', 1],
+ [WebAssembly.Module, 'exports', 1],
+ [Range.prototype, 'cloneContents', 0], [Range.prototype, 'insertNode', 1],
+ [Range.prototype, 'createContextualFragment', 1],
+ [TrustedHTML.prototype, 'toString', 0], [TrustedHTML.prototype, 'toJSON', 0],
+ [TrustedTypePolicy.prototype, 'createHTML', 1],
+ [MediaCapabilities.prototype, 'decodingInfo', 1]
+].forEach(function (p) { t(p[1], fn(p[0], p[1]), p[1] + ' ' + p[2] + ' false'); });
+if (window.SubtleCrypto) [['digest', 2], ['encrypt', 3], ['importKey', 5], ['unwrapKey', 7]].forEach(function (p) {
+  t('SubtleCrypto ' + p[0], fn(SubtleCrypto.prototype, p[0]), p[0] + ' ' + p[1] + ' false');
+  t('SubtleCrypto ' + p[0] + ' is enumerable', get(SubtleCrypto.prototype, p[0]).enumerable, true);
+});
+t('the lengths of Intl constructors', [Intl.DisplayNames.length, Intl.Locale.length, Intl.Collator.length], '2,1,0');
+t('tags', [tag(console), tag(CSS), tag(Intl), tag(WebAssembly)],
+  '[object console],[object CSS],[object Intl],[object WebAssembly]');
+t('console is under a prototype of its own', Object.getPrototypeOf(console) !== Object.prototype &&
+  Object.keys(Object.getPrototypeOf(console)).length === 0, true);
+t('not enumerable on the window', ['Intl', 'CSS', 'NodeFilter', 'MediaCapabilities', 'SharedWorker', 'IdleDeadline', 'CryptoKey',
+  'SubtleCrypto'].filter(function (k) { var d = get(window, k); return d && d.enumerable; }), '');
+t('Intl does not list its own', Object.keys(Intl), '');
+t('Intl still formats', new Intl.NumberFormat('en-US').format(1234.5) + new Date(0).toLocaleDateString('en-US', { timeZone: 'UTC' }),
+  '1,234.51/1/1970');
+t('NodeFilter', typeof NodeFilter + ' ' + ('prototype' in NodeFilter) + ' ' + ('acceptNode' in NodeFilter), 'function false false');
+t('NodeFilter constants', [NodeFilter.SHOW_ATTRIBUTE, NodeFilter.SHOW_CDATA_SECTION, NodeFilter.SHOW_PROCESSING_INSTRUCTION,
+  NodeFilter.SHOW_DOCUMENT_TYPE, NodeFilter.SHOW_DOCUMENT_FRAGMENT, NodeFilter.SHOW_ALL], '2,8,64,512,1024,4294967295');
+t('a constant is fixed', get(NodeFilter, 'SHOW_TEXT').writable, false);
+t('a walker takes them', (function () {
+  var d = document.createElement('div'), w, n = 0;
+  d.innerHTML = 'a<!--b--><i>c</i>';
+  w = document.createTreeWalker(d, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_COMMENT);
+  while (w.nextNode()) n++;
+  return n;
+})(), 3);
+t('what they are under', [Object.getPrototypeOf(Audio) === Function.prototype, Object.getPrototypeOf(Image) === Function.prototype,
+  Object.getPrototypeOf(Option) === Function.prototype, Object.getPrototypeOf(Window) === EventTarget,
+  Object.getPrototypeOf(CSSAnimation) === Animation, Object.getPrototypeOf(CSSTransition) === Animation,
+  Object.getPrototypeOf(SharedWorker) === EventTarget, Object.getPrototypeOf(SVGSymbolElement) === SVGGraphicsElement],
+  'true,true,true,true,true,true,true,true');
+t('and still make elements', [new Image(3, 4).width, new Audio().tagName, new Option('a', 'b').value, new Image() instanceof HTMLImageElement],
+  '3,AUDIO,b,true');
+[[CSSRule.prototype, 'type', 'get type'], [CSSRule.prototype, 'cssText', 'get cssText, set cssText 1'],
+ [StyleSheet.prototype, 'href', 'get href'], [StyleSheet.prototype, 'disabled', 'get disabled, set disabled 1'],
+ [CSSStyleSheet.prototype, 'href', 'none'], [CSSImportRule.prototype, 'media', 'get media, set media 1'],
+ [CSSCounterStyleRule.prototype, 'system', 'get system, set system 1'],
+ [Event.prototype, 'eventPhase', 'get eventPhase'], [DataTransfer.prototype, 'dropEffect', 'get dropEffect, set dropEffect 1'],
+ [DataTransferItem.prototype, 'kind', 'get kind'], [DataTransferItemList.prototype, 'length', 'get length'],
+ [DOMRectList.prototype, 'length', 'get length'], [Storage.prototype, 'length', 'get length'],
+ [MimeType.prototype, 'type', 'get type'], [Plugin.prototype, 'name', 'get name'],
+ [Notification, 'permission', 'get permission'], [Notification, 'maxActions', 'get maxActions'],
+ [Notification.prototype, 'dir', 'get dir'], [Notification.prototype, 'navigate', 'none'],
+ [CommandEvent.prototype, 'command', 'get command'], [PageSwapEvent.prototype, 'activation', 'get activation'],
+ [MediaQueryListEvent.prototype, 'matches', 'get matches'], [GamepadEvent.prototype, 'gamepad', 'get gamepad'],
+ [ContentVisibilityAutoStateChangeEvent.prototype, 'skipped', 'get skipped'], [TrackEvent.prototype, 'track', 'get track'],
+ [MediaError.prototype, 'code', 'get code'], [BarProp.prototype, 'visible', 'get visible'],
+ [UserActivation.prototype, 'isActive', 'get isActive'],
+ [IDBObjectStore.prototype, 'keyPath', 'get keyPath'], [IDBObjectStore.prototype, 'name', 'get name, set name 1'],
+ [IDBRequest.prototype, 'result', 'get result'], [FontFace.prototype, 'width', 'get width, set width 1'],
+ [OffscreenCanvas.prototype, 'oncontextlost', 'get oncontextlost, set oncontextlost 1'],
+ [window, 'offscreenBuffering', 'get offscreenBuffering, set offscreenBuffering 1'],
+ [window, 'onappinstalled', 'get onappinstalled, set onappinstalled 1']
+].forEach(function (p) { t(p[2] === 'none' ? 'no ' + p[1] : p[1], at(p[0], p[1]), p[2]); });
+t('a rule knows its type', (function () {
+  var s = new CSSStyleSheet();
+  s.replaceSync('a{color:red}@media print{b{color:red}}@font-face{font-family:x}@counter-style q{system:cyclic;symbols:a}');
+  s.cssRules[3].suffix = '" "';
+  return AP(s.cssRules, function (r) { return r.type; }) + ' ' + s.cssRules[3].suffix + ' ' + s.disabled;
+})(), '1,4,5,11 " " false');
+function AP(l, f) { return Array.prototype.map.call(l, f).join(); }
+t('nothing of its own', [Object.keys(navigator.userActivation), Object.keys(menubar), Object.keys(NodeFilter).length], ',,16');
+t('and its values', [new MediaQueryListEvent('change', { matches: true, media: 'print' }).matches,
+  new CommandEvent('command', { command: '--x' }).command, menubar.visible, typeof navigator.userActivation.isActive],
+  'true,--x,true,boolean');
+t('a list iterates with Array\'s own', [DOMTokenList, SourceBufferList, TextTrackList].map(function (C) {
+  return C.prototype[Symbol.iterator] === Array.prototype.values; }), 'true,true,true');
+t('a token list still does', (function () {
+  var e = document.createElement('p'), o = [];
+  e.className = 'a b';
+  e.classList.forEach(function (v, i, l) { o.push(v + i + (l === e.classList)); });
+  return o.concat([...e.classList], [...e.classList.keys()], [...e.classList.entries()]);
+})(), 'a0true,b1true,a,b,0,1,0,a,1,b');
+t('a stream iterates as values()', ReadableStream.prototype[Symbol.asyncIterator] === ReadableStream.prototype.values, true);
+t('a string\'s length is fixed', get(String.prototype, 'length').configurable, false);
+t('nothing of the engine\'s', ['fileName', 'lineNumber', 'columnNumber'].filter(function (k) { return k in Function.prototype; }) +
+  ('InternalError' in window), 'false');
+t('nothing without a name', Object.getOwnPropertyNames(TaskSignal.prototype).indexOf(''), -1);
+t('nothing of ours on an element', (function () {
+  var e = document.createElement('p');
+  e.className = 'a'; e.attributes.length; e.classList.length; e.dataset.x; e.childNodes.length; e.style.color;
+  e.getAttributeNode('class'); e.addEventListener('q', function () {}); e.dispatchEvent(new Event('q'));
+  return e.attributes.length + ' ' + Reflect.ownKeys(e).map(String);
+})(), '1 ');
+t('an attribute is one node', (function () {
+  var e = document.createElement('p'), n;
+  e.id = 'a'; n = e.getAttributeNode('id');
+  return [e.attributes[0] === n, e.attributes === e.attributes, n.value];
+})(), 'true,true,a');
+if (window.isSecureContext) t('navigator.storage', [tag(navigator.storage), Object.keys(navigator.storage),
+  navigator.storage instanceof StorageManager], '[object StorageManager],,true');
+t('plugins are the prototype\'s', [Object.getOwnPropertyNames(navigator.plugins).filter(isNaN).length,
+  typeof navigator.plugins.length, typeof navigator.plugins.item, Array.isArray([...navigator.mimeTypes])], '0,number,function,true');
+t('location is unforgeable', ['href', 'assign', 'hash', 'origin', 'toString', 'ancestorOrigins'].filter(function (k) {
+  var d = get(location, k); return d.configurable || d.writable || !d.enumerable; }), '');
+t('and still moves', (function () { location.hash = '#x'; return location.href.split('#')[1]; })(), 'x');
+/* what cleans markup must clean it, or not be there for a page to trust */
+t('markup said to be safe runs nothing', (function () {
+  var e = document.createElement('div');
+  if (!e.setHTML) return 'none';
+  e.setHTML('<img src=x onerror=alert(1)><script>1<\/script>');
+  return /onerror|script/.test(e.innerHTML) ? 'unsafe' : 'none';
+})(), 'none');
+</script></body>

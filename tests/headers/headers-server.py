@@ -23,9 +23,8 @@ VitaSurf's those of the Fetch standard, as Firefox's are.
     /api       same-origin, cors, empty
     /next      same-origin, navigate, document, no user (a timer)
 
-Sec-CH-UA-Mobile (?1) goes only to https addresses, so none of these
-carries it; served over https, as with a certificate given to the
-browser's ca_bundle, every request does.
+No request carries a User-Agent Client Hint, over https either
+(tests/headers/cors-test.sh).
 """
 import http.server, sys
 

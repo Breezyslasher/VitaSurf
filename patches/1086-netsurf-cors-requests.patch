@@ -1,0 +1,438 @@
+diff --git a/content/fetch.c b/content/fetch.c
+index 37ce18b..7abcd8d 100644
+--- a/content/fetch.c
++++ b/content/fetch.c
+@@ -100,6 +100,7 @@ struct fetch {
+ 	bool from_private;	/**< begun in a private session (VitaSurf) */
+ 	bool opaque;		/**< FETCH_META_OPAQUE (VitaSurf) */
+ 	bool no_cors;		/**< FETCH_META_NO_CORS (VitaSurf) */
++	bool cors;		/**< FETCH_META_CORS (VitaSurf) */
+ 	unsigned int dest;	/**< FETCH_DEST_* (VitaSurf) */
+ 	bool unsafe_method;	/**< not GET or HEAD (VitaSurf) */
+ 	void *p;		/**< Private data for callback. */
+@@ -762,6 +763,7 @@ fetch_start(nsurl *url,
+ 	fetch->no_credentials = (meta & FETCH_META_NO_CREDENTIALS) != 0;
+ 	fetch->opaque = (meta & FETCH_META_OPAQUE) != 0;
+ 	fetch->no_cors = (meta & FETCH_META_NO_CORS) != 0;
++	fetch->cors = (meta & FETCH_META_CORS) != 0;
+ 	fetch->dest = (meta >> FETCH_META_DEST) & 0x0f;
+ 	fetch->unsafe_method = (post_urlenc != NULL || post_multipart != NULL);
+ 	{
+@@ -1338,7 +1340,7 @@ int fetch_metadata_headers(struct fetch *fetch, char lines[][160], int max,
+ 	/* the mode a browser fetches each destination in */
+ 	if (nav)
+ 		mode = "navigate";
+-	else if (dest == FETCH_DEST_FONT ||
++	else if (fetch->cors || dest == FETCH_DEST_FONT ||
+ 		 (dest == FETCH_DEST_EMPTY && !fetch->no_cors))
+ 		mode = "cors";
+ 	else
+@@ -1374,18 +1376,6 @@ int fetch_metadata_headers(struct fetch *fetch, char lines[][160], int max,
+ 		snprintf(lines[n++], 160, "Sec-Fetch-User: ?1");
+ 	if (nav && n < max)
+ 		snprintf(lines[n++], 160, "Upgrade-Insecure-Requests: 1");
+-	/*
+-	 * That this is a mobile device, the one User-Agent Client Hint a
+-	 * browser sends without being asked that it can answer truly
+-	 * (VitaSurf): Chrome sends it to every secure origin, and a site
+-	 * choosing its mobile or desktop layout may read it rather than
+-	 * the user agent. The brand list (Sec-CH-UA) and the platform are
+-	 * left out, as neither has a true answer here a site would read
+-	 * as anything but Chrome's.
+-	 */
+-	if (nsurl_get_scheme_type(fetch->url) == NSURL_SCHEME_HTTPS &&
+-	    n < max)
+-		snprintf(lines[n++], 160, "Sec-CH-UA-Mobile: ?1");
+ 	return n;
+ }
+ 
+diff --git a/content/fetch.h b/content/fetch.h
+index f66bed3..9eb94b4 100644
+--- a/content/fetch.h
++++ b/content/fetch.h
+@@ -198,6 +198,7 @@ size_t fetch_get_post_length(struct fetch *fetch);
+ #define FETCH_META_OPAQUE    0x08 /**< from a page that is of no site */
+ #define FETCH_META_DEST      4    /**< shift of the destination */
+ #define FETCH_META_NO_CORS   0x100 /**< a page's no-cors request */
++#define FETCH_META_CORS      0x200 /**< asked for with CORS (VitaSurf) */
+ #define FETCH_DEST_EMPTY     0    /**< fetch(), XMLHttpRequest, unknown */
+ #define FETCH_DEST_DOCUMENT  1
+ #define FETCH_DEST_IFRAME    2
+diff --git a/content/handlers/html/box_special.c b/content/handlers/html/box_special.c
+index ba6ddb0..78ad5d6 100644
+--- a/content/handlers/html/box_special.c
++++ b/content/handlers/html/box_special.c
+@@ -1481,7 +1481,7 @@ box_image(dom_node *n,
+ 	if (box_image_lazy(n))
+ 		ok = html_fetch_object_lazy(content, url, box, image_types);
+ 	else
+-		ok = html_fetch_object(content, url, box, image_types, false);
++		ok = html_fetch_image(content, url, box, n);
+ 	nsurl_unref(url);
+ 
+ 	/* one refused, as a blocked one is, is not coming */
+diff --git a/content/handlers/html/css.c b/content/handlers/html/css.c
+index 6304e29..2abee88 100644
+--- a/content/handlers/html/css.c
++++ b/content/handlers/html/css.c
+@@ -2171,7 +2171,8 @@ static bool html_css_link_fetch(html_content *htmlc, dom_node *node,
+ 	nsurl_unref(joined);
+ 	joined = from;
+ 
+-	ns_error = hlcache_handle_retrieve(joined, 0,
++	ns_error = hlcache_handle_retrieve(joined,
++			html_cors_flags(node, false),
+ 			content_get_url(&htmlc->base),
+ 			NULL, html_convert_css_callback,
+ 			htmlc, &child, CONTENT_CSS,
+diff --git a/content/handlers/html/dom_event.c b/content/handlers/html/dom_event.c
+index 430d4c4..f3dd159 100644
+--- a/content/handlers/html/dom_event.c
++++ b/content/handlers/html/dom_event.c
+@@ -213,7 +213,7 @@ static bool html_process_inserted_img(html_content *htmlc, dom_node *node)
+ 	}
+ 
+ 	/* Speculatively fetch the image */
+-	success = html_fetch_object(htmlc, url, NULL, CONTENT_IMAGE, false);
++	success = html_fetch_image(htmlc, url, NULL, node);
+ 	nsurl_unref(url);
+ 
+ 	return success;
+diff --git a/content/handlers/html/object.c b/content/handlers/html/object.c
+index f8d89c5..978dd96 100644
+--- a/content/handlers/html/object.c
++++ b/content/handlers/html/object.c
+@@ -291,7 +291,9 @@ static nserror object_retrieve(html_content *c, nsurl *url, dom_node *node,
+ 	nserror error = hlcache_handle_retrieve(from,
+ 			HLCACHE_RETRIEVE_SNIFF_TYPE |
+ 			(types == CONTENT_ANY ?
+-				HLCACHE_RETRIEVE_SUCCESS_ONLY : 0),
++				HLCACHE_RETRIEVE_SUCCESS_ONLY : 0) |
++			(own || types != CONTENT_IMAGE ? 0 :
++				html_cors_flags(node, false)),
+ 			content_get_url(&c->base),
+ 			NULL, cb, pw, child, types, result);
+ 
+@@ -1760,6 +1762,7 @@ static bool
+ html_fetch_object_role(html_content *c,
+ 		  nsurl *url,
+ 		  struct box *box,
++		  dom_node *node,
+ 		  content_type permitted_types,
+ 		  unsigned int background,
+ 		  bool mask,
+@@ -1910,7 +1913,8 @@ html_fetch_object_role(html_content *c,
+ 	object->background = background;
+ 	object->mask = mask;
+ 
+-	error = object_retrieve(c, url, box != NULL ? box->node : NULL,
++	error = object_retrieve(c, url, node != NULL ? node :
++			box != NULL ? box->node : NULL,
+ 			object_callback, object, &child,
+ 			object->permitted_types, &object->content);
+ 	if (error != NSERROR_OK) {
+@@ -2063,10 +2067,19 @@ html_fetch_object(html_content *c,
+ 		  content_type permitted_types,
+ 		  bool background)
+ {
+-	return html_fetch_object_role(c, url, box, permitted_types,
++	return html_fetch_object_role(c, url, box, NULL, permitted_types,
+ 				      background, false, false);
+ }
+ 
++/* exported interface documented in html/object.h */
++bool
++html_fetch_image(html_content *c, nsurl *url, struct box *box,
++		 dom_node *node)
++{
++	return html_fetch_object_role(c, url, box, node, CONTENT_IMAGE,
++				      false, false, false);
++}
++
+ /* exported interface documented in html/object.h */
+ bool
+ html_fetch_object_lazy(html_content *c,
+@@ -2074,7 +2087,7 @@ html_fetch_object_lazy(html_content *c,
+ 		       struct box *box,
+ 		       content_type permitted_types)
+ {
+-	return html_fetch_object_role(c, url, box, permitted_types,
++	return html_fetch_object_role(c, url, box, NULL, permitted_types,
+ 				      false, false, true);
+ }
+ 
+@@ -2090,7 +2103,7 @@ html_fetch_background(html_content *c, nsurl *url, struct box *box,
+ 		if (box->background_more == NULL)
+ 			return false;
+ 	}
+-	return html_fetch_object_role(c, url, box, permitted_types,
++	return html_fetch_object_role(c, url, box, NULL, permitted_types,
+ 				      layer + 1, false, false);
+ }
+ 
+@@ -2098,7 +2111,7 @@ html_fetch_background(html_content *c, nsurl *url, struct box *box,
+ bool
+ html_fetch_mask(html_content *c, nsurl *url, struct box *box)
+ {
+-	return html_fetch_object_role(c, url, box, CONTENT_IMAGE, false, true, false);
++	return html_fetch_object_role(c, url, box, NULL, CONTENT_IMAGE, false, true, false);
+ }
+ 
+ /* exported interface documented in html/object.h */
+@@ -2106,5 +2119,5 @@ bool
+ html_fetch_border_image(html_content *c, nsurl *url, struct box *box)
+ {
+ 	/* both roles at once mark a border image (VitaSurf) */
+-	return html_fetch_object_role(c, url, box, CONTENT_IMAGE, true, true, false);
++	return html_fetch_object_role(c, url, box, NULL, CONTENT_IMAGE, true, true, false);
+ }
+diff --git a/content/handlers/html/object.h b/content/handlers/html/object.h
+index bf6635b..6911b2e 100644
+--- a/content/handlers/html/object.h
++++ b/content/handlers/html/object.h
+@@ -45,6 +45,18 @@ struct nsurl;
+  */
+ bool html_fetch_object(struct html_content *c, struct nsurl *url, struct box *box, content_type permitted_types, bool background);
+ 
++/**
++ * An <img>'s image (VitaSurf): as html_fetch_object, for an element whose
++ * box is not joined to it yet, or that has none.
++ *
++ * \param c content of type CONTENT_HTML
++ * \param url URL of the image
++ * \param box its box, or NULL
++ * \param node the element
++ * \return true on success, false on memory exhaustion
++ */
++bool html_fetch_image(struct html_content *c, struct nsurl *url, struct box *box, struct dom_node *node);
++
+ /**
+  * An <img loading=lazy>'s image (VitaSurf): asked for once its box comes
+  * near the viewport, and not waited for by the page's load.
+diff --git a/content/handlers/html/page_policy.c b/content/handlers/html/page_policy.c
+index a143b96..2edf912 100644
+--- a/content/handlers/html/page_policy.c
++++ b/content/handlers/html/page_policy.c
+@@ -330,3 +330,26 @@ bool html_integrity_holds(html_content *c, dom_node *node,
+ 	free(metadata);
+ 	return !bad;
+ }
++
++/* exported interface documented in html/page_policy.h */
++uint32_t html_cors_flags(dom_node *node, bool always)
++{
++	static dom_string *crossorigin;
++	dom_string *value = NULL;
++	uint32_t flags = always ? LLCACHE_RETRIEVE_CORS : 0;
++
++	if (node == NULL || (crossorigin == NULL && dom_string_create_interned(
++			(const uint8_t *) "crossorigin", 11, &crossorigin) !=
++			DOM_NO_ERR))
++		return flags;
++	if (dom_element_get_attribute(node, crossorigin, &value) !=
++			DOM_NO_ERR || value == NULL)
++		return flags;
++	flags = LLCACHE_RETRIEVE_CORS;
++	if (dom_string_byte_length(value) == 15 &&
++			strncasecmp(dom_string_data(value), "use-credentials",
++				15) == 0)
++		flags |= LLCACHE_RETRIEVE_CREDENTIALS;
++	dom_string_unref(value);
++	return flags;
++}
+diff --git a/content/handlers/html/page_policy.h b/content/handlers/html/page_policy.h
+index d5ed72c..dd1f0eb 100644
+--- a/content/handlers/html/page_policy.h
++++ b/content/handlers/html/page_policy.h
+@@ -59,6 +59,15 @@ void html_policy_free(struct html_content *c);
+ struct nsurl *html_policy_url(struct html_content *c, enum csp_kind kind,
+ 		struct nsurl *url, struct dom_node *node, bool inserted);
+ 
++/**
++ * How what an element names is asked for: the LLCACHE_RETRIEVE_ flags its
++ * crossorigin attribute gives.
++ *
++ * \param node    The element, or NULL
++ * \param always  With CORS whatever it says, as a module is
++ */
++uint32_t html_cors_flags(struct dom_node *node, bool always);
++
+ /** Whether a page may fetch from an address; it is told if not. */
+ bool html_policy_allows(struct html_content *c, enum csp_kind kind,
+ 		struct nsurl *url, struct dom_node *node, bool inserted,
+diff --git a/content/handlers/html/preload.c b/content/handlers/html/preload.c
+index c2df603..d9a4c1e 100644
+--- a/content/handlers/html/preload.c
++++ b/content/handlers/html/preload.c
+@@ -87,7 +87,7 @@ struct preload_attr {
+ /** The attributes of a start tag the scanner reads */
+ struct preload_tag {
+ 	struct preload_attr rel, href, src, as, type, media, disabled,
+-			nomodule;
++			nomodule, crossorigin;
+ };
+ 
+ 
+@@ -269,7 +269,8 @@ static bool value_is(const struct preload_attr *a, const char *s)
+  * Start fetching an attribute's URL.
+  */
+ static void preload_fetch(html_content *c, struct html_preload *pl,
+-			  const struct preload_attr *a, const char *kind)
++			  const struct preload_attr *a, const char *kind,
++			  const struct preload_attr *cross, bool module)
+ {
+ 	char value[PRELOAD_VALUE_MAX];
+ 	nsurl *url;
+@@ -329,7 +330,12 @@ static void preload_fetch(html_content *c, struct html_preload *pl,
+ 		strcmp(kind, "image") == 0 ? FETCH_DEST_IMAGE :
+ 		strcmp(kind, "font") == 0 ? FETCH_DEST_FONT : FETCH_DEST_SCRIPT;
+ 	err = llcache_handle_retrieve(url, LLCACHE_RETRIEVE_PRELOAD |
+-				      (dest << LLCACHE_RETRIEVE_DEST_SHIFT),
++				      (dest << LLCACHE_RETRIEVE_DEST_SHIFT) |
++				      (module || cross->present ?
++				       LLCACHE_RETRIEVE_CORS : 0) |
++				      (cross->present && value_is(cross,
++						"use-credentials") ?
++				       LLCACHE_RETRIEVE_CREDENTIALS : 0),
+ 				      content_get_url(&c->base), NULL,
+ 				      preload_cb, NULL, &h);
+ 	if (err == NSERROR_OK && h != NULL) {
+@@ -369,7 +375,9 @@ static void preload_tag(html_content *c, struct html_preload *pl,
+ 		if (t->src.present && (!t->nomodule.present ||
+ 				(t->type.present &&
+ 				 value_is(&t->type, "module"))))
+-			preload_fetch(c, pl, &t->src, "script");
++			preload_fetch(c, pl, &t->src, "script",
++					&t->crossorigin, t->type.present &&
++					value_is(&t->type, "module"));
+ 		return;
+ 	}
+ 	if (nlen == 4 && strncasecmp(name, "link", 4) == 0) {
+@@ -379,7 +387,9 @@ static void preload_tag(html_content *c, struct html_preload *pl,
+ 		if (has_token(&t->rel, "modulepreload") ||
+ 		    (has_token(&t->rel, "preload") && t->as.present &&
+ 		     value_is(&t->as, "script"))) {
+-			preload_fetch(c, pl, &t->href, "module");
++			preload_fetch(c, pl, &t->href, "module",
++					&t->crossorigin,
++					has_token(&t->rel, "modulepreload"));
+ 			return;
+ 		}
+ 		/* as html_css_process_link has it */
+@@ -397,7 +407,8 @@ static void preload_tag(html_content *c, struct html_preload *pl,
+ 		 * holds nothing up and need not go first */
+ 		if (t->media.present && value_is(&t->media, "print"))
+ 			return;
+-		preload_fetch(c, pl, &t->href, "stylesheet");
++		preload_fetch(c, pl, &t->href, "stylesheet",
++				&t->crossorigin, false);
+ 	}
+ }
+ 
+@@ -495,7 +506,7 @@ static const char *read_tag(const char *p, const char *end,
+ 		    strncasecmp(an, #field, alen) == 0) \
+ 			a = &t->field;
+ 		ATTR(rel) ATTR(href) ATTR(src) ATTR(as) ATTR(type)
+-		ATTR(media) ATTR(disabled) ATTR(nomodule)
++		ATTR(media) ATTR(disabled) ATTR(nomodule) ATTR(crossorigin)
+ #undef ATTR
+ 		/* the first of a name counts */
+ 		if (a != NULL && !a->present)
+diff --git a/content/handlers/html/script.c b/content/handlers/html/script.c
+index 224ff73..381bd6e 100644
+--- a/content/handlers/html/script.c
++++ b/content/handlers/html/script.c
+@@ -1646,8 +1646,10 @@ exec_src_script(html_content *c,
+ 	/* a module must be sent as JavaScript, a classic script need not
+ 	 * (VitaSurf) */
+ 	ns_error = hlcache_handle_retrieve(joined,
+-					   script_type_is_module(mimetype) ? 0 :
+-					   HLCACHE_RETRIEVE_CLASSIC_SCRIPT,
++					   (script_type_is_module(mimetype) ? 0 :
++					    HLCACHE_RETRIEVE_CLASSIC_SCRIPT) |
++					   html_cors_flags(node,
++						script_type_is_module(mimetype)),
+ 					   content_get_url(&c->base),
+ 					   NULL,
+ 					   script_cb,
+@@ -1934,7 +1936,7 @@ bool html_process_module_preload(html_content *c, dom_string *href)
+ 	child.quirks = c->base.quirks;
+ 
+ 	nscript->asked = nsurl_ref(joined);
+-	ns_error = hlcache_handle_retrieve(joined, 0,
++	ns_error = hlcache_handle_retrieve(joined, LLCACHE_RETRIEVE_CORS,
+ 					   content_get_url(&c->base), NULL,
+ 					   convert_script_preload_cb, c, &child,
+ 					   CONTENT_SCRIPT, &nscript->data.handle);
+diff --git a/content/llcache.c b/content/llcache.c
+index 0f3f84f..9730b52 100644
+--- a/content/llcache.c
++++ b/content/llcache.c
+@@ -967,6 +967,15 @@ static nserror llcache_object_refetch(llcache_object *object)
+ 	char **headers = NULL;
+ 	int header_idx = 0;
+ 	nserror res;
++	/* a font is always asked for with CORS (VitaSurf) */
++	const bool cors = object->fetch.post == NULL &&
++		((object->fetch.flags & LLCACHE_RETRIEVE_CORS) != 0 ||
++		 ((object->fetch.flags & LLCACHE_RETRIEVE_DEST_MASK) >>
++		  LLCACHE_RETRIEVE_DEST_SHIFT) == FETCH_DEST_FONT);
++	const bool anonymous = cors && object->fetch.referer != NULL &&
++		(object->fetch.flags & LLCACHE_RETRIEVE_CREDENTIALS) == 0 &&
++		!nsurl_compare(object->url, object->fetch.referer,
++			NSURL_SCHEME | NSURL_HOST | NSURL_PORT);
+ 
+ 	if (object->fetch.post != NULL) {
+ 		if (object->fetch.post->type == LLCACHE_POST_URL_ENCODED) {
+@@ -1028,10 +1037,10 @@ static nserror llcache_object_refetch(llcache_object *object)
+ 		}
+ 	}
+ 
+-	if (object->fetch.post != NULL) {
++	if (object->fetch.post != NULL || cors) {
+ 		/* a body a script built names its own type; a form's
+ 		 * urlencoded one is curl's default (VitaSurf) */
+-		const char *type = object->fetch.post->type ==
++		const char *type = !cors && object->fetch.post->type ==
+ 				LLCACHE_POST_URL_ENCODED ?
+ 				object->fetch.post->content_type : NULL;
+ 		char *origin = NULL;
+@@ -1048,7 +1057,8 @@ static nserror llcache_object_refetch(llcache_object *object)
+ 				header_idx++;
+ 			}
+ 		}
+-		/* a POST says where it comes from, as browsers send it:
++		/* a POST says where it comes from, as browsers send it,
++		 * and so does what is asked for with CORS:
+ 		 * the page's origin, or null for one that has none */
+ 		if (object->fetch.referer != NULL &&
+ 		    (nsurl_get_scheme_type(object->fetch.referer) ==
+@@ -1101,6 +1111,8 @@ static nserror llcache_object_refetch(llcache_object *object)
+ 			   FETCH_META_TOP_LEVEL : 0) |
+ 			  ((object->fetch.flags & LLCACHE_RETRIEVE_USER) ?
+ 			   FETCH_META_USER : 0) |
++			  (cors ? FETCH_META_CORS : 0) |
++			  (anonymous ? FETCH_META_NO_CREDENTIALS : 0) |
+ 			  (((object->fetch.flags & LLCACHE_RETRIEVE_DEST_MASK) >>
+ 			    LLCACHE_RETRIEVE_DEST_SHIFT) << FETCH_META_DEST),
+ 			  (const char **)headers,
+diff --git a/content/llcache.h b/content/llcache.h
+index d95e6d1..062587b 100644
+--- a/content/llcache.h
++++ b/content/llcache.h
+@@ -83,7 +83,14 @@ enum llcache_retrieve_flag {
+ 	/** What the fetch is for: a FETCH_DEST_* in four bits from
+ 	 * here, for Accept and Fetch Metadata (VitaSurf) */
+ 	LLCACHE_RETRIEVE_DEST_SHIFT     = 7,
+-	LLCACHE_RETRIEVE_DEST_MASK      = (0x0f << 7)
++	LLCACHE_RETRIEVE_DEST_MASK      = (0x0f << 7),
++	/** Asked for with CORS, as a module and what has a crossorigin
++	 * attribute are: it says where it comes from, and to another
++	 * origin takes no cookie (VitaSurf) */
++	LLCACHE_RETRIEVE_CORS           = (1 << 11),
++	/** and one that takes them there, crossorigin="use-credentials"
++	 * (VitaSurf) */
++	LLCACHE_RETRIEVE_CREDENTIALS    = (1 << 12)
+ };
+ 
+ /**

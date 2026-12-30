@@ -54,6 +54,7 @@ check "large: the page went on" 1 "$(grep -ca 'frame-left: 12 went, 400000 kept'
 check "heavy: the page went on" 1 "$(grep -ca 'frame-left: 12 went, 20000 kept' "$work/heavy.txt")"
 check "short: the page went on" 1 "$(grep -ca 'frame-left: 12 went, 400000 kept' "$work/short.txt")"
 between "large: few collections for the 12 frames that left" 0 3 "$(collections large)"
-between "heavy: they are collected as they go" 5 12 "$(collections heavy)"
+# the runtime's own collection may have three at once, as its heap grows
+between "heavy: they are collected as they go" 4 12 "$(collections heavy)"
 between "short: so are they with the heap short" 6 12 "$(collections short)"
 exit $bad

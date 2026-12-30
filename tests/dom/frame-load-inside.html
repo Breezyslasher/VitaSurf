@@ -1,0 +1,56 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>An empty frame has loaded by the time it is in</title>
+<!-- A frame a script puts in with nothing to load has its load event before
+     the call that put it there is done, and no second one; the answers are
+     Chrome's and Firefox's. -->
+<body><div id="h"></div>
+<script>
+var L={},pass=0,fail=0;
+function is(n,got,want){if(got===want)pass++;else{fail++;console.log('FAIL '+n+': '+got+', not '+want);}}
+function put(n,set,how){
+ var f=document.createElement('iframe');L[n]=[];
+ f.addEventListener('load',function(e){L[n].push(e.isTrusted&&f.contentDocument&&f.contentDocument.body?'load':'early');});
+ if(set)set(f);
+ if(how)how(f);else document.body.appendChild(f);
+ L[n].push('put');return f;}
+put('plain');
+put('src empty',function(f){f.src='';});
+put('src blank',function(f){f.src='about:blank';});
+put('src blank query',function(f){f.src='about:blank?x';});
+put('before',null,function(f){document.body.insertBefore(f,document.body.firstChild);});
+put('fragment',null,function(f){var g=document.createDocumentFragment(),d=document.createElement('div');
+ d.appendChild(f);g.appendChild(d);L.fragment.push('in');document.body.appendChild(g);});
+put('replace',null,function(f){var d=document.createElement('i');document.body.appendChild(d);d.replaceWith(f);});
+put('append',null,function(f){document.body.append(f,'t');});
+put('hidden',function(f){f.style.display='none';});
+put('srcdoc',function(f){f.srcdoc='x';});
+put('script',function(f){f.src='javascript:"<p>a"';});
+var f=put('srcdoc after');f.srcdoc='y';L['srcdoc after'].push('set');
+f=put('blank after');f.src='about:blank';L['blank after'].push('set');
+f=put('twice');f.remove();L.twice.push('out');document.body.appendChild(f);L.twice.push('in');
+f=put('never in',null,function(f){document.createElement('div').appendChild(f);});
+put('sets doc',function(f){var once;f.addEventListener('load',function(){if(!once){once=1;f.srcdoc='<b>q';}});});
+f=put('written');f.contentDocument.open();f.contentDocument.write('<p>w');f.contentDocument.close();
+L.inner=[];document.getElementById('h').innerHTML='<iframe onload="L.inner.push(\'load\')"></iframe>';L.inner.push('put');
+L.adjacent=[];document.body.insertAdjacentHTML('beforeend','<iframe onload="L.adjacent.push(\'load\')"></iframe>');L.adjacent.push('put');
+L.late=[];f=document.createElement('iframe');document.body.appendChild(f);f.onload=function(){L.late.push('load');};L.late.push('put');
+L.gone=[];f=document.createElement('iframe');f.onload=function(){L.gone.push('load');this.remove();};document.body.appendChild(f);L.gone.push('put '+f.isConnected);
+L.micro=[];f=document.createElement('iframe');f.onload=function(){L.micro.push('load');Promise.resolve().then(function(){L.micro.push('micro');});};
+document.body.appendChild(f);L.micro.push('put');
+var want={'plain':'load put','src empty':'load put','src blank':'load put','src blank query':'load put','before':'load put',
+ 'fragment':'in load put','replace':'load put','append':'load put','hidden':'load put','srcdoc':'put load','script':'put load',
+ 'srcdoc after':'load put set load','blank after':'load put set load','twice':'load put out load in','never in':'put',
+ 'sets doc':'load put load','inner':'load put','adjacent':'load put','late':'put','gone':'load put false','micro':'load put micro',
+ 'written':'load load put'},began=Date.now();
+/* the two browsers have the written one's second before and after the call */
+function got(k){var t=L[k].join(' ');return k==='written'?t.replace('put load','load put'):t;}
+/* once all that are to come have, and a while after for any that are not */
+(function look(){
+ var k,left=0;
+ for(k in want)if(got(k)!==want[k])left++;
+ if(left&&Date.now()-began<20000){setTimeout(look,200);return;}
+ setTimeout(function(){
+  for(k in want)is(k,got(k),want[k]);
+  console.log((fail?'FAIL ':'PASS ')+pass+' cases'+(fail?', '+fail+' failed':''));},700);})();
+</script>

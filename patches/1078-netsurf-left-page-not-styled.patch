@@ -1,0 +1,154 @@
+diff --git a/content/handlers/html/css.c b/content/handlers/html/css.c
+index 857f619..55be6fc 100644
+--- a/content/handlers/html/css.c
++++ b/content/handlers/html/css.c
+@@ -918,6 +918,13 @@ static void html_css_late_rebuild(void *pw)
+ 	if (c->select_ctx == NULL || c->aborted || c->layout_provisional) {
+ 		return;
+ 	}
++	/* a Wikipedia article was styled for 2.4 s behind the search that
++	 * replaced it (VitaSurf) */
++	if (html_left_waits(c, html_css_late_rebuild)) {
++		if (c->left)
++			c->cascade_changed = true;
++		return;
++	}
+ 	/* other late sheets still arriving: the last one's arrival
+ 	 * schedules this again, so one rebuild serves them all. A sheet
+ 	 * that left with the tree has nothing to arrive, and what is
+@@ -1906,6 +1913,13 @@ void html_css_cascade_flush(html_content *c)
+ 	html_css_late_rebuild(c);
+ }
+ 
++/* exported function documented in html/css.h */
++void html_css_cascade_resume(html_content *c)
++{
++	if (c->cascade_changed)
++		guit->misc->schedule(0, html_css_late_rebuild, c);
++}
++
+ /* exported function documented in html/css.h */
+ bool html_css_flush_sheets(html_content *c)
+ {
+diff --git a/content/handlers/html/css.h b/content/handlers/html/css.h
+index 46f1e42..b08aaa3 100644
+--- a/content/handlers/html/css.h
++++ b/content/handlers/html/css.h
+@@ -109,6 +109,9 @@ void html_css_sheet_state(struct html_content *c, struct dom_node *node,
+  */
+ void html_css_cascade_flush(struct html_content *c);
+ 
++/** Style the page again soon if its cascade changed while it was left. */
++void html_css_cascade_resume(struct html_content *c);
++
+ /**
+  * Style the page with the sheets as they are now, for a script about to read
+  * a size (VitaSurf): a STYLE added or written since is parsed here, where the
+diff --git a/content/handlers/html/html.c b/content/handlers/html/html.c
+index d5f2848..1dd1c69 100644
+--- a/content/handlers/html/html.c
++++ b/content/handlers/html/html.c
+@@ -1238,6 +1238,7 @@ html_create_html_data(html_content *c, const http_parameter *params)
+ 	c->loose_controls = NULL;
+ 	c->imagemaps = NULL;
+ 	c->bw = NULL;
++	c->left = false;
+ 	c->frameset = NULL;
+ 	c->iframe = NULL;
+ 	c->iframes_unplaced = false;
+@@ -2560,6 +2561,7 @@ struct html_container_size {
+ };
+ 
+ static void html_dynamic_relayout(void *p);
++static void html_dynamic_reflow(void *p);
+ static void html_state_restyle(void *p);
+ 
+ static struct box *html_box_of(dom_node *n)
+@@ -4004,6 +4006,16 @@ html_open(struct content *c,
+ 
+ 	html_webfont_shown(html);
+ 
++	/* what waited while no window had it (VitaSurf) */
++	if (html->left) {
++		html->left = false;
++		html_css_cascade_resume(html);
++		if (html->dynamic_relayout_pending)
++			guit->misc->schedule(0, html_dynamic_relayout, html);
++		if (html->dynamic_reflow_pending)
++			guit->misc->schedule(0, html_dynamic_reflow, html);
++	}
++
+ 	return NSERROR_OK;
+ }
+ 
+@@ -4021,6 +4033,7 @@ static nserror html_close(struct content *c)
+ 
+ 	/* clear the html content reference to the browser window */
+ 	htmlc->bw = NULL;
++	htmlc->left = true;
+ 
+ 	/* remove all object references from the html content */
+ 	html_object_close_objects(htmlc);
+@@ -6254,10 +6267,23 @@ bool html_restyle_apply(html_content *c, int result)
+ 	return result != BOX_RESTYLE_LAYOUT;
+ }
+ 
++/* exported interface documented in html/private.h */
++bool html_left_waits(html_content *c, void (*again)(void *p))
++{
++	if (c->left)
++		return true;
++	if (c->bw == NULL || !browser_window_scripts_frozen(c->bw, &c->base))
++		return false;
++	guit->misc->schedule(250, again, c);
++	return true;
++}
++
+ static void html_dynamic_reflow(void *p)
+ {
+ 	html_content *c = p;
+ 
++	if (html_left_waits(c, html_dynamic_reflow))
++		return;
+ 	c->dynamic_reflow_pending = false;
+ 	if (!html_reflow_now(c) && !c->dynamic_relayout_pending) {
+ 		/* busy: try again shortly */
+@@ -6362,6 +6388,8 @@ static void html_dynamic_relayout(void *p)
+ 
+ 	bool rested = c->dynamic_relayout_resting;
+ 
++	if (html_left_waits(c, html_dynamic_relayout))
++		return;
+ 	c->dynamic_relayout_pending = false;
+ 	c->dynamic_relayout_resting = false;
+ 	nsu_getmonotonic_ms(&t0);
+diff --git a/content/handlers/html/private.h b/content/handlers/html/private.h
+index 4788793..05c8679 100644
+--- a/content/handlers/html/private.h
++++ b/content/handlers/html/private.h
+@@ -395,6 +395,9 @@ typedef struct html_content {
+ 	 * match or not: a size read next is of the page styled again
+ 	 * (VitaSurf) */
+ 	bool cascade_changed;
++	/** the window showing the page has closed it: neither styled nor laid
++	 * out until one opens it again (VitaSurf) */
++	bool left;
+ 	/**< Style selection media specification */
+ 	css_media media;
+ 	/** CSS length conversion context for document. */
+@@ -1210,6 +1213,15 @@ void html_containers_flush(struct html_content *c);
+  */
+ bool html_dynamic_waiting(const struct html_content *c);
+ 
++/**
++ * Whether styling or laying out a page again is to wait, as it is being left
++ * or has been (VitaSurf); the next page has one thread to share with it.
++ *
++ * \param again  What to call with the page a little later, as it may stay;
++ *               html_open sees to one that a window opens again
++ */
++bool html_left_waits(struct html_content *c, void (*again)(void *p));
++
+ /** Have it built again now, for a script that measures the page. */
+ void html_dynamic_flush(struct html_content *c);
+ 
