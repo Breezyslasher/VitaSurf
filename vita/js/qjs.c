@@ -739,7 +739,7 @@ struct jsthread {
 	struct id_entry **id_idx;  /**< getElementById answers, by id */
 	uint32_t id_idx_nb, id_idx_n; /**< buckets (a power of two), entries */
 	uint32_t id_idx_gen;      /**< vita_id_gen the index is exact for */
-	uint32_t id_idx_gain;     /**< vita_id_gain when it was built */
+	uint32_t id_idx_log;      /**< dom_vita_ids_gained() then */
 	/*
 	 * Styles selected for elements without a box, kept while nothing
 	 * that selection reads has changed (VitaSurf); see
@@ -10668,7 +10668,7 @@ static void id_index_build(jsthread *thread, struct dom_node *root)
 	}
 	thread->id_idx_built = true;
 	thread->id_idx_gen = vita_id_gen;
-	thread->id_idx_gain = vita_id_gain;
+	thread->id_idx_log = dom_vita_ids_gained();
 	id_builds++;
 	id_build_ms += (unsigned int)(now_ms() - t0);
 }
@@ -10719,15 +10719,20 @@ static struct id_entry *id_lookup(jsthread *thread, dom_string *key)
 	e = thread->id_idx_built ? id_index_find(thread, key, h) : NULL;
 	if (thread->id_idx_built && thread->id_idx_gen == vita_id_gen) {
 		id_exact++;
-	} else if (e != NULL && id_entry_holds(e, doc)) {
+	} else if (e != NULL && !dom_vita_id_gained_since(thread->id_idx_log,
+			h, e->many ? NULL : e->el) && id_entry_holds(e, doc)) {
+		/* nor has another of its id come, before it for all this
+		 * knows */
 		id_hits++;
 	} else if (e == NULL && thread->id_idx_built &&
-		   thread->id_idx_gain == vita_id_gain) {
+		   !dom_vita_id_gained_since(thread->id_idx_log, h, NULL)) {
 		/* no element had it, and none with an id has come in nor
 		 * been given one since (VitaSurf): a page asking for one
 		 * that is not there yet walked the document each time,
 		 * 22 walks and 256 ms of nytimes.com's load in build 867's
-		 * log */
+		 * log. Nor has one with this id: with any at all to look
+		 * again for, cnn.com's page was walked for each name the
+		 * window has nothing of, as its scripts put more in */
 		id_misses_kept++;
 	} else {
 		id_index_build(thread, doc);
@@ -13642,7 +13647,10 @@ static int winprops_get_own_property(JSContext *ctx,
 				 * gathered: again, which is no more than a
 				 * search */
 				if (e != NULL && s != NULL &&
-				    thread->id_idx_gain != vita_id_gain) {
+				    dom_vita_id_gained_since(
+						thread->id_idx_log,
+						dom_string_hash(key),
+						e->many ? NULL : e->el)) {
 					id_index_build(thread, (struct dom_node *)
 						thread_document(thread));
 					e = id_lookup(thread, key);

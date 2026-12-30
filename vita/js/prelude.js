@@ -11745,14 +11745,17 @@ function cssStrEnd(t,i,q){
    with a global expression's test() (VitaSurf), where they read every
    character and cssStrip built its result one character at a time: a
    page's script reading the cssRules of 1 MB of inline STYLEs spent some
-   8 s of Amazon's load there in build 832's log. */
-var CSS_STRIP=/\/\*|["']/g,CSS_SPLIT=/["'{};]/g,CSS_DECL=/["'()[\]{};]/g;
+   8 s of Amazon's load there in build 832's log. What follows a backslash is
+   none that matters: the quotes of Tailwind's .content-\[\'\'\] had been a
+   string's, and the sheet without a rule from there. */
+var CSS_STRIP=/\/\*|["'\\]/g,CSS_SPLIT=/["'{};\\]/g,CSS_DECL=/["'()[\]{};\\]/g;
 function cssStrip(t){
  /* comments out, strings kept */
  if(t.indexOf('/*')<0)return t;
  var o='',i=0,last=0,n=t.length,re=CSS_STRIP,c,e;
  re.lastIndex=0;
  while(re.test(t)){i=re.lastIndex-1;c=t.charCodeAt(i);
+  if(c===92){re.lastIndex=i+2;continue;}
   if(c===42){i--;o+=t.slice(last,i);e=t.indexOf('*/',i+2);last=e<0?n:e+2;
    if(e<0)break;re.lastIndex=last;continue;}
   e=cssStrEnd(t,i,c);if(e>n)break;re.lastIndex=e;}
@@ -11764,18 +11767,30 @@ function cssSplit(t){
  re.lastIndex=0;
  while(re.test(t)){i=re.lastIndex-1;c=t.charCodeAt(i);
   if(c===34||c===39){i=cssStrEnd(t,i,c);if(i>=n)break;re.lastIndex=i;continue;}
+  if(c===92){re.lastIndex=i+2;continue;}
   if(c===123)depth++;
   else if(c===125){if(depth>0)depth--;if(depth===0){r=t.slice(start,i+1).trim();if(r)out.push(r);start=i+1;}}
   else if(depth===0){r=t.slice(start,i+1).trim();if(r.length>1)out.push(r);start=i+1;}}
  /* the last may be left open: the end closes it */
  if(depth>0&&start<n&&(r=t.slice(start).trim()))out.push(r+'}'.repeat(depth));
  return out;}
+/* where a rule's block starts, or -1: not at a brace that is in a string or
+   escaped, as in an @import of a data: address with rules in it */
+function cssBrace(t){
+ var i=t.indexOf('{'),k=0,c;
+ if(i<0||!/["'\\]/.test(t.slice(0,i)))return i;
+ for(;k<t.length;k++){c=t.charCodeAt(k);
+  if(c===123)return k;
+  if(c===92)k++;
+  else if(c===34||c===39)k=cssStrEnd(t,k,c)-1;}
+ return -1;}
 function cssDecls(body){
  /* declarations in order: [name, value, important] */
  var out=[],n=body.length,start=0,depth=0,re=CSS_DECL,i,c,p,k,name,v,imp,m;
  re.lastIndex=0;
  for(;;){
   if(re.test(body)){i=re.lastIndex-1;c=body.charCodeAt(i);
+   if(c===92){re.lastIndex=i+2;continue;}
    if(c===34||c===39){i=cssStrEnd(body,i,c);if(i>=n)i=-1;else{re.lastIndex=i;continue;}}
    else if(c===40||c===123||c===91){depth++;continue;}
    else if(c===41||c===125||c===93){depth--;continue;}
@@ -12106,7 +12121,7 @@ CSSKeyframesRule.prototype.findRule=function(key){return ruleKids(this)[frameAt(
 CSSKeyframesRule.prototype.deleteRule=function(key){
  var i=frameAt(this,key);if(i>=0){AP.splice.call(ruleKids(this),i,1);sheetDirty(this);}};
 function frameRule(t,parent){
- var b=t.indexOf('{'),k=b<0?null:keyText(t.slice(0,b));
+ var b=cssBrace(t),k=b<0?null:keyText(t.slice(0,b));
  return k===null?null:styleBlock('frame',t.slice(b+1,t.lastIndexOf('}')),parent.parentStyleSheet,parent,k);}
 member(CSSConditionRule,'conditionText',function(){
  return this._at==='media'?this.media.mediaText:this._at==='container'?condText(this._cond):this._cond;});
@@ -12161,7 +12176,7 @@ function ruleUrlText(u){return 'url("'+u.replace(/["\\]/g,'\\$&')+'")';}
 /* A rule from its text, or null for one no browser has: @charset is no rule,
    and one that is not known is dropped with its block. */
 function makeRule(text,sheet,parent){
- var t=String(text).trim(),r,brace=t.indexOf('{'),m,name,cond,body,k,u;
+ var t=String(text).trim(),r,brace=cssBrace(t),m,name,cond,body,k,u;
  function made(C){r=new C();r.parentStyleSheet=sheet;r.parentRule=parent;r._text=t;r._at=name;r._cond=cond;return r;}
  if(parent&&parent instanceof CSSKeyframesRule)return frameRule(t,parent);
  if(t.charAt(0)!=='@'){
@@ -12246,7 +12261,7 @@ function rulesInsert(list,sheet,parent,text,index){
  return index;}
 /* whether a rule's selector closes what it opens */
 function selWhole(t){
- var s=t.slice(0,Math.max(t.indexOf('{'),0)).trim();
+ var s=t.slice(0,Math.max(cssBrace(t),0)).trim();
  return s!==''&&(s.indexOf('(')<0||bracketEnd(s,s.indexOf('('),'(',')')>0);}
 function rulesDelete(list,index,on){index=index>>>0;
  if(index>=list.length)throw new DOMException("Failed to execute 'deleteRule' on '"+(on||'CSSStyleSheet')+"': "+(on?'the index '+index+

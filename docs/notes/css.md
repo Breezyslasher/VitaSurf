@@ -318,3 +318,13 @@ A `<style>` with nothing in it has an empty sheet (`html_stylesheet_from_domnode
 The rules with one key are a chain, sorted by specificity and then by place in the sheet, and each run of one specificity knows its last entry (`tail` in `hash_entry`, `_insert_into_chain`, patch 1076): a rule is put at the end of its run, the runs before it passed in a step each. Going to the chain's end first helped only while specificity never fell, and any other rule was looked for a place from the start. cnn.com has 3 MB of style sheet in the page, 48,771 rules by libcss's count, and an `innerText` read during its parse took 8.9 s on the Vita for parsing them (a1d68be's log). Natively that page went from 1979M to 1492M instructions, the 500M gone being steps along a list, each a wait for memory on the Vita. Looking for `</style` at every character of it was another 180M (`find_ci` in `preload.c`, patch 1077).
 
 `tests/bench/mixed-specificity.html`, 20,000 rules ending in `span`, went from 1241 to 41 ms natively.
+
+### Finding an animation's keyframes (patches 0656 and 1119)
+
+A sheet keeps lists of its `@keyframes` rules and of its `@import`s (`kf_index`, `kf_imports`), made when an `animation-name` is first looked up and let go when its rules change. The imports had been found by a walk of all the sheet's rules each time a sheet did not have the name, and an animated element is selected again each frame: 11% of cnn.com's first 25 s natively (`tests/css/keyframes-import.html`).
+
+What `css__custom_map_changes` says of two maps is kept for the last eight pairs, since everything under an element whose variables changed inherits the same two.
+
+### Escapes in a sheet's text
+
+The prelude reads a sheet's text for `cssRules` with `cssStrip`, `cssSplit` and `cssDecls`. What follows a backslash is part of a name there and starts no string or block. Without that a class like Tailwind's `.content-\[\'\'\]` left the sheet with no rules, and one a script put in went nowhere (`tests/dom/rules-with-escapes.html`). A rule's block starts at `cssBrace(t)`, never at `t.indexOf('{')`, as a string may have one.
