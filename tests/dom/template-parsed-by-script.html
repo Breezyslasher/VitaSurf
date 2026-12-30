@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Templates in markup a script parses</title></head>
+<body><div id="box"></div>
+<script>
+/* What a template holds is its content's and in no page, from the moment the
+ * markup is parsed. It was the page's until the next script ran. */
+var fails = 0, box = document.getElementById('box'), made = 0;
+function is(got, want, what) {
+	if (String(got) === String(want)) return;
+	fails++;
+	console.log('FAIL ' + what + ': ' + got + ', not ' + want);
+}
+customElements.define('x-made', class extends HTMLElement {
+	constructor() { super(); made++; }
+});
+var M = '<b class="q" id="qq">1</b><x-made></x-made><template><b class="q">2</b></template>';
+var T = '<template id="t">' + M + '</template>';
+function none(what) {
+	is(document.getElementsByTagName('b').length + ' ' + document.querySelectorAll('.q').length +
+		' ' + document.getElementById('qq') + ' ' + made, '0 0 null 0', what);
+	var t = document.getElementById('t');
+	is(t.childNodes.length + ' ' + t.content.childNodes.length + ' ' +
+		t.content.querySelectorAll('b').length + ' ' + t.innerHTML, '0 3 1 ' + M, what + ', the template');
+	is(t.content.lastChild.content.firstChild.textContent, '2', what + ', the one in it');
+	box.innerHTML = '';
+}
+box.innerHTML = T;
+none('innerHTML');
+box.insertAdjacentHTML('beforeend', '<p>' + T + '</p>');
+none('insertAdjacentHTML');
+box.innerHTML = '<i></i>';
+box.firstChild.outerHTML = T;
+none('outerHTML');
+box.appendChild(document.createRange().createContextualFragment(T));
+none('createContextualFragment');
+var t = document.createElement('template');
+t.id = 't';
+t.innerHTML = M;
+box.appendChild(t);
+none('its own innerHTML');
+t = document.createElement('template');
+t.innerHTML = 'before';
+t.innerHTML = M;
+t.id = 't';
+box.appendChild(t.cloneNode(true));
+none('a copy');
+var d = new DOMParser().parseFromString(T, 'text/html');
+is(d.querySelectorAll('b').length + ' ' + d.querySelector('template').content.childNodes.length, '0 3', 'DOMParser');
+box.appendChild(d.querySelector('template'));
+none('from another document');
+/* and stamped, it is in the page */
+t.innerHTML = '<x-made></x-made><b>3</b>';
+box.appendChild(t.content.cloneNode(true));
+is(made + ' ' + document.querySelectorAll('b').length, '1 1', 'stamped');
+console.log(fails ? 'FAIL ' + fails + ' templates' : 'PASS templates a script parses');
+</script></body></html>

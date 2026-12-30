@@ -7370,6 +7370,32 @@ static void move_children(struct dom_node *from, struct dom_node *to)
 }
 
 /**
+ * What the templates in a tree just parsed hold goes into their contents
+ * (VitaSurf), before the tree goes anywhere: the parser leaves it in the
+ * element, and with it in the page until the next script, a script's own
+ * lookups found it there.
+ *
+ * \param before  how many templates there had been
+ */
+static void templates_parsed(JSContext *ctx, struct dom_node *root,
+		unsigned int before)
+{
+	JSValue fn = natives_get(ctx, "__vitaTemplatesIn"), r, args[2];
+
+	if (JS_IsFunction(ctx, fn)) {
+		args[0] = wrap_node(ctx, root);
+		args[1] = JS_NewUint32(ctx, before);
+		r = JS_Call(ctx, fn, JS_UNDEFINED, 2, args);
+		if (JS_IsException(r))
+			qjs_report_exception(ctx);
+		JS_FreeValue(ctx, r);
+		JS_FreeValue(ctx, args[0]);
+		JS_FreeValue(ctx, args[1]);
+	}
+	JS_FreeValue(ctx, fn);
+}
+
+/**
  * Markup parsed as what goes inside an element, by the HTML standard's
  * fragment parsing algorithm, the element its context (VitaSurf): a tr's
  * is cells, a script's or a title's is text, an SVG element's is SVG, and
@@ -7383,10 +7409,11 @@ static void move_children(struct dom_node *from, struct dom_node *to)
  * \return a fragment whose one child, an html element, holds what there
  *         was, a reference; or NULL
  */
-static struct dom_document_fragment *parse_fragment(struct dom_node *context,
-		struct dom_document *doc, const char *html, size_t len,
-		bool script)
+static struct dom_document_fragment *parse_fragment(JSContext *ctx,
+		struct dom_node *context, struct dom_document *doc,
+		const char *html, size_t len, bool script)
 {
+	const unsigned int templates = dom_hubbub_templates;
 	static const char svg_ns[] = "http://www.w3.org/2000/svg";
 	static const char math_ns[] = "http://www.w3.org/1998/Math/MathML";
 	dom_hubbub_parser_params params;
@@ -7481,6 +7508,9 @@ static struct dom_document_fragment *parse_fragment(struct dom_node *context,
 		dom_node_unref(fragment);
 		fragment = NULL;
 	}
+	if (fragment != NULL && dom_hubbub_templates != templates) {
+		templates_parsed(ctx, (struct dom_node *) fragment, templates);
+	}
 	return fragment;
 }
 
@@ -7528,7 +7558,7 @@ static void set_inner_html(JSContext *ctx, struct dom_node *node,
 	if (doc == NULL) {
 		return;
 	}
-	fragment = len > 0 ? parse_fragment(node, doc, html, len,
+	fragment = len > 0 ? parse_fragment(ctx, node, doc, html, len,
 			document_scripts(ctx, doc)) : NULL;
 	vitasurf_ms_html_js_parse += (unsigned)(now_ms() - t_stage);
 	if (fragment != NULL || len == 0) {
@@ -7581,7 +7611,7 @@ static JSValue win_vita_parse_fragment(JSContext *ctx, JSValueConst this_val,
 	}
 	vitasurf_js_html_sets++;
 	vitasurf_js_html_bytes += (unsigned) len;
-	fragment = parse_fragment(context, doc, html, len,
+	fragment = parse_fragment(ctx, context, doc, html, len,
 				  document_scripts(ctx, doc));
 	JS_FreeCString(ctx, html);
 	dom_node_unref(doc);
@@ -9654,6 +9684,21 @@ static JSValue win_vita_doc_write(JSContext *ctx, JSValueConst this_val,
 		JS_FreeCString(ctx, text);
 	}
 	return JS_TRUE;
+}
+
+/* how many <base> elements the document has ever had (VitaSurf) */
+static JSValue win_vita_bases(JSContext *ctx, JSValueConst this_val,
+			      int argc, JSValueConst *argv)
+{
+	jsthread *thread = JS_GetContextOpaque(ctx);
+	struct dom_document *doc = thread != NULL ?
+			thread_document(thread) : NULL;
+
+	(void)this_val;
+	(void)argc;
+	(void)argv;
+	return doc != NULL ? JS_NewUint32(ctx, dom_document_bases(doc)) :
+			JS_UNDEFINED;
 }
 
 static JSValue win_vita_doc_base(JSContext *ctx, JSValueConst this_val,
@@ -38214,6 +38259,9 @@ static bool setup_globals(jsthread *thread)
 	JS_SetPropertyStr(ctx, global, "__vitaDocWrite",
 			  JS_NewCFunction(ctx, win_vita_doc_write,
 					  "__vitaDocWrite", 1));
+	JS_SetPropertyStr(ctx, global, "__vitaBases",
+			  JS_NewCFunction(ctx, win_vita_bases, "__vitaBases",
+					  0));
 	JS_SetPropertyStr(ctx, global, "__vitaDocBase",
 			  JS_NewCFunction(ctx, win_vita_doc_base,
 					  "__vitaDocBase", 0));
@@ -40557,10 +40605,10 @@ static bool bc_own_url(const char *url)
 	return strncmp(url, BC_OWN_PREFIX, sizeof(BC_OWN_PREFIX) - 1) == 0;
 }
 
-/** FNV-1a over a buffer. Used to name an entry and to check its source. */
+/** A buffer's hash. Used to name an entry and to check its source. */
 static uint64_t bc_hash(const void *p, size_t len)
 {
-	/* FNV-1a, as the compile thread knows a script by */
+	/* as the compile thread knows a script by */
 	return precompile_hash(p, len);
 }
 

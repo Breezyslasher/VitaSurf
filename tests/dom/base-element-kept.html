@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>The base element, as it comes and goes</title></head>
+<body><a id="a" href="x">a</a><div id="box"></div>
+<script>
+/* A document that has never had a <base> is not searched for one, and one
+ * that has had one alone keeps it while it is in the tree. */
+var fails = 0, a = document.getElementById('a'), box = document.getElementById('box');
+function is(want, what) {
+	document.body.appendChild(document.createElement('i')); /* the tree changes */
+	if (a.href === want + 'x') return;
+	fails++;
+	console.log('FAIL ' + what + ': ' + a.href + ', not ' + want + 'x');
+}
+var own = location.href.replace(/[^\/]*$/, '');
+is(own, 'none');
+var b = document.createElement('base');
+b.href = 'https://one.test/';
+is(own, 'one that is in no tree');
+document.head.appendChild(b);
+is('https://one.test/', 'put in');
+b.href = 'https://two.test/';
+is('https://two.test/', 'its address changed');
+b.remove();
+is(own, 'taken out');
+box.appendChild(b);
+is('https://two.test/', 'put in the body');
+box.remove();
+is(own, 'gone with what it is in');
+document.body.appendChild(box);
+is('https://two.test/', 'and back with it');
+var c = b.cloneNode();
+c.href = 'https://three.test/';
+is('https://two.test/', 'a copy in no tree');
+document.head.appendChild(c);
+is('https://three.test/', 'a copy before it');
+document.body.appendChild(c);
+is('https://two.test/', 'the copy moved after it');
+b.remove();
+is('https://three.test/', 'the copy alone');
+c.remove();
+is(own, 'both out');
+box.innerHTML = '<p><base href="https://four.test/"></p>';
+is('https://four.test/', 'from markup');
+box.innerHTML = '';
+is(own, 'and out');
+var d = new DOMParser().parseFromString('<base href="https://five.test/"><p>', 'text/html');
+is(own, 'in another document');
+box.appendChild(d.querySelector('base'));
+is('https://five.test/', 'taken from another document');
+box.innerHTML = '';
+box.appendChild(document.importNode(d.createElement('base'), true)).href = 'https://six.test/';
+is('https://six.test/', 'imported');
+box.innerHTML = '';
+var t = document.createElement('template');
+t.innerHTML = '<base href="https://seven.test/">';
+box.appendChild(t);
+is(own, 'in a template');
+box.appendChild(document.importNode(t.content, true));
+is('https://seven.test/', 'out of a template');
+box.innerHTML = '';
+/* in a document of its own, where it is the first and only one */
+var f = document.body.appendChild(document.createElement('iframe')), w = f.contentDocument;
+w.body.innerHTML = '<a href="x">x</a>';
+var l = w.body.firstChild;
+var was = l.href;
+w.body.appendChild(document.createElement('base')).href = 'https://eight.test/';
+if (l.href !== 'https://eight.test/x') { fails++; console.log('FAIL in a frame: ' + l.href + ', ' + was); }
+var host = w.body.appendChild(w.createElement('div')).attachShadow({ mode: 'open' });
+host.appendChild(w.querySelector('base'));
+if (l.href !== was) { fails++; console.log('FAIL in a shadow tree: ' + l.href + ', not ' + was); }
+console.log(fails ? 'FAIL ' + fails + ' bases' : 'PASS each base as it comes and goes');
+</script></body></html>

@@ -193,14 +193,22 @@ static uint32_t pc_now(void)
 uint64_t precompile_hash(const void *p, size_t len)
 {
 	const uint8_t *b = p;
-	uint64_t h = 1469598103934665603ull;
+	uint64_t h = 1469598103934665603ull ^ len, w;
 	size_t i;
 
-	for (i = 0; i < len; i++) {
+	/* eight bytes at a time, the high half folded down so that every
+	 * bit reaches the next step: a byte at a time, a script of 3 MB was
+	 * some 70 ms on the Vita each of the five times its load asks */
+	for (i = 0; i + sizeof(w) <= len; i += sizeof(w)) {
+		memcpy(&w, b + i, sizeof(w));
+		h = (h ^ w) * 0x9e3779b97f4a7c15ull;
+		h ^= h >> 32;
+	}
+	for (; i < len; i++) {
 		h ^= b[i];
 		h *= 1099511628211ull;
 	}
-	return h;
+	return h ^ h >> 29;
 }
 
 /* with the lock held; the job is out of the list */

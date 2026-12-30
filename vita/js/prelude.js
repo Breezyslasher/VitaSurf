@@ -2074,9 +2074,14 @@ D.createNodeIterator=function(root,what,filter){
  var gen=-1,here=null,val='',bgen=-1,bases=null;
  /* the <base> elements are kept while the tree keeps its shape, and
     their href read again: a page writing attributes between reads had
-    the document walked for them every time (VitaSurf) */
+    the document walked for them every time (VitaSurf). A document that
+    has had none has none, and one that has had one alone has it for as
+    long as it is in the tree: Apple Music's scripts put elements in
+    between reads, and 176 of them walked its 7,000 elements */
  function baseEls(){
-  var t=treeGen();
+  var t=treeGen(),n=NV.__vitaBases();
+  if(n===0)return [];
+  if(n===1&&bases&&bases.length===1&&NV.__vitaIsAncestor(D,bases[0])===true)return bases;
   if(t<0||t!==bgen||!bases){bases=[].slice.call(D.getElementsByTagName('base'));bgen=t;}
   return bases;}
  function find(){
@@ -6949,6 +6954,14 @@ var contentRead=false;
    }
    return this.__content;},
   set:function(v){if(this.tagName!=='TEMPLATE')d.set.call(this,v);}});
+ /* what the templates in a tree just parsed hold, before a script can look
+    for anything there; those in a template before it. With no other new
+    template since the last sweep, the next has none to look for */
+ var take=Object.getOwnPropertyDescriptor(P,'content').get;
+ NV.__vitaTemplatesIn=function(root,before){
+  var t=QS.call(root,'template'),i;
+  for(i=t.length;i--;)take.call(t[i]);
+  if(before===allTplSeen)allTplSeen=ALL_TPL();};
 })();
 /* A template cloned before its content was read carries its children
  * with it, and after, it does not; give the clone the same fragment
@@ -13287,8 +13300,10 @@ REAL.DOMParser.prototype.parseFromString=function(str,type){
   "'DOMParser': The provided value '"+type+
   "' is not a valid enum value of type SupportedType.");
  if(k>1)return NV.__vitaParseXML(str,k)||scratchDocument('');
+ var before=ALL_TPL();
  d=NV.__vitaParseDocument(str);
  if(!d)return scratchDocument('');
+ if(ALL_TPL()!==before)NV.__vitaTemplatesIn(d,before);
  NV.__vitaDocKind(d,1,true);
  return d;};
 REAL.Document.parseHTMLUnsafe=function(str){
@@ -16620,8 +16635,7 @@ NV.__vitaPageFetch=W.fetch;
    var n=isTemplate(this)?this.content:this,v=SER(n,false);
    return v!==undefined?v:inner(n);},
   set:function(v){
-   if(isTemplate(this)&&
-      Object.prototype.hasOwnProperty.call(this,'__content')){
+   if(isTemplate(this)){
     var f=this.content,g;
     while(f.firstChild)OWN_REMOVE.call(f,f.firstChild);
     g=parseInContext(this,v===null?'':String(v));

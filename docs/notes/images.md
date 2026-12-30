@@ -131,6 +131,8 @@ An image script made, or one not displayed, has no box to be fetched for, and ha
 
 A picture the page has whole, in another image or a preloaded one, is given to a new box at once (`html_object_available`, the HTML standard's list of available images; `hlcache_handle_clone`), so a page that shows what it has fetched and measures it finds its size. Its load event still comes from a task. Pictures that have arrived are laid out when script measures the page, if a layout takes 30 ms or less (`layout_flush_node`).
 
+It asks for a picture's kind before its address (patch 1118). One not yet arrived has no kind, and its address is found by walking every fetch there is, so a page that asks for hundreds at once spent a fifth of its start-up there (Apple Music, 224 ms natively).
+
 `decode()` waits for the picture, and rejects for one that is broken or has no address. `tests/images/script-images.html`, Chrome's answers.
 
 The fetch begun as an image goes into the document is the one it is shown by, box or none (`loose_take_early`, patch 0847). Boxes made during the parse and made again for the page let go of an early fetch no box had taken, and a hidden image then asked for the picture a second time, which an address that answers once refuses. `tests/images/once-test.sh`.

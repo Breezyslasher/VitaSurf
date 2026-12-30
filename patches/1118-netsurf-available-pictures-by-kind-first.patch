@@ -1,0 +1,20 @@
+diff --git a/content/handlers/html/object.c b/content/handlers/html/object.c
+index 2246c0d..65c712f 100644
+--- a/content/handlers/html/object.c
++++ b/content/handlers/html/object.c
+@@ -1698,10 +1698,12 @@ static hlcache_handle *html_object_available(html_content *c, nsurl *url)
+ 					l->handle), NSURL_COMPLETE))
+ 			hlcache_handle_clone(l->handle, &h);
+ 	for (o = c->object_list; o != NULL && h == NULL; o = o->next)
+-		if (o->content != NULL && nsurl_compare(url,
++		/* its kind first: one still asked for has none, and its
++		 * address is looked for among all that are */
++		if (o->content != NULL && (content_get_type(o->content) &
++				CONTENT_IMAGE) != 0 && nsurl_compare(url,
+ 				hlcache_handle_get_url(o->content),
+-				NSURL_COMPLETE) && (content_get_type(
+-				o->content) & CONTENT_IMAGE) != 0)
++				NSURL_COMPLETE))
+ 			hlcache_handle_clone(o->content, &h);
+ 	return h;
+ }
