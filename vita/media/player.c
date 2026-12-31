@@ -395,7 +395,15 @@ static void frame_out(void *ctx, const struct media_frame *f)
 				       f->yuv[2], f->uv_stride, f->width,
 				       f->height, f->colour, dst, dstride);
 		}
-		for (y = 0; f->rgba != NULL && y < f->height; y++) {
+		/* rows as far apart in both are one run of bytes */
+		y = 0;
+		if (f->rgba != NULL && dst != s->rgba &&
+		    p->frame_mem->copy != NULL && f->stride == dstride &&
+		    p->frame_mem->copy(dst, f->rgba, (size_t)dstride *
+				(f->height - 1) + (size_t)f->width * 4)) {
+			y = f->height;
+		}
+		for (; f->rgba != NULL && y < f->height; y++) {
 			memcpy(dst + (size_t)y * dstride,
 			       f->rgba + (size_t)y * f->stride,
 			       (size_t)f->width * 4);

@@ -17,6 +17,10 @@ gcc $flags -fsanitize=address,undefined -fno-sanitize-recover=undefined \
 	$src -o "$out/asan" -lpthread -lm
 gcc $flags -fsanitize=address,undefined tests/media/yuv-test.c \
 	vita/media/yuv.c -o "$out/yuv" -lm
+gcc $flags -fsanitize=address,undefined -fno-sanitize-recover=undefined \
+	tests/media/sps-test.c vita/media/h264.c -o "$out/sps"
+echo "== H.264 headers"
+"$out/sps"
 echo "== colours"
 "$out/yuv"
 if [ -f out/native/lib/libvitadav1d.a ]; then

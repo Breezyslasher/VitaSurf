@@ -42,9 +42,16 @@
 #define AVC_MAX_H 1088
 /* an access unit, as Annex B, at most */
 #define ES_SIZE (2u * 1024 * 1024)
+/* how often a decoder that has run out of room is made again with more */
+#define AVC_GROW_MAX 3
+
+/* the pictures a decoder still holds at the end of a stream, one a call; in
+ * the SDK's library and not in all of its headers */
+int sceAvcdecDecodeStop(const SceAvcdecCtrl *decoder,
+			SceAvcdecArrayPicture *array_picture);
 
 static bool avc_module;
-static int avc_lib_w, avc_lib_h;	/* what the library was set up for */
+static int avc_lib_w, avc_lib_h, avc_lib_refs;	/* what the library was set up for */
 static int avc_open;			/* decoders open */
 static bool adec_lib_aac, adec_lib_mp3;
 
@@ -129,7 +136,12 @@ struct backend_vdec {
 	uint8_t *config_copy;
 	uint32_t config_len;
 	bool sent_config;
-	bool logged;
+	bool stopped;			/* its last pictures were taken: it is
+					 * made again before it decodes more */
+	int max_refs;			/* what it may be made with */
+	int grown;
+	int last_error;
+	unsigned int errors;
 };
 
 bool backend_video_supported(enum media_codec c, int profile, int level,
@@ -151,23 +163,31 @@ bool backend_video_supported(enum media_codec c, int profile, int level,
 		(width <= AVC_MAX_H && height <= AVC_MAX_W);
 }
 
+/* the library is let go of once no decoder is open: one refused may leave it
+ * of no use to the next */
+static void lib_term(void)
+{
+	if (avc_lib_w > 0 && avc_open == 0) {
+		sceVideodecTermLibrary(SCE_VIDEODEC_TYPE_HW_AVCDEC);
+		avc_lib_w = avc_lib_h = avc_lib_refs = 0;
+	}
+}
+
 static bool lib_init(int w, int h, int refs)
 {
 	SceVideodecQueryInitInfoHwAvcdec init;
 	int ret;
 
-	if (avc_lib_w >= w && avc_lib_h >= h) {
+	if (avc_lib_w >= w && avc_lib_h >= h && avc_lib_refs >= refs) {
 		return true;
 	}
 	if (avc_open > 0) {
-		vita_log("media: a %dx%d video waits for the %dx%d one before it",
-			 w, h, avc_lib_w, avc_lib_h);
+		vita_log("media: a %dx%d video of %d pictures waits for the "
+			 "%dx%d one of %d before it", w, h, refs, avc_lib_w,
+			 avc_lib_h, avc_lib_refs);
 		return false;
 	}
-	if (avc_lib_w > 0) {
-		sceVideodecTermLibrary(SCE_VIDEODEC_TYPE_HW_AVCDEC);
-		avc_lib_w = avc_lib_h = 0;
-	}
+	lib_term();
 	memset(&init, 0, sizeof(init));
 	init.size = sizeof(init);
 	init.horizontal = (uint32_t)w;
@@ -183,7 +203,81 @@ static bool lib_init(int w, int h, int refs)
 	}
 	avc_lib_w = w;
 	avc_lib_h = h;
+	avc_lib_refs = refs;
 	return true;
+}
+
+/**
+ * Make the decoder, for so many pictures held (VitaSurf). Its working memory
+ * is taken again where what it has is too small.
+ *
+ * \return 0, or an error of the system's, or -1 without one
+ */
+static int decoder_make(struct backend_vdec *v, int refs)
+{
+	SceAvcdecQueryDecoderInfo q;
+	SceAvcdecDecoderInfo di;
+	int ret;
+
+	v->ctrl.handle = 0;
+	if (!lib_init(v->w, v->h, refs)) {
+		return -1;
+	}
+	memset(&q, 0, sizeof(q));
+	q.horizontal = (uint32_t)v->w;
+	q.vertical = (uint32_t)v->h;
+	q.numOfRefFrames = (uint32_t)refs;
+	memset(&di, 0, sizeof(di));
+	ret = sceAvcdecQueryDecoderMemSize(SCE_VIDEODEC_TYPE_HW_AVCDEC, &q, &di);
+	if (ret < 0) {
+		vita_log("media: the video decoder did not say what %d "
+			 "pictures of %dx%d take (0x%08x)", refs, v->w, v->h,
+			 (unsigned int)ret);
+		lib_term();
+		return ret;
+	}
+	/*
+	 * The decoder's working memory, its input and its picture in main
+	 * memory,
+	 * physically contiguous: given CDRAM, sceAvcdecCreateDecoder
+	 * refused it as SCE_AVCDEC_ERROR_INVALID_POINTER (0x80620009),
+	 * every YouTube video in build 965's log (VitaSurf).
+	 */
+	if (v->frame_mem.uid < 0 || v->frame_mem.size < di.frameMemSize) {
+		block_free(&v->frame_mem);
+		if (!block_alloc_in(&v->frame_mem, di.frameMemSize,
+				    "video decoder", true)) {
+			lib_term();
+			return -1;
+		}
+	}
+	v->ctrl.frameBuf.pBuf = v->frame_mem.base;
+	v->ctrl.frameBuf.size = v->frame_mem.size;
+	ret = sceAvcdecCreateDecoder(SCE_VIDEODEC_TYPE_HW_AVCDEC, &v->ctrl, &q);
+	if (ret < 0) {
+		vita_log("media: the video decoder would not open for %dx%d, "
+			 "%d pictures (0x%08x), its %u KB in %s",
+			 v->w, v->h, refs, (unsigned int)ret,
+			 (unsigned int)(v->frame_mem.size / 1024),
+			 v->frame_mem.cdram ? "CDRAM" : "main memory");
+		v->ctrl.handle = 0;
+		lib_term();
+		return ret;
+	}
+	avc_open++;
+	v->refs = refs;
+	v->sent_config = false;
+	v->stopped = false;
+	return 0;
+}
+
+static void decoder_drop(struct backend_vdec *v)
+{
+	if (v->ctrl.handle != 0) {
+		sceAvcdecDeleteDecoder(&v->ctrl);
+		v->ctrl.handle = 0;
+		avc_open--;
+	}
 }
 
 struct backend_vdec *backend_vdec_open(const struct media_track_info *info,
@@ -191,9 +285,7 @@ struct backend_vdec *backend_vdec_open(const struct media_track_info *info,
 {
 	struct backend_vdec *v;
 	struct h264_sps sps;
-	SceAvcdecQueryDecoderInfo q;
-	SceAvcdecDecoderInfo di;
-	int refs, ret;
+	int plan[3], n, i, ret = -1;
 
 	if (!h264_avcc_sps(info->config, info->config_len, &sps)) {
 		snprintf(why, why_len, "the H.264 configuration is unreadable");
@@ -218,9 +310,6 @@ struct backend_vdec *backend_vdec_open(const struct media_track_info *info,
 	v->pitch = v->w;
 	v->show_w = sps.width;
 	v->show_h = sps.height;
-	refs = sps.max_ref_frames < 1 ? 1 :
-		(sps.max_ref_frames > 16 ? 16 : sps.max_ref_frames);
-	v->refs = refs;
 	v->length_size = h264_avcc_length_size(info->config, info->config_len);
 	v->config_copy = malloc(info->config_len);
 	if (v->config_copy == NULL) {
@@ -231,55 +320,32 @@ struct backend_vdec *backend_vdec_open(const struct media_track_info *info,
 	memcpy(v->config_copy, info->config, info->config_len);
 	v->config = v->config_copy;
 	v->config_len = info->config_len;
-	if (!lib_init(v->w, v->h, refs)) {
-		snprintf(why, why_len, "the video decoder would not start");
-		free(v->config_copy);
-		free(v);
-		return NULL;
+	n = h264_ref_plan(&sps, plan);
+	v->max_refs = H264_VITA_REF_MBS / sps.mbs;
+	if (v->max_refs > 16) {
+		v->max_refs = 16;
 	}
-	memset(&q, 0, sizeof(q));
-	q.horizontal = (uint32_t)v->w;
-	q.vertical = (uint32_t)v->h;
-	q.numOfRefFrames = (uint32_t)refs;
-	memset(&di, 0, sizeof(di));
-	ret = sceAvcdecQueryDecoderMemSize(SCE_VIDEODEC_TYPE_HW_AVCDEC, &q, &di);
-	/*
-	 * The decoder's working memory, its input and its picture in main
-	 * memory,
-	 * physically contiguous: given CDRAM, sceAvcdecCreateDecoder
-	 * refused it as SCE_AVCDEC_ERROR_INVALID_POINTER (0x80620009),
-	 * every YouTube video in build 965's log (VitaSurf).
-	 */
-	if (ret < 0 ||
-	    !block_alloc_in(&v->frame_mem, di.frameMemSize, "video decoder",
-			    true) ||
-	    !block_alloc_in(&v->es, ES_SIZE, "video input", true) ||
+	/* its input and its picture first, which it does without no less */
+	if (!block_alloc_in(&v->es, ES_SIZE, "video input", true) ||
 	    !block_alloc_in(&v->pic, (uint32_t)(v->pitch * v->h * 4),
 			    "video picture", true)) {
-		vita_log("media: video decoder memory (0x%08x, %u KB)",
-			 (unsigned int)ret, (unsigned int)(di.frameMemSize / 1024));
 		snprintf(why, why_len, "no memory for the video decoder");
 		backend_vdec_close(v);
 		return NULL;
 	}
-	v->ctrl.frameBuf.pBuf = v->frame_mem.base;
-	v->ctrl.frameBuf.size = v->frame_mem.size;
-	ret = sceAvcdecCreateDecoder(SCE_VIDEODEC_TYPE_HW_AVCDEC, &v->ctrl, &q);
-	if (ret < 0) {
-		vita_log("media: the video decoder would not open for %dx%d, "
-			 "%d reference frames (0x%08x), its %u KB in %s",
-			 v->w, v->h, refs, (unsigned int)ret,
-			 (unsigned int)(v->frame_mem.size / 1024),
-			 v->frame_mem.cdram ? "CDRAM" : "main memory");
+	for (i = 0; i < n && ret != 0; i++) {
+		ret = decoder_make(v, plan[i]);
+	}
+	if (ret != 0) {
 		snprintf(why, why_len, "the video decoder would not open");
-		v->ctrl.handle = 0;
 		backend_vdec_close(v);
 		return NULL;
 	}
-	avc_open++;
-	vita_log("media: H.264 profile %d level %d, %dx%d, %d reference "
-		 "frames, on the hardware decoder (%u KB)", sps.profile,
-		 sps.level, sps.width, sps.height, refs,
+	vita_log("media: H.264 profile %d level %d, %dx%d%s, %d reference "
+		 "frames and %d pictures held of %d, on the hardware decoder "
+		 "(%u KB)", sps.profile, sps.level, sps.width, sps.height,
+		 sps.interlaced ? ", which may be interlaced" : "",
+		 sps.max_ref_frames, v->refs, sps.dpb_frames,
 		 (unsigned int)(v->frame_mem.size / 1024));
 	return v;
 }
@@ -332,6 +398,40 @@ static void setup_picture(struct backend_vdec *v, SceAvcdecPicture *pic,
 	arr->pPicture = list;
 }
 
+/**
+ * A picture was refused. A decoder that has run out of room for the pictures
+ * it holds gives none again, a key frame or not, as an Apple stream of 5
+ * reference frames showed on the console: it is made again with more.
+ */
+static void decode_refused(struct backend_vdec *v, int err)
+{
+	int refs = v->refs, more;
+
+	v->errors++;
+	if (err != v->last_error || v->errors <= 3) {
+		vita_log("media: the video decoder refused a picture (0x%08x), "
+			 "%u so far", (unsigned int)err, v->errors);
+		v->last_error = err;
+	}
+	if (err != (int)SCE_AVCDEC_ERROR_OUT_OF_MEMORY ||
+	    v->grown >= AVC_GROW_MAX) {
+		return;
+	}
+	v->grown++;
+	more = refs + 4 > v->max_refs ? v->max_refs : refs + 4;
+	if (more < refs) {
+		more = refs;
+	}
+	decoder_drop(v);
+	if (decoder_make(v, more) != 0 &&
+	    (more == refs || decoder_make(v, refs) != 0)) {
+		vita_log("media: the video decoder could not be made again");
+		return;
+	}
+	vita_log("media: the video decoder holds %d pictures now, %d before",
+		 v->refs, refs);
+}
+
 int backend_vdec_decode(struct backend_vdec *v, const uint8_t *data,
 			uint32_t len, int64_t pts_us, bool key,
 			vdec_out_fn out, void *ctx)
@@ -344,6 +444,9 @@ int backend_vdec_decode(struct backend_vdec *v, const uint8_t *data,
 	uint32_t n = 0, m;
 	int ret;
 
+	if (v->stopped) {
+		backend_vdec_flush(v);
+	}
 	if (v->ctrl.handle == 0) {
 		return -1;
 	}
@@ -365,11 +468,7 @@ int backend_vdec_decode(struct backend_vdec *v, const uint8_t *data,
 	setup_picture(v, &pic, list, &arr);
 	ret = sceAvcdecDecode(&v->ctrl, &au, &arr);
 	if (ret < 0) {
-		if (!v->logged) {
-			vita_log("media: the video decoder refused a picture "
-				 "(0x%08x)", (unsigned int)ret);
-			v->logged = true;
-		}
+		decode_refused(v, ret);
 		return -1;
 	}
 	if (arr.numOfOutput > 0) {
@@ -380,39 +479,42 @@ int backend_vdec_decode(struct backend_vdec *v, const uint8_t *data,
 
 void backend_vdec_drain(struct backend_vdec *v, vdec_out_fn out, void *ctx)
 {
-	/* the SDK's headers do not all have sceAvcdecDecodeStop, which
-	 * gives the pictures held for reordering: without it the last
-	 * one or two of a stream with B-frames are not shown */
-	(void)out;
-	(void)ctx;
+	SceAvcdecPicture pic;
+	SceAvcdecPicture *list[1];
+	SceAvcdecArrayPicture arr;
+	int i, ret = 0, n = 0;
+
 	v->sent_config = false;
+	if (v->ctrl.handle == 0 || v->stopped) {
+		return;
+	}
+	/* the pictures held to be shown in their order, which the last one or
+	 * two of a stream with B-frames were lost with */
+	for (i = 0; i < 17; i++) {
+		setup_picture(v, &pic, list, &arr);
+		ret = sceAvcdecDecodeStop(&v->ctrl, &arr);
+		if (ret < 0 || arr.numOfOutput == 0) {
+			break;
+		}
+		give_picture(v, &pic, out, ctx);
+		n++;
+	}
+	v->stopped = true;
+	if (n > 0 || ret < 0) {
+		vita_log("media: %d pictures the video decoder held at the end "
+			 "(0x%08x)", n, (unsigned int)ret);
+	}
 }
 
 void backend_vdec_flush(struct backend_vdec *v)
 {
-	SceAvcdecQueryDecoderInfo q;
-	int ret;
-
 	/* a seek: the decoder is made again in its own memory, which
 	 * drops what it held */
-	if (v->ctrl.handle != 0) {
-		sceAvcdecDeleteDecoder(&v->ctrl);
-		v->ctrl.handle = 0;
-	}
-	memset(&q, 0, sizeof(q));
-	q.horizontal = (uint32_t)v->w;
-	q.vertical = (uint32_t)v->h;
-	q.numOfRefFrames = (uint32_t)v->refs;
-	v->ctrl.frameBuf.pBuf = v->frame_mem.base;
-	v->ctrl.frameBuf.size = v->frame_mem.size;
-	ret = sceAvcdecCreateDecoder(SCE_VIDEODEC_TYPE_HW_AVCDEC, &v->ctrl, &q);
-	if (ret < 0) {
+	decoder_drop(v);
+	if (decoder_make(v, v->refs) != 0) {
 		vita_log("media: the video decoder would not open again after "
-			 "a seek (0x%08x)", (unsigned int)ret);
-		v->ctrl.handle = 0;
-		avc_open--;
+			 "a seek");
 	}
-	v->sent_config = false;
 }
 
 void backend_vdec_close(struct backend_vdec *v)
@@ -420,10 +522,7 @@ void backend_vdec_close(struct backend_vdec *v)
 	if (v == NULL) {
 		return;
 	}
-	if (v->ctrl.handle != 0) {
-		sceAvcdecDeleteDecoder(&v->ctrl);
-		avc_open--;
-	}
+	decoder_drop(v);
 	block_free(&v->frame_mem);
 	block_free(&v->es);
 	block_free(&v->pic);

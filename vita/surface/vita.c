@@ -37,6 +37,7 @@
 #include <psp2/ctrl.h>
 #include <psp2/gxm.h>
 #include <psp2/kernel/cpu.h>
+#include <psp2/kernel/dmac.h>
 #include <psp2/kernel/processmgr.h>
 #include <psp2/kernel/sysmem.h>
 #include <psp2/kernel/threadmgr.h>
@@ -142,6 +143,8 @@
 #define VS_VIDEO_MAX 4
 #define VS_RETIRED_MAX 32
 #define VS_FREES_MAX 64
+/* a picture goes to the DMA controller in pieces of this many bytes */
+#define DMA_RUN (1024u * 1024)
 
 struct vita_surface {
 	vita2d_texture *tex;      /**< screen-sized texture the page is copied into */
@@ -2813,6 +2816,40 @@ void *vita_surface_video_alloc(int w, int h, uint8_t **pixels, int *stride)
 	*pixels = vita2d_texture_get_datap(tex);
 	*stride = (int)vita2d_texture_get_stride(tex);
 	return tex;
+}
+
+/* exported interface documented in vita_surface.h */
+bool vita_surface_video_copy(void *to, const void *from, size_t len)
+{
+#ifdef __vita__
+	static bool failed;
+	size_t at, n;
+	int ret;
+
+	if (failed || (((uintptr_t) to | (uintptr_t) from) & 63) != 0) {
+		return false;
+	}
+	/* neither side is in the processor's cache: the decoder's memory
+	 * and the GPU's are both mapped without it */
+	for (at = 0; at < len; at += n) {
+		n = len - at < DMA_RUN ? len - at : DMA_RUN;
+		ret = sceDmacMemcpy((uint8_t *) to + at,
+				    (const uint8_t *) from + at, n);
+		if (ret < 0) {
+			vita_log("surface: a picture could not be copied by "
+				 "DMA (0x%08x); the processor does it from "
+				 "here on", (unsigned int) ret);
+			failed = true;
+			return false;
+		}
+	}
+	return true;
+#else
+	(void) to;
+	(void) from;
+	(void) len;
+	return false;
+#endif
 }
 
 /* exported interface documented in vita_surface.h */

@@ -102,15 +102,160 @@ static void skip_scaling_list(struct rbsp *r, int size)
 	}
 }
 
+/* MaxDpbMbs (table A-1), in the order of the levels */
+static int max_dpb_mbs(int level, bool one_b)
+{
+	static const struct { short level; int mbs; } of[] = {
+		{ 10, 396 }, { 11, 900 }, { 20, 2376 }, { 21, 4752 },
+		{ 30, 8100 }, { 31, 18000 }, { 32, 20480 }, { 41, 32768 },
+		{ 42, 34816 }, { 50, 110400 }, { 52, 184320 },
+	};
+	unsigned int i;
+
+	if (one_b) {
+		return 396;
+	}
+	for (i = 0; i < sizeof(of) / sizeof(of[0]); i++) {
+		if (level <= of[i].level) {
+			return of[i].mbs;
+		}
+	}
+	return 696320;
+}
+
+/* hrd_parameters() (E.1.2) */
+static void skip_hrd(struct rbsp *r)
+{
+	uint32_t n = rbsp_ue(r) + 1, i;
+
+	rbsp_bits(r, 8);
+	for (i = 0; i < n && i < 32 && !r->err; i++) {
+		rbsp_ue(r);
+		rbsp_ue(r);
+		rbsp_bit(r);
+	}
+	rbsp_bits(r, 20);
+}
+
+/* vui_parameters() (E.1.1), for max_dec_frame_buffering at its end; -1
+   where it is not there, or what is there cannot be right */
+static int vui_dec_frames(struct rbsp *r)
+{
+	bool nal, vcl;
+	uint32_t reorder, frames;
+
+	if (rbsp_bit(r) && rbsp_bits(r, 8) == 255) {
+		rbsp_bits(r, 32);
+	}
+	if (rbsp_bit(r)) {
+		rbsp_bit(r);
+	}
+	if (rbsp_bit(r)) {
+		rbsp_bits(r, 4);
+		if (rbsp_bit(r)) {
+			rbsp_bits(r, 24);
+		}
+	}
+	if (rbsp_bit(r)) {
+		rbsp_ue(r);
+		rbsp_ue(r);
+	}
+	if (rbsp_bit(r)) {
+		rbsp_bits(r, 32);
+		rbsp_bits(r, 32);
+		rbsp_bit(r);
+	}
+	nal = rbsp_bit(r);
+	if (nal) {
+		skip_hrd(r);
+	}
+	vcl = rbsp_bit(r);
+	if (vcl) {
+		skip_hrd(r);
+	}
+	if (nal || vcl) {
+		rbsp_bit(r);
+	}
+	rbsp_bit(r);
+	if (!rbsp_bit(r)) {
+		return -1;
+	}
+	rbsp_bit(r);
+	rbsp_ue(r);
+	rbsp_ue(r);
+	rbsp_ue(r);
+	rbsp_ue(r);
+	reorder = rbsp_ue(r);
+	frames = rbsp_ue(r);
+	return r->err || frames > 16 || reorder > frames ? -1 : (int)frames;
+}
+
+/* what a decoder has to be able to hold of a stream */
+static void dpb_size(struct rbsp *r, struct h264_sps *s, uint32_t w_mbs,
+		     uint32_t h_mbs, int constraints)
+{
+	bool set3 = (constraints & 0x10) != 0;
+	int vui = -1;
+
+	s->mbs = (int)(w_mbs * h_mbs);
+	if (rbsp_bit(r)) {
+		vui = vui_dec_frames(r);
+	}
+	if (vui >= 0) {
+		s->dpb_frames = vui;
+	} else if (set3 && (s->profile == 44 || s->profile == 86 ||
+			    s->profile == 100 || s->profile == 110 ||
+			    s->profile == 122 || s->profile == 244)) {
+		s->dpb_frames = 0;	/* nothing but whole pictures */
+	} else {
+		s->dpb_frames = max_dpb_mbs(s->level, s->level == 11 && set3 &&
+				(s->profile == 66 || s->profile == 77 ||
+				 s->profile == 88)) / s->mbs;
+	}
+	if (s->dpb_frames < s->max_ref_frames) {
+		s->dpb_frames = s->max_ref_frames;
+	}
+	if (s->dpb_frames < 1) {
+		s->dpb_frames = 1;
+	}
+	if (s->dpb_frames > 16) {
+		s->dpb_frames = 16;
+	}
+}
+
+int h264_ref_plan(const struct h264_sps *s, int plan[3])
+{
+	int refs = s->max_ref_frames < 1 ? 1 :
+		s->max_ref_frames > 16 ? 16 : s->max_ref_frames;
+	int cap = s->mbs > 0 ? H264_VITA_REF_MBS / s->mbs : 1;
+	int want = s->dpb_frames, n = 0;
+
+	if (cap < 1) {
+		cap = 1;
+	}
+	if (want > cap) {
+		want = cap;
+	}
+	if (want > refs) {
+		plan[n++] = want;
+	}
+	plan[n++] = refs;
+	if (cap < refs) {
+		plan[n++] = cap;
+	}
+	return n;
+}
+
 static bool parse_sps(const uint8_t *nal, uint32_t len, struct h264_sps *s)
 {
 	struct rbsp r = { nal, len, 1, 0, 0, false };	/* after the header */
 	uint32_t poc_type, w_mbs, h_mbs;
-	int frame_mbs_only;
+	int frame_mbs_only, constraints;
+	bool ok;
 
 	memset(s, 0, sizeof(*s));
 	s->profile = (int)rbsp_bits(&r, 8);
-	rbsp_bits(&r, 8);
+	constraints = (int)rbsp_bits(&r, 8);
 	s->level = (int)rbsp_bits(&r, 8);
 	rbsp_ue(&r);
 	s->chroma_format = 1;
@@ -157,12 +302,17 @@ static bool parse_sps(const uint8_t *nal, uint32_t len, struct h264_sps *s)
 	w_mbs = rbsp_ue(&r) + 1;
 	h_mbs = rbsp_ue(&r) + 1;
 	frame_mbs_only = rbsp_bit(&r);
+	s->interlaced = !frame_mbs_only;
 	if (!frame_mbs_only) {
 		rbsp_bit(&r);
 	}
+	if (w_mbs > 1024 || h_mbs > 1024) {
+		return false;
+	}
+	h_mbs *= (uint32_t)(2 - frame_mbs_only);
 	rbsp_bit(&r);
 	s->width = (int)w_mbs * 16;
-	s->height = (int)h_mbs * 16 * (2 - frame_mbs_only);
+	s->height = (int)h_mbs * 16;
 	if (rbsp_bit(&r)) {
 		int cx = s->chroma_format == 0 || s->chroma_format == 3 ? 1 : 2;
 		int cy = (s->chroma_format == 1 ? 2 : 1) * (2 - frame_mbs_only);
@@ -172,7 +322,12 @@ static bool parse_sps(const uint8_t *nal, uint32_t len, struct h264_sps *s)
 		s->width -= (int)(l + rt) * cx;
 		s->height -= (int)(t + b) * cy;
 	}
-	return !r.err && s->width > 0 && s->height > 0;
+	ok = !r.err && s->width > 0 && s->height > 0;
+	if (ok) {
+		/* a stream whose last part is broken plays all the same */
+		dpb_size(&r, s, w_mbs, h_mbs, constraints);
+	}
+	return ok;
 }
 
 bool h264_avcc_sps(const uint8_t *avcc, uint32_t len, struct h264_sps *out)

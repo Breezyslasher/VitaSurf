@@ -264,6 +264,13 @@ void *vita_surface_video_alloc(int w, int h, uint8_t **pixels, int *stride);
 void vita_surface_video_release(void *handle);
 
 /**
+ * Copy a decoded picture into memory vita_surface_video_alloc() gave, by the
+ * console's DMA controller: both are mapped uncached, which the processor
+ * reads slowly. False when it cannot, and nothing is to be relied on there.
+ */
+bool vita_surface_video_copy(void *to, const void *from, size_t len);
+
+/**
  * Show handle, the player's slot slot, a picture w by h, for video id.
  * The picture shown before it is given back (vita_surface_video_take_
  * released) once no frame in flight reads it.

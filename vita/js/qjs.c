@@ -31304,7 +31304,8 @@ void js_media_drawn(struct dom_node *node, int w, int h)
  */
 #ifdef VITASURF_GPU_VIDEO
 static const struct mplayer_frame_mem media_gpu_mem = {
-	vita_surface_video_alloc, vita_surface_video_release
+	vita_surface_video_alloc, vita_surface_video_release,
+	vita_surface_video_copy
 };
 
 /* the next player's pictures in memory the GPU draws from, where the surface

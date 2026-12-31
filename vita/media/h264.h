@@ -27,7 +27,24 @@ struct h264_sps {
 	int bit_depth;
 	int max_ref_frames;
 	int width, height;	/* cropped */
+	int mbs;		/* 16 by 16 blocks in a coded picture */
+	int dpb_frames;		/* pictures a decoder has to be able to hold,
+				 * which may be more than it refers to: those
+				 * waiting to be shown count (A.3.1, E.2.1) */
+	bool interlaced;	/* may have fields */
 };
+
+/** Blocks of reference pictures the Vita's decoder is said to take at most. */
+#define H264_VITA_REF_MBS 18000
+
+/**
+ * How many pictures to ask the Vita's decoder to hold, in the order to try
+ * them: what the stream may need, within what the chip takes, then the
+ * reference frames alone, then what the chip takes of those.
+ *
+ * \return how many there are to try, 1 to 3
+ */
+int h264_ref_plan(const struct h264_sps *sps, int plan[3]);
 
 /** Read the first SPS of an avcC record. */
 bool h264_avcc_sps(const uint8_t *avcc, uint32_t len, struct h264_sps *out);

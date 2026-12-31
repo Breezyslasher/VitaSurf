@@ -133,10 +133,13 @@ bool mplayer_take_frame(struct mplayer *p, uint8_t *dst, int dst_stride,
  * picture goes to ordinary memory; release lets a handle go, from any
  * thread, the frontend freeing it once the GPU no longer reads it.
  * Without them every picture is in ordinary memory, as in the harness.
+ * copy, or NULL, puts len bytes of a decoder's picture there with something
+ * quicker than the processor, or says false and the processor does.
  */
 struct mplayer_frame_mem {
 	void *(*alloc)(int w, int h, uint8_t **pixels, int *stride);
 	void (*release)(void *handle);
+	bool (*copy)(void *to, const void *from, size_t len);
 };
 void mplayer_set_frame_mem(const struct mplayer_frame_mem *mem);
 

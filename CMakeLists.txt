@@ -506,6 +506,8 @@ target_link_libraries(${PROJECT_NAME}
     # the hardware H.264, AAC and MP3 decoders and the sound output
     # (vita/media)
     SceVideodec_stub
+    # sceDmacMemcpy, for the pictures it gives (vita/surface)
+    SceKernelDmacMgr_stub
     SceAudiodec_stub
     SceAudio_stub
 )
