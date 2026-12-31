@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<title>An inline picture that changed keeps a size while the page is built again</title>
+<style>body { margin: 0 } #hold { width: 30px } svg { display: block }</style>
+<div id="hold"><svg id="free" viewBox="0 0 10 10"><circle id="dot" cx="5" cy="3" r="2"/></svg></div>
+<svg id="sized" width="20" height="24"><rect id="bar" width="9" height="9"/></svg>
+<p id="after" style="margin:0">after</p>
+<script>
+// A drawing that changes is another picture, so the one it had was not found
+// again when the whole page was built, and it measured 0 by 0 at once after.
+var $ = document.getElementById.bind(document), bad = 0;
+function is(what, got, want) {
+    if (String(got) !== String(want)) { bad++; console.log("FAIL " + what + ": " + got + ", wanted " + want); }
+}
+function sizes(when) {
+    var f = $("free").getBoundingClientRect(), s = $("sized").getBoundingClientRect();
+    is(when + ", the free one", [f.width, f.height], [30, 30]);
+    is(when + ", the sized one", [s.width, s.height], [20, 24]);
+    is(when + ", what follows", $("after").offsetTop, 54);
+}
+// what has the whole page built, whatever else can be done in place
+function rebuild() {
+    document.documentElement.style.display = "none";
+    document.documentElement.offsetWidth;
+    document.documentElement.style.display = "";
+}
+onload = function () {
+    setTimeout(function () {
+        sizes("before");
+        for (var i = 0; i < 6; i++) {
+            $("dot").setAttribute("cy", 3 + i % 3);
+            $("bar").setAttribute("height", 9 + i);
+            var t = document.createElement("div");
+            t.innerHTML = "<table><tr><td>x</table>";
+            document.body.appendChild(t);
+            rebuild();
+            sizes("round " + i);
+        }
+        $("sized").setAttribute("width", 40);
+        rebuild();
+        setTimeout(function () {
+            is("a size changed", $("sized").getBoundingClientRect().width, 40);
+            var gone = $("free"); gone.remove(); rebuild(); $("hold").appendChild(gone);
+            is("taken out and back", gone.getBoundingClientRect().width, 30);
+            console.log(bad ? "FAIL " + bad + " in all" : "PASS sizes through each build");
+        }, 400);
+    }, 200);
+};
+</script>

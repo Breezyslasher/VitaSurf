@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<title>A page of more than 6000 elements shows what its script changes</title>
+<style>
+body { margin: 0; font: 16px sans-serif }
+#new { padding: 10px }
+.later { display: none }
+.on .later { display: block }
+</style>
+<div id="long"></div>
+<script>
+// As music.apple.com is: too many elements to be built again by their number,
+// which is judged by how long building them took.
+var h = "";
+for (var i = 0; i < 2500; i++) h += "<div class=r>row <b>" + i + "</b> of <i>many</i></div>";
+document.getElementById("long").innerHTML = h;
+function eq(name, got, want) {
+    console.log((got === want ? "PASS " : "FAIL ") + name + ": " + got + (got === want ? "" : ", wanted " + want));
+}
+onload = function () {
+    setTimeout(function () {
+        eq("elements", document.querySelectorAll("*").length > 7500, true);
+        // a change that has the page built again
+        var d = document.createElement("div");
+        d.id = "new";
+        d.innerHTML = "<table><tr><td style='width:200px;height:30px;padding:0'>one<td>two</table><p class=later style='height:40px;margin:0'>later</p>";
+        document.body.insertBefore(d, document.body.firstChild);
+        setTimeout(function () {
+            eq("put in", d.querySelector("td").offsetWidth, 200);
+            eq("below it", document.getElementById("long").offsetTop, d.offsetHeight);
+            // more of them than may be restyled in place, and one that matters
+            var was = d.offsetHeight, rows = document.querySelectorAll(".r b");
+            for (var i = 0; i < 400; i++) rows[i].style.letterSpacing = "1px";
+            document.body.style.fontSize = "15px";
+            d.className = "on";
+            setTimeout(function () {
+                eq("shown", d.offsetHeight >= was + 38, true);
+                eq("font size", getComputedStyle(rows[2400]).fontSize, "15px");
+                eq("its row moved", document.getElementById("long").offsetTop, d.offsetHeight);
+                console.log("DONE");
+            }, 700);
+        }, 700);
+    }, 0);
+};
+</script>

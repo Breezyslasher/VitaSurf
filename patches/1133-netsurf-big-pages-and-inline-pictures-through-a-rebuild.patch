@@ -1,0 +1,289 @@
+diff --git a/content/handlers/html/box_construct.c b/content/handlers/html/box_construct.c
+index a431f7a..36dbee7 100644
+--- a/content/handlers/html/box_construct.c
++++ b/content/handlers/html/box_construct.c
+@@ -4198,6 +4198,10 @@ static void convert_xml_to_box(struct box_construct_ctx *ctx)
+ 			vitasurf_ms_boxes += (unsigned int)(vs_t1 - vs_t0);
+ 			vc->build_ms += (unsigned int)(vs_t1 - vs_t0);
+ 			vc->build_ms_last = vc->build_ms;
++			vc->build_elements = 0;
++			for (dom_node *e = NULL; (e = dom_node_vita_next_element(
++					(dom_node *) vc->document, e)) != NULL; )
++				vc->build_elements++;
+ 			return;
+ 		}
+ 	} while (++num_processed < max_processed_before_yield || ctx->sync);
+diff --git a/content/handlers/html/box_special.c b/content/handlers/html/box_special.c
+index f43996e..29fbb8c 100644
+--- a/content/handlers/html/box_special.c
++++ b/content/handlers/html/box_special.c
+@@ -4595,7 +4595,9 @@ void box_svg_refresh(html_content *content, dom_node *n)
+ 	if (url == NULL && failed)
+ 		return;
+ 	content->own_picture = url;
++	content->own_picture_of = n;
+ 	html_object_refresh_url(content, box, url);
++	content->own_picture_of = NULL;
+ 	content->own_picture = NULL;
+ 	if (url != NULL)
+ 		nsurl_unref(url);
+@@ -4658,7 +4660,9 @@ box_svg(dom_node *n,
+ 
+ 	box->flags |= IS_REPLACED;
+ 	content->own_picture = url;
++	content->own_picture_of = n;
+ 	ok = html_fetch_object(content, url, box, image_types, false);
++	content->own_picture_of = NULL;
+ 	content->own_picture = NULL;
+ 	nsurl_unref(url);
+ 
+diff --git a/content/handlers/html/html.c b/content/handlers/html/html.c
+index 07579e2..cc9f979 100644
+--- a/content/handlers/html/html.c
++++ b/content/handlers/html/html.c
+@@ -2091,32 +2091,15 @@ static void html_svg_refresh(void *p)
+ 		guit->misc->schedule(250, html_svg_refresh, c);
+ }
+ 
+-/* exported function documented in html/private.h */
+-void html_svg_note(html_content *c, dom_node *n)
++/** Have an <svg>'s picture made again soon; the reference is taken over. */
++static bool svg_stale_add(html_content *c, dom_node *at)
+ {
+-	dom_node *at = dom_node_ref(n), *up;
+ 	unsigned int i;
+ 
+-	/* the outer <svg> is the one with a box */
+-	while (at != NULL && box_for_node(at) == NULL) {
+-		up = NULL;
+-		if (dom_node_get_parent_node(at, &up) != DOM_NO_ERR)
+-			up = NULL;
+-		dom_node_unref(at);
+-		at = up;
+-	}
+-	if (at == NULL)
+-		return;
+-	/* its own size may have changed, and the page's layout with it */
+-	if (at == n && !c->svg_stale_outer) {
+-		c->svg_stale_outer = true;
+-		if (c->svg_stale_n != 0)
+-			guit->misc->schedule(0, html_svg_refresh, c);
+-	}
+ 	for (i = c->svg_stale_n; i-- > 0; ) {
+ 		if (c->svg_stale[i] == at) {
+ 			dom_node_unref(at);
+-			return;
++			return true;
+ 		}
+ 	}
+ 	if (c->svg_stale_n == c->svg_stale_alloc) {
+@@ -2127,7 +2110,7 @@ void html_svg_note(html_content *c, dom_node *n)
+ 
+ 		if (more == NULL) {
+ 			dom_node_unref(at);
+-			return;
++			return false;
+ 		}
+ 		c->svg_stale = more;
+ 		c->svg_stale_alloc = to;
+@@ -2135,6 +2118,37 @@ void html_svg_note(html_content *c, dom_node *n)
+ 	/* those that wait already may be out of view, and this one not */
+ 	guit->misc->schedule(0, html_svg_refresh, c);
+ 	c->svg_stale[c->svg_stale_n++] = at;
++	return true;
++}
++
++/* exported function documented in html/private.h */
++void html_svg_note(html_content *c, dom_node *n)
++{
++	dom_node *at = dom_node_ref(n), *up;
++
++	/* the outer <svg> is the one with a box */
++	while (at != NULL && box_for_node(at) == NULL) {
++		up = NULL;
++		if (dom_node_get_parent_node(at, &up) != DOM_NO_ERR)
++			up = NULL;
++		dom_node_unref(at);
++		at = up;
++	}
++	if (at == NULL)
++		return;
++	/* its own size may have changed, and the page's layout with it */
++	if (at == n && !c->svg_stale_outer) {
++		c->svg_stale_outer = true;
++		if (c->svg_stale_n != 0)
++			guit->misc->schedule(0, html_svg_refresh, c);
++	}
++	(void) svg_stale_add(c, at);
++}
++
++/* exported function documented in html/private.h */
++bool html_svg_behind(html_content *c, dom_node *n)
++{
++	return svg_stale_add(c, dom_node_ref(n));
+ }
+ 
+ /**
+@@ -2160,6 +2174,10 @@ static void html_provisional_drop(html_content *htmlc)
+ 		html_object_free_list(htmlc, html_object_reuse_end(htmlc));
+ 	}
+ 	html_object_reuse_begin(htmlc, old_objects);
++	/* the page's own boxes are built in turns, and what would make an
++	 * <svg>'s picture again is let go of while there are none */
++	free(htmlc->reuse_svgs);
++	htmlc->reuse_svgs = NULL;
+ 
+ 	html_forms_free(htmlc);
+ 	htmlc->conversion_prepared = false;
+diff --git a/content/handlers/html/html.h b/content/handlers/html/html.h
+index 413752c..59e8ffc 100644
+--- a/content/handlers/html/html.h
++++ b/content/handlers/html/html.h
+@@ -164,6 +164,11 @@ struct content_html_object {
+ 	/** next in the rebuild's table of objects to take back (VitaSurf) */
+ 	struct content_html_object *reuse_next;
+ 	bool reused;      /**< taken back by the rebuilt tree (VitaSurf) */
++	/** the inline <svg> it is the picture of, to know it by and nothing
++	 * else: the element may be gone. And the next in the rebuild's
++	 * table by these (VitaSurf) */
++	const void *svg_of;
++	struct content_html_object *svg_next;
+ 	bool aside;	  /**< set aside for the next boxes: the box it names
+ 			   * may be gone (VitaSurf) */
+ 	bool aside_done;  /**< came whole meanwhile (VitaSurf) */
+diff --git a/content/handlers/html/object.c b/content/handlers/html/object.c
+index 0b3ad03..3fb3234 100644
+--- a/content/handlers/html/object.c
++++ b/content/handlers/html/object.c
+@@ -1604,7 +1604,47 @@ void html_object_reuse_begin(html_content *c,
+ 		}
+ 		o->reuse_next = c->reuse_slots[h];
+ 		c->reuse_slots[h] = o;
++		o->svg_next = NULL;
++		if (o->svg_of != NULL && c->reuse_svgs == NULL &&
++				c->reuse_mask != 0)
++			c->reuse_svgs = calloc(size, sizeof(*c->reuse_svgs));
++		if (o->svg_of != NULL && c->reuse_svgs != NULL) {
++			h = ((uintptr_t) o->svg_of >> 4) & c->reuse_mask;
++			o->svg_next = c->reuse_svgs[h];
++			c->reuse_svgs[h] = o;
++		}
++	}
++}
++
++/**
++ * The picture an inline <svg> had before the rebuild, where the one it is
++ * to have now is another (VitaSurf): an animated one is written anew each
++ * frame, so none was ever found by its address, and the element measured 0
++ * by 0 until the new one had been read. It keeps what it had meanwhile, as
++ * it does from one frame to the next, and html_svg_behind() has the new one
++ * made.
++ */
++static struct content_html_object *
++html_object_reuse_svg(html_content *c, const void *of)
++{
++	struct content_html_object *o;
++
++	if (c->reuse_svgs == NULL || of == NULL)
++		return NULL;
++	for (o = c->reuse_svgs[((uintptr_t) of >> 4) & c->reuse_mask];
++			o != NULL; o = o->svg_next) {
++		if (o->svg_of == of && !o->reused && o->content != NULL &&
++				o->box != NULL && !o->background && !o->mask &&
++				(content_get_type(o->content) &
++					CONTENT_IMAGE) != 0 &&
++				content_get_status(o->content) ==
++					CONTENT_STATUS_DONE) {
++			o->reused = true;
++			o->aside = false;
++			return o;
++		}
+ 	}
++	return NULL;
+ }
+ 
+ /* exported interface documented in html/object.h */
+@@ -1641,6 +1681,8 @@ struct content_html_object *html_object_reuse_end(html_content *c)
+ 			left = o;
+ 		}
+ 	}
++	free(c->reuse_svgs);
++	c->reuse_svgs = NULL;
+ 	if (c->reuse_slots != &reuse_one_slot) {
+ 		free(c->reuse_slots);
+ 	}
+@@ -1856,9 +1898,21 @@ html_fetch_object_role(html_content *c,
+ 	 * (VitaSurf). The handle's callback context is this very struct,
+ 	 * so the struct moves with it. */
+ 	if (box != NULL) {
++		dom_node *of = c->own_picture == url ? c->own_picture_of :
++				NULL;
++
+ 		object = html_object_reuse_take(c, url, permitted_types,
+ 						background, mask);
++		if (object == NULL) {
++			object = html_object_reuse_svg(c, of);
++			if (object != NULL && !html_svg_behind(c, of)) {
++				object->reused = false;
++				object->aside = true;
++				object = NULL;
++			}
++		}
+ 		if (object != NULL) {
++			object->svg_of = of;
+ 			object->parent = (struct content *) c;
+ 			object->box = box;
+ 			object->next = c->object_list;
+@@ -1986,6 +2040,8 @@ html_fetch_object_role(html_content *c,
+ 	object->permitted_types = permitted_types;
+ 	object->background = background;
+ 	object->mask = mask;
++	object->svg_of = c->own_picture != NULL && c->own_picture == url ?
++			c->own_picture_of : NULL;
+ 
+ 	error = object_retrieve(c, url, node != NULL ? node :
+ 			box != NULL ? box->node : NULL,
+diff --git a/content/handlers/html/private.h b/content/handlers/html/private.h
+index b732fb9..4709f35 100644
+--- a/content/handlers/html/private.h
++++ b/content/handlers/html/private.h
+@@ -218,6 +218,8 @@ typedef struct html_content {
+ 	 */
+ 	struct content_html_object **reuse_slots;
+ 	unsigned int reuse_mask;
++	/** and those of inline <svg>s by their elements, or NULL */
++	struct content_html_object **reuse_svgs;
+ 	/** of the last rebuild's objects, how many were taken back and how
+ 	 * many asked for afresh */
+ 	unsigned int relayout_reused;
+@@ -567,6 +569,8 @@ typedef struct html_content {
+ 	/** the address an <svg>'s own picture is being asked for by, which
+ 	 * the policy has nothing to say of; no reference */
+ 	struct nsurl *own_picture;
++	/** and that <svg>, when it is for a new box */
++	struct dom_node *own_picture_of;
+ 	unsigned anim_cost;
+ 	uint64_t anim_away_ms;	/**< when those out of view last had one */
+ 	/** the viewport in CSS pixels at the last layout, for resize
+@@ -608,6 +612,8 @@ typedef struct html_content {
+ 	 * and how long the last full build took, in ms (VitaSurf) */
+ 	unsigned build_ms;
+ 	unsigned build_ms_last;
++	/** and the elements the document had then, boxes or none */
++	unsigned build_elements;
+ 	int anchor_view_x, anchor_view_y;
+ 	/** The element in view picked before a layout, where it was, and
+ 	 * how far the layout moved it, for scroll anchoring (VitaSurf) */
+@@ -1140,6 +1146,12 @@ bool html_layout_waits_for_sheets(html_content *htmlc);
+  */
+ bool html_layout_during_parse(html_content *htmlc);
+ 
++/**
++ * Have an inline <svg>'s picture made again soon, whose new box has taken the
++ * one it had (VitaSurf); false when it cannot be.
++ */
++bool html_svg_behind(html_content *c, struct dom_node *n);
++
+ /**
+  * Note that a restyle reached an element of an inline <svg>, itself or one
+  * inside it (VitaSurf); its picture is made again if it comes out another.

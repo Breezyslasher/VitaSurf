@@ -854,6 +854,14 @@ static int next_timer_handle = 1;
  * this size therefore keep the layout they were parsed with.
  */
 #define RELAYOUT_MAX_ELEMENTS 6000
+/*
+ * One above it is built again too where its last build says that takes no
+ * longer than this, and more for what the document has gained since
+ * (VitaSurf). music.apple.com's page, 7749 elements built in 3.2 s, was not,
+ * so a batch of 365 changes with more in it than may be restyled in place
+ * was given up after 7.3 s and never shown.
+ */
+#define RELAYOUT_BIG_MS 5000
 /* elements a cost estimate must have been measured over (VitaSurf) */
 #define RELAYOUT_MIN_SAMPLE 200
 
@@ -15544,6 +15552,26 @@ static unsigned page_build_estimate(jsthread *thread)
 	return 0;
 }
 
+/** whether the document has grown too big to be built again */
+static bool page_too_big(jsthread *thread)
+{
+	html_content *htmlc = thread->htmlc;
+	uint64_t ms;
+
+	if (thread->dom_elements <= RELAYOUT_MAX_ELEMENTS)
+		return false;
+	if (htmlc == NULL || !htmlc->budget_known ||
+	    htmlc->build_ms_last == 0 ||
+	    htmlc->build_elements < RELAYOUT_MIN_SAMPLE)
+		return true;
+	ms = htmlc->build_ms_last;
+	if (thread->relayout_ms > ms)
+		ms = thread->relayout_ms;
+	if (thread->dom_elements > htmlc->build_elements)
+		ms = ms * thread->dom_elements / htmlc->build_elements;
+	return ms > RELAYOUT_BIG_MS;
+}
+
 static unsigned restyle_cap_ms(jsthread *thread)
 {
 	unsigned cap = 0;
@@ -15555,8 +15583,7 @@ static unsigned restyle_cap_ms(jsthread *thread)
 	 * Vita's reach (VitaSurf) */
 	if (getenv("VITASURF_RESTYLE_CAP_MS") != NULL)
 		return (unsigned) atoi(getenv("VITASURF_RESTYLE_CAP_MS"));
-	if (thread->relayout_off ||
-	    thread->dom_elements > RELAYOUT_MAX_ELEMENTS)
+	if (thread->relayout_off || page_too_big(thread))
 		return 0;
 	if (thread->relayout_ms != 0) {
 		cap = thread->relayout_ms;
@@ -15776,7 +15803,7 @@ rebuild:
 				count_elements((struct dom_node *)doc);
 		}
 	}
-	if (thread->dom_elements > RELAYOUT_MAX_ELEMENTS) {
+	if (page_too_big(thread)) {
 		vita_log("qjs: not rebuilding the layout, %u elements is over "
 			 "the %u the Vita can rebuild in reasonable time",
 			 thread->dom_elements,
