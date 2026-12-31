@@ -915,7 +915,10 @@ static bool work_video(struct mplayer *p)
 		if ((p->vdec_cdm ?
 		     vdec_decode_cdm(p->vdec, p->pkt_buf, p->vp.pkt.size,
 				     p->vp.pkt.pts_us, p->vp.pkt.key,
-				     frame_out, p, &p->vcur.cdm_crypt,
+				     frame_out, p,
+				     /* a protected track may begin clear */
+				     p->vcur.cdm_encrypted ?
+				     &p->vcur.cdm_crypt : NULL,
 				     p->vcur.cdm_iv, p->vcur.cdm_iv_size,
 				     p->vcur.cdm_subs, p->vcur.cdm_n_subs) :
 		     vdec_decode(p->vdec, p->pkt_buf, p->vp.pkt.size,

@@ -14473,7 +14473,7 @@ P.assignedElements=function(o){return this.assignedNodes(o).filter(function(n){r
     "The provided type ('"+t+"') is not a valid "+what+" MIME type.");
   return t;}
  MediaCapabilities.prototype.decodingInfo=function(cfg){
-  return new Promise(function(resolve){
+  return new Promise(function(resolve,reject){
    if(!cfg||typeof cfg!=='object'||(!cfg.video&&!cfg.audio)||
       ['file','media-source','webrtc'].indexOf(cfg.type)<0)
     throw new TypeError("Failed to execute 'decodingInfo' on 'MediaCapabilities': "+
@@ -14505,8 +14505,27 @@ P.assignedElements=function(o){return this.assignedNodes(o).filter(function(n){r
     if(kk!=='org.w3.clearkey'&&!(kk==='com.widevine.alpha'&&
        typeof NV.__vitaCdmAvailable==='function'&&
        NV.__vitaCdmAvailable()))ok=false;}
-   resolve({supported:ok,smooth:ok&&smooth,powerEfficient:ok&&power,
-    keySystemAccess:null,configuration:cfg});});};
+   function info(access){
+    return {supported:ok,smooth:ok&&smooth,powerEfficient:ok&&power,
+     keySystemAccess:access,configuration:cfg};}
+   if(!ok||!ksc||typeof ksc!=='object'||!W.isSecureContext){
+    resolve(info(null));return;}
+   /* the access a player makes its MediaKeys from, or that the system
+      does not take this configuration */
+   var one={persistentState:ksc.persistentState,
+    distinctiveIdentifier:ksc.distinctiveIdentifier,
+    sessionTypes:ksc.sessionTypes};
+   if(ksc.initDataType)one.initDataTypes=[ksc.initDataType];
+   ['video','audio'].forEach(function(w){
+    var o=ksc[w]||{};
+    if(cfg[w])one[w+'Capabilities']=[{contentType:cfg[w].contentType,
+     robustness:o.robustness,encryptionScheme:o.encryptionScheme}];});
+   emeRun('requestMediaKeySystemAccess');
+   if(typeof NV.__vitaEmeRequest!=='function'){ok=false;resolve(info(null));return;}
+   NV.__vitaEmeRequest(kk,[one]).then(function(a){resolve(info(a));},
+    function(e){
+     if(e&&e.name==='NotSupportedError'){ok=false;resolve(info(null));}
+     else reject(e);});});};
  MediaCapabilities.prototype.encodingInfo=function(cfg){
   return Promise.resolve({supported:false,smooth:false,powerEfficient:false,
    configuration:cfg});};

@@ -33287,16 +33287,59 @@ static JSValue win_vita_cdm_available(JSContext *ctx, JSValueConst this_val,
 	return JS_NewBool(ctx, vita_cdm_widevine_available());
 }
 
+/* what keeps a MediaKeys' instance of the module: it goes when this is
+ * collected, or with the page (cdm_hold_finalizer) */
+static JSClassID cdm_hold_class_id;
+
+static void cdm_hold_finalizer(JSRuntime *rt, JSValue val)
+{
+	(void)rt;
+	vita_cdm_media_keys_free((int)(uintptr_t)JS_GetOpaque(val,
+			cdm_hold_class_id));
+}
+
+static JSClassDef cdm_hold_class = {
+	"CdmInstance",
+	.finalizer = cdm_hold_finalizer,
+};
+
+/* __vitaCdmCreate(persistentState) -> { id, op }, or null: the instance is
+ * being made, and __vitaCdmPoll says when it is there */
 static JSValue win_vita_cdm_create(JSContext *ctx, JSValueConst this_val,
 				   int argc, JSValueConst *argv)
 {
+	JSValue o;
+	uint32_t op = 0;
 	int h;
 
 	(void)this_val;
-	(void)argc;
-	(void)argv;
-	h = vita_cdm_media_keys_new();
-	return JS_NewInt32(ctx, h);
+	o = JS_NewObjectClass(ctx, cdm_hold_class_id);
+	if (JS_IsException(o))
+		return o;
+	h = vita_cdm_media_keys_new(argc > 0 && JS_ToBool(ctx, argv[0]) > 0,
+				    &op);
+	if (h == 0) {
+		JS_FreeValue(ctx, o);
+		return JS_NULL;
+	}
+	JS_SetOpaque(o, (void *)(uintptr_t)h);
+	JS_SetPropertyStr(ctx, o, "id", JS_NewInt32(ctx, h));
+	JS_SetPropertyStr(ctx, o, "op", JS_NewInt32(ctx, (int)op));
+	return o;
+}
+
+/* __vitaCdmPolicy(handle, version) -> op */
+static JSValue win_vita_cdm_policy(JSContext *ctx, JSValueConst this_val,
+				   int argc, JSValueConst *argv)
+{
+	int32_t mk = 0, hdcp = 0;
+
+	(void)this_val;
+	if (argc < 2 || JS_ToInt32(ctx, &mk, argv[0]) != 0 ||
+	    JS_ToInt32(ctx, &hdcp, argv[1]) != 0 || hdcp < 0)
+		return JS_ThrowTypeError(ctx, "bad arguments");
+	return JS_NewInt32(ctx, (int)vita_cdm_start_policy(mk,
+							   (uint32_t)hdcp));
 }
 
 static void cdm_result_error(JSContext *ctx, JSValue obj,
@@ -33546,6 +33589,11 @@ static JSValue win_vita_cdm_poll(JSContext *ctx, JSValueConst this_val,
 		} else {
 			JS_SetPropertyStr(ctx, o, "notFound",
 					  JS_NewBool(ctx, r.not_found));
+			JS_SetPropertyStr(ctx, o, "status",
+					  JS_NewInt32(ctx, (int)r.status));
+			/* the licence request a new session begins with */
+			JS_SetPropertyStr(ctx, o, "messages",
+					  cdm_messages_array(ctx, &r));
 			JS_SetPropertyStr(ctx, o, "keys",
 					  cdm_keys_array(ctx, &r));
 			cdm_result_expiration(ctx, o, &r);
@@ -38664,7 +38712,10 @@ static bool setup_globals(jsthread *thread)
 					  "__vitaCdmAvailable", 0));
 	JS_SetPropertyStr(ctx, global, "__vitaCdmCreate",
 			  JS_NewCFunction(ctx, win_vita_cdm_create,
-					  "__vitaCdmCreate", 0));
+					  "__vitaCdmCreate", 1));
+	JS_SetPropertyStr(ctx, global, "__vitaCdmPolicy",
+			  JS_NewCFunction(ctx, win_vita_cdm_policy,
+					  "__vitaCdmPolicy", 2));
 	JS_SetPropertyStr(ctx, global, "__vitaCdmGenerate",
 			  JS_NewCFunction(ctx, win_vita_cdm_generate,
 					  "__vitaCdmGenerate", 4));
@@ -39785,6 +39836,8 @@ static nserror heap_start(jsheap *ret)
 	/* register the shared node class once per runtime */
 	JS_NewClassID(ret->rt, &node_class_id);
 	JS_NewClass(ret->rt, node_class_id, &node_class);
+	JS_NewClassID(ret->rt, &cdm_hold_class_id);
+	JS_NewClass(ret->rt, cdm_hold_class_id, &cdm_hold_class);
 	JS_NewClassID(ret->rt, &left_class_id);
 	JS_NewClass(ret->rt, left_class_id, &left_class);
 	JS_NewClassID(ret->rt, &dataset_class_id);

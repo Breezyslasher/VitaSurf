@@ -716,11 +716,15 @@ Promise.all([
 </script>"""
 
 # an encrypted stream played: encrypted, the licence exchange,
-# waitingforkey while the key is held back, then to the end
+# waitingforkey while the key is held back, then to the end. ?ks=widevine
+# asks the module that is at cdm/libwidevinecdm.so instead of Clear Key, with
+# the licence the stand-in one takes (tests/cdm/eme-cdm.cpp), and &inside has
+# it decode the video too
 PAGES['/eme'] = EME_COMMON + r"""<video id=v muted></video>
 <script>
 var scheme = /s=cbcs/.test(location.search) ? 'cbcs' : 'cenc';
 var late = /late/.test(location.search), wrong = /wrong/.test(location.search);
+var widevine = /ks=widevine/.test(location.search), inside = /inside/.test(location.search);
 var v = document.getElementById('v'), ms, enc = [], waits = 0, session = null, licence = null;
 watch(v, 'v');
 v.addEventListener('waitingforkey', function () {
@@ -732,15 +736,22 @@ v.addEventListener('encrypted', function (e) {
   if (session) return;
   session = v.mediaKeys.createSession();
   session.addEventListener('message', function (m) {
-    var kids = JSON.parse(new TextDecoder().decode(m.message)).kids;
-    t('the request names the key', kids.join(), b64url(hexBytes(KID)));
-    var l = jwk(KID, wrong ? 'ffffffffffffffffffffffffffffffff' : KEY);
-    if (late) licence = l; else session.update(l);
+    var k = wrong ? 'ffffffffffffffffffffffffffffffff' : KEY, l;
+    if (widevine) {
+      t('the request holds the init data', m.message.byteLength, e.initData.byteLength);
+      l = hexBytes(KID + k);
+    } else {
+      var kids = JSON.parse(new TextDecoder().decode(m.message)).kids;
+      t('the request names the key', kids.join(), b64url(hexBytes(KID)));
+      l = jwk(KID, k);
+    }
+    /* a module's request comes after the wait may have begun */
+    if (late && !waits) licence = l; else session.update(l);
   });
   session.generateRequest(e.initDataType, e.initData);
 });
-navigator.requestMediaKeySystemAccess('org.w3.clearkey', [{ initDataTypes: ['cenc'],
-  videoCapabilities: [{ contentType: 'video/mp4; codecs="avc1.4d401e"', encryptionScheme: scheme }],
+navigator.requestMediaKeySystemAccess(widevine ? 'com.widevine.alpha' : 'org.w3.clearkey', [{ initDataTypes: ['cenc'],
+  videoCapabilities: [{ contentType: 'video/mp4; codecs="avc1.4d401e"', encryptionScheme: scheme, robustness: inside ? 'SW_SECURE_DECODE' : '' }],
   audioCapabilities: [{ contentType: 'audio/mp4; codecs="mp4a.40.2"', encryptionScheme: scheme }] }])
 .then(function (a) { return a.createMediaKeys(); })
 .then(function (mk) { return v.setMediaKeys(mk); })
@@ -764,7 +775,8 @@ navigator.requestMediaKeySystemAccess('org.w3.clearkey', [{ initDataTypes: ['cen
 }).catch(function (e) { console.log('media: FAIL ' + e); });
 v.addEventListener('ended', function () {
   near('ended at', v.currentTime, 6.08, 0.15);
-  t('waitingforkey', late ? waits >= 1 : waits === 0, true);
+  /* a module's licence takes a while, and the element may say it waits */
+  if (late || !widevine) t('waitingforkey', late ? waits >= 1 : waits === 0, true);
   console.log('media: done');
 });
 </script>"""

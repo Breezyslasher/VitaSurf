@@ -104,6 +104,13 @@ for f in "${files[@]}"; do
     fi
 done
 for p in "${pids[@]}"; do wait "$p"; done
+# the host of a content decryption module, in C++ as the module's interface is
+o="$OUT/obj/cdm_eme.o"
+objs+=("$o")
+# shellcheck disable=SC2086
+${CXX:-c++} -O1 -g -std=c++17 -fno-exceptions -fno-rtti -DVITASURF_CDM_HARNESS \
+    -I"$ROOT/vita/cdm" -I"$ROOT/vita/media" ${HARNESS_CFLAGS:-} \
+    -c "$ROOT/vita/cdm/cdm_eme.cpp" -o "$o"
 rm -f "$OUT/libvitajs.a"
 ar rcs "$OUT/libvitajs.a" "${objs[@]}"
 
@@ -112,7 +119,7 @@ cp "$HERE/Makefile.config" "$NETSURF/Makefile.config"
 libs="$OUT/libvitajs.a ${QJSLIB:-$NATIVE/lib/libquickjs.a}
     $NATIVE/lib/libvitawamr.a $NATIVE/lib/libvitavorbis.a
     $NATIVE/lib/libvitaopus.a $NATIVE/lib/libvitavpx.a $NATIVE/lib/libvitadav1d.a $NATIVE/lib/libvitambedcrypto.a -lfreetype -lavcodec -lavutil
-    -lcurl -lssl -lcrypto -lz -lm -lpthread ${HARNESS_LDFLAGS:-}"
+    -lcurl -lssl -lcrypto -lz -lm -lpthread -ldl -lstdc++ ${HARNESS_LDFLAGS:-}"
 # a new library alone does not make make link again
 rm -f "$NETSURF/nsmonkey"
 make -C "$NETSURF" TARGET=monkey -j"$JOBS" Q=@ \

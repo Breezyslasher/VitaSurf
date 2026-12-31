@@ -125,7 +125,7 @@ native() {
         tests/net/run.sh tests/scheduler/run.sh tests/timezone/run.sh \
         tests/input/fbtk-test.sh tests/input/ime-test.sh tests/input/picker-test.sh \
         tests/input/logins-test.sh \
-        tests/cdm/fetch-test.sh tests/cdm/run.sh \
+        tests/cdm/fetch-test.sh tests/cdm/run.sh tests/cdm/eme-test.sh \
         tests/linux/run.sh tests/vproc/run-native.sh \
         tests/font/run.sh tests/jit/run.sh \
         tests/js/run.sh tests/paint/run.py
