@@ -1,0 +1,896 @@
+diff --git a/include/libcss/select.h b/include/libcss/select.h
+index 8a50ae0..c2b4e93 100644
+--- a/include/libcss/select.h
++++ b/include/libcss/select.h
+@@ -122,6 +122,9 @@ enum css_order_read {
+ 	CSS_ORDER_FOLLOWING = 16
+ };
+ 
++/** See css_select_handler's node_is_plain (VitaSurf). */
++#define CSS_VOICE_AUTO 0x80000000u
++
+ /** The hash of a shadow host's key, as node_host_keys gives it. */
+ uint32_t css_host_key_hash(const char *key, size_t len);
+ 
+@@ -279,6 +282,25 @@ typedef struct css_select_handler {
+ 	css_error (*node_is_pseudo)(void *pw, void *node, lwc_string *name,
+ 			lwc_string *arg, bool *match);
+ 
++	/**
++	 * Whether nothing but its names, attributes and place tells an
++	 * element from others (VitaSurf): not one in a state, as what is
++	 * hovered or focused and what is around it. Selection may then take
++	 * its answers for those of one like it elsewhere on the page.
++	 *
++	 * \param pw     Client data
++	 * \param node   DOM node
++	 * \param plain  Set to whether it is
++	 * \param voice  Set to a number for the language and the direction it
++	 *               gives itself, 0 for neither, the same for any two
++	 *               that give the same; with CSS_VOICE_AUTO where the
++	 *               direction is its text's
++	 *
++	 * NULL, the default for a handler written before it: none is.
++	 */
++	css_error (*node_is_plain)(void *pw, void *node, bool *plain,
++			uint32_t *voice);
++
+ 	/**
+ 	 * How long a node's animation has run (VitaSurf): the time since
+ 	 * it started, its delay counted, less what it spent paused.
+@@ -634,6 +656,13 @@ css_error css_select_style(css_select_ctx *ctx, void *node,
+ 		const css_media *media, const css_stylesheet *inline_style,
+ 		css_select_handler *handler, void *pw,
+ 		css_select_results **result);
++/**
++ * Something may have changed that elements' styles go by (VitaSurf): their
++ * names, attributes, places or states. A style is taken from an element
++ * under another parent only while this has not been called.
++ */
++void css_select_share_forget(void);
++
+ /** Add a variable's name to a filter of them (VitaSurf). */
+ void css_select_vars_add(uint32_t vars[4], lwc_string *name);
+ 
+diff --git a/src/select/select.c b/src/select/select.c
+index 92ecb3d..d86a3ef 100644
+--- a/src/select/select.c
++++ b/src/select/select.c
+@@ -85,6 +85,11 @@ struct css_select_ctx {
+ 	 * (VitaSurf) */
+ 	uint32_t serial;
+ 
++	/** the last element selected of each kind, by its names and its
++	 * parent's twin number: CSS_COUSINS, or NULL (VitaSurf) */
++	struct css_cousin *cousins;
++	uint32_t n_cousins, cousins_turn;	/**< how many, of which turn */
++
+ 	/* Interned default style */
+ 	css_computed_style *default_style;
+ 
+@@ -189,10 +194,19 @@ typedef struct css_select_font_faces_state {
+ 	css_select_font_faces_list author_font_faces;
+ } css_select_font_faces_state;
+ 
++/** Note that an element around the one selected was asked what one like it
++ * may answer otherwise (VitaSurf). */
++static inline void note_far(const css_select_state *state, const void *node)
++{
++	if (node != state->node)
++		state->node_data->flags |= CSS_NODE_FLAGS_FAR;
++}
++
+ /** Tell the client a selector looked at node's siblings or children. */
+ static inline void note_order(const css_select_state *state, void *node,
+ 		unsigned what)
+ {
++	note_far(state, node);
+ 	if (state->handler->note_order != NULL && node != NULL)
+ 		state->handler->note_order(state->pw, node, what);
+ }
+@@ -227,6 +241,7 @@ static unsigned self_order(enum css_self_test test)
+ static inline void note_has(const css_select_state *state, void *node,
+ 		bool siblings)
+ {
++	note_far(state, node);
+ 	if (state->handler->note_has != NULL && node != NULL)
+ 		state->handler->note_has(state->pw, node, siblings);
+ }
+@@ -426,6 +441,9 @@ static css_error cascade_style(const css_style *style,
+ 		css_select_state *state);
+ static css_error self_same(css_select_state *state,
+ 		const struct css_node_data *nd, bool *same);
++static css_error asked_same(css_select_ctx *ctx, css_select_state *state,
++		const struct css_node_data *of, bool *same);
++static void css__cousins_free(css_select_ctx *ctx);
+ 
+ 
+ /**
+@@ -1582,6 +1600,11 @@ static void css__destroy_node_data(struct css_node_data *node_data)
+ 
+ 	assert(node_data != NULL);
+ 
++	if (node_data->held > 0) {
++		node_data->held--;
++		return;
++	}
++
+ 	if (node_data->bloom != NULL &&
+ 			node_data->bloom != css__get_empty_bloom()) {
+ 		free(node_data->bloom);
+@@ -1710,6 +1733,7 @@ css_error css_select_ctx_destroy(css_select_ctx *ctx)
+ 	}
+ 
+ 	css__select_ctx_drop_index(ctx);
++	css__cousins_free(ctx);
+ 
+ 	css_calculator_unref(ctx->calc);
+ 
+@@ -2369,8 +2393,18 @@ cleanup:
+  * \param pw       Client-specific private data for handler functions
+  * \return CSS_OK on success, appropriate error otherwise.
+  */
+-static css_error css__set_node_data(const css_select_ctx *ctx, void *node,
+-		css_select_state *state, css_select_handler *handler, void *pw)
++static struct css_container_ctx css_select_container_ctx;
++
++/** which turn of css_select_share_forget() it is */
++static uint32_t share_turn = 1;
++static uint32_t share_twins;
++
++static void cousin_put(css_select_ctx *ctx, const css_select_state *state,
++		const void *parent, struct css_node_data *nd);
++
++static css_error css__set_node_data(css_select_ctx *ctx, void *node,
++		void *parent, css_select_state *state,
++		css_select_handler *handler, void *pw)
+ {
+ 	int i;
+ 	css_error error;
+@@ -2394,6 +2428,18 @@ static css_error css__set_node_data(const css_select_ctx *ctx, void *node,
+ 			sizeof(node_data->partial.vars));
+ 	node_data->partial.takes = state->results->takes;
+ 
++	/* what is under it may share with what is under one like it, and it
++	 * with the next like it (VitaSurf); what a container says is of
++	 * those around it */
++	node_data->twin = state->twin != 0 ? state->twin : ++share_twins;
++	node_data->turn = share_turn;
++	node_data->dir_auto = state->dir_auto || !state->may_twin;
++	if (css_select_container_ctx.n != 0 ||
++			css_select_container_ctx.asked_style)
++		node_data->flags |= CSS_NODE_FLAGS_FAR;
++	if (state->may_twin && state->shared == NULL)
++		cousin_put(ctx, state, parent, node_data);
++
+ 	/* Set selection results */
+ 	results = state->results;
+ 	for (i = 0; i < CSS_PSEUDO_ELEMENT_COUNT; i++) {
+@@ -2414,6 +2460,206 @@ static css_error css__set_node_data(const css_select_ctx *ctx, void *node,
+ }
+ 
+ 
++/** How many kinds of element are kept, a power of two. */
++#define CSS_COUSINS 2048
++
++/** An element selected lately, for the next that is like it. */
++struct css_cousin {
++	uint32_t twin;			/**< its number, 0 for no element */
++	uint32_t parent_twin;
++	lwc_string *name;
++	lwc_string **classes;
++	uint32_t n_classes;
++	css_attr_bloom attr_bloom;
++	uint32_t voice;			/**< see node_is_plain */
++	struct css_node_data *data;	/**< held, or NULL for one whose style
++					 * is its own */
++	const void *parent;		/**< known by its address alone */
++};
++
++/* exported interface documented in libcss/select.h */
++void css_select_share_forget(void)
++{
++	share_turn++;
++}
++
++static void cousin_drop(struct css_cousin *c)
++{
++	uint32_t i;
++
++	if (c->twin == 0)
++		return;
++	if (c->data != NULL)
++		css__destroy_node_data(c->data);
++	lwc_string_unref(c->name);
++	for (i = 0; i < c->n_classes; i++)
++		lwc_string_unref(c->classes[i]);
++	free(c->classes);
++	memset(c, 0, sizeof(*c));
++}
++
++/** Let go of those kept: none of an earlier turn is looked at again. */
++static void cousins_forget(css_select_ctx *ctx)
++{
++	uint32_t i;
++
++	for (i = 0; ctx->n_cousins > 0 && i < CSS_COUSINS; i++) {
++		if (ctx->cousins[i].twin == 0)
++			continue;
++		cousin_drop(&ctx->cousins[i]);
++		ctx->n_cousins--;
++	}
++}
++
++static void css__cousins_free(css_select_ctx *ctx)
++{
++	cousins_forget(ctx);
++	free(ctx->cousins);
++	ctx->cousins = NULL;
++}
++
++/**
++ * The place of elements like the one being selected (VitaSurf): with the same
++ * name, classes and names of attributes, under parents that are alike in turn.
++ * One that is new takes the place of whatever was there.
++ *
++ * \return it, or NULL for want of memory
++ */
++static struct css_cousin *cousin_at(css_select_ctx *ctx,
++		const css_select_state *state)
++{
++	uint32_t h = state->parent_twin * 0x9e3779b1u, i;
++	lwc_string **classes = NULL;
++	struct css_cousin *c;
++
++	if (ctx->cousins == NULL) {
++		ctx->cousins = calloc(CSS_COUSINS, sizeof(*ctx->cousins));
++		if (ctx->cousins == NULL)
++			return NULL;
++	}
++	if (ctx->cousins_turn != share_turn) {
++		cousins_forget(ctx);
++		ctx->cousins_turn = share_turn;
++	}
++	h ^= (uint32_t) ((uintptr_t) state->element.name >> 3);
++	for (i = 0; i < state->n_classes; i++)
++		h = (h ^ (uint32_t) ((uintptr_t) state->classes[i] >> 3)) *
++				0x01000193u;
++	h = (h ^ state->attr_bloom.w[0] ^ state->voice) * 0x01000193u;
++	c = &ctx->cousins[(h ^ h >> 15) & (CSS_COUSINS - 1)];
++	if (c->twin != 0 && c->parent_twin == state->parent_twin &&
++			c->name == state->element.name &&
++			c->n_classes == state->n_classes &&
++			c->voice == state->voice &&
++			c->attr_bloom.w[0] == state->attr_bloom.w[0] &&
++			c->attr_bloom.w[1] == state->attr_bloom.w[1]) {
++		for (i = 0; i < c->n_classes; i++)
++			if (c->classes[i] != state->classes[i])
++				break;
++		if (i == c->n_classes)
++			return c;
++	}
++	if (state->n_classes > 0) {
++		classes = malloc(state->n_classes * sizeof(*classes));
++		if (classes == NULL)
++			return NULL;
++		for (i = 0; i < state->n_classes; i++)
++			classes[i] = lwc_string_ref(state->classes[i]);
++	}
++	if (c->twin == 0)
++		ctx->n_cousins++;
++	cousin_drop(c);
++	c->twin = ++share_twins;
++	c->parent_twin = state->parent_twin;
++	c->name = lwc_string_ref(state->element.name);
++	c->classes = classes;
++	c->n_classes = state->n_classes;
++	c->attr_bloom = state->attr_bloom;
++	c->voice = state->voice;
++	return c;
++}
++
++/** What an element may have that another has not to answer for. */
++#define COUSIN_BAD (CSS_NODE_FLAGS_ANIMATED | CSS_NODE_FLAGS_HAS_HINTS | \
++		CSS_NODE_FLAGS_HAS_INLINE_STYLE | \
++		CSS_NODE_FLAGS_TAINT_PSEUDO_CLASS | \
++		CSS_NODE_FLAGS_TAINT_ATTRIBUTE | \
++		CSS_NODE_FLAGS_TAINT_SIBLING | \
++		CSS_NODE_FLAGS_TAINT_CLASS_ATTR)
++
++/**
++ * The selection data of an element like the node, whose style it may have
++ * (VitaSurf).
++ *
++ * Every rule that could match it was offered to the other as well, as they
++ * and all that is around them have the same names, two and two. What the
++ * rules asked beyond that is asked again where it was of the element, and
++ * where it was of one around it (CSS_NODE_FLAGS_FAR) only a sibling has the
++ * answer.
++ */
++static css_error cousin_get(css_select_ctx *ctx, css_select_state *state,
++		const void *parent, struct css_node_data **data)
++{
++	const struct css_cousin *c = cousin_at(ctx, state);
++	struct css_node_data *nd;
++	css_node_flags bad = COUSIN_BAD;
++	css_error error;
++	bool same = false;
++
++	*data = NULL;
++	if (c == NULL)
++		return CSS_OK;
++	state->twin = c->twin;
++	nd = c->data;
++	if (nd == NULL || (state->node_data->flags &
++			(CSS_NODE_FLAGS_HAS_HINTS |
++			 CSS_NODE_FLAGS_HAS_INLINE_STYLE)))
++		return CSS_OK;
++	css_select_share_candidates++;
++	if (c->parent != parent)
++		bad |= CSS_NODE_FLAGS_FAR;
++	if (!pseudo_boxes_only)
++		bad |= CSS_NODE_FLAGS_PSEUDO_DROPPED;
++	if ((nd->flags & bad) != 0) {
++		css_select_share_tainted++;
++		return CSS_OK;
++	}
++	if (nd->sheets != ctx->serial ||
++			nd->inherited != ctx->parent_custom ||
++			(nd->flags & CSS_NODE_FLAGS__PSEUDO_CLASSES_MASK) !=
++			(state->node_data->flags &
++				CSS_NODE_FLAGS__PSEUDO_CLASSES_MASK))
++		return CSS_OK;
++	error = asked_same(ctx, state, nd, &same);
++	if (error == CSS_OK && same)
++		error = self_same(state, nd, &same);
++	if (error != CSS_OK)
++		return error;
++	if (same)
++		*data = nd;
++	else
++		css_select_share_position++;
++	return CSS_OK;
++}
++
++/** Keep the style just selected for the next that is like the element. */
++static void cousin_put(css_select_ctx *ctx, const css_select_state *state,
++		const void *parent, struct css_node_data *nd)
++{
++	struct css_cousin *c;
++
++	if (nd->flags & COUSIN_BAD)
++		return;
++	c = cousin_at(ctx, state);
++	if (c == NULL)
++		return;
++	if (c->data != NULL)
++		css__destroy_node_data(c->data);
++	nd->held++;
++	c->data = nd;
++	c->parent = parent;
++}
++
+ /** The releationship of a share candidate node to the selection node. */
+ enum share_candidate_type {
+ 	CANDIDATE_SIBLING,
+@@ -2687,6 +2933,13 @@ static css_error css_select_style__get_sharable_node_data_for_candidate(
+ 	 * and attribute names and no id, the two are offered the same
+ 	 * rules, and each rule then goes the same way test by test.
+ 	 */
++	if (node_data->asked[0] != 0) {
++		bool same = false;
++
++		error = asked_same(ctx, state, node_data, &same);
++		if (error != CSS_OK || same == false)
++			goto cleanup;
++	}
+ 	if (node_data->self_tested != 0 || node_data->nth[0].kind != 0) {
+ 		bool same = false;
+ 
+@@ -2749,7 +3002,8 @@ static css_error css_select_style__get_named_cousin(
+  * \return CSS_OK on success or appropriate error otherwise.
+  */
+ static css_error css_select_style__get_sharable_node_data(
+-		css_select_ctx *ctx, void *node, css_select_state *state,
++		css_select_ctx *ctx, void *node, void *parent,
++		css_select_state *state,
+ 		struct css_node_data **sharable_node_data)
+ {
+ 	css_error error;
+@@ -2757,6 +3011,44 @@ static css_error css_select_style__get_sharable_node_data(
+ 
+ 	*sharable_node_data = NULL;
+ 
++	/* whether its parent is known to be like others, and itself is of
++	 * the same tree (VitaSurf) */
++	if (parent != NULL && state->handler->node_is_plain != NULL) {
++		struct css_node_data *of = NULL;
++		void *up = NULL;
++
++		if (state->handler->get_libcss_node_data(state->pw, parent,
++				(void **) (void *) &of) == CSS_OK &&
++				of != NULL &&
++				state->handler->parent_node(state->pw, node,
++					&up) == CSS_OK && up == parent) {
++			/* one selected in another turn is like itself alone,
++			 * which its children go by */
++			if (of->turn != share_turn || of->twin == 0) {
++				of->twin = ++share_twins;
++				of->turn = share_turn;
++			}
++			state->parent_twin = of->twin;
++			state->dir_auto = of->dir_auto;
++		}
++	}
++
++	if (state->parent_twin != 0 && state->id == NULL) {
++		error = state->handler->node_is_plain(state->pw, node,
++				&state->may_twin, &state->voice);
++		if (error != CSS_OK)
++			return error;
++		state->dir_auto |= (state->voice & CSS_VOICE_AUTO) != 0;
++		if (state->may_twin) {
++			/* its siblings are among them */
++			error = cousin_get(ctx, state, parent,
++					sharable_node_data);
++			if (error == CSS_OK)
++				state->shared = *sharable_node_data;
++			return error;
++		}
++	}
++
+ 	/* TODO: move this test to caller? */
+ 	if (state->id != NULL) {
+ 		/* If the node has an ID can't share another node's style. */
+@@ -3695,6 +3987,7 @@ static css_error css__select_ctx_refresh_active(css_select_ctx *ctx,
+ 	}
+ 	if (same)
+ 		return CSS_OK;
++	css_select_share_forget();
+ 
+ 	memset(ctx->active, 0,
+ 			((ctx->n_flat + 31) / 32 + 1) * sizeof(uint32_t));
+@@ -3815,7 +4108,6 @@ static css_error note_color_scheme(css_select_ctx *ctx,
+ 
+ /* The element being selected's container sizes (VitaSurf) */
+ struct css_container_ctx *css__container_ctx;
+-static struct css_container_ctx css_select_container_ctx;
+ 
+ /* exported interface documented in include/libcss/select.h */
+ css_error css_select_ctx_set_clock(css_select_ctx *ctx, bool running,
+@@ -4058,7 +4350,7 @@ static css_error select_style(css_select_ctx *ctx, void *node,
+ 	}
+ 
+ 	/* Check if we can share another node's style */
+-	error = css_select_style__get_sharable_node_data(ctx, node, &state,
++	error = css_select_style__get_sharable_node_data(ctx, node, parent, &state,
+ 			&share);
+ 	if (error != CSS_OK) {
+ 		goto cleanup;
+@@ -4072,6 +4364,7 @@ static css_error select_style(css_select_ctx *ctx, void *node,
+ 		 */
+ 		state.node_data->flags |= share->flags &
+ 				CSS_NODE_FLAGS_TAINT_CLASS_ATTR;
++		state.node_data->flags |= share->flags & CSS_NODE_FLAGS_FAR;
+ 		state.node_data->self_tested = share->self_tested;
+ 		state.node_data->self_result = share->self_result;
+ 		memcpy(state.node_data->nth, share->nth,
+@@ -4434,7 +4727,7 @@ static css_error select_style(css_select_ctx *ctx, void *node,
+ 	}
+ 
+ complete:
+-	error = css__set_node_data(ctx, node, &state, handler, pw);
++	error = css__set_node_data(ctx, node, parent, &state, handler, pw);
+ 	SELECT_PHASE(css_select_us_finish);
+ 	if (error != CSS_OK) {
+ 		goto cleanup;
+@@ -5406,6 +5699,7 @@ static css_error match_slot_combinator(css_select_ctx *ctx,
+ 	*next_node = NULL;
+ 	if (state->handler->node_slot == NULL)
+ 		return CSS_OK;
++	state->node_data->flags |= CSS_NODE_FLAGS_FAR;
+ 	for (depth = 0; depth < 16; depth++) {
+ 		bool match = true;
+ 		css_error error = state->handler->node_slot(state->pw, n, &n);
+@@ -5444,6 +5738,8 @@ static css_error match_one_combinator(css_select_ctx *ctx,
+ 		*rejected = true;
+ 		return match_slot_combinator(ctx, s, state, node, next_node);
+ 	}
++	if (s->combinator->data.cross)
++		state->node_data->flags |= CSS_NODE_FLAGS_FAR;
+ 	if (s->combinator->data.cross &&
+ 			(s->data.comb == CSS_COMBINATOR_ANCESTOR ||
+ 			 s->data.comb == CSS_COMBINATOR_PARENT) &&
+@@ -6414,6 +6710,9 @@ static css_error self_same(css_select_state *state,
+ 	for (i = 0; i < CSS_SELF_NTH_CHILD; i++) {
+ 		if ((nd->self_tested & (1u << i)) == 0)
+ 			continue;
++		if (self_order((enum css_self_test) i) != 0)
++			note_order(state, state->node,
++					self_order((enum css_self_test) i));
+ 		error = self_test(state, (enum css_self_test) i, 0, 0, &match);
+ 		if (error != CSS_OK)
+ 			return error;
+@@ -6424,6 +6723,8 @@ static css_error self_same(css_select_state *state,
+ 	for (i = 0; i < CSS_NTH_OUTCOMES && nd->nth[i].kind != 0; i++) {
+ 		const css_nth_outcome *o = &nd->nth[i];
+ 
++		note_order(state, state->node, self_order((enum css_self_test)
++				(CSS_SELF_NTH_CHILD + o->kind - 1)));
+ 		error = self_test(state, (enum css_self_test)
+ 				(CSS_SELF_NTH_CHILD + o->kind - 1),
+ 				o->a, o->b, &match);
+@@ -6769,12 +7070,16 @@ css_error css_select_has_answer(css_select_ctx *ctx, void *node,
+ 		bool *match)
+ {
+ 	css_select_state state;
++	struct css_node_data none;
+ 
+ 	if (ctx == NULL || node == NULL || args == NULL || handler == NULL ||
+ 			match == NULL)
+ 		return CSS_BADPARM;
+-	/* selecting for no element: only the handler is asked */
++	/* selecting for no element: only the handler is asked, and what is
++	 * noted of the answers is let go */
+ 	memset(&state, 0, offsetof(css_select_state, props));
++	memset(&none, 0, sizeof(none));
++	state.node_data = &none;
+ 	state.handler = handler;
+ 	state.pw = pw;
+ 	state.next_reject = state.reject_cache +
+@@ -6952,12 +7257,127 @@ static css_error match_nth_of(css_select_ctx *ctx, void *node,
+ 	return CSS_OK;
+ }
+ 
++/**
++ * Keep a test of the node being selected for its siblings to be asked, with
++ * its answer (VitaSurf); false when there are too many.
++ */
++static bool note_asked(css_select_state *state,
++		const css_selector_detail *detail, bool match)
++{
++	struct css_node_data *nd = state->node_data;
++	uint32_t i;
++
++	for (i = 0; i < CSS_ASKED && nd->asked[i] != 0; i++) {
++		const css_selector_detail *d = (const css_selector_detail *)
++				(nd->asked[i] & ~(uintptr_t) 1);
++
++		/* the same one, in another rule perhaps */
++		if (d == detail || (d->type == detail->type &&
++				d->qname.name == detail->qname.name &&
++				d->qname.ns == detail->qname.ns &&
++				d->negate == detail->negate &&
++				d->value_type ==
++					CSS_SELECTOR_DETAIL_VALUE_STRING &&
++				detail->value_type ==
++					CSS_SELECTOR_DETAIL_VALUE_STRING &&
++				d->value.string == detail->value.string))
++			return true;
++	}
++	if (i == CSS_ASKED)
++		return false;
++	nd->asked[i] = (uintptr_t) detail | (match ? 1 : 0);
++	return true;
++}
++
++/**
++ * Whether the node being selected answers what a sibling was asked as it did
++ * (VitaSurf). What it is asked is kept for its own siblings.
++ */
++static css_error asked_same(css_select_ctx *ctx, css_select_state *state,
++		const struct css_node_data *of, bool *same)
++{
++	struct css_node_data *nd = state->node_data;
++	const css_node_flags flags = nd->flags;
++	css_pseudo_element pseudo = CSS_PSEUDO_ELEMENT_NONE;
++	css_error error = CSS_OK;
++	bool match;
++	uint32_t i;
++
++	*same = true;
++	for (i = 0; i < CSS_ASKED && of->asked[i] != 0 && *same; i++) {
++		error = match_detail(ctx, state->node,
++				(const css_selector_detail *)
++				(of->asked[i] & ~(uintptr_t) 1),
++				state, &match, &pseudo);
++		if (error != CSS_OK || match != ((of->asked[i] & 1) != 0))
++			*same = false;
++	}
++	if (*same == false) {
++		memset(nd->asked, 0, sizeof(nd->asked));
++		nd->flags = flags;
++	}
++	return error;
++}
++
++/**
++ * Note a test of an element around the one selected, unless one like it
++ * answers the same (VitaSurf): it has the same names of attributes, so none
++ * where this has none; it is in no state, and gives the same direction, or
++ * none, but for one that is its text's (node_is_plain); and the root is one
++ * for all.
++ */
++static void note_far_ask(css_select_state *state, void *node,
++		const css_selector_detail *detail)
++{
++	static const char *const states[] = { "focus-within", "focus-visible",
++		"target-within", "-vita-light" };
++	bool is = false;
++	size_t i;
++
++	if (state->node_data->flags & CSS_NODE_FLAGS_FAR)
++		return;
++	if (detail->type == CSS_SELECTOR_PSEUDO_CLASS) {
++		for (i = 0; i < sizeof(states) / sizeof(states[0]); i++)
++			if (lwc_is(detail->qname.name, states[i]))
++				return;
++		if (!state->dir_auto && lwc_is(detail->qname.name, "dir"))
++			return;
++	} else if (state->handler->node_has_attribute(state->pw, node,
++			&detail->qname, &is) == CSS_OK && !is) {
++		return;
++	}
++	if (state->handler->node_is_root(state->pw, node, &is) == CSS_OK && is)
++		return;
++	note_far(state, node);
++}
++
++/** Whether the node being selected has a lang of its own (VitaSurf): one
++ * that has none is of the language its siblings that have none are of. */
++static bool has_own_lang(css_select_ctx *ctx, css_select_state *state)
++{
++	if (state->own_lang == 0) {
++		css_qname lang = { NULL, ctx->str.lang };
++		css_qname xml = { NULL, ctx->str.xml_lang_attr };
++		bool has = false, has_xml = false;
++
++		if (state->handler->node_has_attribute(state->pw, state->node,
++				&lang, &has) != CSS_OK ||
++				state->handler->node_has_attribute(state->pw,
++				state->node, &xml, &has_xml) != CSS_OK)
++			has = true;
++		state->own_lang = has || has_xml ? 2 : 1;
++	}
++	return state->own_lang == 2;
++}
++
+ css_error match_detail(css_select_ctx *ctx, void *node,
+ 		const css_selector_detail *detail, css_select_state *state,
+ 		bool *match, css_pseudo_element *pseudo_element)
+ {
+ 	css_error error = CSS_OK;
+ 	css_node_flags flags = CSS_NODE_FLAGS_TAINT_PSEUDO_CLASS;
++	/* what it leaves on the node unless a sibling can be asked too */
++	css_node_flags ask = CSS_NODE_FLAGS_NONE;
+ 	enum css_self_test test;
+ 
+ 	switch (detail->type) {
+@@ -7018,6 +7438,7 @@ css_error match_detail(css_select_ctx *ctx, void *node,
+ 				(detail->qname.name == ctx->str.nth_child ||
+ 				 detail->qname.name ==
+ 						ctx->str.nth_last_child)) {
++			note_far(state, node);
+ 			error = match_nth_of(ctx, node, detail, state, match);
+ 			flags = CSS_NODE_FLAGS_TAINT_SIBLING;
+ 		} else if ((test = self_kind(ctx, detail->qname.name)) !=
+@@ -7043,12 +7464,19 @@ css_error match_detail(css_select_ctx *ctx, void *node,
+ 				if (self_note(state, test, a, b, *match))
+ 					flags = CSS_NODE_FLAGS_NONE;
+ 			} else {
++				if (test != CSS_SELF_ROOT)
++					note_far(state, node);
+ 				error = self_test_other(state, node, test,
+ 						a, b, match);
+ 			}
+ 		} else if (detail->qname.name == ctx->str.lang) {
+ 			error = state->handler->node_is_lang(state->pw,
+ 					node, detail->value.string, match);
++			/* one like what is around it gives the same */
++			if (node != state->node || !has_own_lang(ctx, state))
++				flags = CSS_NODE_FLAGS_NONE;
++			else
++				ask = flags;
+ 		} else if (detail->qname.name == ctx->str.has &&
+ 				detail->value_type ==
+ 				CSS_SELECTOR_DETAIL_VALUE_SELECTOR) {
+@@ -7061,6 +7489,9 @@ css_error match_detail(css_select_ctx *ctx, void *node,
+ 				state->handler->note_has_answer(state->pw,
+ 						node, detail->value.selector,
+ 						*match);
++			/* one in a shadow tree's sheet goes by that tree */
++			if (state->rule_scope == NULL)
++				ask = flags;
+ 		} else if (detail->value_type ==
+ 				CSS_SELECTOR_DETAIL_VALUE_SELECTOR &&
+ 				lwc_is(detail->qname.name, "-vita-has")) {
+@@ -7098,6 +7529,7 @@ css_error match_detail(css_select_ctx *ctx, void *node,
+ 					detail->value_type ==
+ 					CSS_SELECTOR_DETAIL_VALUE_STRING ?
+ 					detail->value.string : NULL, match);
++			ask = flags;
+ 		} else {
+ 			/* One not known here matches nothing, whatever the
+ 			 * node, so no sibling can differ (VitaSurf). */
+@@ -7105,7 +7537,8 @@ css_error match_detail(css_select_ctx *ctx, void *node,
+ 			flags = CSS_NODE_FLAGS_NONE;
+ 		}
+ 
+-		add_node_flags(node, state, flags);
++		if (ask == CSS_NODE_FLAGS_NONE)
++			add_node_flags(node, state, flags);
+ 		break;
+ 	case CSS_SELECTOR_PSEUDO_ELEMENT:
+ 		*match = true;
+@@ -7126,43 +7559,43 @@ css_error match_detail(css_select_ctx *ctx, void *node,
+ 	case CSS_SELECTOR_ATTRIBUTE:
+ 		error = state->handler->node_has_attribute(state->pw, node,
+ 				&detail->qname, match);
+-		add_node_flags(node, state, attr_taint(ctx, detail));
++		ask = attr_taint(ctx, detail);
+ 		break;
+ 	case CSS_SELECTOR_ATTRIBUTE_EQUAL:
+ 		error = state->handler->node_has_attribute_equal(state->pw,
+ 				node, &detail->qname, detail->value.string,
+ 				match);
+-		add_node_flags(node, state, attr_taint(ctx, detail));
++		ask = attr_taint(ctx, detail);
+ 		break;
+ 	case CSS_SELECTOR_ATTRIBUTE_DASHMATCH:
+ 		error = state->handler->node_has_attribute_dashmatch(state->pw,
+ 				node, &detail->qname, detail->value.string,
+ 				match);
+-		add_node_flags(node, state, attr_taint(ctx, detail));
++		ask = attr_taint(ctx, detail);
+ 		break;
+ 	case CSS_SELECTOR_ATTRIBUTE_INCLUDES:
+ 		error = state->handler->node_has_attribute_includes(state->pw,
+ 				node, &detail->qname, detail->value.string,
+ 				match);
+-		add_node_flags(node, state, attr_taint(ctx, detail));
++		ask = attr_taint(ctx, detail);
+ 		break;
+ 	case CSS_SELECTOR_ATTRIBUTE_PREFIX:
+ 		error = state->handler->node_has_attribute_prefix(state->pw,
+ 				node, &detail->qname, detail->value.string,
+ 				match);
+-		add_node_flags(node, state, attr_taint(ctx, detail));
++		ask = attr_taint(ctx, detail);
+ 		break;
+ 	case CSS_SELECTOR_ATTRIBUTE_SUFFIX:
+ 		error = state->handler->node_has_attribute_suffix(state->pw,
+ 				node, &detail->qname, detail->value.string,
+ 				match);
+-		add_node_flags(node, state, attr_taint(ctx, detail));
++		ask = attr_taint(ctx, detail);
+ 		break;
+ 	case CSS_SELECTOR_ATTRIBUTE_SUBSTRING:
+ 		error = state->handler->node_has_attribute_substring(state->pw,
+ 				node, &detail->qname, detail->value.string,
+ 				match);
+-		add_node_flags(node, state, attr_taint(ctx, detail));
++		ask = attr_taint(ctx, detail);
+ 		break;
+ 	}
+ 
+@@ -7170,6 +7603,18 @@ css_error match_detail(css_select_ctx *ctx, void *node,
+ 	if (error == CSS_OK && detail->negate != 0)
+ 		*match = !*match;
+ 
++	/* a sibling may be asked the same (VitaSurf): Apple Music's sheet
++	 * asks every element some languages, and none shared a style; the
++	 * class attribute has its own way (class_attr_same) */
++	if (ask != CSS_NODE_FLAGS_NONE && node != state->node &&
++			error == CSS_OK)
++		note_far_ask(state, node, detail);
++	if (ask != CSS_NODE_FLAGS_NONE && node == state->node &&
++			(ask == CSS_NODE_FLAGS_TAINT_CLASS_ATTR ||
++			 error != CSS_OK || state->in_has ||
++			 !note_asked(state, detail, *match)))
++		add_node_flags(node, state, ask);
++
+ 	return error;
+ }
+ 
+diff --git a/src/select/select.h b/src/select/select.h
+index dc87ef8..ec186ee 100644
+--- a/src/select/select.h
++++ b/src/select/select.h
+@@ -94,6 +94,9 @@ typedef enum css_node_flags {
+ 	 * selected for boxes (VitaSurf): a selection that wants them does
+ 	 * not share its style. */
+ 	CSS_NODE_FLAGS_PSEUDO_DROPPED       = (1 << 12),
++	/* A rule asked of an element around it what one like that may answer
++	 * otherwise (VitaSurf): its style is a sibling's to share alone. */
++	CSS_NODE_FLAGS_FAR                  = (1 << 13),
+ 	CSS_NODE_FLAGS__PSEUDO_CLASSES_MASK =
+ 			(CSS_NODE_FLAGS_PSEUDO_CLASS_ACTIVE |
+ 			 CSS_NODE_FLAGS_PSEUDO_CLASS_FOCUS  |
+@@ -153,6 +156,9 @@ typedef struct css_nth_outcome {
+ 
+ #define CSS_NTH_OUTCOMES 4
+ 
++/** The most tests of a node kept for its siblings to be asked. */
++#define CSS_ASKED 6
++
+ struct css_node_data {
+ 	css_select_results partial;
+ 	css_bloom *bloom;
+@@ -186,6 +192,26 @@ struct css_node_data {
+ 	 */
+ 	uint32_t sheets;
+ 	css_custom_map *inherited;
++	/*
++	 * What its rules asked of the node itself that nothing above says
++	 * the answer of (VitaSurf): each a css_selector_detail of those
++	 * sheets, with 1 added where the answer was yes. A sibling that gives
++	 * the same answers may have its style. A node asked more is tainted.
++	 */
++	uintptr_t asked[CSS_ASKED];
++	/*
++	 * A number the elements have in common that have the same name,
++	 * classes and names of attributes, and no id, and whose ancestors
++	 * have, two and two (VitaSurf), in the turn of
++	 * css_select_share_forget() it was given in; 0 for none. What is
++	 * under two such may share a style, if no rule asked more of what is
++	 * around it.
++	 */
++	uint32_t twin, turn;
++	/* its text or an ancestor's gives it its direction (VitaSurf) */
++	bool dir_auto;
++	/* who holds it besides the node */
++	uint32_t held;
+ };
+ 
+ /**
+@@ -210,6 +236,16 @@ typedef struct css_select_state {
+ 	uint32_t n_kept;
+ 	uint32_t kept_alloc;
+ 	void *node;			/* Node we're selecting for */
++	/** whether the node has a lang of its own (VitaSurf): 0 not asked,
++	 * 1 no, 2 yes */
++	uint8_t own_lang;
++	/** its parent's twin number, or 0; and whether it may share with
++	 * those of others like its parent */
++	uint32_t parent_twin, twin;
++	bool may_twin;
++	uint32_t voice;			/**< what node_is_plain gave */
++	bool dir_auto;
++	const struct css_node_data *shared;	/**< whose style it has */
+ 	/* CSS_NODE_STATE_*, asked once rather than per candidate
+ 	 * (VitaSurf) */
+ 	uint32_t node_state;
+diff --git a/src/select/strings.c b/src/select/strings.c
+index 78ab7b2..76977f8 100644
+--- a/src/select/strings.c
++++ b/src/select/strings.c
+@@ -357,6 +357,11 @@ css_error css_select_strings_intern(css_select_strings *str)
+ 	if (error != lwc_error_ok)
+ 		return css_error_from_lwc_error(error);
+ 
++	error = lwc_intern_string("xml:lang", SLEN("xml:lang"),
++			&str->xml_lang_attr);
++	if (error != lwc_error_ok)
++		return css_error_from_lwc_error(error);
++
+ 	return CSS_OK;
+ }
+ 
+@@ -432,4 +437,5 @@ void css_select_strings_unref(css_select_strings *str)
+ 	lwc_string_unref(str->min_aspect_ratio);
+ 	lwc_string_unref(str->max_aspect_ratio);
+ 	lwc_string_unref(str->class_attr);
++	lwc_string_unref(str->xml_lang_attr);
+ }
+diff --git a/src/select/strings.h b/src/select/strings.h
+index 6b74c52..450a893 100644
+--- a/src/select/strings.h
++++ b/src/select/strings.h
+@@ -87,6 +87,7 @@ typedef struct {
+ 	lwc_string *max_aspect_ratio;
+ 	/* the attribute a class list is read from (VitaSurf) */
+ 	lwc_string *class_attr;
++	lwc_string *xml_lang_attr;
+ } css_select_strings;
+ 
+ css_error css_select_strings_intern(css_select_strings *str);

@@ -133,6 +133,41 @@ What a child put in or taken out restyles under its siblings is asked for each s
 
 `tests/css/computed-values.html` holds 72 values read back as Chrome writes them. Not yet as Chrome has them: `repeat()` with a number is written out, `grid-auto-rows` keeps its first size alone, and a clamped `-webkit-box` reads as itself where Chrome says `flow-root`. `orphans` and `widows` had never been set from a sheet: the cascade's number helper gave them the type that means inherit.
 
+### One style for elements that are alike (patches 1114 and 1115)
+
+libcss shared a style only between siblings and near relations, and only when no rule had asked anything of the one it was taken from. Apple Music's sheets have hundreds of `:lang()` rules, which ask every element, so none of 28,929 was shared on the Vita and selecting took 19 s of its load.
+
+- An element has a **twin** number (`css_cousin`, `cousin_at` in `select.c`): the same as another's when both have the same name, classes, attribute names and voice (below), and their parents have the same twin number. Every rule is then offered to the one as to the other. The last style selected for each number is kept, up to `CSS_COUSINS`, and holds its node data.
+- What a rule asked beyond names is asked again of the new element (`asked[]`, `asked_same`): `:lang()`, `:dir()`, places among siblings. Past `CSS_ASKED` questions there is no sharing. **A new test in `match_detail` must either note its question (`note_asked`) or set a taint flag**, or two elements that differ by it get one style.
+- What a rule asked of an element around it (its place, its attribute's value) sets `CSS_NODE_FLAGS_FAR` through `note_far`: that style goes only to children of the same parent.
+- The client says whether an element is plain, and what its voice is (`node_is_plain`): an element with presentational hints, an inline style, or an animation is not. The voice stands for what the client answers that is in no attribute.
+- `css_select_has_answer` asks a `:has()` with no element being selected. It gives its state node data of its own to note things in; the notes had been written through nothing there, a crash on every page with a `:has()` left of a combinator.
+- `css_select_share_forget` drops them all. NetSurf calls it when a state (hover, focus) changes and when the document has changed since the last selection (`js_dom_changes`), as an answer kept may no longer be so.
+
+The saved Apple Music page went from no shared styles to 3,510 of 7,425 elements, and selecting from 796M to 617M instructions. `tests/css/style-sharing.html` fails with any of the three questions left out. Random pages of repeated cards, changed at random and read against Chrome, are what finds a fault here; pages where nothing repeats share nothing and prove nothing.
+
+### A read after a write
+
+A read while the document is ahead of the boxes selects the element and what is above it, up to a box or a style kept from another read. Any write dropped the kept ones and distrusted every box, so a handler of Apple Music's that writes a style and reads one, 52 times, took 110 ms a read on the Vita. The boxes above the element are now used when what waits can only change the styles of the elements it was written on and of what is under them (`changes_inside`, `html_changes_stay_inside`: attributes alone, none that a rule for siblings or a `:has()` reads) and none of those is above (`changed_above`). Natively 60 reads at 60 deep went from 193 ms to 4 ms (`tests/css/style-read-depth.html`). Code that wants the style of an element around another asks `box_as_styled` for its box: the style memo no longer has it when a box answered.
+
+A read selects as many as `STYLE_MEMO_CHAIN` levels, 512 as the parser's own limit; over 64 it had given the style from before the write.
+
+### Styles kept from task to task
+
+What `select_without_box` selected is kept (`style_memo`) until something it was made from changes: the document (`vita_dom_gen`), the sheets, the boxes, a state (`nscss_dynamic_moves`), a container's size as a query was told it (`container_moves`), or the viewport. At a new script entry or animation frame `style_memo_holds` looks it over: nothing in it may be animated (`css_select_animated`), and the boxes it was selected under must have the styles they had. It had been let go at each entry, each frame and the end of each script, and cnn.com's scripts ask for the styles of 160 hidden pictures ten times a second: 371 samples of 4 ms in 25 s natively, now 71 (`tests/css/style-reads-kept.html`).
+
+A new thing a selection can read that changes without `vita_dom_gen` must be added to `style_memo_check`.
+
+A write of an attribute lets go only of what was selected under the element written, when it can reach no further (`style_memo_catch_up`; up to `STYLE_MEMO_WRITES` elements between two reads). Apple Music reads the line height of some 280 titles and writes a class on each between: 194 samples of 4 ms, now 16 (`tests/css/style-reads-between-writes.html`).
+
+### Every sheet a style may come from
+
+Ask `html_sheet_next` for the sheets when asking what a change reaches, never `c->stylesheets` alone. A STYLE whose text a script changed is read again by the main loop; until then its rules are in a sheet that only a selection context has (`early_cache`, `early_owned`, `parked_sheets`, or the one it replaces in `retired_sheets`). Those were not asked, so a class set in the script that added the rule was said to reach no sibling, no `:has()` and nothing under it, and boxes and styles from before it were given again (`tests/css/rules-added-used-at-once.html`: 32 wrong answers).
+
+An SVG in a page that animates is written out and parsed anew each frame. That document is the picture's alone, so nothing in it counts as a change (`dom_vita_count_changes`, patch 1122); each frame had let go of everything kept by the counters.
+
+Known: a style read after a container is resized, before the layout that follows, still answers `@container` for the old size.
+
 ### Used values (`tests/dom/computed-used-values.html`)
 
 A margin, padding or offset in percent, or `auto`, reads as the length layout makes of it, and as it was written for a box that has none (`display: none`, an inline). `__vitaStyleMore` lays a changed page out first for those alone (`sm_sides_used`); a plain length needs no layout and keeps its fraction. They had been the box's from before the change, `width` had been that of the padding box (so jQuery's `width()` was an element's and its padding), and an inline's was `0px` where scripts look for `auto`. A width that is a length just set reads as it was set, without a layout, only where nothing may make it another (`sm_size_stands`: no least or greatest size, no flex or grid container).
@@ -299,3 +334,13 @@ A `<style>` with nothing in it has an empty sheet (`html_stylesheet_from_domnode
 The rules with one key are a chain, sorted by specificity and then by place in the sheet, and each run of one specificity knows its last entry (`tail` in `hash_entry`, `_insert_into_chain`, patch 1076): a rule is put at the end of its run, the runs before it passed in a step each. Going to the chain's end first helped only while specificity never fell, and any other rule was looked for a place from the start. cnn.com has 3 MB of style sheet in the page, 48,771 rules by libcss's count, and an `innerText` read during its parse took 8.9 s on the Vita for parsing them (a1d68be's log). Natively that page went from 1979M to 1492M instructions, the 500M gone being steps along a list, each a wait for memory on the Vita. Looking for `</style` at every character of it was another 180M (`find_ci` in `preload.c`, patch 1077).
 
 `tests/bench/mixed-specificity.html`, 20,000 rules ending in `span`, went from 1241 to 41 ms natively.
+
+### Finding an animation's keyframes (patches 0656 and 1119)
+
+A sheet keeps lists of its `@keyframes` rules and of its `@import`s (`kf_index`, `kf_imports`), made when an `animation-name` is first looked up and let go when its rules change. The imports had been found by a walk of all the sheet's rules each time a sheet did not have the name, and an animated element is selected again each frame: 11% of cnn.com's first 25 s natively (`tests/css/keyframes-import.html`).
+
+What `css__custom_map_changes` says of two maps is kept for the last eight pairs, since everything under an element whose variables changed inherits the same two.
+
+### Escapes in a sheet's text
+
+The prelude reads a sheet's text for `cssRules` with `cssStrip`, `cssSplit` and `cssDecls`. What follows a backslash is part of a name there and starts no string or block. Without that a class like Tailwind's `.content-\[\'\'\]` left the sheet with no rules, and one a script put in went nowhere (`tests/dom/rules-with-escapes.html`). A rule's block starts at `cssBrace(t)`, never at `t.indexOf('{')`, as a string may have one.

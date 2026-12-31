@@ -1,0 +1,48 @@
+<!doctype html><title>What a rule about the focus styles</title>
+<!-- A change of :focus restyles what is under or beside the element that has
+     it, by the subjects of the rules that ask, not all that is under each
+     ancestor: focus given to and taken from what is high in a page of more
+     than 600 elements had the page built again, 2.8 s a time on Apple Music
+     (VitaSurf). focus-reaches-test.sh sees that it is not; every answer is
+     Chrome's. -->
+<style>
+#a:focus + label { color: rgb(1, 1, 1); }
+#a:focus ~ .far { color: rgb(2, 2, 2); }
+.box:focus-within .in { color: rgb(3, 3, 3); }
+.box:focus-within > * { background-color: rgb(4, 4, 4); }
+.box:not(:focus-within) .out { color: rgb(5, 5, 5); }
+:is(.wrap:focus-within, .wrap:hover) .by-is { color: rgb(6, 6, 6); }
+:focus-within .any { color: rgb(7, 7, 7); }
+.wrap:has(:focus) .by-has { color: rgb(8, 8, 8); }
+.next:focus-within + .box .in { text-decoration: underline; }
+#t:focus .kid { color: rgb(9, 9, 9); }
+.deep:focus-within * { letter-spacing: 1px; }
+.many { font-size: 3px; display: inline; }
+</style>
+<div class="wrap" id="wrap">
+<div class="next" id="next"><input id="n"></div>
+<div class="box" id="box"><input id="a"><label id="lab">label</label><i>x</i><b class="far" id="far">far</b><p><em class="in" id="in">in</em> <em class="out" id="out">out</em></p></div>
+<p class="by-is" id="byis">is</p><p class="any" id="any">any</p><p class="by-has" id="byhas">has</p>
+<div id="t" tabindex="0"><p class="kid" id="kid">kid</p></div>
+<section class="deep"><div><div><div><div><div><div><div><div><input id="d"><s id="deepest">deepest</s></div></div></div></div></div></div></div></div></section>
+</div>
+<div id="many"></div>
+<div id="last" tabindex="-1">last</div>
+<script>
+for (var i = 0, h = ''; i < 900; i++) h += '<p class="many">x </p>';
+document.getElementById('many').innerHTML = h;
+function $(i) { return document.getElementById(i); }
+function ok(name, got, want) { console.log((got === want ? 'PASS ' : 'FAIL ') + name + (got === want ? '' : ': ' + got + ', not ' + want)); }
+function n(i, p) { var v = getComputedStyle($(i))[p || 'color'], m = /^rgba?\((\d+), (\d+), (\d+)(, 0)?\)$/.exec(v); return m ? (m[4] ? '-' : m[1]) : v; }
+function now() { return ['lab', 'far', 'in', 'out', 'byis', 'any', 'byhas', 'kid'].map(function (i) { return n(i); }).join(' ') + ' ' + n('lab', 'backgroundColor') + ' ' + n('in', 'textDecorationLine') + ' ' + n('deepest', 'letterSpacing'); }
+var steps = [
+	function () { ok('nothing', now(), '0 0 0 5 0 0 0 0 - none normal'); $('a').focus(); },
+	function () { ok('an input in a box', now(), '1 2 3 0 6 7 8 0 4 none normal'); $('n').focus(); },
+	function () { ok('one before the box', now(), '0 0 0 5 6 7 8 0 - underline normal'); $('t').focus(); },
+	function () { ok('a block itself', now(), '0 0 0 5 6 7 8 9 - none normal'); $('d').focus(); },
+	function () { ok('one deep down', now(), '0 0 0 5 6 7 8 0 - none 1px'); $('last').focus(); },
+	function () { ok('one high up', now(), '0 0 0 5 0 7 0 0 - none normal'); $('last').blur(); },
+	function () { ok('none again', now(), '0 0 0 5 0 0 0 0 - none normal'); }
+];
+addEventListener('load', function () { steps.forEach(function (f, i) { setTimeout(f, 300 + i * 200); }); });
+</script>

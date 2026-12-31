@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>An image's load, once, however it is hidden meanwhile</title></head>
+<body><div id="r"></div>
+<script>
+/* An image asked for before it had a box, and hidden or taken out once its
+ * box had the picture, was told of it twice. */
+var r = document.getElementById('r'), fails = 0, left = 0;
+function pic(n) {
+	return 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="9" height="9"><!--' + n + '--></svg>');
+}
+function is(what, got, want) {
+	if (got === want) return;
+	fails++;
+	console.log('FAIL ' + what + ': ' + got + ', not ' + want);
+}
+function t(name, act) {
+	var n = 0, d = document.createElement('div'), im;
+	d.innerHTML = '<img alt="" src="' + pic(name) + '">';
+	im = d.firstChild;
+	im.onload = function () { n++; };
+	left++;
+	act(d);
+	heard(function () {
+		is(name, n, 1);
+		/* and once more for a source given again */
+		n = 0;
+		im.src = pic(name + ' again');
+		heard(function () {
+			is(name + ', another source', n, 1);
+			if (--left === 0)
+				console.log(fails ? 'FAIL ' + fails + ' in all' : 'PASS each load told once');
+		});
+	});
+	/* what has come 400 ms after the first, or after 20 s */
+	function heard(then) {
+		var tries = 0;
+		(function look() {
+			if (n === 0 && ++tries < 200) return setTimeout(look, 100);
+			setTimeout(then, 400);
+		})();
+	}
+}
+function put(d) { r.appendChild(d); r.offsetHeight; }
+onload = function () {
+	t('put in', function (d) { r.appendChild(d); });
+	t('laid out', put);
+	t('hidden before', function (d) { d.style.display = 'none'; put(d); });
+	t('hidden after', function (d) { put(d); d.style.display = 'none'; r.offsetHeight; });
+	t('hidden and shown', function (d) {
+		put(d); d.style.display = 'none'; r.offsetHeight;
+		d.style.display = ''; r.offsetHeight;
+	});
+	t('taken out', function (d) { put(d); d.remove(); r.offsetHeight; });
+	t('moved', function (d) { put(d); r.insertBefore(d, r.firstChild); r.offsetHeight; });
+	t('hidden, not laid out', function (d) { put(d); d.style.display = 'none'; });
+};
+</script></body></html>

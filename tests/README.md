@@ -50,3 +50,7 @@ over a stub SDK.
 | `HARNESS_CACHE` | set, turns the fetch cache on |
 | `VITASURF_HEAP_FREE_KB` | pretend the heap is that short |
 | `VITASURF_WIN_SIZE` | the window's size, `960x544` for the Vita's |
+
+`tests/harness/slow-clock.c`, preloaded, makes the harness take the paths a machine some times slower
+takes, where the time budgets decide between them. A page that is quick or right here and not on the
+Vita is worth a run with it at 6, and under valgrind, before it is looked for on hardware.

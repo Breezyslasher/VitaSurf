@@ -131,6 +131,8 @@ An image script made, or one not displayed, has no box to be fetched for, and ha
 
 A picture the page has whole, in another image or a preloaded one, is given to a new box at once (`html_object_available`, the HTML standard's list of available images; `hlcache_handle_clone`), so a page that shows what it has fetched and measures it finds its size. Its load event still comes from a task. Pictures that have arrived are laid out when script measures the page, if a layout takes 30 ms or less (`layout_flush_node`).
 
+It asks for a picture's kind before its address (patch 1118). One not yet arrived has no kind, and its address is found by walking every fetch there is, so a page that asks for hundreds at once spent a fifth of its start-up there (Apple Music, 224 ms natively).
+
 `decode()` waits for the picture, and rejects for one that is broken or has no address. `tests/images/script-images.html`, Chrome's answers.
 
 The fetch begun as an image goes into the document is the one it is shown by, box or none (`loose_take_early`, patch 0847). Boxes made during the parse and made again for the page let go of an early fetch no box had taken, and a hidden image then asked for the picture a second time, which an address that answers once refuses. `tests/images/once-test.sh`.
@@ -165,3 +167,7 @@ The outer element of an inline graphic is written for the parser as 100% wide an
 - `tests/paint/svg-shared-paint.html`, `svg-paint-rules.html`, `tests/css/svg-style-sheet.html`.
 
 The shortest blank GIF pages are given (`R0lGODlhAQABAAAAACwAAAAAAQABAAA=`) ends at its first frame's descriptor, with no picture: browsers show nothing at its size, and here it was an error (patch 1098, libnsgif), so an `onerror` fallback took the placeholder's place. A `src` a script sets to nothing is an error the image is told of (`given`, patch 1099), when it has no box.
+
+## A picture that moves nothing (patch 1127)
+
+The page is laid out for a picture that has come only where that can change it (`html_object_lays_out`): its box has no size of its own, and the picture is not of the size of the one it takes the place of, with no layout between. Two things had it laid out whole for each frame of an animated inline `<svg>`, which is a new picture each time. A page whose load waits for a frame or a script is told "all objects have arrived" whenever nothing else is on its way, and laid itself out each time; and `html_replace_object` marked a loaded page as loading, so that it was laid out and told it was done again for every frame, for good. CNN natively, the clock six times as fast: layout went from 1,285 samples of 4 ms to 162 in its first 25 s, all it did from 5,425 to 4,045 (`tests/css/animated-svg-no-layout.html`).

@@ -1,0 +1,191 @@
+diff --git a/include/dom/core/node.h b/include/dom/core/node.h
+index dd89756..17be178 100644
+--- a/include/dom/core/node.h
++++ b/include/dom/core/node.h
+@@ -380,6 +380,15 @@ bool dom_vita_tree_generation(uint32_t *gen);
+  */
+ void dom_vita_set_id_gain_generation(uint32_t *gain);
+ 
++/**
++ * How many ids have been gained so far, and whether one of a hash
++ * (dom_string_hash) has since it was so many, by an element other than one
++ * (NULL for by any); true when it is no longer known (VitaSurf).
++ */
++uint32_t dom_vita_ids_gained(void);
++bool dom_vita_id_gained_since(uint32_t from, uint32_t hash,
++		const dom_node *but);
++
+ /*
+  * Named access (VitaSurf): the elements a document answers to by name
+  * (embed, form, iframe, img, object) and the controls a form does (its
+diff --git a/src/core/element.c b/src/core/element.c
+index 7cf06bf..a40a778 100644
+--- a/src/core/element.c
++++ b/src/core/element.c
+@@ -2437,19 +2437,23 @@ bool dom_vita_slot_made(void)
+ 	return vita_slot_made;
+ }
+ 
+-/* Whether an element has an attribute named id, as the document names
+- * it (VitaSurf) */
+-bool _dom_element_vita_any_id(dom_element *element)
++/* What an element's attribute named id is, as the document names it, a
++ * reference, or NULL with none (VitaSurf) */
++dom_string *_dom_element_vita_id(dom_element *element)
+ {
+-	dom_string *idn;
++	dom_string *idn, *id = NULL;
++	dom_attr_list *a;
+ 
+ 	if (element->attributes == NULL)
+-		return false;
++		return NULL;
+ 	idn = _dom_document_get_id_name(dom_node_get_owner(element));
+ 	if (idn == NULL)
+-		return false;
+-	return _dom_element_attr_list_find_by_name(element->attributes, idn,
+-			NULL) != NULL;
++		return NULL;
++	a = _dom_element_attr_list_find_by_name(element->attributes, idn,
++			NULL);
++	if (a == NULL || dom_attr_get_value(a->attr, &id) != DOM_NO_ERR)
++		return NULL;
++	return id;
+ }
+ 
+ /* Whether an element has a name or an id attribute, and in form whether
+diff --git a/src/core/element.h b/src/core/element.h
+index c251d05..c23c922 100644
+--- a/src/core/element.h
++++ b/src/core/element.h
+@@ -44,7 +44,7 @@ struct dom_element {
+ 	struct dom_document_fragment *shadow_root;
+ };
+ 
+-bool _dom_element_vita_any_id(struct dom_element *element);
++struct dom_string *_dom_element_vita_id(struct dom_element *element);
+ bool _dom_element_vita_any_name(struct dom_element *element, bool *form);
+ 
+ dom_exception _dom_element_create(struct dom_document *doc,
+diff --git a/src/core/node.c b/src/core/node.c
+index 74a4aa8..e5de15a 100644
+--- a/src/core/node.c
++++ b/src/core/node.c
+@@ -1302,6 +1302,50 @@ void dom_vita_set_id_gain_generation(uint32_t *gain)
+ 	vita_gen_id_gain = gain;
+ }
+ 
++/*
++ * The last ids to have come into a tree or been given, by their hashes, with
++ * the elements that have them, which are only compared (VitaSurf): an id that
++ * is not among those since a lookup found it in no element is in none still.
++ */
++#define VITA_ID_LOG 1024
++static struct {
++	uint32_t hash;
++	const dom_node_internal *n;
++} vita_id_log[VITA_ID_LOG];
++static uint32_t vita_id_log_n;
++
++void _dom_vita_id_gained(const dom_node_internal *n, dom_string *id)
++{
++	if (id == NULL) {
++		/* any at all, for all that is known */
++		vita_id_log_n += VITA_ID_LOG + 1;
++		return;
++	}
++	vita_id_log[vita_id_log_n % VITA_ID_LOG].hash = dom_string_hash(id);
++	vita_id_log[vita_id_log_n % VITA_ID_LOG].n = n;
++	vita_id_log_n++;
++}
++
++uint32_t dom_vita_ids_gained(void)
++{
++	return vita_id_log_n;
++}
++
++bool dom_vita_id_gained_since(uint32_t from, uint32_t hash,
++		const dom_node *but)
++{
++	uint32_t i;
++
++	if (vita_id_log_n - from > VITA_ID_LOG)
++		return true;
++	for (i = from; i != vita_id_log_n; i++)
++		if (vita_id_log[i % VITA_ID_LOG].hash == hash &&
++				(but == NULL || vita_id_log[i % VITA_ID_LOG].n
++					!= (const dom_node_internal *) but))
++			return true;
++	return false;
++}
++
+ static void (*vita_named_gained)(unsigned kinds);
+ 
+ void dom_vita_set_named_gain(void (*gained)(unsigned kinds))
+@@ -1423,18 +1467,23 @@ static void _dom_vita_note_id_gain(dom_node_internal *first,
+ 		n = root;
+ 		while (n != NULL) {
+ 			if (n->type == DOM_ELEMENT_NODE) {
++				dom_string *has;
++
+ 				if (++seen > VITA_ID_GAIN_LOOK) {
++					_dom_vita_id_gained(NULL, NULL);
+ 					id = true;
+ 					kinds = all;
+-				} else {
+-					id = id || _dom_element_vita_any_id(
+-							(dom_element *) n);
+-					if (kinds != all)
+-						kinds |= dom_vita_named_kind(
+-							(dom_node *) n);
+-				}
+-				if (id && kinds == all)
+ 					goto done;
++				}
++				has = _dom_element_vita_id((dom_element *) n);
++				if (has != NULL) {
++					_dom_vita_id_gained(n, has);
++					dom_string_unref(has);
++					id = true;
++				}
++				if (kinds != all)
++					kinds |= dom_vita_named_kind(
++						(dom_node *) n);
+ 			}
+ 			if (n->first_child != NULL) {
+ 				n = n->first_child;
+diff --git a/src/core/node.h b/src/core/node.h
+index 118eeb0..60ca3d9 100644
+--- a/src/core/node.h
++++ b/src/core/node.h
+@@ -145,6 +145,9 @@ dom_exception _dom_node_insert_before(dom_node_internal *node,
+ /* Count a change for the client's caches (VitaSurf): tree is true when
+  * nodes went in, out or moved, id when an attribute named id changed. */
+ void _dom_vita_changed(bool tree, bool id);
++/* an element has come to have an id; NULL for one not known (VitaSurf) */
++void _dom_vita_id_gained(const struct dom_node_internal *n,
++		struct dom_string *id);
+ bool _dom_vita_any_generation(uint32_t *any);
+ void _dom_vita_attr_changed(dom_string *name);
+ void _dom_vita_named_attr(dom_node_internal *n, dom_string *name);
+diff --git a/src/events/dispatch.c b/src/events/dispatch.c
+index 71af95a..f188b2a 100644
+--- a/src/events/dispatch.c
++++ b/src/events/dispatch.c
+@@ -199,9 +199,13 @@ dom_exception __dom_dispatch_attr_modified_event(dom_document *doc,
+ 
+ 	/* an id moves what getElementById finds (VitaSurf), the id an Attr
+ 	 * of that name is given too */
+-	_dom_vita_changed(false, vita_name != NULL &&
+-			dom_string_byte_length(vita_name) == 2 &&
+-			strncasecmp(dom_string_data(vita_name), "id", 2) == 0);
++	if (vita_name != NULL && dom_string_byte_length(vita_name) == 2 &&
++			strncasecmp(dom_string_data(vita_name), "id", 2) == 0) {
++		_dom_vita_id_gained((dom_node_internal *) et, new);
++		_dom_vita_changed(false, true);
++	} else {
++		_dom_vita_changed(false, false);
++	}
+ 	_dom_vita_attr_changed(vita_name);
+ 	_dom_vita_named_attr((dom_node_internal *) et, vita_name);
+ 	dom_exception err;

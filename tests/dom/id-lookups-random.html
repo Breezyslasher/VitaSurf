@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Lookups of ids as elements come and go</title></head>
+<body><div id="box"></div>
+<script>
+/* The table of ids is gathered in one walk of the document and kept while
+ * what has come since has other ids: every lookup here is held against the
+ * document as it is. */
+var seed = 7, fails = 0, box = document.getElementById('box'), loose = [], names = [];
+function R(n) { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return (seed >> 8) % n; }
+for (var i = 0; i < 12; i++) names.push('idName' + i);
+function first(id) {
+	var w = document.createTreeWalker(document, 1), n;
+	while ((n = w.nextNode())) if (n.getAttribute('id') === id) return n;
+	return null;
+}
+function make(d) {
+	var e = document.createElement(['p', 'form', 'b'][R(3)]);
+	if (R(3)) e.id = names[R(12)];
+	for (var i = R(3); d > 0 && i > 0; i--) e.appendChild(make(d - 1));
+	return e;
+}
+function any() { var all = box.getElementsByTagName('*'); return all.length ? all[R(all.length)] : box; }
+var log = '';
+function step() {
+	var e = any(), n;
+	switch (R(9)) {
+	case 0: case 1: e.appendChild(make(2)); return 'append';
+	case 2: e.parentNode.insertBefore(make(1), e); return 'before';
+	case 3: if (e !== box) loose.push(e.parentNode.removeChild(e)); return 'remove';
+	case 4: if (loose.length) box.insertBefore(loose.splice(R(loose.length), 1)[0], box.firstChild); return 'back, first';
+	case 5: if (e !== box) box.appendChild(e); return 'move';
+	case 6: if (e !== box) e.id = names[R(12)]; return 'id';
+	case 7: if (e !== box) e.removeAttribute('id'); return 'no id';
+	case 8: n = e.getAttributeNode('id'); if (n && e !== box) n.value = names[R(12)]; return 'its Attr';
+	}
+}
+for (i = 0; i < 3000 && fails < 4; i++) {
+	log = step();
+	for (var k = R(4); k > 0; k--) {
+		var id = names[R(12)], want = first(id), got = document.getElementById(id);
+		if (got !== want) {
+			fails++;
+			console.log('FAIL step ' + i + ' ' + log + ' ' + id + ': ' + got + ', not ' + want);
+		}
+		/* and as the window's own property: the element, or one of many */
+		if (R(2) && (window[id] === undefined) !== (want === null)) {
+			fails++;
+			console.log('FAIL step ' + i + ' ' + log + ' window.' + id + ': ' + window[id] + ', ' + want);
+		}
+	}
+	if (box.getElementsByTagName('*').length > 150) { box.innerHTML = ''; loose = []; }
+}
+console.log(fails ? 'FAIL ' + fails + ' lookups' : 'PASS 3000 changes, each id as it is');
+</script></body></html>

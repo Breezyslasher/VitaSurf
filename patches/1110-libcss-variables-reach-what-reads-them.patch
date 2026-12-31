@@ -1,0 +1,676 @@
+diff --git a/include/libcss/computed.h b/include/libcss/computed.h
+index 96c521f..eb7510a 100644
+--- a/include/libcss/computed.h
++++ b/include/libcss/computed.h
+@@ -809,6 +809,47 @@ css_error css_computed_style_blend(const css_computed_style *from,
+ /** Another reference to a style that was selected or blended (VitaSurf). */
+ css_computed_style *css_computed_style_ref(css_computed_style *style);
+ 
++/** What a change of an element's style is to its children (VitaSurf). */
++enum css_style_change {
++	/** nothing but for one that takes what is not inherited */
++	CSS_STYLE_CHANGE_OWN,
++	/** nothing but the variables of vars */
++	CSS_STYLE_CHANGE_VARS,
++	/** anything */
++	CSS_STYLE_CHANGE_ALL
++};
++
++/**
++ * What the children of an element have of a change of its style (VitaSurf).
++ *
++ * \param was   Its style before, composed
++ * \param now   And now
++ * \param vars  Set to a filter of the variables that changed, for
++ *              css_select_results_reads()
++ */
++enum css_style_change css_computed_style_change(const css_computed_style *was,
++		const css_computed_style *now, uint32_t vars[4]);
++
++/** Whether two styles are the same but for the variables they hand on
++ * (VitaSurf). */
++bool css_computed_style_same_but_vars(const css_computed_style *a,
++		const css_computed_style *b);
++
++/** Whether two styles hand on the same variables (VitaSurf). */
++bool css_computed_style_shares_vars(const css_computed_style *a,
++		const css_computed_style *b);
++
++/**
++ * A style with the variables of its parent's new style in the place of those
++ * of the old one, and its own over them (VitaSurf), for an element that reads
++ * and declares none that changed.
++ *
++ * \return a new reference, or NULL when it is to be selected for that, or
++ *         there is no memory
++ */
++css_computed_style *css_computed_style_with_vars(css_computed_style *style,
++		const css_computed_style *was, const css_computed_style *now);
++
+ /** Whether two styles agree on every property an element's children
+  * inherit (VitaSurf). */
+ bool css_computed_style_same_inherited(const css_computed_style *a,
+diff --git a/include/libcss/select.h b/include/libcss/select.h
+index 4f62805..8a50ae0 100644
+--- a/include/libcss/select.h
++++ b/include/libcss/select.h
+@@ -83,6 +83,19 @@ typedef struct css_select_results {
+ 	 * no transition runs on one.
+ 	 */
+ 	css_prop_set *animated;
++
++	/**
++	 * The variables its declarations read or are of, as a filter
++	 * (VitaSurf): a change of others leaves its style as it is but for
++	 * the variables it hands on. css_select_results_reads() asks.
++	 */
++	uint32_t vars[4];
++
++	/**
++	 * It takes a property from its parent that is not inherited of
++	 * itself, with 'inherit' (VitaSurf).
++	 */
++	bool takes;
+ } css_select_results;
+ 
+ typedef enum css_select_handler_version {
+@@ -621,6 +634,14 @@ css_error css_select_style(css_select_ctx *ctx, void *node,
+ 		const css_media *media, const css_stylesheet *inline_style,
+ 		css_select_handler *handler, void *pw,
+ 		css_select_results **result);
++/** Add a variable's name to a filter of them (VitaSurf). */
++void css_select_vars_add(uint32_t vars[4], lwc_string *name);
++
++/** Whether an element's declarations read, or are of, any of the variables
++ * of a filter (VitaSurf), or may do. */
++bool css_select_results_reads(const css_select_results *results,
++		const uint32_t vars[4]);
++
+ css_error css_select_results_destroy(css_select_results *results);
+ 
+ /** The faces of a family that apply, or of every family where font_family is
+diff --git a/src/select/arena.c b/src/select/arena.c
+index 2810446..7730707 100644
+--- a/src/select/arena.c
++++ b/src/select/arena.c
+@@ -904,16 +904,13 @@ size_t css_computed_style_transition_changes(const css_computed_style *a,
+ 	return n;
+ }
+ 
+-/* exported function documented in libcss/computed.h */
+-bool css_computed_style_same_inherited(const css_computed_style *a,
++/** Whether two styles agree on every property that is inherited but the
++ * variables. */
++static bool same_inherited_but_vars(const css_computed_style *a,
+ 		const css_computed_style *b)
+ {
+ 	struct css_computed_style tmp;
+ 
+-	if (a == b)
+-		return true;
+-	if (a == NULL || b == NULL || a->custom != b->custom)
+-		return false;
+ 	/* a with b's value of each property that is inherited */
+ 	tmp = *a;
+ 	overlay_border_collapse(&tmp, b);
+@@ -974,9 +971,84 @@ bool css_computed_style_same_inherited(const css_computed_style *a,
+ 	overlay_dominant_baseline(&tmp, b);
+ 	overlay_fill_rule(&tmp, b);
+ 	overlay_transform_box(&tmp, b);
++	overlay_text_underline_offset(&tmp, b);
+ 	return css__arena_style_is_equal(&tmp, (struct css_computed_style *) a);
+ }
+ 
++/* exported function documented in libcss/computed.h */
++bool css_computed_style_same_inherited(const css_computed_style *a,
++		const css_computed_style *b)
++{
++	if (a == b)
++		return true;
++	if (a == NULL || b == NULL || a->custom != b->custom)
++		return false;
++	return same_inherited_but_vars(a, b);
++}
++
++/* exported function documented in libcss/computed.h */
++enum css_style_change css_computed_style_change(const css_computed_style *was,
++		const css_computed_style *now, uint32_t vars[4])
++{
++	lwc_string *n = NULL, *m = NULL;
++
++	memset(vars, 0, 4 * sizeof(*vars));
++	if (was == now)
++		return CSS_STYLE_CHANGE_OWN;
++	/* what is a container decides which rules what is in it has */
++	if (was == NULL || now == NULL ||
++			css_computed_container_type(was) !=
++			css_computed_container_type(now) ||
++			css_computed_container_name(was, &n) !=
++			css_computed_container_name(now, &m) || n != m ||
++			!same_inherited_but_vars(was, now))
++		return CSS_STYLE_CHANGE_ALL;
++	if (was->custom == now->custom)
++		return CSS_STYLE_CHANGE_OWN;
++	return css__custom_map_changes(was->custom, now->custom, vars) ?
++			CSS_STYLE_CHANGE_VARS : CSS_STYLE_CHANGE_ALL;
++}
++
++/* exported function documented in libcss/computed.h */
++bool css_computed_style_same_but_vars(const css_computed_style *a,
++		const css_computed_style *b)
++{
++	struct css_computed_style tmp = *a;
++
++	tmp.custom = b->custom;
++	return css__arena_style_is_equal(&tmp, (struct css_computed_style *) b);
++}
++
++/* exported function documented in libcss/computed.h */
++bool css_computed_style_shares_vars(const css_computed_style *a,
++		const css_computed_style *b)
++{
++	return a->custom == b->custom;
++}
++
++/* exported function documented in libcss/computed.h */
++css_computed_style *css_computed_style_with_vars(css_computed_style *style,
++		const css_computed_style *was, const css_computed_style *now)
++{
++	css_custom_map *map = css__custom_map_moved(style->custom,
++			was->custom, now->custom);
++	css_computed_style *s;
++
++	if (map == NULL)
++		return NULL;
++	if (css__computed_style_clone(style, &s) != CSS_OK) {
++		css__custom_map_unref(map);
++		return NULL;
++	}
++	css__custom_map_unref(s->custom);
++	s->custom = map;
++	if (css__arena_intern_style(&s) != CSS_OK) {
++		css_computed_style_destroy(s);
++		return NULL;
++	}
++	return s;
++}
++
+ /* exported function documented in libcss/computed.h */
+ css_computed_style *css_computed_style_ref(css_computed_style *style)
+ {
+diff --git a/src/select/custom.c b/src/select/custom.c
+index b4968ff..370b044 100644
+--- a/src/select/custom.c
++++ b/src/select/custom.c
+@@ -937,3 +937,181 @@ void css__custom_memo_clear(void)
+ 		_memo[i].map = _memo[i].parent = NULL;
+ 	}
+ }
++
++/* exported interface documented in select/custom.h */
++void css__custom_filter_add_value(uint32_t filter[4], const css_token *tokens,
++		uint32_t n)
++{
++	uint32_t i;
++
++	for (i = 0; i < n; i++)
++		if (tokens[i].type == CSS_TOKEN_IDENT &&
++				tokens[i].idata != NULL &&
++				lwc_string_length(tokens[i].idata) > 2 &&
++				memcmp(lwc_string_data(tokens[i].idata),
++					"--", 2) == 0)
++			css__custom_filter_add(filter, tokens[i].idata);
++}
++
++/* exported interface documented in select/custom.h */
++css_custom_map *css__custom_map_moved(css_custom_map *map,
++		const css_custom_map *was, css_custom_map *now)
++{
++	css_custom_map *fresh;
++	uint32_t i;
++
++	if (map == was)
++		return css__custom_map_ref(now);
++	/* a length of its font made pixels is not as it was declared */
++	if (map == NULL || !map->interned || map->parent != was ||
++			map->of_font || map->was != NULL ||
++			(now != NULL && !now->interned))
++		return NULL;
++	fresh = calloc(1, sizeof(*fresh));
++	if (fresh == NULL)
++		return NULL;
++	fresh->refcount = 1;
++	fresh->count = map->count;
++	fresh->n_slots = map->n_slots;
++	if (map->n_slots != 0) {
++		fresh->slots = malloc(map->n_slots * sizeof(*fresh->slots));
++		if (fresh->slots == NULL) {
++			free(fresh);
++			return NULL;
++		}
++		memcpy(fresh->slots, map->slots,
++				map->n_slots * sizeof(*fresh->slots));
++	}
++	for (i = 0; i < fresh->n_slots; i++) {
++		css_custom_entry *e = &fresh->slots[i];
++
++		if (e->name == NULL)
++			continue;
++		lwc_string_ref(e->name);
++		if (e->inl != NULL)
++			e->inl->refs++;
++		if (e->made != NULL)
++			e->made->refs++;
++		if (e->held != NULL)
++			css__tokens_ref(e->held);
++	}
++	fresh->parent = css__custom_map_ref(now);
++	return css__custom_map_intern(fresh);
++}
++
++/** the most names css__custom_map_changes says */
++#define CUSTOM_CHANGES_MAX 48
++
++static bool _listed(lwc_string *const *list, uint32_t n, lwc_string *name)
++{
++	uint32_t i;
++
++	for (i = 0; i < n; i++)
++		if (list[i] == name)
++			return true;
++	return false;
++}
++
++/** Whether a map is one another is made on. */
++static bool _is_above(const css_custom_map *map, const css_custom_map *of)
++{
++	for (; of != NULL; of = of->parent)
++		if (of == map)
++			return true;
++	return false;
++}
++
++/**
++ * Whether a name is declared alike at every level of two maps. One declared
++ * nearer hides another further up from the element, not from what is made of
++ * that one up there.
++ */
++static bool _declared_alike(const css_custom_map *a, const css_custom_map *b,
++		lwc_string *name)
++{
++	for (;; a = a->parent, b = b->parent) {
++		const css_custom_entry *e = NULL, *f = NULL;
++
++		while (a != b && a != NULL && (e = _find_own(a, name)) == NULL)
++			a = a->parent;
++		while (b != NULL && (f = _find_own(b, name)) == NULL)
++			b = b->parent;
++		/* the first walk stops where the maps are one */
++		if (a == b)
++			return true;
++		if (e == NULL || f == NULL)
++			return e == f;
++		if (e->declared != f->declared ||
++				e->n_declared != f->n_declared)
++			return false;
++	}
++}
++
++/* exported interface documented in select/custom.h */
++bool css__custom_map_changes(const css_custom_map *was,
++		const css_custom_map *now, uint32_t names[4])
++{
++	const css_custom_map *const from[2] = { was, now };
++	lwc_string *list[CUSTOM_CHANGES_MAX];
++	const css_custom_map *m;
++	uint32_t n = 0, i, k, j, before;
++	int side;
++
++	if (css__color_scheme_dark(was) != css__color_scheme_dark(now))
++		return false;
++	for (side = 0; side < 2; side++) {
++		for (m = from[side]; m != NULL &&
++				!_is_above(m, from[!side]); m = m->parent) {
++			for (i = 0; i < m->n_slots; i++) {
++				lwc_string *name = m->slots[i].name;
++
++				/* the colour scheme's is no page's to read */
++				if (name == NULL ||
++						lwc_string_data(name)[0] == ' ')
++					continue;
++				if (_declared_alike(was, now, name))
++					continue;
++				if (_listed(list, n, name))
++					continue;
++				if (n == CUSTOM_CHANGES_MAX)
++					return false;
++				list[n++] = name;
++			}
++		}
++	}
++	/* and what is made of those, by an element that has them so */
++	do {
++		before = n;
++		for (side = 0; side < 2; side++) {
++			for (m = from[side]; m != NULL &&
++					!_is_above(m, from[!side]);
++					m = m->parent) {
++				for (i = 0; i < m->n_slots; i++) {
++					const css_custom_entry *e =
++							&m->slots[i];
++
++					if (e->name == NULL ||
++							_listed(list, n,
++								e->name))
++						continue;
++					for (k = 0; k < e->n_declared; k++) {
++						j = e->declared[k].type ==
++							CSS_TOKEN_IDENT &&
++							_listed(list, n,
++							e->declared[k].idata);
++						if (j)
++							break;
++					}
++					if (k == e->n_declared)
++						continue;
++					if (n == CUSTOM_CHANGES_MAX)
++						return false;
++					list[n++] = e->name;
++				}
++			}
++		}
++	} while (n != before);
++	for (i = 0; i < n; i++)
++		css__custom_filter_add(names, list[i]);
++	return true;
++}
+diff --git a/src/select/custom.h b/src/select/custom.h
+index dea09b3..0ce0dc4 100644
+--- a/src/select/custom.h
++++ b/src/select/custom.h
+@@ -226,6 +226,45 @@ bool css__custom_map_equal(css_custom_map *a, css_custom_map *b);
+  */
+ css_custom_map *css__custom_map_intern(css_custom_map *map);
+ 
++/** Add a name to a filter of names (VitaSurf), as css_select_results has
++ * one. */
++static inline void css__custom_filter_add(uint32_t filter[4],
++		lwc_string *name)
++{
++	uint32_t h = lwc_string_hash_value(name) * 0x9e3779b1u;
++
++	filter[(h >> 31) & 1] |= 1u << ((h >> 26) & 31);
++	filter[2 + ((h >> 25) & 1)] |= 1u << ((h >> 20) & 31);
++}
++
++/** Add the variables a value names. */
++void css__custom_filter_add_value(uint32_t filter[4], const css_token *tokens,
++		uint32_t n);
++
++/**
++ * Which variables an element handed on that had one map and now has another
++ * (VitaSurf): those declared otherwise, and those made of them.
++ *
++ * \param names  Added to, a filter of them
++ * \return false when they are too many to say, or its colour scheme is
++ *         another
++ */
++bool css__custom_map_changes(const css_custom_map *was,
++		const css_custom_map *now, uint32_t names[4]);
++
++/**
++ * The map an element has when the one it was made on is another (VitaSurf),
++ * for one that neither reads nor declares any variable the two differ by.
++ *
++ * \param map  its map
++ * \param was  the map its parent handed on, an interned one
++ * \param now  and what it hands on now
++ * \return a new reference, or NULL when that is not to be said without
++ *         selecting the element
++ */
++css_custom_map *css__custom_map_moved(css_custom_map *map,
++		const css_custom_map *was, css_custom_map *now);
++
+ /** What names a list of declarations of variables (VitaSurf). */
+ typedef struct css_custom_list {
+ 	uint32_t n;
+diff --git a/src/select/mq.h b/src/select/mq.h
+index 0fb5429..9aa0c4c 100644
+--- a/src/select/mq.h
++++ b/src/select/mq.h
+@@ -510,6 +510,9 @@ struct css_container_ctx {
+ 	/** what is styled is a pseudo-element, of which the element itself
+ 	 * may be the container */
+ 	bool self;
++	/** set once a style() has asked about the variables of what the
++	 * element is in (VitaSurf) */
++	bool asked_style;
+ 	const css_unit_ctx *unit_ctx;
+ 	struct css_select_handler *handler;
+ 	void *pw;
+@@ -527,6 +530,7 @@ static inline mq_answer mq_match_style(const css_mq_feature *feat)
+ 
+ 	if (c == NULL || !c->asking)
+ 		return MQ_UNKNOWN;
++	c->asked_style = true;
+ 	return css__computed_custom_is(c->parent, feat->name, feat->tokens,
+ 			feat->n_tokens) ? MQ_TRUE : MQ_FALSE;
+ }
+diff --git a/src/select/select.c b/src/select/select.c
+index a825e91..92ecb3d 100644
+--- a/src/select/select.c
++++ b/src/select/select.c
+@@ -81,6 +81,10 @@ struct css_select_ctx {
+ 
+ 	css_calculator *calc; /**< A calculator to hand off to computed styles */
+ 
++	/** another number each time its sheets change, no other context's
++	 * (VitaSurf) */
++	uint32_t serial;
++
+ 	/* Interned default style */
+ 	css_computed_style *default_style;
+ 
+@@ -715,6 +719,27 @@ static css_error deferred_set(css_custom_map **map, const css_deferred_match *m)
+ 	return error;
+ }
+ 
++/** Add the variables declarations held over read and are of to a filter
++ * (VitaSurf). */
++static void note_vars(uint32_t vars[4], const css_deferred_match *m)
++{
++	css_deferred_decl *d = (css_deferred_decl *) m->decl;
++	uint32_t i, run = d->custom != NULL ? m->run : 1;
++
++	if (d->vars_run != run) {
++		memset(d->vars, 0, sizeof(d->vars));
++		for (i = 0; i < run; i++) {
++			if (d[i].custom != NULL)
++				css__custom_filter_add(d->vars, d[i].custom);
++			css__custom_filter_add_value(d->vars, d[i].tokens,
++					d[i].n_tokens);
++		}
++		d->vars_run = run;
++	}
++	for (i = 0; i < 4; i++)
++		vars[i] |= d->vars[i];
++}
++
+ static css_error apply_deferred(css_select_ctx *ctx, css_select_state *state)
+ {
+ 	const css_stylesheet *registered[REGISTERED_SHEETS_MAX];
+@@ -743,6 +768,14 @@ static css_error apply_deferred(css_select_ctx *ctx, css_select_state *state)
+ 
+ 	registering = subst_scope(ctx, registered);
+ 
++	/* which variables it has to do with: one that is registered may not
++	 * be inherited, and is worked out as the element is selected */
++	if (registering)
++		memset(state->results->vars, 0xff,
++				sizeof(state->results->vars));
++	for (i = 0; i < state->n_deferred && !registering; i++)
++		note_vars(state->results->vars, &state->deferred[i]);
++
+ 	for (i = 0; i < state->n_deferred; i++) {
+ 		const css_deferred_match *m = &state->deferred[i];
+ 
+@@ -1560,6 +1593,7 @@ static void css__destroy_node_data(struct css_node_data *node_data)
+ 					node_data->partial.styles[i]);
+ 		}
+ 	}
++	css__custom_map_unref(node_data->inherited);
+ 
+ 	free(node_data);
+ }
+@@ -2335,8 +2369,8 @@ cleanup:
+  * \param pw       Client-specific private data for handler functions
+  * \return CSS_OK on success, appropriate error otherwise.
+  */
+-static css_error css__set_node_data(void *node, css_select_state *state,
+-		css_select_handler *handler, void *pw)
++static css_error css__set_node_data(const css_select_ctx *ctx, void *node,
++		css_select_state *state, css_select_handler *handler, void *pw)
+ {
+ 	int i;
+ 	css_error error;
+@@ -2352,6 +2386,13 @@ static css_error css__set_node_data(void *node, css_select_state *state,
+ 	}
+ 	node_data->bloom = bloom;
+ 	node_data->attr_bloom = state->attr_bloom;
++	node_data->sheets = ctx->serial;
++	css__custom_map_unref(node_data->inherited);
++	node_data->inherited = css__custom_map_ref(
++			(css_custom_map *) ctx->parent_custom);
++	memcpy(node_data->partial.vars, state->results->vars,
++			sizeof(node_data->partial.vars));
++	node_data->partial.takes = state->results->takes;
+ 
+ 	/* Set selection results */
+ 	results = state->results;
+@@ -2485,6 +2526,13 @@ static css_error css_select_style__get_sharable_node_data_for_candidate(
+ 	if (node_data->partial.styles[CSS_PSEUDO_ELEMENT_NONE] == NULL)
+ 		return CSS_OK;
+ 
++	/* nor has data from before a sheet came or went, or from a parent
++	 * with other variables (VitaSurf): not every element is selected
++	 * again for either */
++	if (node_data->sheets != ctx->serial ||
++			node_data->inherited != ctx->parent_custom)
++		return CSS_OK;
++
+ 	/* An animated node's style is its own (VitaSurf) */
+ 	if (node_data->flags & CSS_NODE_FLAGS_ANIMATED)
+ 		return CSS_OK;
+@@ -3121,6 +3169,9 @@ static void index_part_unref(index_part *p)
+ 
+ static void css__select_ctx_drop_index(css_select_ctx *ctx)
+ {
++	static uint32_t serial;
++
++	ctx->serial = ++serial;
+ 	css_origin o;
+ 	int k;
+ 
+@@ -3950,6 +4001,7 @@ static css_error select_style(css_select_ctx *ctx, void *node,
+ 	css_select_container_ctx.parent = ctx->parent_style;
+ 	css_select_container_ctx.asking = false;
+ 	css_select_container_ctx.self = false;
++	css_select_container_ctx.asked_style = false;
+ 	css_select_container_ctx.unit_ctx = unit_ctx;
+ 	css__container_ctx = &css_select_container_ctx;
+ 
+@@ -4025,6 +4077,9 @@ static css_error select_style(css_select_ctx *ctx, void *node,
+ 		memcpy(state.node_data->nth, share->nth,
+ 				sizeof(state.node_data->nth));
+ 		SELECT_PHASE(css_select_us_setup);
++		memcpy(state.results->vars, share->partial.vars,
++				sizeof(state.results->vars));
++		state.results->takes = share->partial.takes;
+ 		for (i = 0; i < CSS_PSEUDO_ELEMENT_COUNT; i++) {
+ 			state.results->styles[i] =
+ 					css__computed_style_ref(styles[i]);
+@@ -4199,6 +4254,8 @@ static css_error select_style(css_select_ctx *ctx, void *node,
+ 		goto cleanup;
+ 
+ 	/* Declarations that were waiting on the variables (VitaSurf) */
++	if (css_select_container_ctx.asked_style)
++		memset(state.results->vars, 0xff, sizeof(state.results->vars));
+ 	error = apply_deferred(ctx, &state);
+ 	SELECT_PHASE(css_select_us_deferred);
+ 	if (error != CSS_OK)
+@@ -4289,6 +4346,10 @@ static css_error select_style(css_select_ctx *ctx, void *node,
+ 			}
+ 		}
+ 
++		if (prop->explicit_default == FLAG_VALUE_INHERIT &&
++				prop_dispatch[i].inherited == false)
++			state.results->takes = true;
++
+ 		/* If the property is still unset or it's set to inherit
+ 		 * and we're the root element, then set it to its initial
+ 		 * value. */
+@@ -4373,7 +4434,7 @@ static css_error select_style(css_select_ctx *ctx, void *node,
+ 	}
+ 
+ complete:
+-	error = css__set_node_data(node, &state, handler, pw);
++	error = css__set_node_data(ctx, node, &state, handler, pw);
+ 	SELECT_PHASE(css_select_us_finish);
+ 	if (error != CSS_OK) {
+ 		goto cleanup;
+@@ -4424,6 +4485,22 @@ css_error css_select_style(css_select_ctx *ctx, void *node,
+ 	return error;
+ }
+ 
++/* exported interface documented in libcss/select.h */
++void css_select_vars_add(uint32_t vars[4], lwc_string *name)
++{
++	css__custom_filter_add(vars, name);
++}
++
++/* exported interface documented in libcss/select.h */
++bool css_select_results_reads(const css_select_results *results,
++		const uint32_t vars[4])
++{
++	/* each name has a bit in either half: no name is in both filters
++	 * where one of the halves has none that is */
++	return ((results->vars[0] & vars[0]) | (results->vars[1] & vars[1])) &&
++		((results->vars[2] & vars[2]) | (results->vars[3] & vars[3]));
++}
++
+ /**
+  * Destroy a selection result set
+  *
+diff --git a/src/select/select.h b/src/select/select.h
+index acc82c2..dc87ef8 100644
+--- a/src/select/select.h
++++ b/src/select/select.h
+@@ -179,6 +179,13 @@ struct css_node_data {
+ 	 * css_select_style__get_sharable_node_data_for_candidate.
+ 	 */
+ 	css_attr_bloom attr_bloom;
++	/*
++	 * The sheets it was selected with, by the number of their context,
++	 * and the variables it inherited, a reference (VitaSurf): another
++	 * element may have its style only with the same of both.
++	 */
++	uint32_t sheets;
++	css_custom_map *inherited;
+ };
+ 
+ /**
+diff --git a/src/stylesheet.h b/src/stylesheet.h
+index b50c12a..b5a1624 100644
+--- a/src/stylesheet.h
++++ b/src/stylesheet.h
+@@ -188,6 +188,10 @@ typedef struct css_deferred_decl {
+ 	 * (VitaSurf): how many begin here, and how many of its run a
+ 	 * variable has before it */
+ 	uint16_t run, run_at;
++	/** what a run of vars_run from here declares and reads, a filter of
++	 * names (VitaSurf); vars_run is 0 until it is worked out */
++	uint16_t vars_run;
++	uint32_t vars[4];
+ 	/** the length of its rule's bytecode once it was read, with
+ 	 * the value compiled for it from the root table, which places
+ 	 * it among the rule's other declarations (VitaSurf) */

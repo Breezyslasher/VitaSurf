@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>A style read right after another is written</title>
+<style>
+.deep div { padding: 0 1px; }
+.deep .mark { color: rgb(1, 2, 3); }
+.row { display: flex; }
+.grid { display: inline-grid; }
+.on .under { color: rgb(9, 8, 7); }
+.on + .after { color: rgb(4, 5, 6); }
+[data-w] ~ .tail { width: 77px; }
+.box { --n: 3px; font-size: 20px; }
+</style></head><body>
+<div id="top" class="box"></div>
+<script>
+var fails = 0;
+function is(got, want, what) {
+	if (String(got) === String(want)) return;
+	fails++;
+	console.log('FAIL ' + what + ': ' + got + ', not ' + want);
+}
+function cs(e) { return getComputedStyle(e); }
+var top_ = document.getElementById('top');
+top_.innerHTML = '<div class="deep" id="deep"></div>' +
+	'<div class="row" id="row"><span id="ri">a</span><b id="rb">b</b></div>' +
+	'<div class="grid" id="grid"><span id="gi">a</span></div>' +
+	'<div style="display:contents" id="con"><i id="ci">c</i></div>' +
+	'<p id="p"><span id="s"><u class="under" id="u">u</u></span></p><p class="after" id="af">x</p>' +
+	'<p id="w">w</p><p class="tail" id="t">t</p>';
+var at = document.getElementById('deep');
+for (var i = 0; i < 40; i++) {
+	at.innerHTML = '<div class="l' + i + '"><em>x</em></div>';
+	at = at.firstChild;
+}
+at.innerHTML = '<span id="leaf" class="mark">leaf</span>';
+var $ = function (id) { return document.getElementById(id); };
+document.body.offsetWidth;
+setTimeout(function () {
+	/* what is written is read back, with what is above it as it was */
+	var leaf = $('leaf'), i;
+	for (i = 1; i <= 20; i++) {
+		leaf.style.marginLeft = i + 'px';
+		is(cs(leaf).marginLeft, i + 'px', 'its own style, time ' + i);
+	}
+	is(cs(leaf).color, 'rgb(1, 2, 3)', 'a rule from above it');
+	is(cs(leaf).fontSize, '20px', 'what it inherits');
+	is(cs(leaf).getPropertyValue('--n').trim(), '3px', 'a variable from above it');
+
+	/* what kind of box holds it is known too */
+	$('ri').style.marginLeft = '1px';
+	is(cs($('ri')).display, 'block', 'an item of a flex box');
+	is(cs($('rb')).display, 'block', 'the item beside it');
+	$('gi').style.marginLeft = '1px';
+	is(cs($('gi')).display, 'block', 'an item of a grid');
+	$('row').style.display = 'block';
+	is(cs($('ri')).display, 'inline', 'once its box is no flex box');
+	is(cs($('gi')).display, 'block', 'the grid\'s, still');
+	$('con').style.color = 'rgb(3, 3, 3)';
+	is(cs($('ci')).color, 'rgb(3, 3, 3)', 'in a box that is not there');
+
+	/* a change above it, beside what is above it, or read by a rule */
+	$('s').className = 'on';
+	is(cs($('u')).color, 'rgb(9, 8, 7)', 'a class above it');
+	$('p').style.fontSize = '30px';
+	is(cs($('u')).fontSize, '30px', 'a style two above it');
+	$('p').className = 'on';
+	is(cs($('af')).color, 'rgb(4, 5, 6)', 'a class of the one before it');
+	$('w').setAttribute('data-w', '');
+	is(cs($('t')).width, '77px', 'an attribute of one before it');
+	top_.style.setProperty('--n', '8px');
+	is(cs(leaf).getPropertyValue('--n').trim(), '8px', 'a variable changed far above');
+	top_.style.fontSize = '11px';
+	is(cs(leaf).fontSize, '11px', 'a size changed far above');
+	console.log(fails ? 'FAIL ' + fails + ' reads' : 'PASS a style read right after a write');
+}, 100);
+</script></body></html>

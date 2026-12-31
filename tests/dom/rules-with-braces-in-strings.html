@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Rules with braces in their strings</title>
+<style id="s">
+@import url("data:text/css,b{c:d}");
+@import 'data:text/css,x{}' screen;
+[title="{"] { color: rgb(1, 2, 3); }
+.a\{b { color: rgb(4, 5, 6); }
+q::before { content: "}{"; }
+</style></head>
+<body><p id="p" title="{">p</p><p id="a" class="a{b">a</p>
+<script>
+/* A rule's block starts at the first brace that is in no string and not
+ * escaped. An @import of a data: address had been no rule, and each index
+ * after it another rule's. */
+var fails = 0, s = document.getElementById('s').sheet;
+function is(got, want, what) {
+	if (String(got) === want) return;
+	fails++;
+	console.log('FAIL ' + what + ': ' + got + ', not ' + want);
+}
+function all() { return [].map.call(s.cssRules, function (r) { return r.cssText; }).join(' | '); }
+is(all(), '@import url("data:text/css,b{c:d}"); | @import url("data:text/css,x{}") screen; | ' +
+	'[title="{"] { color: rgb(1, 2, 3); } | .a\\{b { color: rgb(4, 5, 6); } | q::before { content: "}{"; }', 'as written');
+is(s.cssRules[2].selectorText, '[title="{"]', 'a selector');
+is(s.insertRule('[title="{"] { margin-left: 5px }', 3), '3', 'one put in');
+is(getComputedStyle(document.getElementById('p')).marginLeft, '5px', 'its style');
+s.deleteRule(2);
+is(getComputedStyle(document.getElementById('p')).color, 'rgb(0, 0, 0)', 'the one before it deleted');
+is(getComputedStyle(document.getElementById('a')).color, 'rgb(4, 5, 6)', 'not another');
+console.log(fails ? 'FAIL ' + fails + ' rules' : 'PASS rules with braces in strings');
+</script></body></html>

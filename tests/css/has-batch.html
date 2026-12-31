@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Many changes at once under a :has()</title>
+<style>
+.box:has(.late) { padding-left: 5px; }
+.box:has([data-on]) { margin-left: 3px; }
+section:has(> .late) { width: 300px; }
+i:has(+ .late) { color: rgb(1, 2, 3); }
+div:has(.never) { color: red; }
+</style></head><body>
+<div id="has"></div>
+<script>
+/* A script's changes are put on the page together, and each had what is
+ * above it asked its :has() again: 800 put into Apple Music's page selected
+ * the same dozen elements 800 times. */
+var fails = 0;
+function is(got, want, what) {
+	if (String(got) === String(want)) return;
+	fails++;
+	console.log('FAIL ' + what + ': ' + got + ', not ' + want);
+}
+var $ = function (id) { return document.getElementById(id); };
+$('has').innerHTML = '<div class="box" id="a"><div class="box" id="b"><section id="s">' +
+	'<i id="i">i</i></section><section id="s2"></section></div></div><div class="box" id="o"><p id="p">p</p></div>';
+document.body.offsetWidth;
+function px(id, p) { return getComputedStyle($(id))[p]; }
+function add(to, n) {
+	for (var i = 0; i < n; i++) {
+		var e = document.createElement('u');
+		e.textContent = 'u';
+		to.appendChild(e);
+	}
+}
+setTimeout(function () {
+	/* the first of a batch changes no answer, a later one does */
+	add($('s'), 20);
+	$('p').setAttribute('data-off', '');
+	$('s2').innerHTML = '<u class="late">l</u>';
+	$('p').setAttribute('data-on', '');
+	document.body.offsetWidth;
+	is($('b').getBoundingClientRect().left - $('a').getBoundingClientRect().left, 5, 'the outer box');
+	is(px('b', 'paddingLeft'), '5px', 'the inner one');
+	is(px('s2', 'width'), '300px', 'the parent');
+	is(px('o', 'marginLeft'), '3px', 'an attribute, after one no rule asks of');
+	is(px('a', 'marginLeft'), '0px', 'a box it is not in');
+	setTimeout(function () {
+		/* and back, with one beside it that asks of the next */
+		$('s2').innerHTML = '';
+		var l = document.createElement('u');
+		l.className = 'late';
+		$('i').after(l);
+		add($('s'), 20);
+		$('p').removeAttribute('data-on');
+		document.body.offsetWidth;
+		is(px('s2', 'width'), $('b').clientWidth - 5 + 'px', 'no longer');
+		is(px('s', 'width'), '300px', 'the other parent');
+		is(px('i', 'color'), 'rgb(1, 2, 3)', 'the one before it');
+		is(px('o', 'marginLeft'), '0px', 'the attribute taken away');
+		l.remove();
+		document.body.offsetWidth;
+		is(px('i', 'color'), 'rgb(0, 0, 0)', 'in a batch of its own');
+		is(px('b', 'paddingLeft'), '0px', 'all gone');
+		console.log(fails ? 'FAIL ' + fails + ' styles' : 'PASS each :has() after a batch');
+	}, 50);
+}, 100);
+</script></body></html>

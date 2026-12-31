@@ -1,0 +1,214 @@
+diff --git a/content/handlers/css/select.c b/content/handlers/css/select.c
+index f284058..69f50de 100644
+--- a/content/handlers/css/select.c
++++ b/content/handlers/css/select.c
+@@ -36,6 +36,7 @@
+ 
+ #include "css/internal.h"
+ #include "css/hints.h"
++#include "javascript/js.h"
+ #include "css/select.h"
+ #include "html/motion.h"
+ #include "html/private.h"
+@@ -112,6 +113,8 @@ static css_error node_is_checked(void *pw, void *node, bool *match);
+ static css_error node_is_target(void *pw, void *node, bool *match);
+ static css_error node_is_pseudo(void *pw, void *node, lwc_string *name,
+ 		lwc_string *arg, bool *match);
++static css_error node_is_plain(void *pw, void *node, bool *plain,
++		uint32_t *voice);
+ static css_error node_animation_time(void *pw, void *node,
+ 		css_pseudo_element pseudo, lwc_string *name,
+ 		const css_animation_timing *timing, float *elapsed);
+@@ -176,6 +179,7 @@ static css_select_handler selection_handler = {
+ 	next_sibling_node,
+ 	node_attribute_hashes,
+ 	node_is_pseudo,
++	node_is_plain,
+ 	node_animation_time,
+ 	node_effects,
+ 	node_container_size,
+@@ -410,6 +414,16 @@ css_select_results *nscss_get_style(nscss_select_ctx *ctx, dom_node *n,
+ 	css_select_ctx_set_clock(ctx->ctx, nsoption_bool(css_animations), 0);
+ 	/* libcss times its phases with our clock (VitaSurf) */
+ 	css_select_clock_us = vitasurf_clock_us;
++	/* and takes a style from an element under another parent only while
++	 * neither has changed */
++	{
++		static uint32_t changes;
++		uint32_t now = js_dom_changes();
++
++		if (now != changes)
++			css_select_share_forget();
++		changes = now;
++	}
+ 	/* the languages node_is_lang found hold for this selection alone */
+ 	lang_epoch++;
+ 	/* and so does the slot node_slot found */
+@@ -2741,6 +2755,7 @@ bool nscss_set_dynamic(enum nscss_dynamic which, dom_node *node,
+ 		focus_visible = visible;
+ 	if (node == nscss_dynamic_node(which))
+ 		return false;
++	css_select_share_forget();
+ 
+ 	for (i = 0; i < dynamic[which].n; i++)
+ 		dom_node_unref(dynamic[which].chain[i]);
+@@ -3767,6 +3782,67 @@ static bool pseudo_named(lwc_string *name, const char *want)
+  * parsePseudoKnown in libcss's parse/language.c for the list; what is
+  * not answered here does not match.
+  */
++/** The most languages and directions told apart, on any one page. */
++#define VOICES_MAX 64
++
++/**
++ * Whether an element is in no state, and a number for the language and the
++ * direction it gives (VitaSurf; css/select.h of libcss).
++ */
++static css_error node_is_plain(void *pw, void *node, bool *plain,
++		uint32_t *voice)
++{
++	static const char *const names[] = { "lang", "xml:lang", "dir" };
++	static dom_string *attrs[3];
++	/* each a text, kept for good: a few hundred bytes at the most */
++	static char *voices[VOICES_MAX];
++	char said[64];
++	size_t len = 0;
++	unsigned which, i;
++
++	(void) pw;
++	*plain = false;
++	*voice = 0;
++	for (which = 0; which < NSCSS_DYNAMIC_COUNT; which++)
++		for (i = 0; i < dynamic[which].n; i++)
++			if (dynamic[which].chain[i] == node)
++				return CSS_OK;
++	for (i = 0; i < 3; i++) {
++		dom_string *value = NULL;
++
++		if (attrs[i] == NULL && dom_string_create_interned(
++				(const uint8_t *) names[i], strlen(names[i]),
++				&attrs[i]) != DOM_NO_ERR)
++			return CSS_OK;
++		if (dom_element_get_attribute((dom_element *) node, attrs[i],
++				&value) != DOM_NO_ERR)
++			return CSS_OK;
++		if (value == NULL)
++			continue;
++		if (len + dom_string_byte_length(value) + 3 > sizeof(said)) {
++			dom_string_unref(value);
++			return CSS_OK;
++		}
++		len += snprintf(said + len, sizeof(said) - len, "%u%s ", i,
++				dom_string_data(value));
++		if (i == 2 && strcasecmp(dom_string_data(value), "ltr") != 0 &&
++				strcasecmp(dom_string_data(value), "rtl") != 0)
++			*voice = CSS_VOICE_AUTO;
++		dom_string_unref(value);
++	}
++	if (len > 0) {
++		for (i = 0; i < VOICES_MAX && voices[i] != NULL &&
++				strcmp(voices[i], said) != 0; i++)
++			;
++		if (i == VOICES_MAX || (voices[i] == NULL &&
++				(voices[i] = strdup(said)) == NULL))
++			return CSS_OK;
++		*voice |= i + 1;
++	}
++	*plain = true;
++	return CSS_OK;
++}
++
+ static css_error node_is_pseudo(void *pw, void *node, lwc_string *name,
+ 		lwc_string *arg, bool *match)
+ {
+diff --git a/content/handlers/html/html.c b/content/handlers/html/html.c
+index 9a034d1..f43502c 100644
+--- a/content/handlers/html/html.c
++++ b/content/handlers/html/html.c
+@@ -10026,6 +10026,34 @@ static void html_reach_change_free(struct html_reach_change *rc)
+ 	rc->n_classes = 0;
+ }
+ 
++/* exported interface documented in html/private.h */
++bool html_changes_stay_inside(html_content *c,
++		const struct html_attr_change *changes, unsigned n)
++{
++	unsigned i;
++	bool inside = true;
++
++	for (i = 0; i < n && inside; i++) {
++		const struct html_attr_change *ch = &changes[i];
++		struct html_reach_change rc;
++		dom_string *now = NULL;
++
++		if (ch->name == NULL)
++			return false;
++		if (dom_element_get_attribute(ch->node, ch->name, &now) !=
++				DOM_NO_ERR)
++			now = NULL;
++		html_reach_change_make(&rc, ch, now);
++		inside = !html_reach_hit(c, CSS_REACH_HAS, &rc) &&
++			!html_reach_hit(c, CSS_REACH_SIBLINGS, &rc) &&
++			!html_reach_hit(c, CSS_REACH_SIBLINGS_DEEP, &rc);
++		html_reach_change_free(&rc);
++		if (now != NULL)
++			dom_string_unref(now);
++	}
++	return inside;
++}
++
+ /**
+  * The elements a batch of attribute changes will restyle at least, up
+  * to budget + 1 (VitaSurf): each change's element, and its subtree when
+diff --git a/content/handlers/html/private.h b/content/handlers/html/private.h
+index bc122e3..d314c3a 100644
+--- a/content/handlers/html/private.h
++++ b/content/handlers/html/private.h
+@@ -1005,6 +1005,15 @@ struct html_attr_change {
+ 	bool quiet;
+ };
+ 
++/**
++ * Whether changes yet to be put on the boxes leave the style of every element
++ * as it is but for the elements they are of and what is under those
++ * (VitaSurf): attributes alone, which no rule asks about for what is beside
++ * an element or around it.
++ */
++bool html_changes_stay_inside(html_content *c,
++		const struct html_attr_change *changes, unsigned n);
++
+ /**
+  * How many elements a restyle in place may select again for one batch
+  * (VitaSurf): as many as the page has, at least 3000 and at most 6000.
+diff --git a/content/handlers/javascript/js.h b/content/handlers/javascript/js.h
+index 36d5023..601652b 100644
+--- a/content/handlers/javascript/js.h
++++ b/content/handlers/javascript/js.h
+@@ -312,6 +312,12 @@ void js_activate(jsthread *thread, struct dom_node *target, int x, int y);
+  */
+ bool js_fragment_navigated(jsthread *thread, const char *href, bool replace);
+ 
++/**
++ * A number that is another once a script has changed any document, its
++ * nodes, their attributes or their places (VitaSurf).
++ */
++uint32_t js_dom_changes(void);
++
+ /**
+  * A link the user followed is to move the document (VitaSurf): a page with
+  * the Navigation API's listeners may take it over or refuse it.
+diff --git a/content/handlers/javascript/none/none.c b/content/handlers/javascript/none/none.c
+index 95f8b0c..1b892b8 100644
+--- a/content/handlers/javascript/none/none.c
++++ b/content/handlers/javascript/none/none.c
+@@ -140,6 +140,11 @@ bool js_fragment_navigated(jsthread *thread, const char *href, bool replace)
+ 	return false;
+ }
+ 
++uint32_t js_dom_changes(void)
++{
++	return 0;
++}
++
+ bool js_navigating(jsthread *thread, const char *href, struct dom_node *node)
+ {
+ 	return false;

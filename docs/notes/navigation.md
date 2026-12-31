@@ -164,3 +164,9 @@ The window of a frame that has left its page is freed when the page is next laid
 The browser's own questions (`about:query/auth`, `ssl`, `timeout` and `fetcherror`) are given no script realm (`html_is_query` in `html.c`, patch 1083): their forms' answers go to `browser_window__navigate_internal` as NetSurf submits them. Through script, as any page's form goes since the user's submissions do, a POST to about: has no body by the HTML standard, so "Try again" opened the question again, and a login's or a certificate's answer went the same way (not tried apart). `tests/navigation/try-again-test.sh`.
 
 `history.pushState` and `replaceState` take only an address of the document's own origin, as the HTML standard has it, and throw a SecurityError for any other (`resolve` in the history part of `prelude.js`); `browser_window_set_script_url` is not reached with one either (`win_vita_script_url`). Any address had been taken, and shown as the page's: a page could look to be another site. A file's page may change its query alone. The state is a structured clone, where it had been through JSON. `tests/navigation/state-test.sh`.
+
+## The target of a fragment
+
+`:target` is the element the page's address names by id or as an anchor, shown or not (`aimAt` in `prelude.js`, `__vitaSetTarget`): the page's own moves, a followed link and history set it, `pushState` and `replaceState` leave it. Before any of those it is what the window's address names (`html_fragment_target`). It had been found among the boxes, so a dialog or tab without script, `display: none` until it is the target, never opened, and a move by script had not told the sheets (`tests/dom/css-target.html`). `location.hash` of an address that ends in `#` is empty.
+
+There is one target for all pages (`dynamic[]` in `css/select.c`), so a frame's takes the place of its parent's.

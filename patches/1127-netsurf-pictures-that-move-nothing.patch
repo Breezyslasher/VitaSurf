@@ -1,0 +1,197 @@
+diff --git a/content/handlers/html/html.h b/content/handlers/html/html.h
+index f8a91d2..413752c 100644
+--- a/content/handlers/html/html.h
++++ b/content/handlers/html/html.h
+@@ -171,6 +171,15 @@ struct content_html_object {
+ 	 * given its element: its load waits for that (VitaSurf,
+ 	 * html_object_box_has_node) */
+ 	bool img_pending;
++	/** the size its picture had when it last came, and whether that has
++	 * changed since the page was last laid out for it (VitaSurf) */
++	int came_width, came_height;
++	bool came;
++	bool resized;
++	/** how many times the page had been laid out when it last let its
++	 * picture go for another */
++	unsigned int without_since;
++	bool without;
+ 	/** an <img loading=lazy> not asked for yet: what it will ask
+ 	 * for once it is near the viewport (VitaSurf) */
+ 	struct nsurl *lazy_url;
+diff --git a/content/handlers/html/layout.c b/content/handlers/html/layout.c
+index aeef186..302a0b6 100644
+--- a/content/handlers/html/layout.c
++++ b/content/handlers/html/layout.c
+@@ -84,7 +84,6 @@
+ #include "utils/utf8.h"
+ 
+ /* see layout_item_memo_hit (VitaSurf) */
+-static uint32_t layout_pass;
+ static bool layout_running;
+ static bool layout_memo_hit(struct box *b, const int in[7]);
+ static bool layout_memo_stands(const struct box *b, uint32_t pass, bool *cross);
+@@ -9389,7 +9388,7 @@ bool layout_flex_given_main;
+  * as that layout left them. layout_pass moves at each layout, whole or partial,
+  * and the memo of any other pass counts for nothing.
+  */
+-static uint32_t layout_pass = 1;
++uint32_t layout_pass = 1;
+ static int layout_memo_mode = -1;	/* -1 unread, 0 off, 1 on */
+ 
+ /*
+diff --git a/content/handlers/html/layout.h b/content/handlers/html/layout.h
+index c25a3c1..b4adb5e 100644
+--- a/content/handlers/html/layout.h
++++ b/content/handlers/html/layout.h
+@@ -162,4 +162,7 @@ void layout_transform_offset(const css_unit_ctx *unit_len_ctx,
+ unsigned layout_control_parts(const css_unit_ctx *unit_len_ctx,
+ 		struct box *box, int inner[4], int outer[4]);
+ 
++/** The number of the layout being done, or last done (VitaSurf). */
++extern uint32_t layout_pass;
++
+ #endif
+diff --git a/content/handlers/html/object.c b/content/handlers/html/object.c
+index 335559b..0b3ad03 100644
+--- a/content/handlers/html/object.c
++++ b/content/handlers/html/object.c
+@@ -713,6 +713,30 @@ bool html_loose_images_run(html_content *c, bool laid_out)
+ 	return wait;
+ }
+ 
++/**
++ * Whether a picture that has come can change the page's layout (VitaSurf):
++ * its box has not a size of its own, and the picture is not of the size the
++ * one before it was. An animated <svg> has a new one each frame.
++ */
++static bool html_object_lays_out(struct content_html_object *o,
++		hlcache_handle *object)
++{
++	int w = content_get_width(object), h = content_get_height(object);
++
++	/* a layout meanwhile had the box with no picture */
++	if (!o->came || (o->without && o->without_since != layout_pass) ||
++			w != o->came_width || h != o->came_height) {
++		o->came = true;
++		o->came_width = w;
++		o->came_height = h;
++		o->resized = true;
++	}
++	o->without = false;
++	return o->resized && ((o->box->flags & REPLACE_DIM) == 0 ||
++			(!o->background && !o->mask &&
++			 object_is_poster(o->box)));
++}
++
+ /**
+  * Callback for hlcache_handle_retrieve() for objects with a box.
+  */
+@@ -725,6 +749,7 @@ html_object_callback(hlcache_handle *object,
+ 	html_content *c = (html_content *) o->parent;
+ 	int x, y;
+ 	struct box *box;
++	bool lays_out = false;
+ 
+ 	box = o->box;
+ 
+@@ -799,10 +824,8 @@ html_object_callback(hlcache_handle *object,
+ 			 * exactly that to redraw rather than reformat.
+ 			 */
+ 			vitasurf_object_ready++;
+-			if (c->layout != NULL &&
+-					((box->flags & REPLACE_DIM) == 0 ||
+-					 (!o->background && !o->mask &&
+-					  object_is_poster(box))) &&
++			if (html_object_lays_out(o, object) &&
++					c->layout != NULL &&
+ 					(c->base.status == CONTENT_STATUS_READY ||
+ 					c->base.status == CONTENT_STATUS_DONE) &&
+ 					c->object_reformat_pending == false) {
+@@ -824,9 +847,10 @@ html_object_callback(hlcache_handle *object,
+ 
+ 		html_object_done(box, object, o->background, o->mask);
+ 		html_object_img_event(c, o, object, true);
++		lays_out = html_object_lays_out(o, object);
++		o->resized = false;
+ 
+-		if (c->base.status != CONTENT_STATUS_LOADING &&
+-				box->flags & REPLACE_DIM) {
++		if (c->base.status != CONTENT_STATUS_LOADING && !lays_out) {
+ 			union content_msg_data data;
+ 
+ 			if (c->had_initial_layout == false ||
+@@ -865,6 +889,7 @@ html_object_callback(hlcache_handle *object,
+ 		hlcache_handle_release(object);
+ 
+ 		o->content = NULL;
++		o->came = false;
+ 
+ 		c->base.active--;
+ 		NSLOG(netsurf, INFO, "%d fetches active", c->base.active);
+@@ -1164,9 +1189,22 @@ html_object_callback(hlcache_handle *object,
+ 	    (event->type == CONTENT_MSG_LOADING ||
+ 	     event->type == CONTENT_MSG_DONE ||
+ 	     event->type == CONTENT_MSG_ERROR)) {
+-		/* all objects have arrived */
+-		content__reformat(&c->base, false, c->base.available_width,
+-				c->base.available_height);
++		/* all objects have arrived; laid out if one of them can have
++		 * changed that since it last was (VitaSurf). A page whose
++		 * load waits for a frame comes here for each picture: CNN's
++		 * spinner had the whole page laid out for every frame of it,
++		 * a fifth of what the page did */
++		if (lays_out || c->object_reformat_pending ||
++				!nsoption_bool(incremental_reflow)) {
++			if (c->object_reformat_pending) {
++				guit->misc->schedule(-1, html_object_reformat,
++						c);
++				c->object_reformat_pending = false;
++			}
++			content__reformat(&c->base, false,
++					c->base.available_width,
++					c->base.available_height);
++		}
+ 		/* the window's load first, from a task (VitaSurf) */
+ 		if (!html_load_waits(c)) {
+ 			html_report_scripts(c);
+@@ -1174,8 +1212,7 @@ html_object_callback(hlcache_handle *object,
+ 		}
+ 	} else if (nsoption_bool(incremental_reflow) &&
+ 		   event->type == CONTENT_MSG_DONE &&
+-		   box != NULL &&
+-		   (!(box->flags & REPLACE_DIM) || object_is_poster(box)) &&
++		   box != NULL && lays_out &&
+ 		   (c->base.status == CONTENT_STATUS_READY ||
+ 		    c->base.status == CONTENT_STATUS_DONE)) {
+ 		/* 1) the configuration option to reflow pages while
+@@ -1252,6 +1289,8 @@ static bool html_replace_object(struct content_html_object *object, nsurl *url)
+ 		object->content = NULL;
+ 
+ 		object->box->object = NULL;
++		object->without = true;
++		object->without_since = layout_pass;
+ 	}
+ 
+ 	/* initialise fetch */
+@@ -1266,7 +1305,11 @@ static bool html_replace_object(struct content_html_object *object, nsurl *url)
+ 		page->base.active++;
+ 		NSLOG(netsurf, INFO, "%d fetches active", c->base.active);
+ 
+-		page->base.status = CONTENT_STATUS_READY;
++		/* a loaded page does not load again for what it draws itself
++		 * (VitaSurf): each frame of an animated <svg> had it laid out
++		 * whole and told it was done */
++		if (c->own_picture == NULL || c->own_picture != url)
++			page->base.status = CONTENT_STATUS_READY;
+ 	}
+ 
+ 	return true;
+@@ -2061,6 +2104,8 @@ int html_object_set_src(html_content *c, struct box *box, nsurl *url)
+ 		o->content = NULL;
+ 		box->object = NULL;
+ 	}
++	/* laid out for whatever size it has */
++	o->came = false;
+ 
+ 	if (o->permitted_types == CONTENT_IMAGE) {
+ 		hlcache_handle *whole = html_object_available(c, url);

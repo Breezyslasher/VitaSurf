@@ -1,0 +1,69 @@
+<!doctype html><title>What a change of a variable reaches</title>
+<!-- When nothing an element hands to its children changes but variables, only
+     those that read one of them, or declare it, are selected again, and the
+     rest hand on the new ones as they are; and when what changes is not
+     inherited at all, only a child that takes it by 'inherit' is (VitaSurf).
+     variables-change-test.sh counts them; here is what each must be, as in
+     Chrome. -->
+<style>
+.reads { color: var(--one, rgb(9, 9, 9)); }
+.through { --two: var(--one); }
+.through .leaf { background-color: var(--two); }
+.keeps { --one: rgb(1, 1, 1); }
+.fall { color: var(--none, var(--one)); }
+.own { --three: 3px; }
+.own .leaf { padding-left: var(--three); }
+.before::before { content: "q"; color: var(--one); }
+.before-own::before { content: "q"; --four: rgb(4, 4, 4); color: var(--four); }
+.takes { opacity: inherit; border-left: inherit; }
+.half { opacity: .5; border-left: 3px solid rgb(7, 7, 7); }
+.under { text-underline-offset: 4px; }
+@container style(--one: rgb(8, 8, 8)) { .asked { color: rgb(80, 80, 80); } }
+</style>
+<div id="root">
+<p class="reads" id="reads">reads</p>
+<div class="through"><div><p class="leaf" id="leaf">leaf</p></div></div>
+<div class="keeps"><p class="reads" id="kept">kept</p></div>
+<p class="fall" id="fall">fall</p>
+<div class="own"><p class="leaf" id="own">own</p><p class="reads" id="ownreads">own reads</p></div>
+<p class="before" id="before">before</p>
+<p class="before-own" id="beforeown">before own</p>
+<p class="asked" id="asked">asked</p>
+<div style="display: contents" id="contents"><p class="reads" id="incontents">in contents</p></div>
+<div style="display: none"><p class="reads" id="hidden">hidden</p></div>
+<div id="outer"><p class="takes" id="takes">takes</p><p id="plain">plain <u id="deep">deep</u></p></div>
+<svg width="20" height="12"><rect width="20" height="12" fill="var(--one)"/></svg>
+</div>
+<script>
+function $(i) { return document.getElementById(i); }
+function ok(name, got, want) { console.log((got === want ? 'PASS ' : 'FAIL ') + name + (got === want ? '' : ': ' + got + ', not ' + want)); }
+function cs(i, p, e) { return getComputedStyle($(i), e)[p]; }
+function all(when, one) {
+	var none = one === '';
+	ok(when + ', read', cs('reads', 'color'), none ? 'rgb(9, 9, 9)' : one);
+	ok(when + ', read through another', cs('leaf', 'backgroundColor'), none ? 'rgba(0, 0, 0, 0)' : one);
+	ok(when + ', declared nearer', cs('kept', 'color'), 'rgb(1, 1, 1)');
+	ok(when + ', read by a fallback', cs('fall', 'color'), none ? 'rgb(0, 0, 0)' : one);
+	ok(when + ', under one with others', cs('ownreads', 'color'), none ? 'rgb(9, 9, 9)' : one);
+	ok(when + ', others kept', cs('own', 'paddingLeft'), '3px');
+	ok(when + ', by a ::before', cs('before', 'color', '::before'), none ? 'rgb(0, 0, 0)' : one);
+	ok(when + ', a ::before with its own', cs('beforeown', 'color', '::before'), 'rgb(4, 4, 4)');
+	ok(when + ', asked by style()', cs('asked', 'color'), one === 'rgb(8, 8, 8)' ? 'rgb(80, 80, 80)' : 'rgb(0, 0, 0)');
+	ok(when + ', in display: contents', cs('incontents', 'color'), none ? 'rgb(9, 9, 9)' : one);
+	ok(when + ', where nothing is drawn', cs('hidden', 'color'), none ? 'rgb(9, 9, 9)' : one);
+	['reads', 'plain', 'own', 'deep', 'beforeown', 'contents'].forEach(function (i) {
+		ok(when + ', handed on to ' + i, getComputedStyle($(i)).getPropertyValue('--one').trim(), one);
+	});
+}
+var html = document.documentElement, sheet;
+var steps = [
+	function () { all('with none', ''); sheet = document.createElement('style'); sheet.textContent = ':root { --one: rgb(2, 2, 2); }'; document.head.appendChild(sheet); },
+	function () { all('from a sheet', 'rgb(2, 2, 2)'); html.style.setProperty('--one', 'rgb(8, 8, 8)'); },
+	function () { all('from the root itself', 'rgb(8, 8, 8)'); html.style.setProperty('--other', '1px'); },
+	function () { all('with another beside it', 'rgb(8, 8, 8)'); html.removeAttribute('style'); sheet.remove(); },
+	function () { all('taken away', ''); $('outer').className = 'half'; },
+	function () { ok('a child that takes what is not inherited', cs('takes', 'opacity') + ' ' + cs('takes', 'borderLeftWidth'), '0.5 3px'); ok('and one that does not', cs('plain', 'opacity') + ' ' + cs('plain', 'borderLeftWidth'), '1 0px'); $('outer').className = 'under'; },
+	function () { ok('an offset is inherited', cs('deep', 'textUnderlineOffset'), '4px'); ok('and what was taken is given back', cs('takes', 'opacity'), '1'); }
+];
+addEventListener('load', function () { steps.forEach(function (f, i) { setTimeout(f, 200 + i * 200); }); });
+</script>

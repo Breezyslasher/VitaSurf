@@ -1,0 +1,71 @@
+<!doctype html><html lang="en"><title>Styles shared between like elements</title>
+<!-- An element takes the style worked out for one like it under another
+     parent, when both have the same name, classes and names of attributes and
+     so has all that is around them (VitaSurf, libcss's css_cousin). Each card
+     below differs from the first in one thing a rule asks about, and the
+     style of what is in it with that; the answers are Chrome's. -->
+<style>
+.card { display: block; }
+.in { color: rgb(0, 0, 1); }
+[data-k="b"] .in { color: rgb(0, 0, 2); }
+.card:nth-child(4) .in { color: rgb(0, 0, 4); }
+.lone + .card .in { color: rgb(0, 0, 6); }
+.card:has(.flag) .in { color: rgb(0, 0, 7); }
+:lang(fr) .in { color: rgb(0, 0, 8); }
+:dir(rtl) .in { color: rgb(0, 0, 9); }
+.card:focus-within .in { color: rgb(0, 0, 10); }
+.mid:first-child .in { color: rgb(0, 0, 11); }
+.in[title="x"] { color: rgb(0, 0, 12); }
+.v { background-color: var(--bg, rgb(1, 1, 1)); }
+.in:empty { color: rgb(0, 0, 13); }
+.card:not([data-k]) .late:last-child { color: rgb(0, 0, 14); }
+#ident .in { color: rgb(0, 0, 15); }
+:checked ~ .mid .in { color: rgb(0, 0, 16); }
+</style>
+<div id="root"></div>
+<script>
+function card(attrs, first, inner) {
+	return '<div class="card" ' + attrs + '>' + first + '<div class="mid"><p class="in v">t</p>' + (inner || '') + '</div></div>';
+}
+var p = '<i></i>', html =
+	card('data-k="a"', p) + card('data-k="b"', p) + card('data-k="a"', p) + card('data-k="a"', p) +	// 0 to 3
+	'<b class="lone"></b>' + card('data-k="a"', p) + card('data-k="a"', p, '<u class="flag"></u>') +	// 4, 5
+	card('data-k="a" lang="fr"', p) + card('data-k="a" lang="de"', p) + card('data-k="a" dir="rtl"', p) +	// 6 to 8
+	card('data-k="a"', '<input>') + card('data-k="a"', '') + card('data-k="a" style="--bg: rgb(2, 2, 2)"', p) +	// 9 to 11
+	card('data-k="a" style="--bg: rgb(3, 3, 3)"', p) + card('data-k="a" id="ident"', p) +	// 12, 13
+	card('data-k="a"', '<input type="checkbox" checked>') + card('data-k="a"', p);	// 14, 15
+function ok(name, got, want) { console.log((got === want ? 'PASS ' : 'FAIL ') + name + (got === want ? '' : ': ' + got + ', not ' + want)); }
+function all() {
+	return [].map.call(document.querySelectorAll('.card'), function (c) {
+		var s = getComputedStyle(c.querySelector('.in')), n = /, (\d+)\)$/;
+		return n.exec(s.color)[1] + '/' + n.exec(s.backgroundColor)[1];
+	}).join(' ');
+}
+var root = document.getElementById('root'), many = '';
+for (var i = 0; i < 40; i++) many += card('data-k="a"', p);
+root.innerHTML = html;
+addEventListener('load', function () {
+	setTimeout(function () {
+		document.querySelectorAll('.card')[9].querySelector('input').focus();
+		setTimeout(function () {
+			ok('each as its own card has it', all(), '1/1 2/1 1/1 4/1 6/1 7/1 8/1 1/1 9/1 10/1 11/1 1/2 1/3 15/1 16/1 1/1');
+			var c = document.querySelectorAll('.card');
+			c[0].setAttribute('data-k', 'b');
+			c[2].querySelector('.in').title = 'x';
+			c[15].querySelector('.in').textContent = '';
+			c[1].removeAttribute('data-k');
+			c[1].querySelector('.mid').insertAdjacentHTML('beforeend', '<s class="late">l</s>');
+			c[7].querySelector('.mid').insertAdjacentHTML('beforeend', '<s class="late">l</s>');
+			setTimeout(function () {
+				ok('and after some change', all(), '2/1 1/1 12/1 4/1 6/1 7/1 8/1 1/1 9/1 10/1 11/1 1/2 1/3 15/1 16/1 13/1');
+				ok('what comes late', [].map.call(document.querySelectorAll('.late'), function (e) { return getComputedStyle(e).color; }).join(' '), 'rgb(0, 0, 14) rgb(0, 0, 0)');
+				root.innerHTML = many;
+				setTimeout(function () {
+					ok('many alike', all().replace(/1\/1/g, '').trim(), '4/1');
+					console.log('style-sharing: done');
+				}, 200);
+			}, 200);
+		}, 200);
+	}, 200);
+});
+</script></html>

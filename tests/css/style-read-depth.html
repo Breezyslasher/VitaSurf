@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>What a style read costs deep in a page</title>
+<style id="s"></style></head><body>
+<div id="low"></div><div id="deep"></div>
+<script>
+/* A style read after one is written selects what changed. It had selected
+ * every element above it too, so a read cost as much as the page was deep:
+ * the time is held against that of the same reads near the top. More than 64
+ * deep, it gave what the style had been. */
+var css = '', i;
+for (i = 0; i < 400; i++)
+	css += '.a' + i % 20 + ' .b' + i % 7 + ' > div, div.c' + i % 9 +
+			':not(.z' + i + ') { margin-left: ' + i % 3 + 'px }\n';
+document.getElementById('s').textContent = css;
+function build(at, n) {
+	for (var i = 0; i < n; i++) {
+		var d = document.createElement('div');
+		d.className = 'a' + i % 20 + ' b' + i % 7 + ' c' + i % 9;
+		at.appendChild(d);
+		at = d;
+	}
+	return at;
+}
+var low = build(document.getElementById('low'), 1);
+var deep = build(document.getElementById('deep'), 100);
+document.body.offsetWidth;
+var wrong = 0;
+function run(e) {
+	var best = 1e9;
+	for (var k = 0; k < 5; k++) {
+		var t = performance.now();
+		for (var i = 0; i < 60; i++) {
+			e.style.paddingTop = i % 7 + 1 + 'px';
+			if (getComputedStyle(e).paddingTop !== i % 7 + 1 + 'px')
+				wrong++;
+		}
+		best = Math.min(best, performance.now() - t);
+	}
+	return best;
+}
+setTimeout(function () {
+	var a = run(low), b = run(deep);
+	console.log((wrong ? 'FAIL' : 'PASS') + ' ' + wrong + ' reads gave the style before');
+	console.log((b < 6 * a ? 'PASS' : 'FAIL') + ' reads deep in the page: ' +
+			b.toFixed(1) + ' ms for ' + a.toFixed(1) + ' near its top');
+}, 100);
+</script></body></html>

@@ -34,6 +34,16 @@ typedef void (*vita_picker_done)(void *pw, char *const *paths, int n);
 bool vita_picker_open(const char *accept, bool multiple,
 		      vita_picker_done done, void *pw);
 
+/**
+ * List the console's folders for the user to look through, from the one last
+ * looked at or, the first time, the top. vita_picker_choose then gives
+ * VITA_PICKER_DONE for a file, which vita_picker_file names.
+ */
+void vita_picker_browse(void);
+
+/** The file just chosen, whole; false when there is none. */
+bool vita_picker_file(char *buf, size_t len);
+
 /** A file's content type by its name's end, or "" for one not known. */
 const char *vita_picker_type(const char *name);
 
@@ -64,7 +74,7 @@ enum vita_picker_result vita_picker_choose(int i);
 /** Go to the folder this one is in; false at the top. */
 bool vita_picker_up(void);
 
-/** The list has been taken away: tell whoever asked. */
+/** The list has been taken away: tell whoever asked, if anyone did. */
 void vita_picker_finish(bool ok);
 
 #endif

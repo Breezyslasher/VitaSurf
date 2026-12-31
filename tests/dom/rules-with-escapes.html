@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Rules whose selectors have escapes</title>
+<style id="s">
+/* it's */ .before\:content-\[\'\'\]:before { content: ''; color: red }
+.x { color: rgb(1, 2, 3) }
+.w-\[\{\;\}\] { width: 7px; }
+@media all { .q-\"\{ { width: 8px } /* " */ .y { width: 9px } }
+.z\/2 { width: 10px; --v: \}\;\"; height: 3px }
+.last { width: 11px }
+</style></head>
+<body><p id="p" class="x" title="t">p</p><p id="y" class="last">y</p>
+<script>
+/* What a backslash comes before is of the name, and starts no string and no
+ * block. The quotes of a class like Tailwind's content-[''] had left a sheet
+ * without any rules, and one put in it by a script went nowhere. */
+var fails = 0, s = document.getElementById('s').sheet;
+function is(got, want, what) {
+	if (String(got) === want) return;
+	fails++;
+	console.log('FAIL ' + what + ': ' + JSON.stringify(got) + ', not ' + JSON.stringify(want));
+}
+is(s.cssRules.length, '6', 'how many');
+is([0, 1, 2, 4, 5].map(function (i) { return s.cssRules[i].selectorText; }).join(' '),
+	".before\\:content-\\[\\'\\'\\]::before .x .w-\\[\\{\\;\\}\\] .z\\/2 .last", 'their selectors');
+is(s.cssRules[3].cssRules.length + ' ' + s.cssRules[3].cssRules[1].cssText, '2 .y { width: 9px; }', 'in a block');
+is(s.cssRules[4].style.height + s.cssRules[4].style.width, '3px10px', 'after an escape in a value');
+s.insertRule('p { margin-left: 4px }', s.cssRules.length);
+is(getComputedStyle(document.getElementById('p')).marginLeft, '4px', 'one put in');
+is(getComputedStyle(document.getElementById('p')).color, 'rgb(1, 2, 3)', 'those there still');
+is(getComputedStyle(document.getElementById('y')).width, '11px', 'the last too');
+console.log(fails ? 'FAIL ' + fails + ' rules' : 'PASS rules with escapes');
+</script></body></html>

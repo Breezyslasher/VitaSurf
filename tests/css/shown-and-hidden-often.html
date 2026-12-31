@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Things hidden and shown many times</title>
+<style>
+.w { counter-increment: row }
+.h .x { display: none }
+.n .x { display: block }
+.n .c::before { content: counter(row) }
+.f { float: left; width: 20px; height: 5px }
+.p { position: relative } .p u { position: absolute; left: 3px }
+</style></head><body><div id="r"></div>
+<script>
+/* The boxes of what is hidden go. They were left until the page was built
+ * again, and that was done after a few hundred, whatever they came to. */
+var h = '', i, fails = 0;
+var pic = 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="9" height="9"><path d="M0 0h9v9z"/></svg>');
+for (i = 0; i < 100; i++)
+	h += '<div class="w n"><button class="x">' + (i % 3 ? 'more' : '<svg width="9" height="9"><path d="M0 0h9v9z"/></svg>') +
+		'</button><p class="p">row ' + i + ' <b class="x">bold <u>under</u></b><i class="x c f"></i></p>' +
+		(i % 10 ? '' : '<img class="x" alt="" src="' + pic + '">') + '</div>';
+var r = document.getElementById('r');
+r.innerHTML = h;
+function shape() {
+	return Array.from(r.querySelectorAll('.x, p')).map(function (e) {
+		var b = e.getBoundingClientRect();
+		return [b.left, b.top, b.width, b.height].map(Math.round).join(',');
+	}).join(' ') + ' ' + document.documentElement.scrollHeight;
+}
+function is(what, ok) { if (!ok) { fails++; console.log('FAIL ' + what); } }
+onload = function () {
+	var w = Array.from(r.children), n = 0, was, out, loads = 0;
+	/* one shown while its picture is on the way still has its load told */
+	var late = document.createElement('div');
+	late.innerHTML = '<img src="' + pic + '%20" alt="">';
+	late.firstChild.onload = function () { loads++; };
+	r.appendChild(late);
+	r.offsetHeight;
+	late.style.display = 'none';
+	r.offsetHeight;
+	setTimeout(function again() {
+		w.forEach(function (e) { e.className = n % 2 ? 'w n' : 'w h'; });
+		var s = shape();
+		is('a picture\'s size ' + n, r.querySelector('img').offsetWidth === (n % 2 ? 9 : 0));
+		if (n % 2) { was = was || s; is('shown again ' + n, s === was); }
+		else { out = out || s; is('hidden again ' + n, s === out); }
+		/* a change inside one, while others are out */
+		var t = w[n * 4].querySelector('p').firstChild;
+		var had = t.data;
+		t.data = 'x' + had;
+		r.offsetHeight;
+		t.data = had;
+		if (++n < 24) return setTimeout(again, 0);
+		is('the hidden picture\'s load, ' + loads, loads === 1);
+		console.log(fails ? 'FAIL ' + fails + ' in all' : 'PASS hidden and shown 24 times');
+	}, 50);
+};
+</script></body></html>

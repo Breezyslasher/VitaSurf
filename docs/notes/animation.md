@@ -21,6 +21,8 @@ libcss works out values, NetSurf keeps time, and the prelude has the interfaces.
 
 `html_animation_tick` (`html.c`) selects what is moving again, at most `css_animation_fps` a second. How long a frame took, its drawing with it, says how long the next waits: half the time for a page that has loaded, an eighth for one that is loading. What is out of view has a frame a second. A change that inherits nothing does not select an element's children (`css_computed_style_same_inherited`), so a page that fades in is one selection a frame. The log's "anim:" lines have the rates.
 
+A frame waits while the page has no selection context, which boxes laid out for a script's reading during the parse do not (patch 1124). Each frame had failed to select its first element and had the page built again: 12 to 14 times in cnn.com's load (`tests/css/animation-while-parsing-test.sh`). A part of a graphic is in view where the graphic is, having no box of its own.
+
 The Animations setting (`css_animations`) turns the drawing off: each shows where it comes to rest, its events come on time, and pages are told `prefers-reduced-motion: reduce`. There was a second VPK for this while it was tried.
 
 ## Not done
@@ -34,3 +36,5 @@ The Animations setting (`css_animations`) turns the drawing off: each shows wher
 ### `display` in keyframes (patches 0958, 0959)
 
 An element that an animation of its own hides goes on with it and is shown again by it: its frames had stopped with its box (`html_motion_animates`), and zendesk.com's logo, hidden for the first hundredth of its animation, stayed so. What is in it stops, as in anything hidden. An element its rules do not display is not animated by them at all. `tests/css/animated-display.html`, `animated-display-none.html`.
+
+What is in a fixed box is judged by the window (`html_animation_seen`, patch 1128). All of it had counted as in view, and a page that fixes its body while a dialog is open had everything animated on it selected again each frame: cnn.com, under its cookie notice, 35 elements where 8 are in the window (`tests/css/fixed-animations-in-view-test.sh`).

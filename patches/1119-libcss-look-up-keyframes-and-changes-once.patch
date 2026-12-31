@@ -1,0 +1,277 @@
+diff --git a/src/select/custom.c b/src/select/custom.c
+index 370b044..0def91d 100644
+--- a/src/select/custom.c
++++ b/src/select/custom.c
+@@ -922,6 +922,29 @@ void css__custom_map_note(css_custom_map *map, const void *run)
+ 	_memo_used = true;
+ }
+ 
++/*
++ * What css__custom_map_changes said of the last pairs of maps (VitaSurf): an
++ * element's children inherit the same two, and theirs, so a variable changed
++ * far up had the maps compared for each element under it, 0.7 s of
++ * cnn.com's first 25 natively. The maps are held, so that no other comes to
++ * be where one was.
++ */
++#define CHANGES_MEMO 8
++static struct {
++	css_custom_map *was, *now;
++	uint32_t names[4];
++	bool told;
++} _changes[CHANGES_MEMO];
++
++static uint32_t _changes_at(const css_custom_map *was,
++		const css_custom_map *now)
++{
++	uint32_t h = (uint32_t) ((uintptr_t) was >> 4) * 0x9e3779b1u ^
++			(uint32_t) ((uintptr_t) now >> 4);
++
++	return (h ^ h >> 9 ^ h >> 18) % CHANGES_MEMO;
++}
++
+ /* exported interface documented in select/custom.h */
+ void css__custom_memo_clear(void)
+ {
+@@ -936,6 +959,11 @@ void css__custom_memo_clear(void)
+ 		css__custom_map_unref(_memo[i].parent);
+ 		_memo[i].map = _memo[i].parent = NULL;
+ 	}
++	for (i = 0; i < CHANGES_MEMO; i++) {
++		css__custom_map_unref(_changes[i].was);
++		css__custom_map_unref(_changes[i].now);
++		_changes[i].was = _changes[i].now = NULL;
++	}
+ }
+ 
+ /* exported interface documented in select/custom.h */
+@@ -1047,8 +1075,8 @@ static bool _declared_alike(const css_custom_map *a, const css_custom_map *b,
+ 	}
+ }
+ 
+-/* exported interface documented in select/custom.h */
+-bool css__custom_map_changes(const css_custom_map *was,
++/** css__custom_map_changes, worked out. */
++static bool _map_changes(const css_custom_map *was,
+ 		const css_custom_map *now, uint32_t names[4])
+ {
+ 	const css_custom_map *const from[2] = { was, now };
+@@ -1115,3 +1143,29 @@ bool css__custom_map_changes(const css_custom_map *was,
+ 		css__custom_filter_add(names, list[i]);
+ 	return true;
+ }
++
++/* exported interface documented in select/custom.h */
++bool css__custom_map_changes(const css_custom_map *was,
++		const css_custom_map *now, uint32_t names[4])
++{
++	uint32_t at = _changes_at(was, now), i;
++
++	/* only interned maps stay as they are */
++	if (was == NULL || now == NULL || !was->interned || !now->interned)
++		return _map_changes(was, now, names);
++	if (_changes[at].was != was || _changes[at].now != now) {
++		css_custom_map *w = _changes[at].was, *n = _changes[at].now;
++
++		memset(_changes[at].names, 0, sizeof(_changes[at].names));
++		_changes[at].told = _map_changes(was, now,
++				_changes[at].names);
++		_changes[at].was = css__custom_map_ref((css_custom_map *) was);
++		_changes[at].now = css__custom_map_ref((css_custom_map *) now);
++		_memo_used = true;
++		css__custom_map_unref(w);
++		css__custom_map_unref(n);
++	}
++	for (i = 0; i < 4; i++)
++		names[i] |= _changes[at].names[i];
++	return _changes[at].told;
++}
+diff --git a/src/stylesheet.c b/src/stylesheet.c
+index 7dcbf1a..2f3b5fa 100644
+--- a/src/stylesheet.c
++++ b/src/stylesheet.c
+@@ -3641,6 +3641,7 @@ static const struct css_reach_found *reach_passing(css_stylesheet *sheet,
+ }
+ 
+ static void state_forget(css_stylesheet *sheet);
++static void kf_forget(css_stylesheet *sheet);
+ 
+ void css__stylesheet_reach_forget(css_stylesheet *sheet)
+ {
+@@ -3654,10 +3655,7 @@ void css__stylesheet_reach_forget(css_stylesheet *sheet)
+ 	sheet->oo_index = NULL;
+ 	sheet->oo_n = 0;
+ 	sheet->oo_built = false;
+-	free(sheet->kf_index);
+-	sheet->kf_index = NULL;
+-	sheet->kf_n = 0;
+-	sheet->kf_built = false;
++	kf_forget(sheet);
+ }
+ 
+ /*
+@@ -4839,64 +4837,57 @@ static const css_rule_keyframes *find_keyframes_in(const css_rule *rule,
+ 	return found;
+ }
+ 
++/** Put an entry at the end of one of the keyframes index's lists. */
++static bool kf_push(const void ***list, uint32_t *n, uint32_t *alloc,
++		const void *entry)
++{
++	if (*n == *alloc) {
++		uint32_t want = *alloc ? *alloc * 2 : 16;
++		const void **x = realloc((void *) *list, want * sizeof(*x));
++
++		if (x == NULL)
++			return false;
++		*list = x;
++		*alloc = want;
++	}
++	(*list)[(*n)++] = entry;
++	return true;
++}
++
+ /** The keyframes index's entries of a list of rules, in order; false for
+  * want of memory. */
+ static bool kf_index_rules(css_stylesheet *sheet, const css_rule *rule,
+-		uint32_t *alloc)
++		uint32_t *alloc, uint32_t *imports)
+ {
+ 	for (; rule != NULL; rule = rule->next) {
+ 		if (rule->type == CSS_RULE_MEDIA) {
+ 			if (!kf_index_rules(sheet, ((const css_rule_media *)
+-					rule)->first_child, alloc))
++					rule)->first_child, alloc, imports))
+ 				return false;
+-			continue;
+-		}
+-		if (rule->type != CSS_RULE_KEYFRAMES ||
+-				((const css_rule_keyframes *) rule)->name ==
+-				NULL)
+-			continue;
+-		if (sheet->kf_n == *alloc) {
+-			uint32_t want = *alloc ? *alloc * 2 : 16;
+-			const css_rule_keyframes **x = realloc(
+-					(void *) sheet->kf_index,
+-					want * sizeof(*x));
+-
+-			if (x == NULL)
++		} else if (rule->type == CSS_RULE_KEYFRAMES) {
++			if (((const css_rule_keyframes *) rule)->name != NULL &&
++					!kf_push((const void ***)
++						&sheet->kf_index,
++						&sheet->kf_n, alloc, rule))
++				return false;
++		} else if (rule->type == CSS_RULE_IMPORT) {
++			if (!kf_push((const void ***) &sheet->kf_imports,
++					&sheet->kf_imports_n, imports, rule))
+ 				return false;
+-			sheet->kf_index = x;
+-			*alloc = want;
+ 		}
+-		sheet->kf_index[sheet->kf_n++] =
+-				(const css_rule_keyframes *) rule;
+ 	}
+ 	return true;
+ }
+ 
+-/** The last of a sheet's imports' @keyframes rules a name names. */
+-static const css_rule_keyframes *kf_in_imports(const css_rule *rule,
+-		lwc_string *name)
++/** Let go of a sheet's keyframes index. */
++static void kf_forget(css_stylesheet *sheet)
+ {
+-	const css_rule_keyframes *found = NULL, *f;
+-
+-	for (; rule != NULL; rule = rule->next) {
+-		if (rule->type == CSS_RULE_IMPORT) {
+-			const css_rule_import *im =
+-					(const css_rule_import *) rule;
+-
+-			if (im->sheet != NULL) {
+-				f = css__stylesheet_find_keyframes_rule(
+-						im->sheet, name);
+-				if (f != NULL)
+-					found = f;
+-			}
+-		} else if (rule->type == CSS_RULE_MEDIA) {
+-			f = kf_in_imports(((const css_rule_media *) rule)->
+-					first_child, name);
+-			if (f != NULL)
+-				found = f;
+-		}
+-	}
+-	return found;
++	free((void *) sheet->kf_index);
++	free((void *) sheet->kf_imports);
++	sheet->kf_index = NULL;
++	sheet->kf_imports = NULL;
++	sheet->kf_n = sheet->kf_imports_n = 0;
++	sheet->kf_built = false;
+ }
+ 
+ /*
+@@ -4905,24 +4896,23 @@ static const css_rule_keyframes *kf_in_imports(const css_rule *rule,
+  * sheet for it, cnn.com's 21,000, a twentieth of its selection in a
+  * sampling profile of the native harness; a sheet's own keyframes rules
+  * are kept in order, and an @import, which comes before any of them, is
+- * looked through first, so the last definition still wins.
++ * looked through last, so the last definition still wins. The @imports are
++ * kept too: every sheet without the name had all its rules looked through
++ * for one, two seconds of cnn.com's first 25 natively, as each frame of an
++ * animation selects its element.
+  */
+ const css_rule_keyframes *css__stylesheet_find_keyframes_rule(
+ 		const css_stylesheet *sheet, lwc_string *name)
+ {
+ 	css_stylesheet *s = (css_stylesheet *) sheet;
+-	uint32_t i, ia = 0;
++	uint32_t i, ia = 0, im = 0;
+ 
+ 	if (sheet == NULL || name == NULL)
+ 		return NULL;
+ 	if (!s->kf_built) {
+-		free(s->kf_index);
+-		s->kf_index = NULL;
+-		s->kf_n = 0;
+-		if (!kf_index_rules(s, s->rule_list, &ia)) {
+-			free(s->kf_index);
+-			s->kf_index = NULL;
+-			s->kf_n = 0;
++		kf_forget(s);
++		if (!kf_index_rules(s, s->rule_list, &ia, &im)) {
++			kf_forget(s);
+ 			return find_keyframes_in(sheet->rule_list, name, NULL);
+ 		}
+ 		s->kf_built = true;
+@@ -4934,7 +4924,16 @@ const css_rule_keyframes *css__stylesheet_find_keyframes_rule(
+ 				lwc_error_ok && match)
+ 			return s->kf_index[i];
+ 	}
+-	return kf_in_imports(sheet->rule_list, name);
++	for (i = s->kf_imports_n; i-- > 0; ) {
++		const css_rule_keyframes *found = NULL;
++
++		if (s->kf_imports[i]->sheet != NULL)
++			found = css__stylesheet_find_keyframes_rule(
++					s->kf_imports[i]->sheet, name);
++		if (found != NULL)
++			return found;
++	}
++	return NULL;
+ }
+ 
+ /**
+diff --git a/src/stylesheet.h b/src/stylesheet.h
+index 3286baa..79a88ff 100644
+--- a/src/stylesheet.h
++++ b/src/stylesheet.h
+@@ -413,6 +413,9 @@ struct css_stylesheet {
+ 	 * built when first wanted, let go with the reach index (VitaSurf) */
+ 	const struct css_rule_keyframes **kf_index;
+ 	uint32_t kf_n;
++	/* and its @imports, whose sheets are looked through after them */
++	const struct css_rule_import **kf_imports;
++	uint32_t kf_imports_n;
+ 	bool kf_built;
+ 
+ 	uint32_t rule_count;			/**< Number of rules in sheet */

@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Styles of what is not shown, from task to task</title>
+<style>
+@keyframes tint { from { color: rgb(0, 0, 0); } to { color: rgb(200, 0, 0); } }
+@keyframes own { from { width: 0; } to { width: 1000px; } }
+.moving { animation: tint 1s linear infinite alternate; }
+.off { display: none; }
+.self { animation: own 10s linear; }
+#in:focus ~ .off b { color: rgb(1, 1, 1); }
+#in:focus-within ~ .off u { color: rgb(2, 2, 2); }
+#t:target .off b { color: rgb(3, 3, 3); }
+#size { container-type: inline-size; width: 300px; }
+@container (min-width: 200px) { #size .off b { color: rgb(4, 4, 4); } }
+x-made:state(on) .off b { color: rgb(5, 5, 5); }
+#pop:popover-open .off b { color: rgb(6, 6, 6); }
+#chk:checked ~ .off b { color: rgb(7, 7, 7); }
+svg { animation: tint 1s infinite; }
+</style></head>
+<body>
+<div id="still"><p class="off"><b id="b1">x</b></p></div>
+<div class="moving"><p class="off"><b id="b2">x</b></p></div>
+<div><p class="off"><b id="b3" class="self">x</b></p></div>
+<div><input id="in"><p class="off"><b id="b4">x</b><u id="u4">x</u></p></div>
+<div id="t"><p class="off"><b id="b5">x</b></p></div>
+<div id="size"><p class="off"><b id="b6">x</b></p></div>
+<x-made id="xm"><p class="off"><b id="b7">x</b></p></x-made>
+<div id="pop" popover><p class="off"><b id="b8">x</b></p></div>
+<div><input id="chk" type="checkbox"><p class="off"><b id="b9">x</b></p></div>
+<svg width="20" height="20"><rect width="10" height="10"/></svg>
+<script>
+/* What a script reads of an element with no box is kept from one task to the
+ * next, but for what an animation, a state or a layout has changed since. */
+var fails = 0, internals, steps = [], black = 'rgb(0, 0, 0)';
+customElements.define('x-made', class extends HTMLElement {
+	constructor() { super(); internals = this.attachInternals && this.attachInternals(); }
+});
+function $(id) { return document.getElementById(id); }
+function color(id) { return getComputedStyle($(id)).color; }
+function is(got, want, what) {
+	if (String(got) === String(want)) return;
+	fails++;
+	console.log('FAIL ' + what + ': ' + got + ', not ' + want);
+}
+function all() { for (var i = 1; i < 10; i++) color('b' + i); }
+var slow = [];
+function step(change, id, want, what, wait) {
+	if (wait) slow.push(change);
+	steps.push(function () { all(); });
+	steps.push(change);
+	steps.push(function () { is(color(id), want, what); });
+}
+step(function () { $('in').focus({ preventScroll: true }); }, 'b4', 'rgb(1, 1, 1)', 'focused');
+step(function () {}, 'u4', 'rgb(2, 2, 2)', 'and what is around it');
+step(function () { $('in').blur(); }, 'b4', black, 'no longer');
+step(function () { location.hash = '#t'; }, 'b5', 'rgb(3, 3, 3)', 'the target', true);
+step(function () { $('size').style.width = '100px'; }, 'b6', black, 'a container made smaller', true);
+step(function () { $('size').style.width = '300px'; }, 'b6', 'rgb(4, 4, 4)', 'and larger', true);
+if (internals && internals.states) {
+	step(function () { internals.states.add('on'); }, 'b7', 'rgb(5, 5, 5)', 'a state of its own');
+	step(function () { internals.states.delete('on'); }, 'b7', black, 'taken off');
+}
+step(function () { $('pop').showPopover(); }, 'b8', 'rgb(6, 6, 6)', 'a popover open');
+step(function () { $('pop').hidePopover(); }, 'b8', black, 'and shut');
+step(function () { $('chk').click(); }, 'b9', 'rgb(7, 7, 7)', 'checked');
+step(function () { $('still').style.color = 'rgb(8, 8, 8)'; }, 'b1', 'rgb(8, 8, 8)', 'a colour above it');
+var seen = {}, kept = color('b1');
+function next() {
+	seen[color('b2')] = 1;
+	is(getComputedStyle($('b3')).width, '0px', 'the animation of what is not shown');
+	var s = steps.shift();
+	/* time enough for a layout: a size is a container's from the next */
+	if (s) { s(); setTimeout(next, s === slow[0] ? (slow.shift(), 400) : 30); return; }
+	is(Object.keys(seen).length > 4, true, 'an animation above it, ' + Object.keys(seen).length + ' colours seen');
+	is(color('b1'), 'rgb(8, 8, 8)', 'what nothing has changed');
+	console.log(fails ? 'FAIL ' + fails + ' styles' : 'PASS styles read from task to task');
+}
+setTimeout(next, 100);
+</script></body></html>

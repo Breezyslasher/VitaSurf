@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>An animated picture leaves the page's layout alone</title>
+<style>
+@keyframes turn { to { transform: rotate(360deg) } }
+.a circle { animation: turn .7s linear infinite; transform-origin: 5px 5px }
+.cell { display: inline-block; width: 90px; padding: 2px }
+</style></head><body>
+<p>one <svg class="a" id="sized" width="20" height="20" viewBox="0 0 10 10"><circle cx="5" cy="3" r="2"/></svg> two
+<span id="free" style="display:inline-block;width:30px"><svg class="a" viewBox="0 0 10 10"><circle cx="5" cy="3" r="2"/></svg></span> three</p>
+<p id="end">end</p>
+<div id="big"></div>
+<script>
+/* Each frame of an animated <svg> is a new picture. The page was laid out
+ * whole for each, and told it had loaded again. */
+var $ = document.getElementById.bind(document), fails = 0, loads = 0, h = '';
+for (var i = 0; i < 4000; i++) h += '<div class="cell">cell <b>' + i + '</b> <i>of it</i></div>';
+$('big').innerHTML = h;
+function is(what, got, want) {
+	if (String(got) === String(want)) return;
+	fails++;
+	console.log('FAIL ' + what + ': ' + got + ', not ' + want);
+}
+function box(id) { var b = $(id).getBoundingClientRect(); return b.width + 'x' + b.height; }
+addEventListener('load', function () { loads++; });
+onload = function () {
+	var end = $('end').offsetTop;
+	/* the turns the page gets in a second and a half */
+	function turns(then) {
+		var n = 0, start = performance.now();
+		(function tick() {
+			n++;
+			if (performance.now() - start < 1500) return setTimeout(tick, 0);
+			then(n);
+		})();
+	}
+	turns(function (moving) {
+		is('its size', box('sized'), '20x20');
+		is('the free one\'s width', $('free').firstChild.getBoundingClientRect().width, 30);
+		is('what follows', $('end').offsetTop, end);
+		is('loads', loads, 1);
+		document.querySelectorAll('.a').forEach(function (e) { e.setAttribute('class', ''); });
+		setTimeout(turns, 300, function (still) {
+			console.log((moving > still * .8 ? 'PASS ' : 'FAIL ') + moving + ' turns while it moves, ' + still + ' while it is still');
+			console.log(fails ? 'FAIL ' + fails + ' in all' : 'PASS sizes and loads');
+		});
+	});
+};
+</script></body></html>
