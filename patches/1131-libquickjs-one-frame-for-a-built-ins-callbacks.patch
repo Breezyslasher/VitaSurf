@@ -240,7 +240,7 @@ index efefa7c..6caeeb4 100644
              *h = JIT_HINT_CLASS + c;
          else if (*h == 0 && c == JS_CLASS_UINT32_ARRAY)
 diff --git a/quickjs.c b/quickjs.c
-index 5a9691f..245f660 100644
+index 5a9691f..876ba22 100644
 --- a/quickjs.c
 +++ b/quickjs.c
 @@ -19905,6 +19905,7 @@ static __exception int js_append_enumerate(JSContext *ctx, JSValue *sp)
@@ -478,7 +478,7 @@ index 5a9691f..245f660 100644
 +    if (!pc || jc->sites[r->st.site].kind != JX_RET)
 +        pc = jit_out(b->realm, b, &r->st, blk, pc);
 +    return jit_ended(ctx, &r->st, pc, r->buf, unsafe_unconst(r->this_obj),
-+                     argc, unsafe_unconst(argv));
++                     argc, (JSValue *)argv);
 +#else
 +    return JS_Call(ctx, r->func, r->this_obj, argc, argv);
 +#endif

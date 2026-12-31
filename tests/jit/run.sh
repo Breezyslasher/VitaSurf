@@ -14,8 +14,11 @@ fi
 out=$(mktemp -d) || exit 1
 trap 'rm -rf "${out:?}"' EXIT
 for f in quickjs libregexp libunicode dtoa; do
-	arm-linux-gnueabihf-gcc -mcpu=cortex-a9 -mfpu=neon -marm -O2 -w \
-		-D_GNU_SOURCE ${JIT_FLAGS} -c "$js/$f.c" -o "$out/$f.o" &
+	# a pointer given as a number is an error to the Vita's newer compiler
+	{ arm-linux-gnueabihf-gcc -mcpu=cortex-a9 -mfpu=neon -marm -O2 \
+		-Werror=int-conversion -Werror=incompatible-pointer-types \
+		-D_GNU_SOURCE ${JIT_FLAGS} -c "$js/$f.c" -o "$out/$f.o" \
+		2> "$out/$f.log" || grep -A4 "error:" "$out/$f.log"; } &
 done
 arm-linux-gnueabihf-gcc -mcpu=cortex-a9 -mfpu=neon -marm -O2 -Wall -I"$js" \
 	-c "$here/jit-test.c" -o "$out/test.o" || exit 1
