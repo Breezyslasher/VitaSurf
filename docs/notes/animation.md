@@ -36,3 +36,5 @@ The Animations setting (`css_animations`) turns the drawing off: each shows wher
 ### `display` in keyframes (patches 0958, 0959)
 
 An element that an animation of its own hides goes on with it and is shown again by it: its frames had stopped with its box (`html_motion_animates`), and zendesk.com's logo, hidden for the first hundredth of its animation, stayed so. What is in it stops, as in anything hidden. An element its rules do not display is not animated by them at all. `tests/css/animated-display.html`, `animated-display-none.html`.
+
+What is in a fixed box is judged by the window (`html_animation_seen`, patch 1128). All of it had counted as in view, and a page that fixes its body while a dialog is open had everything animated on it selected again each frame: cnn.com, under its cookie notice, 35 elements where 8 are in the window (`tests/css/fixed-animations-in-view-test.sh`).

@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>What moves in a fixed box, in the window and out of it</title>
+<style>
+@keyframes fade { from { opacity: .2 } to { opacity: .9 } }
+.m { animation: fade 1s linear infinite alternate; height: 40px; background: rgb(0, 90, 0) }
+#held { position: fixed; left: 0; top: 0; width: 300px }
+#held .gap { height: 3000px }
+#bar { position: fixed; right: 0; top: 200px; width: 100px }
+#in { position: absolute; top: 4100px; left: 400px; width: 50px }
+#tall { height: 9000px }
+</style></head><body>
+<div id="tall"></div>
+<div id="held"><div class="gap"></div><div class="m"></div><div class="m"></div><div class="m"></div><div class="m"></div><div class="m"></div>
+<div class="m"></div><div class="m"></div><div class="m"></div><div class="m"></div><div class="m"></div></div>
+<div id="bar"><div class="m"></div></div>
+<div id="in"><div class="m"></div></div>
+<script>
+/* Two of the twelve are in the window once the page is scrolled: the one in
+ * the bar and the one in the page. The rest are far down a fixed box. */
+onload = function () {
+	setTimeout(function () {
+		scrollTo(0, 4000);
+		console.log('PASS scrolled to ' + scrollY);
+	}, 200);
+};
+</script></body></html>
