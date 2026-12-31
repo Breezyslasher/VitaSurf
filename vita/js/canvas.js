@@ -958,7 +958,9 @@ Object.defineProperty(NV,'__vitaCanvasClone',{value:function(v,take){
  if(take){node=p.node;p.node=null;return newBitmap(node);}
  return newBitmap(copyOf({node:p.node,w:num(p.node,'width',1),h:num(p.node,'height',1),tainted:isTainted(p.node)},
   0,0,num(p.node,'width',1),num(p.node,'height',1),num(p.node,'width',1),num(p.node,'height',1)));}});
-function createImageBitmap(image){
+/* a method, so with no prototype and nothing `new` takes, as an operation of
+   the window is */
+var createImageBitmap=({createImageBitmap(image){
  var a=arguments,on='Window';
  return new Promise(function(done){
   need(a,1,'createImageBitmap',on);
@@ -980,7 +982,7 @@ function createImageBitmap(image){
    done(finish({node:src,w:d.width,h:d.height,tainted:false}));return;}
   src=source(image,'createImageBitmap',on,fail('createImageBitmap',on,"The provided value is not of type '(Blob or HTMLCanvasElement or HTMLImageElement or HTMLVideoElement or ImageBitmap or ImageData or OffscreenCanvas or SVGImageElement or VideoFrame)'."));
   if(!src)throw ex('InvalidStateError',fail('createImageBitmap',on,'The image source is not usable.'));
-  done(finish(src));});}
+  done(finish(src));});}}).createImageBitmap;
 function blobPicture(blob){
  return new REAL.Response(blob).arrayBuffer().then(function(b){
   return new Promise(function(done,no){

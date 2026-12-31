@@ -58,7 +58,7 @@ function random(n){var r=N.random(n);
  if(!r)throw err('No randomness is available','OperationError');return r;}
 function getRandomValues(a){
  if(!ArrayBuffer.isView(a)||a instanceof DataView||
-    !INT_ARRAYS.some(function(c){return W[c]&&a instanceof W[c];}))
+    !INT_ARRAYS.some(function(c){return REAL[c]&&a instanceof REAL[c];}))
   throw err("Failed to execute 'getRandomValues' on 'Crypto': The provided "+
    "ArrayBufferView is of type '"+(a&&a.constructor&&a.constructor.name)+
    "', which is not an integer array type.",'TypeMismatchError');

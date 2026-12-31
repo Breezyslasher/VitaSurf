@@ -1766,7 +1766,7 @@ var EVENT_ALIASES={
  touchevent:'TouchEvent',uievent:'UIEvent',uievents:'UIEvent'};
 D.createEvent=function(t){
  needArgs(arguments.length,1,'createEvent');
- var iface=EVENT_ALIASES[String(t).toLowerCase()],C=iface?W[iface]:null,ev;
+ var iface=EVENT_ALIASES[String(t).toLowerCase()],C=iface?REAL[iface]:null,ev;
  if(typeof C!=='function')throw new DOMException(
   "The provided event type ('"+String(t)+"') is invalid.",'NotSupportedError');
  ev=new C('');

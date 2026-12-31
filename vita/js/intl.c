@@ -182,7 +182,7 @@ static JSValue js_pak(JSContext *ctx, JSValueConst this_val, int argc,
 #define COLLATE_CHARS 0x3000
 #define COLLATE_WORDS 4
 
-static uint32_t collate_char(const uint8_t *s8, const uint16_t *s16,
+static inline uint32_t collate_char(const uint8_t *s8, const uint16_t *s16,
 			     uint32_t i)
 {
 	return s8 != NULL ? s8[i] : s16[i];
@@ -227,6 +227,18 @@ static int collate_level(const uint32_t *t, int level,
 	}
 }
 
+/* 0 where a character is compared by the table; else what collate answers
+ * for a string with it in */
+static inline int collate_fits(const uint32_t *t, uint32_t c)
+{
+	uint32_t is;
+
+	if (c >= COLLATE_CHARS)
+		return 2;
+	is = t[c * COLLATE_WORDS] & 0xffff;
+	return is == 1 ? 0 : is == 0 ? 16 + (int) c : 2;
+}
+
 /*
  * collate(table, a, b, strength): a and b compared by a table of each
  * character's weights (VitaSurf), as their sort keys would compare: -1, 0
@@ -241,27 +253,44 @@ static int collate_strings(JSContext *ctx, const uint32_t *t,
 	JSValue ha = JS_UNDEFINED, hb = JS_UNDEFINED;
 	const uint8_t *a8 = NULL, *b8 = NULL;
 	const uint16_t *a16 = NULL, *b16 = NULL;
-	uint32_t la = 0, lb = 0, i, c;
+	uint32_t la = 0, lb = 0, i, c, n, same;
 	int r = 2, level;
 
 	if (!JS_GetStringChars(ctx, a, &ha, &a8, &a16, &la) ||
 	    !JS_GetStringChars(ctx, b, &hb, &b8, &b16, &lb))
 		goto out;
-	for (i = 0; i < la + lb; i++) {
-		c = i < la ? collate_char(a8, a16, i) :
-			collate_char(b8, b16, i - la);
-		if (c >= COLLATE_CHARS)
-			goto out;
-		switch (t[c * COLLATE_WORDS] & 0xffff) {
-		case 0:
-			r = 16 + (int) c;
-			goto out;
-		case 1:
+	/* what both begin with weighs the same at every level: looked at
+	 * once and left out of what is compared. A list of dates has little
+	 * else, and cnn.com sorts its prices by them */
+	n = la < lb ? la : lb;
+	for (same = 0; same < n; same++) {
+		c = collate_char(a8, a16, same);
+		if (c != collate_char(b8, b16, same))
 			break;
-		default:
+		r = collate_fits(t, c);
+		if (r != 0)
 			goto out;
-		}
 	}
+	for (i = same; i < la; i++) {
+		r = collate_fits(t, collate_char(a8, a16, i));
+		if (r != 0)
+			goto out;
+	}
+	for (i = same; i < lb; i++) {
+		r = collate_fits(t, collate_char(b8, b16, i));
+		if (r != 0)
+			goto out;
+	}
+	if (a8 != NULL)
+		a8 += same;
+	else
+		a16 += same;
+	if (b8 != NULL)
+		b8 += same;
+	else
+		b16 += same;
+	la -= same;
+	lb -= same;
 	r = 0;
 	for (level = 1; level <= strength && level <= 3 && r == 0; level++)
 		r = collate_level(t, level, a8, a16, la, b8, b16, lb);

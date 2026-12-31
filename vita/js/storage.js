@@ -215,7 +215,7 @@ function decode(packed){
    case 'ab': v = stringToBytes(e.v).buffer; built[i] = v; return v;
    case 'view': {
     var bytes = stringToBytes(e.v);
-    var Ctor = W[e.n] || Uint8Array;
+    var Ctor = REAL[e.n] || Uint8Array;
     v = e.n === 'DataView' ? new DataView(bytes.buffer)
                            : new Ctor(bytes.buffer);
     built[i] = v; return v;

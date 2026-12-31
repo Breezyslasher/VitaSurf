@@ -708,7 +708,7 @@ var NONE={__proto__:null,cookie:empty,referrer:empty,designMode:function(){retur
  webkitCurrentFullScreenElement:none,webkitFullscreenElement:none,
  pictureInPictureElement:none,pointerLockElement:none,customElementRegistry:none,
  xmlEncoding:none,xmlStandalone:no,
- xmlVersion:function(){return this instanceof W.HTMLDocument?null:'1.0';},
+ xmlVersion:function(){return this instanceof REAL.HTMLDocument?null:'1.0';},
  images:list('images','img'),embeds:list('embeds','embed'),
  plugins:list('embeds','embed'),links:list('links','a[href],area[href]'),
  anchors:list('anchors','a[name]'),applets:list('applets','applet[none]')};

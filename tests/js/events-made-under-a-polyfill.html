@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<title>createEvent makes the browser's own event, whatever the page calls one</title>
+<script>
+// Players and older libraries put a CustomEvent of their own on the window,
+// which makes one with document.createEvent.
+var bad = 0, real = {}, names = ["Event", "UIEvent", "MouseEvent", "KeyboardEvent", "CustomEvent", "FocusEvent", "StorageEvent",
+    "MessageEvent", "HashChangeEvent", "DragEvent", "CompositionEvent", "BeforeUnloadEvent", "TextEvent", "DeviceMotionEvent",
+    "DeviceOrientationEvent"];
+function is(what, got, want) {
+    if (String(got) !== String(want)) { bad++; console.log("FAIL " + what + ": " + got + ", wanted " + want); }
+}
+names.forEach(function (n) { real[n] = window[n]; });
+names.forEach(function (n) {
+    window[n] = function (type, o) {
+        var e = document.createEvent(n);
+        e.initEvent(type, !!(o && o.bubbles), !!(o && o.cancelable));
+        e.mine = true;
+        return e;
+    };
+    window[n].prototype = real[n].prototype;
+});
+names.forEach(function (n) {
+    var e;
+    try { e = document.createEvent(n); } catch (x) { return is(n, x.name + " " + x.message, "one"); }
+    is(n, [e instanceof real[n], e.type === "", Object.prototype.toString.call(e), e.mine], [true, true, "[object " + n + "]", undefined]);
+    e = new window[n]("go", { bubbles: true });
+    is("new " + n, [e.type, e.bubbles, e.mine], ["go", true, true]);
+});
+var got = [];
+document.addEventListener("go", function (e) { got.push(e.type + e.detail); });
+var c = document.createEvent("CustomEvent");
+c.initCustomEvent("go", true, false, 5);
+document.dispatchEvent(c);
+is("told", got, "go5");
+// and what is read by its kind elsewhere
+window.Uint16Array = function () {};
+is("random numbers", (function () { try { return crypto.getRandomValues(new Int16Array(2)).length; } catch (e) { return e.message; } })(), 2);
+console.log(bad ? "FAIL " + bad + " in all" : "PASS each its own kind");
+</script>

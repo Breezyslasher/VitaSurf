@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<title>What a page has on its window is its own as parts of the browser's load</title>
+<script>
+// Script at the top of a page makes globals, some of them the engine's own
+// functions, before anything has the browser run a part of itself.
+var create = Object.create, push = Array.prototype.push, define = Object.defineProperty, from = String.fromCharCode;
+var setTimeout2 = window.setTimeout;
+function mine(a, b, c) { return arguments.length; }
+class FontFace { constructor(a, b) { this.mine = true; } static make(a, b) { return arguments.length; } }
+window.FontFace = FontFace;
+window.VTTCue = function VTTCue(a, b, c) { this.cue = arguments.length; };
+window.VTTCue.of = Object.create;
+var bad = 0;
+function is(what, got, want) {
+    if (String(got) !== String(want)) { bad++; console.log("FAIL " + what + ": " + got + ", wanted " + want); }
+}
+function all(when) {
+    is(when + ", Object.create", (function () { try { return typeof Object.create(null); } catch (e) { return e.message; } })(), "object");
+    is(when + ", push", (function () { try { return [1].push(); } catch (e) { return e.message; } })(), 1);
+    is(when + ", fromCharCode", (function () { try { return JSON.stringify(String.fromCharCode()); } catch (e) { return e.message; } })(), '""');
+    is(when + ", a function", [mine(), mine.length, mine.name, "prototype" in mine, new mine() instanceof mine], [0, 3, "mine", true, true]);
+    is(when + ", a class", [window.FontFace === FontFace, new window.FontFace().mine, FontFace.make(), FontFace.length], [true, true, 0, 2]);
+    is(when + ", another", [new window.VTTCue().cue, window.VTTCue.length, window.VTTCue.of === Object.create], [0, 3, true]);
+    is(when + ", lengths", [create.length, push.length, define.length], [2, 1, 3]);
+}
+all("before");
+new ImageData(1, 1); window.TextTrackCueList; document.fonts; window.ReadableStream; navigator.locks; window.Navigation;
+window.OffscreenCanvas; window.SpeechSynthesis; window.MathMLElement; window.KeyframeEffect; window.AudioContext;
+all("after");
+is("createImageBitmap", [createImageBitmap.name, createImageBitmap.length, "prototype" in createImageBitmap,
+    (function () { try { new createImageBitmap(); return "made"; } catch (e) { return e.name; } })()], ["createImageBitmap", 1, false, "TypeError"]);
+console.log(bad ? "FAIL " + bad + " in all" : "PASS its globals are its own");
+</script>

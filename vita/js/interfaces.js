@@ -643,12 +643,13 @@ var OWNED=(
  'CSSKeyframesRule CSSMediaRule CSSRule CSSRuleList CSSStyleDeclaration '+
  'CSSStyleRule CSSStyleSheet CaretPosition CharacterData ClipboardEvent '+
  'CloseEvent CompositionEvent CookieChangeEvent Crypto '+
- 'CustomElementRegistry DOMException DOMImplementation DOMMatrix '+
+ 'CustomElementRegistry CustomEvent DOMException DOMImplementation DOMMatrix '+
  'DOMMatrixReadOnly DOMParser DOMPoint DOMPointReadOnly DOMQuad DOMRect '+
  'DOMRectReadOnly DOMStringList DataTransfer DataTransferItem '+
- 'DataTransferItemList Document Element ErrorEvent Event EventTarget '+
+ 'DataTransferItemList DeviceMotionEvent DeviceOrientationEvent Document '+
+ 'DragEvent Element ErrorEvent Event EventTarget '+
  'File FileList FocusEvent FontFace FormData FormDataEvent Gamepad '+
- 'GamepadButton GamepadEvent GeolocationPositionError HTMLElement '+
+ 'GamepadButton GamepadEvent GeolocationPositionError HTMLDocument HTMLElement '+
  'HTMLMediaElement HTMLOptionsCollection HTMLScriptElement '+
  'HTMLUnknownElement HashChangeEvent Headers History Image ImageData '+
  'InputEvent IntersectionObserver KeyboardEvent Location Lock '+
@@ -662,16 +663,16 @@ var OWNED=(
  'Selection ShadowRoot SharedWorker SourceBuffer SourceBufferList '+
  'SpeechSynthesisErrorEvent SpeechSynthesisEvent '+
  'SpeechSynthesisUtterance Storage StorageEvent StylePropertyMapReadOnly StyleSheetList '+
- 'SubmitEvent TaskPriorityChangeEvent TaskSignal TextDecoder TextEncoder TimeRanges ToggleEvent Touch '+
+ 'SubmitEvent TaskPriorityChangeEvent TaskSignal TextDecoder TextEncoder TextEvent TimeRanges ToggleEvent Touch '+
  'TouchEvent TouchList TrackEvent TransitionEvent UIEvent URL '+
  'URLSearchParams WebSocket WheelEvent Window Worker XMLDocument '+
  'XMLHttpRequest XMLSerializer XPathEvaluator XPathResult'+
  ' Object Array Function String Number Boolean Symbol Date RegExp Error'+
  ' EvalError RangeError ReferenceError SyntaxError TypeError URIError'+
  ' Promise Proxy Reflect Map Set WeakMap WeakSet WeakRef'+
- ' FinalizationRegistry Math JSON ArrayBuffer DataView Int8Array'+
- ' Uint8Array Uint8ClampedArray Int32Array Uint32Array Float32Array'+
- ' Float64Array BigInt').split(' ');
+ ' FinalizationRegistry Math JSON ArrayBuffer DataView Int8Array Int16Array'+
+ ' Uint8Array Uint8ClampedArray Uint16Array Int32Array Uint32Array Float32Array'+
+ ' Float64Array BigInt BigInt64Array BigUint64Array').split(' ');
 Object.defineProperty(NV,'__vitaKeepReal',{value:function(names){
  var lazy=NV.__vitaIsLazy;
  (names||OWNED).forEach(function(n){

@@ -1,0 +1,38 @@
+diff --git a/quickjs.c b/quickjs.c
+index 876ba22..deac027 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -14520,6 +14520,19 @@ void JS_NameMembers(JSContext *ctx, JSValueConst obj, bool global)
+     }
+ }
+ 
++bool JS_IsPageFunction(JSContext *ctx, JSValueConst val)
++{
++    JSObject *p;
++
++    if (JS_VALUE_GET_TAG(val) != JS_TAG_OBJECT)
++        return false;
++    p = JS_VALUE_GET_OBJ(val);
++    if (p->class_id == JS_CLASS_BOUND_FUNCTION || p->class_id == JS_CLASS_PROXY)
++        return true;
++    return js_class_has_bytecode(p->class_id) &&
++        !js_own_code(ctx, p->u.func.function_bytecode);
++}
++
+ bool JS_AtomIsIndex(JSAtom atom, uint32_t *index)
+ {
+     if (!__JS_AtomIsTaggedInt(atom))
+diff --git a/quickjs.h b/quickjs.h
+index 6cadb6d..b460193 100644
+--- a/quickjs.h
++++ b/quickjs.h
+@@ -1281,6 +1281,9 @@ JS_EXTERN void JS_SetExoticObject(JSValueConst obj, bool on);
+    being its interfaces. A function already used as a constructor is left
+    alone. An accessor's are made so as a page asks for them. */
+ JS_EXTERN void JS_NameMembers(JSContext *ctx, JSValueConst obj, bool global);
++/* VitaSurf: whether a value is a function of a page's own script, and not one
++   of the engine's or of the browser's */
++JS_EXTERN bool JS_IsPageFunction(JSContext *ctx, JSValueConst val);
+ /* VitaSurf: whether a value is a realm's global object */
+ JS_EXTERN bool JS_IsWindow(JSContext *ctx, JSValueConst obj);
+ /* VitaSurf: func, and every closure of its code in this realm, is a setter the

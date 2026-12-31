@@ -1094,7 +1094,13 @@ static JSValue win_shape_interfaces(JSContext *ctx, JSValueConst this_val,
 
 				if (has &&
 				    !JS_IsLazyProperty(ctx, s.win, a)) {
-					take[i] = true;
+					JSValue f = get_str(ctx, s.win,
+							s.rows[i].name);
+
+					/* what a page has put there in its
+					 * place stays as it is */
+					take[i] = !JS_IsPageFunction(ctx, f);
+					JS_FreeValue(ctx, f);
 					JS_DeleteProperty(ctx, s.later, a, 0);
 				}
 				JS_FreeAtom(ctx, a);
@@ -1143,10 +1149,16 @@ static JSValue win_shape_interfaces(JSContext *ctx, JSValueConst this_val,
 			}
 		}
 		free(take);
-		/* the window's own operations and accessors */
-		set_lengths(&s, "window", s.win, s.win);
-		JS_NameMembers(ctx, s.win, true);
-		let_be(&s, "window", s.win, s.win);
+		/* the window's own operations and accessors, before a page has
+		 * any there: a later pass found the page's, and weather.com's
+		 * global `create`, which is Object.create, took no fewer than
+		 * two arguments from then on, whoever called it. What a unit
+		 * puts on the window as it runs, it makes so itself */
+		if (!only_later) {
+			set_lengths(&s, "window", s.win, s.win);
+			JS_NameMembers(ctx, s.win, true);
+			let_be(&s, "window", s.win, s.win);
+		}
 	}
 out:
 	JS_FreeAtom(ctx, s.a_length);
