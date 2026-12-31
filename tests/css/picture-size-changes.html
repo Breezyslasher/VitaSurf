@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>A picture of another size moves what follows</title></head><body>
+<div><svg id="g" width="10" height="10" viewBox="0 0 10 10"><rect width="10" height="10"/></svg></div>
+<img id="im" alt=""><p id="end">end</p>
+<script>
+/* The page is laid out for a picture that has come only where it can have
+ * changed: here it has. */
+var $ = document.getElementById.bind(document), fails = 0;
+function is(what, got, want) {
+	if (String(got) === String(want)) return;
+	fails++;
+	console.log('FAIL ' + what + ': ' + got + ', not ' + want);
+}
+function pic(w, h) {
+	return 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="' + w + '" height="' + h + '"/>');
+}
+function box(id) { var b = $(id).getBoundingClientRect(); return b.width + 'x' + b.height; }
+onload = function () {
+	function sizes() {
+		$('im').src = pic(10, 30);
+		setTimeout(function () {
+			var at = $('end').offsetTop;
+			is('a picture comes', box('im'), '10x30');
+			$('im').src = pic(10, 50);
+			setTimeout(function () {
+				is('a taller one', box('im') + ' ' + ($('end').offsetTop - at), '10x50 20');
+				$('g').setAttribute('height', 40);
+				$('g').firstChild.setAttribute('width', 5);
+				var was = $('end').offsetTop;
+				setTimeout(function () {
+					is('a taller svg', box('g'), '10x40');
+					$('im').src = pic(12, 50);
+					$('im').style.color = 'red';
+					$('end').firstChild.data = 'the end';
+					document.body.offsetHeight;
+					setTimeout(function () {
+						is('laid out between', box('im'), '12x50');
+						$('im').src = pic(12, 50) + '%20';
+						$('end').firstChild.data = 'an end';
+						document.body.offsetHeight;
+						setTimeout(function () {
+							is('the same size after a layout between', box('im'), '12x50');
+							console.log(fails ? 'FAIL ' + fails + ' in all' : 'PASS sizes');
+						}, 400);
+					}, 400);
+				}, 400);
+			}, 400);
+		}, 400);
+	}
+	sizes();
+};
+</script></body></html>

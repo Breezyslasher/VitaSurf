@@ -167,3 +167,7 @@ The outer element of an inline graphic is written for the parser as 100% wide an
 - `tests/paint/svg-shared-paint.html`, `svg-paint-rules.html`, `tests/css/svg-style-sheet.html`.
 
 The shortest blank GIF pages are given (`R0lGODlhAQABAAAAACwAAAAAAQABAAA=`) ends at its first frame's descriptor, with no picture: browsers show nothing at its size, and here it was an error (patch 1098, libnsgif), so an `onerror` fallback took the placeholder's place. A `src` a script sets to nothing is an error the image is told of (`given`, patch 1099), when it has no box.
+
+## A picture that moves nothing (patch 1127)
+
+The page is laid out for a picture that has come only where that can change it (`html_object_lays_out`): its box has no size of its own, and the picture is not of the size of the one it takes the place of, with no layout between. Two things had it laid out whole for each frame of an animated inline `<svg>`, which is a new picture each time. A page whose load waits for a frame or a script is told "all objects have arrived" whenever nothing else is on its way, and laid itself out each time; and `html_replace_object` marked a loaded page as loading, so that it was laid out and told it was done again for every frame, for good. CNN natively, the clock six times as fast: layout went from 1,285 samples of 4 ms to 162 in its first 25 s, all it did from 5,425 to 4,045 (`tests/css/animated-svg-no-layout.html`).
