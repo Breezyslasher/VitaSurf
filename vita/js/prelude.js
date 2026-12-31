@@ -1898,7 +1898,14 @@ D.implementation={
    NV.__vitaCreateDocument.call(D,ns,qname,doctype||null):null;
   return d||scratchDocument('');},
  hasFeature:function(){return true;}};
-D.characterSet=D.charset='UTF-8';D.referrer='';D.domain='';
+D.characterSet=D.charset='UTF-8';D.domain='';
+/* where the page was gone to from: once known it stays, whatever the window
+   goes to after */
+var REFERRER_IS;
+Object.defineProperty(D,'referrer',{configurable:true,enumerable:true,get:function(){
+ if(this!==D&&this!==undefined&&this!==W)return '';
+ if(REFERRER_IS===undefined&&NV.__vitaReferrer)REFERRER_IS=NV.__vitaReferrer();
+ return REFERRER_IS===undefined?'':REFERRER_IS;}});
 /* a legacy callback interface object: a function that is no constructor and
    has no prototype, with its constants fixed on it */
 window.NodeFilter={NodeFilter(){throw new TypeError('Illegal constructor');}}.NodeFilter;

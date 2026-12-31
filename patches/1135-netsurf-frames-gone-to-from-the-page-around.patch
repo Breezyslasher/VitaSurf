@@ -1,0 +1,57 @@
+diff --git a/desktop/frames.c b/desktop/frames.c
+index f1463ff..90369ef 100644
+--- a/desktop/frames.c
++++ b/desktop/frames.c
+@@ -459,6 +459,25 @@ nserror browser_window_create_iframes(struct browser_window *bw)
+ 
+ static void start_hidden_iframes(struct browser_window *bw);
+ 
++/**
++ * The page a frame's document is gone to from (VitaSurf): the window's, or
++ * where that is one with no address of its own, written by script or an
++ * iframe's srcdoc, the one it is in.
++ */
++static nsurl *frame_referrer(struct browser_window *bw, hlcache_handle *page)
++{
++	nsurl *url = hlcache_handle_get_url(page);
++
++	while (url != NULL && bw->parent != NULL &&
++	       strncmp(nsurl_access(url), "about:", 6) == 0) {
++		bw = bw->parent;
++		if (bw->current_content == NULL)
++			break;
++		url = hlcache_handle_get_url(bw->current_content);
++	}
++	return url;
++}
++
+ /* exported function documented in desktop/frames.h */
+ nserror browser_window_rebuild_iframes(struct browser_window *bw)
+ {
+@@ -587,7 +606,7 @@ nserror browser_window_rebuild_iframes(struct browser_window *bw)
+ 			/* fetch iframe's content */
+ 			ret = browser_window_navigate(fresh[i],
+ 				fresh[i]->frame_src,
+-				hlcache_handle_get_url(bw->current_content),
++				frame_referrer(bw, bw->current_content),
+ 				BW_NAVIGATE_UNVERIFIABLE,
+ 				NULL,
+ 				NULL,
+@@ -651,7 +670,7 @@ static nserror iframe_start(struct browser_window *bw, struct dom_node *node,
+ 			url = NULL;
+ 			err = browser_window_navigate(window,
+ 					window->frame_src,
+-					hlcache_handle_get_url(page),
++					frame_referrer(bw, page),
+ 					BW_NAVIGATE_UNVERIFIABLE,
+ 					NULL, NULL, page);
+ 			if (err == NSERROR_OK && now &&
+@@ -694,7 +713,7 @@ static nserror iframe_start(struct browser_window *bw, struct dom_node *node,
+ 	bw->iframes[bw->iframe_count++] = window;
+ 
+ 	err = browser_window_navigate(window, url,
+-				      hlcache_handle_get_url(page),
++				      frame_referrer(bw, page),
+ 				      BW_NAVIGATE_UNVERIFIABLE,
+ 				      NULL, NULL, page);
+ 	/* a blank document is there the moment the element is */

@@ -17354,6 +17354,67 @@ static void times_give(JSContext *ctx, JSValueConst a, unsigned int at,
  * was answered and ended (or -1), its bytes, its status and its HTTP version,
  * and times_give's; or undefined of one no server sent.
  */
+/*
+ * __vitaReferrer(): the page this one was gone to from, as a server was told
+ * of it (VitaSurf): what the window went here with, which is of its load
+ * until the page is the window's. A frame's page of the browser's own making
+ * (srcdoc) is told the origin alone, as Chrome has it.
+ */
+static JSValue win_vita_referrer(JSContext *ctx, JSValueConst this_val,
+				 int argc, JSValueConst *argv)
+{
+	jsthread *thread = JS_GetContextOpaque(ctx);
+	const struct browser_fetch_parameters *from = NULL;
+	struct browser_window *bw;
+	char *header = NULL, *s = NULL;
+	nsurl *url;
+	size_t len;
+	JSValue r;
+
+	(void)this_val; (void)argc; (void)argv;
+	if (thread == NULL || thread->is_worker || thread->win == NULL ||
+	    thread->htmlc == NULL || !nsoption_bool(send_referer))
+		return JS_NewString(ctx, "");
+	bw = thread->win;
+	if (bw->current_content != NULL &&
+	    hlcache_handle_get_content(bw->current_content) ==
+			(struct content *)thread->htmlc)
+		from = &bw->current_parameters;
+	else if (bw->loading_content != NULL &&
+		 hlcache_handle_get_content(bw->loading_content) ==
+			(struct content *)thread->htmlc)
+		from = &bw->loading_parameters;
+	if (from == NULL)
+		return JS_UNDEFINED;
+	url = script_page_url(thread);
+	if (from->referrer == NULL || url == NULL)
+		return JS_NewString(ctx, "");
+	if (strncmp(nsurl_access(url), "about:blank", 11) == 0)
+		url = from->referrer;	/* it is of that page's origin */
+	if (nsurl_get_scheme_type(url) == NSURL_SCHEME_HTTP ||
+	    nsurl_get_scheme_type(url) == NSURL_SCHEME_HTTPS) {
+		header = fetch_referer_header(url, from->referrer);
+		s = header != NULL ? strchr(header, ' ') : NULL;
+		r = JS_NewString(ctx, s != NULL ? s + 1 : "");
+		free(header);
+		return r;
+	}
+	if ((nsurl_get_scheme_type(from->referrer) != NSURL_SCHEME_HTTP &&
+	     nsurl_get_scheme_type(from->referrer) != NSURL_SCHEME_HTTPS) ||
+	    nsurl_get(from->referrer, NSURL_SCHEME | NSURL_HOST | NSURL_PORT,
+		      &s, &len) != NSERROR_OK)
+		return JS_NewString(ctx, "");
+	header = malloc(len + 2);
+	if (header != NULL) {
+		memcpy(header, s, len);
+		memcpy(header + len, "/", 2);
+	}
+	free(s);
+	r = JS_NewString(ctx, header != NULL ? header : "");
+	free(header);
+	return r;
+}
+
 static JSValue win_vita_doc_timing(JSContext *ctx, JSValueConst this_val,
 				   int argc, JSValueConst *argv)
 {
@@ -38588,6 +38649,7 @@ static bool setup_globals(jsthread *thread)
 			{ "__vitaWinName", win_vita_win_name, 1 },
 			{ "__vitaResources", win_vita_resources, 1 },
 			{ "__vitaDocTiming", win_vita_doc_timing, 0 },
+			{ "__vitaReferrer", win_vita_referrer, 0 },
 			{ "__vitaWinGo", win_vita_win_go, 2 },
 			{ "__vitaWinOpen", win_vita_win_open, 2 },
 			{ "__vitaWinClose", win_vita_win_close, 1 },
