@@ -40,12 +40,14 @@ struct entry {
 static const struct {
 	const char *path;
 	const char *label;
+	bool own;		/**< only when browsing */
 } places[] = {
 	{ "ux0:/picture", "Pictures" },
 	{ "ux0:/music", "Music" },
 	{ "ux0:/video", "Videos" },
 	{ "ux0:/data/VitaSurf/downloads", "Downloads" },
 	{ "ux0:/data/VitaSurf/pictures", "Saved images" },
+	{ "ux0:/data/VitaSurf", "VitaSurf's own folder", true },
 	{ "ux0:", "Main storage" },
 	{ "uma0:", "USB or second card" },
 	{ "imc0:", "Internal memory" },
@@ -64,6 +66,7 @@ static int n_chosen;
 
 static char accepts[1024];
 static bool several;
+static bool browsing;			/**< for the user, not for a page */
 static vita_picker_done done_cb;	/**< who asked, or NULL */
 static void *done_pw;
 
@@ -191,6 +194,9 @@ static void list_top(void)
 	for (i = 0; i < N_PLACES; i++) {
 		char path[PICKER_PATH];
 
+		if (places[i].own && !browsing) {
+			continue;
+		}
 		snprintf(path, sizeof(path), "%s/", places[i].path);
 		if (stat(path, &st) != 0) {
 			DIR *d = opendir(path);
@@ -231,21 +237,37 @@ static bool list_folder(const char *path)
 	}
 	while (n_entries < PICKER_ENTRIES && (e = readdir(d)) != NULL) {
 		struct entry *to = &entries[n_entries];
-		struct stat st;
+		uint64_t size;
 
 		if (e->d_name[0] == '.') {
 			continue;	/* itself, its own folder, the hidden */
 		}
 		if (snprintf(full, sizeof(full), "%s/%s", folder, e->d_name) >=
-				PICKER_PATH || stat(full, &st) != 0) {
+				PICKER_PATH) {
 			continue;
 		}
-		to->dir = S_ISDIR(st.st_mode);
+#ifdef __vita__
+		/* what the folder says of each is here already: asking of
+		 * every name in ux0:/ again rebooted the console (build 557,
+		 * on about:files) */
+		to->dir = (e->d_stat.st_mode & SCE_S_IFMT) == SCE_S_IFDIR;
+		size = (uint64_t) e->d_stat.st_size;
+#else
+		{
+			struct stat st;
+
+			if (stat(full, &st) != 0) {
+				continue;
+			}
+			to->dir = S_ISDIR(st.st_mode);
+			size = (uint64_t) st.st_size;
+		}
+#endif
 		if (!to->dir && !accepted(e->d_name)) {
 			continue;
 		}
 		to->path = NULL;
-		to->kb = (uint32_t) ((st.st_size + 1023) / 1024);
+		to->kb = (uint32_t) ((size + 1023) / 1024);
 		to->name = strdup(e->d_name);
 		if (to->name == NULL) {
 			break;
@@ -328,7 +350,12 @@ void vita_picker_heading(char *buf, size_t len)
 {
 	size_t n = strlen(folder);
 
-	if (n == 0) {
+	if (n == 0 && browsing) {
+		snprintf(buf, len, "Files");
+	} else if (n_entries == 0 && browsing) {
+		snprintf(buf, len, "%s%s: nothing in it", n > 40 ? "..." : "",
+			 folder + (n > 40 ? n - 40 : 0));
+	} else if (n == 0) {
 		snprintf(buf, len, "%s", several ? "Choose files for the page" :
 			 "Choose a file for the page");
 	} else if (n_entries == 0) {
@@ -364,6 +391,11 @@ enum vita_picker_result vita_picker_choose(int i)
 		return VITA_PICKER_FOLDER;
 	}
 	entry_path(i, path, sizeof(path));
+	if (!entries[i].dir && browsing) {
+		while (n_chosen > 0) {
+			free(chosen[--n_chosen]);
+		}
+	}
 	if (entries[i].dir) {
 		if (!list_folder(path)) {
 			return VITA_PICKER_NOTHING;
@@ -411,6 +443,13 @@ void vita_picker_finish(bool ok)
 	int n = n_chosen, i;
 
 	if (cb == NULL) {
+		/* looked through by the user: the folder is kept for next
+		 * time, and what is in it read again then */
+		while (n_chosen > 0) {
+			free(chosen[--n_chosen]);
+		}
+		entries_free();
+		browsing = false;
 		return;
 	}
 	/* a page may ask again as it is told */
@@ -425,6 +464,27 @@ void vita_picker_finish(bool ok)
 }
 
 /* exported interface documented in vita_picker.h */
+void vita_picker_browse(void)
+{
+	accepts[0] = '\0';
+	several = false;
+	browsing = true;
+	if (folder[0] == '\0' || !list_folder(folder)) {
+		list_top();
+	}
+}
+
+/* exported interface documented in vita_picker.h */
+bool vita_picker_file(char *buf, size_t len)
+{
+	if (n_chosen == 0) {
+		return false;
+	}
+	snprintf(buf, len, "%s", chosen[0]);
+	return true;
+}
+
+/* exported interface documented in vita_picker.h */
 bool vita_picker_open(const char *accept, bool multiple,
 		      vita_picker_done done, void *pw)
 {
@@ -433,6 +493,7 @@ bool vita_picker_open(const char *accept, bool multiple,
 	}
 	snprintf(accepts, sizeof(accepts), "%s", accept != NULL ? accept : "");
 	several = multiple;
+	browsing = false;
 	/* where the last one was, or the first place there is */
 	if (folder[0] == '\0' || !list_folder(folder)) {
 		list_top();

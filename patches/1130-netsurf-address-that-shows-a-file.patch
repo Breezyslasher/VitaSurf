@@ -1,0 +1,56 @@
+diff --git a/content/fetchers/about/files.c b/content/fetchers/about/files.c
+index 13c00cd..3e4bb6d 100644
+--- a/content/fetchers/about/files.c
++++ b/content/fetchers/about/files.c
+@@ -836,6 +836,32 @@ static void files_file(struct files_out *o, const char *path,
+ 	out_foot(o);
+ }
+ 
++/* exported interface documented in files.h */
++nserror fetch_about_files_address(const char *path, nsurl **url)
++{
++	const struct files_kind *k = kind_of(path);
++	char *esc = NULL, *text;
++	size_t len;
++	nserror err;
++
++	if (k != NULL && k->action == FILES_PAGE)
++		return netsurf_path_to_nsurl(path, url);
++	err = url_escape(path, false, "/:", &esc);
++	if (err != NSERROR_OK)
++		return err;
++	len = strlen(esc) + sizeof("about:files?path=");
++	text = malloc(len);
++	if (text == NULL) {
++		free(esc);
++		return NSERROR_NOMEM;
++	}
++	snprintf(text, len, "about:files?path=%s", esc);
++	free(esc);
++	err = nsurl_create(text, url);
++	free(text);
++	return err;
++}
++
+ /* exported interface documented in files.h */
+ bool fetch_about_files_handler(struct fetch_about_context *ctx)
+ {
+diff --git a/content/fetchers/about/files.h b/content/fetchers/about/files.h
+index 2f4793b..509ae0a 100644
+--- a/content/fetchers/about/files.h
++++ b/content/fetchers/about/files.h
+@@ -35,4 +35,14 @@
+  */
+ bool fetch_about_files_handler(struct fetch_about_context *ctx);
+ 
++/**
++ * The address that shows a file (VitaSurf): its own for a page, a picture, a
++ * video or a sound, else about:files', which shows text and says of the rest
++ * that they cannot be opened.
++ *
++ * \param path the file, as its folder lists it
++ * \param url updated with a reference to the address
++ */
++nserror fetch_about_files_address(const char *path, struct nsurl **url);
++
+ #endif

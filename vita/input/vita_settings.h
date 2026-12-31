@@ -26,9 +26,11 @@ bool vita_settings_is_open(void);
 void vita_settings_refresh(void);
 
 /**
- * A button while the screen is up: Up and Down choose a setting, Left,
- * Right, L and R a category, Cross changes the setting, Circle goes back
- * to the menu and Start closes both. Every button is taken.
+ * A button while the screen is up: Up and Down choose a setting, on the
+ * next page past the last of one, and then the buttons under them, which
+ * Left and Right go along; Left, Right, L and R choose a category, Cross
+ * changes the setting, Circle goes back to the menu and Start closes both.
+ * Every button is taken.
  */
 bool vita_settings_key(enum nsfb_key_code_e key, bool down);
 

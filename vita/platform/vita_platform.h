@@ -105,8 +105,6 @@ void vita_options_floor(void);
 #define VITASURF_NOCACHE_FLAG   VITASURF_DATA_DIR "/nocache"
 #define VITASURF_DOWNLOADS_DIR  VITASURF_DATA_DIR "/downloads"
 #define VITASURF_DOWNLOADS_PAGE VITASURF_DATA_DIR "/downloads.html"
-/* The Log screen: the last page load's waterfall, and the log's tail. */
-#define VITASURF_LOG_PAGE       VITASURF_DATA_DIR "/log.html"
 /* The site test (vita/input/vita_sitetest.c): its list and its results. */
 #define VITASURF_SITETEST_LIST  VITASURF_DATA_DIR "/sitetest.txt"
 #define VITASURF_SITETEST_PAGE  VITASURF_DATA_DIR "/sitetest.html"
@@ -117,7 +115,6 @@ void vita_options_floor(void);
 #define VITASURF_BOOKMARKS_URL "file:///ux0:/data/VitaSurf/bookmarks.html"
 #define VITASURF_HISTORY_URL   "file:///ux0:/data/VitaSurf/history.html"
 #define VITASURF_DOWNLOADS_URL "file:///ux0:/data/VitaSurf/downloads.html"
-#define VITASURF_LOG_URL       "file:///ux0:/data/VitaSurf/log.html"
 #define VITASURF_SITETEST_URL  "file:///ux0:/data/VitaSurf/sitetest.html"
 
 /**
