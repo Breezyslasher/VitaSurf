@@ -620,6 +620,8 @@ struct jsthread {
 	bool entry_safe;
 	bool flushing;            /**< a forced layout is running */
 	unsigned flush_ms;        /**< forced layout time in this entry */
+	unsigned flush_extra;     /**< layouts past its budget, this entry */
+	unsigned flush_extra_ms;  /**< and what they took, this page */
 	unsigned flushes;         /**< forced layouts on this page */
 	unsigned early_layouts;   /**< of them, before the first (VitaSurf) */
 	unsigned parse_layouts;   /**< laid out during the parse (VitaSurf) */
@@ -15034,6 +15036,7 @@ static void begin_script(jsthread *thread, enum script_why why)
 		thread->entered_over = outer;
 		thread->entry_safe = outer->entry_safe;
 		thread->flush_ms = outer->flush_ms;
+		thread->flush_extra = outer->flush_extra;
 		thread->aborting = false;
 		thread->overrun_count = 0;
 		thread->overrun_said_ms = 0;
@@ -15050,6 +15053,7 @@ static void begin_script(jsthread *thread, enum script_why why)
 	script_no++;
 	thread->entry_safe = why != SCRIPT_EVENT || next_event_safe;
 	thread->flush_ms = 0;
+	thread->flush_extra = 0;
 	/* for the busy sampling: what the frames are spent in (VitaSurf) */
 	thread->phase_was = vitasurf_phase;
 	vitasurf_phase = why == SCRIPT_TIMER ? "script: a timer" :
@@ -15142,6 +15146,7 @@ static void end_script(jsthread *thread)
 					       qjs_interrupt, outer);
 			thread->heap->interrupt_thread = outer;
 			outer->flush_ms = thread->flush_ms;
+			outer->flush_extra = thread->flush_extra;
 			/* the budget's abort unwinds into the outer script */
 			if (aborting) {
 				outer->aborting = true;
@@ -15851,6 +15856,16 @@ rebuild:
  * last layout, as before.
  */
 #define FLUSH_BUDGET_MS 400
+/*
+ * Past the budget an entry has this many more, and the page this long of
+ * them in all: a dialog that measures itself empty, is given its width and
+ * its text, and measures again to be put in the middle had the first answer
+ * twice, as one layout of a big page is the whole budget on the Vita, and
+ * stood off the side of cnn.com for good. A script that writes and measures
+ * in a loop is still held to the budget.
+ */
+#define FLUSH_EXTRA 6
+#define FLUSH_EXTRA_MAX_MS 4000
 #define FLUSH_LOGGED 3
 /* a rebuild of the whole tree is forced only on a page whose last one
    cost no more than this; past it the read answers from the last layout
@@ -15867,6 +15882,26 @@ rebuild:
  * after another read 0 from the 32nd on.
  */
 #define layout_flush(t) layout_flush_node((t), NULL)
+
+/** whether this entry has spent what it may on layouts for its reads */
+static bool flush_spent(const jsthread *thread)
+{
+	return thread->flush_ms >= FLUSH_BUDGET_MS &&
+		(thread->flush_extra >= FLUSH_EXTRA ||
+		 thread->flush_extra_ms >= FLUSH_EXTRA_MAX_MS);
+}
+
+/** a layout for a read took this long */
+static void flush_took(jsthread *thread, unsigned took)
+{
+	if (thread->flush_ms >= FLUSH_BUDGET_MS) {
+		thread->flush_extra++;
+		thread->flush_extra_ms += took;
+	}
+	thread->flush_ms += took;
+	thread->flush_total_ms += took;
+}
+
 #define PARSE_LAYOUT_BUDGET_MS 2000
 /* and for a change alone, an element read having its box: less, so that a
    script that writes and measures in turn leaves the rest for elements
@@ -15973,8 +16008,7 @@ static void layout_flush_changes(jsthread *thread, struct dom_node *node)
 		thread->flushing = false;
 		took = (unsigned)(now_ms() - t0);
 		bind_layout_us += bind_now_us() - u0;
-		thread->flush_ms += took;
-		thread->flush_total_ms += took;
+		flush_took(thread, took);
 		if (built && thread->early_layouts++ == 0) {
 			vita_log("qjs: a geometry read before the first layout "
 				 "built the boxes and laid the page out, in "
@@ -15988,7 +16022,7 @@ static void layout_flush_changes(jsthread *thread, struct dom_node *node)
 	if (!thread->dom_dirty && !thread->closed && !thread->flushing &&
 	    thread->htmlc != NULL && thread->htmlc->layout != NULL &&
 	    thread->htmlc->container_restyle_pending && thread->entry_safe &&
-	    thread->flush_ms < FLUSH_BUDGET_MS) {
+	    !flush_spent(thread)) {
 		/* what is inside a container that came out another size,
 		 * selected again with it, as a browser's style recalc does
 		 * before it measures */
@@ -15999,8 +16033,7 @@ static void layout_flush_changes(jsthread *thread, struct dom_node *node)
 		thread->flushing = false;
 		took = (unsigned)(now_ms() - t0);
 		bind_layout_us += bind_now_us() - u0;
-		thread->flush_ms += took;
-		thread->flush_total_ms += took;
+		flush_took(thread, took);
 		return;
 	}
 	/* focus() on an element whose :focus style changes its boxes, read
@@ -16008,7 +16041,7 @@ static void layout_flush_changes(jsthread *thread, struct dom_node *node)
 	if (!thread->dom_dirty && !thread->closed && !thread->flushing &&
 	    thread->htmlc != NULL && thread->htmlc->layout != NULL &&
 	    html_dynamic_waiting(thread->htmlc) && thread->entry_safe &&
-	    thread->flush_ms < FLUSH_BUDGET_MS &&
+	    !flush_spent(thread) &&
 	    thread->relayout_ms <= FLUSH_REBUILD_MAX_MS) {
 		t0 = now_ms();
 		u0 = bind_now_us();
@@ -16017,15 +16050,14 @@ static void layout_flush_changes(jsthread *thread, struct dom_node *node)
 		thread->flushing = false;
 		took = (unsigned)(now_ms() - t0);
 		bind_layout_us += bind_now_us() - u0;
-		thread->flush_ms += took;
-		thread->flush_total_ms += took;
+		flush_took(thread, took);
 		return;
 	}
 	if (!thread->dom_dirty || thread->closed || thread->flushing ||
 	    thread->htmlc == NULL || thread->htmlc->layout == NULL) {
 		return;
 	}
-	if (!thread->entry_safe || thread->flush_ms >= FLUSH_BUDGET_MS ||
+	if (!thread->entry_safe || flush_spent(thread) ||
 	    (thread->tree_dirty &&
 	     thread->relayout_ms > FLUSH_REBUILD_MAX_MS)) {
 		thread->flush_refused++;
@@ -16046,8 +16078,7 @@ static void layout_flush_changes(jsthread *thread, struct dom_node *node)
 	thread->flushing = false;
 	took = (unsigned)(now_ms() - t0);
 	bind_layout_us += bind_now_us() - u0;
-	thread->flush_ms += took;
-	thread->flush_total_ms += took;
+	flush_took(thread, took);
 	if (thread->dom_dirty) {
 		/* a rebuild waits for the page to finish loading, as it
 		 * does from the scheduler; what could be restyled in place
@@ -16079,7 +16110,7 @@ static void layout_flush_sheets(jsthread *thread)
 	bool ok;
 
 	if (pc == NULL || thread->closed || thread->flushing ||
-	    !thread->entry_safe || thread->flush_ms >= FLUSH_BUDGET_MS ||
+	    !thread->entry_safe || flush_spent(thread) ||
 	    thread->sheet_flush_ms >= SHEET_FLUSH_MAX_MS) {
 		return;
 	}
@@ -16106,8 +16137,7 @@ static void layout_flush_sheets(jsthread *thread)
 	thread->flushing = false;
 	took = (unsigned)(now_ms() - t0);
 	bind_layout_us += bind_now_us() - u0;
-	thread->flush_ms += took;
-	thread->flush_total_ms += took;
+	flush_took(thread, took);
 	thread->sheet_flush_ms += took;
 	if (!ok) {
 		if (!thread->tree_dirty) {
@@ -16133,7 +16163,7 @@ static void layout_flush_node(jsthread *thread, struct dom_node *node)
 	if (thread->htmlc == NULL || !thread->htmlc->object_reformat_pending ||
 	    thread->closed || thread->flushing || !thread->entry_safe ||
 	    thread->htmlc->layout_provisional ||
-	    thread->flush_ms >= FLUSH_BUDGET_MS) {
+	    flush_spent(thread)) {
 		return;
 	}
 	t0 = now_ms();
@@ -16141,8 +16171,7 @@ static void layout_flush_node(jsthread *thread, struct dom_node *node)
 	html_object_reformat_now(thread->htmlc, 30);
 	thread->flushing = false;
 	took = (unsigned)(now_ms() - t0);
-	thread->flush_ms += took;
-	thread->flush_total_ms += took;
+	flush_took(thread, took);
 }
 
 /*

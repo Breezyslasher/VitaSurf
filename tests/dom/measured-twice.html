@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<title>A box that measures itself more than once where one layout is all a script may spend</title>
+<style>body { margin: 0 } .r { padding: 2px } .r b { padding: 1px }</style>
+<div id="long"></div>
+<script>
+// measured-twice-test.sh runs this with a slow clock, where laying this page
+// out once takes the whole of a script's budget for its reads. cnn.com puts
+// its box of terms in the middle this way.
+var h = "";
+for (var i = 0; i < 1600; i++) h += "<div class=r>row <b>" + i + "</b> of a <i>long</i> page</div>";
+document.getElementById("long").innerHTML = h;
+onload = function () {
+    setTimeout(function () {
+        var d = document.body.appendChild(document.createElement("div")), got = [];
+        // as much of the page as makes the first read dear
+        document.body.style.fontSize = "15px";
+        d.style.cssText = "position:fixed;box-sizing:border-box;padding:40px 48px;top:0;left:0";
+        got.push(d.offsetWidth);
+        d.style.width = "700px";
+        d.appendChild(document.createElement("p")).textContent = "terms";
+        got.push(d.getBoundingClientRect().width);
+        d.style.left = (960 - d.getBoundingClientRect().width) / 2 + "px";
+        got.push(d.getBoundingClientRect().left);
+        d.style.width = "300px";
+        got.push(d.offsetWidth);
+        var ok = got.join() == "96,700,130,300";
+        console.log((ok ? "PASS" : "FAIL") + " measured each time as it is then: " + got);
+        // but not for as long as a loop likes
+        var t = performance.now(), n = 0, last = -1;
+        for (var i = 0; i < 40; i++) {
+            document.body.style.fontSize = 10 + i % 2 + "px";
+            var w = document.querySelector(".r b").offsetWidth;
+            if (w !== last) n++;
+            last = w;
+        }
+        console.log("LAYOUTS " + n);
+    }, 0);
+};
+</script>

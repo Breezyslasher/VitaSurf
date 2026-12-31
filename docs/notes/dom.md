@@ -185,6 +185,8 @@ Geometry: `vita/js/geometry.js` has DOMPointReadOnly, DOMPoint, DOMRectReadOnly,
 
 `tests/js/geometry.html` checks it against Chrome.
 
+A script that measures after a change has the page laid out for it (`layout_flush_changes` in `qjs.c`), up to 400 ms an entry; past that it was given the layout from before, and on the Vita one layout of a big page is the whole of it. CNN's box of terms measures itself empty, is given 700 px and its text, and measures again to be put in the middle: it had the empty box's width both times and stood at 432 px, off the side of the screen, for good. An entry has six layouts more past its 400 ms, and a page 4 s of them in all (`flush_spent`), so a loop that writes and measures is still held to it. `tests/dom/measured-twice-test.sh`, with the slow clock; at `SLOW=20` cnn.com itself had the box at 432 px and has it at 130.
+
 Script scrolls a box of `overflow: hidden`, as carousels do: the first such
 scroll gives it scrollbars that are never drawn and that no finger or stick
 moves (`box_user_scrolls_x`, `_y`). `scrollTo` on an element that does not
