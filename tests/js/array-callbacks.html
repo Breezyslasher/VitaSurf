@@ -1,0 +1,7 @@
+<!DOCTYPE html>
+<title>Functions called by the array built-ins, literals first, and lists put together</title>
+<p>tests/jit/callbacks.js, which runs it against the machine code too, has what is asked here.</p>
+<script src="../jit/callbacks.js"></script>
+<script>
+console.log(typeof round === "function" && window.callbacksDone ? "PASS array callbacks" : "FAIL array callbacks");
+</script>
