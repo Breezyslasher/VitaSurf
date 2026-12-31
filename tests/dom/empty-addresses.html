@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<title>An empty address is not the page's own: nothing is fetched for it</title>
+<body>
+<script>
+// Each with an empty address, put in by script; what Chrome tells of it.
+var want = {
+    script: "error", module: "error", img: "error", style: "", modulepreload: "", preload: "", icon: "",
+    "preload style": "", "img later": "error", "script typed": "error"
+};
+var made = {
+    script: function () { return put("script", { src: "" }, document.head); },
+    module: function () { return put("script", { type: "module", src: "" }, document.head); },
+    img: function () { return put("img", { src: "" }); },
+    style: function () { return put("link", { rel: "stylesheet", href: "" }, document.head); },
+    modulepreload: function () { return put("link", { rel: "modulepreload", href: "" }, document.head); },
+    preload: function () { return put("link", { rel: "preload", as: "script", href: "" }, document.head); },
+    "preload style": function () { return put("link", { rel: "preload", as: "style", href: "" }, document.head); },
+    icon: function () { return put("link", { rel: "icon", href: "" }, document.head); },
+    "img later": function () { var e = put("img", {}); e.src = ""; return e; },
+    "script typed": function () { var e = put("script", { src: "" }, document.head); e.textContent = "console.log('FAIL its text ran')"; return e; }
+};
+var got = {};
+function put(tag, at, where) {
+    var e = document.createElement(tag);
+    for (var k in at) e.setAttribute(k, at[k]);
+    e.told = "";
+    e.onload = function () { e.told += "load"; };
+    e.onerror = function () { e.told += "error"; };
+    (where || document.body).appendChild(e);
+    return e;
+}
+for (var k in made) got[k] = made[k]();
+setTimeout(function () {
+    for (var k in want) {
+        console.log((got[k].told === want[k] ? "PASS " : "FAIL ") + k + ": '" + got[k].told + "', wanted '" + want[k] + "'");
+    }
+}, 1500);
+</script>
+</body>

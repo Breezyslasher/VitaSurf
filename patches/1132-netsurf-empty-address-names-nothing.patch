@@ -1,0 +1,165 @@
+diff --git a/content/handlers/css/hints.c b/content/handlers/css/hints.c
+index 416dfcb..296f395 100644
+--- a/content/handlers/css/hints.c
++++ b/content/handlers/css/hints.c
+@@ -1957,7 +1957,11 @@ static void css_hint_bg_image(
+ 
+ 	err = dom_element_get_attribute(node,
+ 			corestring_dom_background, &attr);
+-	if (err == DOM_NO_ERR && attr != NULL) {
++	if (err == DOM_NO_ERR && attr != NULL &&
++			strspn(dom_string_data(attr), " \t\n\f\r") ==
++			dom_string_byte_length(attr)) {
++		dom_string_unref(attr);		/* no picture (VitaSurf) */
++	} else if (err == DOM_NO_ERR && attr != NULL) {
+ 		nsurl *url;
+ 		nserror error = nsurl_join(ctx->base_url,
+ 				(const char *)dom_string_data(attr), &url);
+diff --git a/content/handlers/html/box_special.c b/content/handlers/html/box_special.c
+index 3c1f77c..f43996e 100644
+--- a/content/handlers/html/box_special.c
++++ b/content/handlers/html/box_special.c
+@@ -890,7 +890,7 @@ static nsurl *poster_url(dom_node *n, html_content *content)
+ 			dom_element_get_attribute(n, poster_name(), &s) !=
+ 			DOM_NO_ERR || s == NULL)
+ 		return NULL;
+-	if (dom_string_byte_length(s) == 0 || !box_extract_link(content, s,
++	if (html_no_address(s) || !box_extract_link(content, s,
+ 			content->base_url, &url))
+ 		url = NULL;
+ 	dom_string_unref(s);
+@@ -1461,7 +1461,9 @@ box_image(dom_node *n,
+ 			return true;
+ 		}
+ 
+-		if (box_extract_link(content, s, content->base_url,
++		url = NULL;
++		if (!html_no_address(s) &&
++		    box_extract_link(content, s, content->base_url,
+ 				&url) == false) {
+ 			dom_string_unref(s);
+ 			return false;
+diff --git a/content/handlers/html/css.c b/content/handlers/html/css.c
+index 68c4d7d..6c5cf1c 100644
+--- a/content/handlers/html/css.c
++++ b/content/handlers/html/css.c
+@@ -2067,6 +2067,10 @@ static bool html_css_link_fetch(html_content *htmlc, dom_node *node,
+ 	href = sheet_attribute(node, corestring_dom_href, name, value);
+ 	if (href == NULL)
+ 		return true;
++	if (html_no_address(href)) {
++		dom_string_unref(href);
++		return true;
++	}
+ 
+ 	/* TODO: only the first preferred stylesheets (ie.
+ 	 * those with a title attribute) should be loaded
+diff --git a/content/handlers/html/dom_event.c b/content/handlers/html/dom_event.c
+index 8a27140..e22ac9c 100644
+--- a/content/handlers/html/dom_event.c
++++ b/content/handlers/html/dom_event.c
+@@ -203,6 +203,11 @@ static bool html_process_inserted_img(html_content *htmlc, dom_node *node)
+ 		if (exc != DOM_NO_ERR || src == NULL) {
+ 			return true;
+ 		}
++		if (html_no_address(src)) {
++			dom_string_unref(src);
++			html_element_event_soon(htmlc, node, false);
++			return true;
++		}
+ 
+ 		err = nsurl_join(htmlc->base_url, dom_string_data(src), &url);
+ 		if (err != NSERROR_OK) {
+@@ -311,6 +316,11 @@ static bool html_process_inserted_link(html_content *c, dom_node *node)
+ 		lwc_string_unref(link.rel);
+ 		return false;
+ 	}
++	if (html_no_address(atr_string)) {
++		dom_string_unref(atr_string);
++		lwc_string_unref(link.rel);
++		return false;
++	}
+ 
+ 	/* get nsurl */
+ 	error = html_url_join(c, dom_string_data(atr_string),
+diff --git a/content/handlers/html/html.c b/content/handlers/html/html.c
+index 381d58a..07579e2 100644
+--- a/content/handlers/html/html.c
++++ b/content/handlers/html/html.c
+@@ -9523,7 +9523,9 @@ static int html_img_reselect(html_content *c, dom_node *img,
+ 
+ 		if (dom_element_get_attribute(img, corestring_dom_src,
+ 				&src) == DOM_NO_ERR && src != NULL) {
+-			if (!box_extract_link(c, src, c->base_url, &url))
++			if (html_no_address(src))
++				html_element_event_soon(c, img, false);
++			else if (!box_extract_link(c, src, c->base_url, &url))
+ 				url = NULL;
+ 			dom_string_unref(src);
+ 		}
+diff --git a/content/handlers/html/private.h b/content/handlers/html/private.h
+index 352cb91..b732fb9 100644
+--- a/content/handlers/html/private.h
++++ b/content/handlers/html/private.h
+@@ -793,6 +793,13 @@ struct nsurl *html_object_first_in_flight(html_content *c, bool loose);
+  */
+ nserror html_script_free(html_content *htmlc);
+ 
++/**
++ * Whether an element's address is empty, or white space alone, and so names
++ * nothing (VitaSurf): resolved, it is the page's own, and cnn.com's 8 MB were
++ * fetched again for a LINK of one.
++ */
++bool html_no_address(struct dom_string *value);
++
+ /**
+  * Send load, or error, to an element from a task of its own (VitaSurf):
+  * an image whose picture has come, or whose fetch failed. Nothing is
+diff --git a/content/handlers/html/script.c b/content/handlers/html/script.c
+index 44d041f..6777969 100644
+--- a/content/handlers/html/script.c
++++ b/content/handlers/html/script.c
+@@ -658,6 +658,19 @@ static void script_task_soon(html_content *c, dom_node *node,
+ 	guit->misc->schedule(0, script_errors_run, NULL);
+ }
+ 
++/* exported internal interface documented in html/private.h */
++bool html_no_address(dom_string *value)
++{
++	const char *s = dom_string_data(value);
++	size_t i, n = dom_string_byte_length(value);
++
++	for (i = 0; i != n; i++) {
++		if (strchr(" \t\n\f\r", s[i]) == NULL || s[i] == '\0')
++			return false;
++	}
++	return true;
++}
++
+ /* exported internal interface documented in html/private.h */
+ void html_element_event_soon(html_content *c, dom_node *node, bool load)
+ {
+@@ -1609,6 +1622,13 @@ exec_src_script(html_content *c,
+ 	dom_hubbub_error ret = DOM_HUBBUB_OK;
+ 	dom_exception exc; /* returned by libdom functions */
+ 
++	/* an empty one has nothing to fetch, and neither runs the element's
++	 * own text nor is said to have loaded (VitaSurf) */
++	if (html_no_address(src)) {
++		html_element_event_soon(c, node, false);
++		return DOM_HUBBUB_OK;
++	}
++
+ 	/* src url */
+ 	ns_error = html_url_join(c, dom_string_data(src), &joined);
+ 	if (ns_error != NSERROR_OK) {
+@@ -1990,6 +2010,9 @@ bool html_process_module_preload(html_content *c, dom_string *href)
+ 		return false;
+ 	}
+ 
++	if (html_no_address(href)) {
++		return false;
++	}
+ 	ns_error = nsurl_join(c->base_url, dom_string_data(href), &joined);
+ 	if (ns_error != NSERROR_OK) {
+ 		return false;
