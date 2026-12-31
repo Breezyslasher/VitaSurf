@@ -1,0 +1,592 @@
+diff --git a/content/handlers/html/box_construct.c b/content/handlers/html/box_construct.c
+index 75c7ccb..6cce687 100644
+--- a/content/handlers/html/box_construct.c
++++ b/content/handlers/html/box_construct.c
+@@ -7062,6 +7062,7 @@ static void restyle_remap_one(html_content *c, struct box *b,
+ 			filtered |= b->filter != NULL;
+ 		}
+ 		b->style = new->styles[i];
++		layout_borders_restyled(&c->unit_len_ctx, b);
+ 		/* what it paints is as large as its new transform makes it
+ 		 * (VitaSurf) */
+ 		if (filtered || (b->type != BOX_TEXT &&
+@@ -7099,7 +7100,8 @@ static void restyle_remap(html_content *c, struct box *owner, struct box *b,
+ 		if (b->node != NULL && b->node != owner->node) {
+ 			/* another element's: an inline one owns the run up
+ 			 * to its end, the rest own their subtree */
+-			if (b->type == BOX_INLINE && b->inline_end != NULL)
++			if (b->type == BOX_INLINE && b->inline_end != NULL &&
++					b->inline_end->parent == b->parent)
+ 				b = b->inline_end;
+ 			continue;
+ 		}
+@@ -7110,6 +7112,66 @@ static void restyle_remap(html_content *c, struct box *owner, struct box *b,
+ 	}
+ }
+ 
++/**
++ * What holds the pieces of an inline that a block in it cuts in two, its
++ * ::before perhaps, or NULL for one that is whole (VitaSurf): only the first
++ * piece ends in the container the inline is in.
++ */
++static struct box *restyle_cut_in(const struct box *box)
++{
++	struct box *in = box->parent;
++
++	if (box->type != BOX_INLINE || in == NULL ||
++			(box->flags & IS_REPLACED) != 0 ||
++			(box->inline_end != NULL &&
++			 box->inline_end->parent == in))
++		return NULL;
++	if (in->type == BOX_INLINE_CONTAINER && in->parent != NULL)
++		in = in->parent;
++	return in;
++}
++
++/** Put new styles in the place of old ones that differ in nothing but
++ * variables, on every box of a list an element owns. */
++static void restyle_swap(html_content *c, const struct box *owner,
++		struct box *b, const css_select_results *old,
++		css_select_results *new)
++{
++	int i;
++
++	for (; b != NULL; b = b->next) {
++		if (b->node != NULL && b->node != owner->node) {
++			if (b->type == BOX_INLINE && b->inline_end != NULL &&
++					b->inline_end->parent == b->parent)
++				b = b->inline_end;
++			continue;
++		}
++		/* a style of its own, which it holds itself */
++		if (b->flags & STYLE_OWNED)
++			restyle_owned(c, b);
++		for (i = 0; !(b->flags & STYLE_OWNED) && b->style != NULL &&
++				i < CSS_PSEUDO_ELEMENT_COUNT; i++) {
++			if (b->style == old->styles[i]) {
++				b->style = new->styles[i];
++				break;
++			}
++		}
++		if (b->list_marker != NULL && b->list_marker->style ==
++				old->styles[CSS_PSEUDO_ELEMENT_NONE])
++			b->list_marker->style =
++					new->styles[CSS_PSEUDO_ELEMENT_NONE];
++		if (b->list_marker != NULL && b->list_marker->style != NULL &&
++				b->list_marker->style ==
++				old->styles[CSS_PSEUDO_ELEMENT_MARKER])
++			b->list_marker->style =
++					new->styles[CSS_PSEUDO_ELEMENT_MARKER];
++		restyle_swap(c, owner, b->children, old, new);
++		/* one inline's boxes end with it */
++		if (b->type == BOX_INLINE_END && b->inline_end == owner)
++			break;
++	}
++}
++
+ /** Whether two sets of results lay out the same. */
+ /**
+  * Whether two styles translate a box by the same amount (VitaSurf).
+@@ -7518,7 +7580,8 @@ static void restyle_unmeasure(struct box *owner, struct box *b)
+ {
+ 	for (; b != NULL; b = b->next) {
+ 		if (b->node != NULL && b->node != owner->node) {
+-			if (b->type == BOX_INLINE && b->inline_end != NULL)
++			if (b->type == BOX_INLINE && b->inline_end != NULL &&
++					b->inline_end->parent == b->parent)
+ 				b = b->inline_end;
+ 			continue;
+ 		}
+@@ -7846,6 +7909,32 @@ static bool number_shown(const struct box *box, bool self)
+ 	return box != NULL && list_number_shown(box, &left);
+ }
+ 
++/** Whether two sets of results differ in nothing but the variables they hand
++ * on, which nothing draws or measures (VitaSurf). */
++static bool restyle_only_vars(const css_select_results *a,
++		const css_select_results *b)
++{
++	int i;
++
++	for (i = 0; i < CSS_PSEUDO_ELEMENT_COUNT; i++) {
++		if (a->styles[i] == b->styles[i])
++			continue;
++		if (a->styles[i] == NULL || b->styles[i] == NULL ||
++				!css_computed_style_same_but_vars(
++					a->styles[i], b->styles[i]))
++			return false;
++	}
++	return true;
++}
++
++/** Give an element's boxes results that differ from its old ones in nothing
++ * but variables, and let go of those with the tree (VitaSurf). */
++static void restyle_put_vars(html_content *c, struct box *box,
++		css_select_results *old, css_select_results *fresh);
++static void restyle_note_reads(html_content *c, dom_node *n,
++		const struct box *box, css_select_results *to,
++		const css_select_results *from);
++
+ static enum box_restyle restyle_element(html_content *c, dom_node *n,
+ 		bool *changed)
+ {
+@@ -7969,12 +8058,21 @@ static enum box_restyle restyle_element(html_content *c, dom_node *n,
+ 		return BOX_RESTYLE_LAYOUT;
+ 	}
+ 	if (restyle_results_equal(old, fresh)) {
++		/* the same by other declarations: what those read counts */
++		restyle_note_reads(c, n, box, old, fresh);
+ 		css_select_results_destroy(fresh);
+ 		return BOX_RESTYLE_SAME;
+ 	}
+ 	*changed = true;
+ 	if ((box->flags & IS_REPLACED) != 0 && restyle_in_svg(n))
+ 		html_svg_note(c, n);
++	/* of one of display: contents too, whose text is in its ancestors'
++	 * boxes: that has no use for them */
++	if (restyle_only_vars(old, fresh)) {
++		restyle_note_reads(c, n, box, fresh, old);
++		restyle_put_vars(c, box, old, fresh);
++		return BOX_RESTYLE_SAME;
++	}
+ 	/* the transitions the change starts (VitaSurf) */
+ 	html_motion_restyled(c, n, old, fresh);
+ 	/* display: contents puts what it owns in its ancestors' boxes,
+@@ -8089,7 +8187,10 @@ static enum box_restyle restyle_element(html_content *c, dom_node *n,
+ 	restyle_remap_one(c, box, old, fresh);
+ 	if (box->list_marker != NULL)
+ 		restyle_remap_one(c, box->list_marker, old, fresh);
+-	if (box->type == BOX_INLINE) {
++	if (restyle_cut_in(box) != NULL) {
++		restyle_remap(c, box, restyle_cut_in(box)->children, old,
++				fresh);
++	} else if (box->type == BOX_INLINE) {
+ 		struct box *b;
+ 
+ 		for (b = box->next; b != NULL; b = b->next) {
+@@ -8131,7 +8232,9 @@ static enum box_restyle restyle_element(html_content *c, dom_node *n,
+ 		restyle_unmeasure_one(box);
+ 		if (box->list_marker != NULL)
+ 			restyle_unmeasure_one(box->list_marker);
+-		if (box->type == BOX_INLINE) {
++		if (restyle_cut_in(box) != NULL) {
++			restyle_unmeasure(box, restyle_cut_in(box)->children);
++		} else if (box->type == BOX_INLINE) {
+ 			for (b = box->next; b != NULL; b = b->next) {
+ 				if (b == box->inline_end) {
+ 					restyle_unmeasure_one(b);
+@@ -8155,11 +8258,49 @@ static enum box_restyle restyle_element(html_content *c, dom_node *n,
+ 	}
+ 	restyle_keep(c, old);
+ 	/* what it paints is drawn again (VitaSurf) */
+-	if (!reflow)
++	if (!reflow) {
++		layout_borders_restyled(&c->unit_len_ctx, box);
+ 		html_restyle_area_note(c, box);
++	}
+ 	return reflow ? BOX_RESTYLE_REFLOW : BOX_RESTYLE_PAINT;
+ }
+ 
++static void restyle_put_vars(html_content *c, struct box *box,
++		css_select_results *old, css_select_results *fresh)
++{
++	struct box *cut = restyle_cut_in(box);
++
++	restyle_swap(c, box, cut != NULL ? cut->children :
++			box->type == BOX_INLINE ? box->next : box->children,
++			old, fresh);
++	if (box->list_marker != NULL)
++		restyle_remap_one(c, box->list_marker, old, fresh);
++	box->styles = fresh;
++	box->style = fresh->styles[CSS_PSEUDO_ELEMENT_NONE];
++	if (box == c->layout)
++		c->unit_len_ctx.root_style = box->style;
++	restyle_keep(c, old);
++}
++
++/** Take what an element's other results read into those it keeps: a graphic
++ * has what is inside it there too, which is not selected again with it. */
++static void restyle_note_reads(html_content *c, dom_node *n,
++		const struct box *box, css_select_results *to,
++		const css_select_results *from)
++{
++	int i;
++
++	(void) c;
++	if ((box->flags & IS_REPLACED) != 0 && restyle_in_svg(n)) {
++		for (i = 0; i < 4; i++)
++			to->vars[i] |= from->vars[i];
++	} else if (to == box->styles) {
++		memcpy(to->vars, from->vars, sizeof(to->vars));
++	}
++	if (to == box->styles)
++		to->takes = from->takes;
++}
++
+ static enum box_restyle restyle_worse(enum box_restyle a, enum box_restyle b)
+ {
+ 	return a > b ? a : b;
+@@ -10093,12 +10234,127 @@ void box_restyle_estimate(unsigned elements)
+ static enum box_restyle box_restyle_children(html_content *c, dom_node *n,
+ 		bool subtree, unsigned *budget, enum box_restyle result);
+ 
++/** What the children of an element that changed inherit of the change. */
++struct restyle_down {
++	const css_computed_style *was, *now;	/**< its styles */
++	uint32_t vars[4];		/**< the variables that changed */
++	bool any_vars;
++	bool own;	/**< something that is not inherited changed as well */
++};
++
++static enum box_restyle box_restyle_taking(html_content *c, dom_node *n,
++		const struct restyle_down *down, unsigned *budget);
++
++/**
++ * Restyle under an element of whose change nothing is inherited, or
++ * nothing but variables (VitaSurf): a child that takes something it does not
++ * inherit of itself is selected again, and so is any element under it that
++ * reads one of the variables or declares it. The rest hand on the new ones
++ * as they are.
++ *
++ * Every element under one that changed was selected again. Apple Music's
++ * placeholders each bring a STYLE with a variable for the root, which only
++ * they read: some 5,900 elements were selected again as they came and
++ * went, 9.5 s on the Vita.
++ */
++static enum box_restyle box_restyle_down(html_content *c, dom_node *n,
++		const struct restyle_down *down, unsigned *budget,
++		enum box_restyle result)
++{
++	dom_node *child = NULL, *next;
++
++	/* what is in a graphic has no boxes, and is made again with it */
++	if (restyle_in_svg(n))
++		return result;
++	if (composed_first_child(c, n, &child) != DOM_NO_ERR)
++		return BOX_RESTYLE_LAYOUT;
++	while (child != NULL) {
++		dom_node_type type;
++
++		if (dom_node_get_node_type(child, &type) == DOM_NO_ERR &&
++				type == DOM_ELEMENT_NODE) {
++			result = restyle_worse(result, box_restyle_taking(c,
++					child, down, budget));
++			if (result == BOX_RESTYLE_LAYOUT) {
++				dom_node_unref(child);
++				return result;
++			}
++		}
++		next = NULL;
++		if (composed_next_sibling(c, child, &next) != DOM_NO_ERR)
++			next = NULL;
++		dom_node_unref(child);
++		child = next;
++	}
++	return result;
++}
++
++/** One child of box_restyle_down(). */
++static enum box_restyle box_restyle_taking(html_content *c, dom_node *n,
++		const struct restyle_down *down, unsigned *budget)
++{
++	struct box *box = box_for_node(n);
++	css_select_results *old = box != NULL ? box->styles : NULL, *fresh;
++	const css_computed_style *style;
++	struct restyle_down on;
++	int i;
++
++	/* one with no box may have one now */
++	if (old == NULL || old->styles[CSS_PSEUDO_ELEMENT_NONE] == NULL ||
++			(down->own && old->takes) ||
++			(down->any_vars &&
++			 css_select_results_reads(old, down->vars)))
++		return box_restyle(c, n, false, budget);
++	if (!down->any_vars)
++		return BOX_RESTYLE_SAME;
++	style = old->styles[CSS_PSEUDO_ELEMENT_NONE];
++	/* built since, with those there are now */
++	if (css_computed_style_shares_vars(style, down->now))
++		return BOX_RESTYLE_SAME;
++	fresh = calloc(1, sizeof(*fresh));
++	if (fresh == NULL)
++		return box_restyle(c, n, false, budget);
++	fresh->animating = old->animating;
++	fresh->takes = old->takes;
++	memcpy(fresh->vars, old->vars, sizeof(fresh->vars));
++	for (i = 0; i < CSS_PSEUDO_ELEMENT_COUNT; i++) {
++		if (old->styles[i] == NULL)
++			continue;
++		/* a pseudo-element has its variables from the element */
++		fresh->styles[i] = css_computed_style_with_vars(
++				old->styles[i],
++				i == CSS_PSEUDO_ELEMENT_NONE ? down->was :
++				old->styles[CSS_PSEUDO_ELEMENT_NONE],
++				i == CSS_PSEUDO_ELEMENT_NONE ? down->now :
++				fresh->styles[CSS_PSEUDO_ELEMENT_NONE]);
++		if (fresh->styles[i] == NULL)
++			break;
++	}
++	/* one whose variables are worked out as it is selected; its
++	 * animations are found again then */
++	if (i < CSS_PSEUDO_ELEMENT_COUNT || old->animated != NULL ||
++			old->animating) {
++		css_select_results_destroy(fresh);
++		return box_restyle(c, n, false, budget);
++	}
++	/* what libcss keeps for its siblings has the old ones */
++	nscss_clear_node_data(n);
++	on = *down;
++	on.own = false;
++	on.was = style;
++	on.now = fresh->styles[CSS_PSEUDO_ELEMENT_NONE];
++	restyle_put_vars(c, box, old, fresh);
++	return box_restyle_down(c, n, &on, budget, BOX_RESTYLE_SAME);
++}
++
+ /* exported interface documented in html/box_construct.h */
+ enum box_restyle box_restyle(html_content *c, dom_node *n, bool subtree,
+ 		unsigned *budget)
+ {
+ 	enum box_restyle result;
+ 	bool changed = false;
++	struct box *box;
++	css_computed_style *was;
+ 
+ 	if (*budget == 0) {
+ 		restyle_why = "more than may be restyled in place";
+@@ -10143,27 +10399,34 @@ enum box_restyle box_restyle(html_content *c, dom_node *n, bool subtree,
+ 		}
+ 	}
+ 
+-	/* a frame's change is seldom one that is inherited (VitaSurf): a
+-	 * page that fades in is not selected again whole for each */
+-	if (c->anim_restyling && !subtree) {
+-		struct box *b = box_for_node(n);
+-		css_computed_style *was = b != NULL && b->styles != NULL ?
+-				b->styles->styles[CSS_PSEUDO_ELEMENT_NONE] :
+-				NULL;
+-
+-		if (was != NULL)
+-			css_computed_style_ref(was);
+-		result = restyle_element(c, n, &changed);
+-		b = box_for_node(n);
+-		if (changed && b != NULL && b->styles != NULL &&
+-				css_computed_style_same_inherited(was,
+-				b->styles->styles[CSS_PSEUDO_ELEMENT_NONE]))
++	/* its style before, to know what is inherited of its change */
++	box = subtree ? NULL : box_for_node(n);
++	was = box != NULL && box->styles != NULL ?
++			box->styles->styles[CSS_PSEUDO_ELEMENT_NONE] : NULL;
++	if (was != NULL)
++		css_computed_style_ref(was);
++	result = restyle_element(c, n, &changed);
++	box = box_for_node(n);
++	if (was != NULL && changed && result != BOX_RESTYLE_LAYOUT &&
++			box != NULL && box->styles != NULL) {
++		struct restyle_down down;
++		enum css_style_change what;
++
++		down.was = was;
++		down.now = box->styles->styles[CSS_PSEUDO_ELEMENT_NONE];
++		what = css_computed_style_change(was, down.now, down.vars);
++		if (what != CSS_STYLE_CHANGE_ALL) {
++			down.own = !css_computed_style_same_but_vars(was,
++					down.now);
++			down.any_vars = what == CSS_STYLE_CHANGE_VARS;
++			if (down.own || down.any_vars)
++				result = box_restyle_down(c, n, &down, budget,
++						result);
+ 			changed = false;
+-		if (was != NULL)
+-			css_computed_style_destroy(was);
+-	} else {
+-		result = restyle_element(c, n, &changed);
++		}
+ 	}
++	if (was != NULL)
++		css_computed_style_destroy(was);
+ 	if (result == BOX_RESTYLE_LAYOUT)
+ 		return result;
+ 
+diff --git a/content/handlers/html/box_special.c b/content/handlers/html/box_special.c
+index 78ad5d6..facb857 100644
+--- a/content/handlers/html/box_special.c
++++ b/content/handlers/html/box_special.c
+@@ -2807,6 +2807,20 @@ static const char *svg_var_part(const char *s, const char *end, bool name)
+ 	return end;
+ }
+ 
++/* the variables the graphic being written reads, as css_select_results has
++ * them: what is inside it is not selected again when one changes, so the
++ * outer <svg> stands for it (VitaSurf) */
++static uint32_t svg_read[4];
++
++/** Take what the graphic just written reads into its box's own results. */
++static void svg_note_read(struct box *box)
++{
++	unsigned int i;
++
++	for (i = 0; box->styles != NULL && i < 4; i++)
++		box->styles->vars[i] |= svg_read[i];
++}
++
+ /**
+  * Text with each var() replaced by what the variable is on the element
+  * (VitaSurf), as the drawing has no variables: stop-color="var(--from)".
+@@ -2848,6 +2862,7 @@ static char *svg_text_vars(const css_computed_style *style, const char *s,
+ 			free(text);
+ 			return NULL;
+ 		}
++		css_select_vars_add(svg_read, name);
+ 		if (css_computed_custom_property(style, name, value,
+ 				sizeof(value), &len) != CSS_OK ||
+ 				len >= sizeof(value)) {
+@@ -3850,8 +3865,13 @@ static void svg_serialise_node(struct svg_buf *b, dom_node *node,
+ 		b->select_left--;
+ 		res = html_select_style_drawn(b->content, parent_style,
+ 				b->root_style, node);
+-		if (res != NULL)
++		if (res != NULL) {
++			unsigned int i;
++
+ 			style = res->styles[CSS_PSEUDO_ELEMENT_NONE];
++			for (i = 0; i < 4; i++)
++				svg_read[i] |= res->vars[i];
++		}
+ 		if (style != NULL && css_computed_display_static(style) ==
+ 				CSS_DISPLAY_NONE) {
+ 			/* not drawn, nor anything in it */
+@@ -4367,6 +4387,7 @@ static nsurl *svg_markup_url(dom_node *n, html_content *content,
+ 	nsurl *url = NULL;
+ 
+ 	*failed = false;
++	memset(svg_read, 0, sizeof(svg_read));
+ 	/* one that draws nothing still has its size: a chart measures the
+ 	 * <svg> it is about to fill, and it had been taken for an empty
+ 	 * inline */
+@@ -4565,6 +4586,7 @@ void box_svg_refresh(html_content *content, dom_node *n)
+ 			(box->flags & IS_REPLACED) == 0)
+ 		return;
+ 	url = svg_markup_url(n, content, box->style, &failed);
++	svg_note_read(box);
+ 	if (url == NULL && failed)
+ 		return;
+ 	content->own_picture = url;
+@@ -4625,6 +4647,7 @@ box_svg(dom_node *n,
+ 	}
+ 
+ 	url = svg_markup_url(n, content, box->style, &failed);
++	svg_note_read(box);
+ 	if (url == NULL)
+ 		return !failed;
+ 
+diff --git a/content/handlers/html/html.c b/content/handlers/html/html.c
+index 7a0a1ec..deba4c4 100644
+--- a/content/handlers/html/html.c
++++ b/content/handlers/html/html.c
+@@ -10197,6 +10197,11 @@ static bool html_restyle_attrs_batch(html_content *c,
+ 			bool keep_abs = false;
+ 
+ 			abs_only = false;
++			/* asked of what is put in a graphic too, which may
++			 * be what a :has() around it looks for */
++			has_hit = ch->child != NULL &&
++					html_child_has_hit(c, &has_cache,
++						ch->node, ch->child);
+ 			/* what is in a graphic is drawn in its picture, which
+ 			 * is made again alone (VitaSurf): a chart drawn a
+ 			 * shape at a time had the page built again each time */
+@@ -10214,9 +10219,6 @@ static bool html_restyle_attrs_batch(html_content *c,
+ 			r = html_math_restyle_text(c, ch->node, &budget);
+ 			if (r > res)
+ 				res = r;
+-			has_hit = ch->child != NULL &&
+-					html_child_has_hit(c, &has_cache,
+-						ch->node, ch->child);
+ 			/* a select's options are read again and it is laid
+ 			 * out, once for all of them (VitaSurf): one put in
+ 			 * had the page built again, and one taken out was
+diff --git a/content/handlers/html/layout.c b/content/handlers/html/layout.c
+index 6fc0c08..aeef186 100644
+--- a/content/handlers/html/layout.c
++++ b/content/handlers/html/layout.c
+@@ -12158,6 +12158,57 @@ static void layout_descendant_bbox_shallow(const css_unit_ctx *unit_len_ctx,
+ 	}
+ }
+ 
++/* exported interface documented in html/layout.h */
++void layout_borders_restyled(const css_unit_ctx *unit_len_ctx,
++		struct box *box)
++{
++	struct box *table, *group, *row, *cell;
++	int i;
++
++	if (box->style == NULL || box->width == UNKNOWN_WIDTH ||
++			box->type == BOX_TEXT)
++		return;
++	if (box->type == BOX_TABLE || box->type == BOX_TABLE_ROW_GROUP ||
++			box->type == BOX_TABLE_ROW ||
++			box->type == BOX_TABLE_CELL) {
++		if (css_computed_border_collapse(box->style) ==
++				CSS_BORDER_COLLAPSE_COLLAPSE) {
++			/* any cell of the table may show it */
++			for (table = box; table != NULL &&
++					table->type != BOX_TABLE; )
++				table = table->parent;
++			for (group = table != NULL ? table->children : NULL;
++					group != NULL; group = group->next) {
++				if (group->flags & TABLE_CAPTION)
++					continue;
++				for (row = group->children; row != NULL;
++						row = row->next)
++					for (cell = row->children; cell != NULL;
++							cell = cell->next)
++						table_used_border_for_cell(
++							unit_len_ctx, cell);
++			}
++			return;
++		}
++		if (box->type == BOX_TABLE_CELL) {
++			table_used_border_for_cell(unit_len_ctx, box);
++			return;
++		}
++	}
++	for (i = 0; i != 4; i++) {
++		css_color color = 0;
++
++		if (box->border[i].width == 0)
++			continue;
++		if (border_color_funcs[i](box->style, &color) ==
++				CSS_BORDER_COLOR_CURRENT_COLOR &&
++				box->type != BOX_TABLE)
++			color = 0xffeeeeee;
++		box->border[i].style = border_style_funcs[i](box->style);
++		box->border[i].c = color;
++	}
++}
++
+ /* exported interface documented in html/layout.h */
+ void layout_bbox_restyled(const css_unit_ctx *unit_len_ctx, struct box *box)
+ {
+diff --git a/content/handlers/html/layout.h b/content/handlers/html/layout.h
+index f2bc556..c25a3c1 100644
+--- a/content/handlers/html/layout.h
++++ b/content/handlers/html/layout.h
+@@ -82,6 +82,17 @@ bool layout_image_settled(struct box *box, struct hlcache_handle *object);
+  */
+ bool layout_absolute_again(struct html_content *content, struct box *box);
+ 
++/**
++ * Give a box's borders the colours and kinds of its new style, which lays
++ * nothing out (VitaSurf): layout had put the old ones on the box, and it was
++ * drawn with those until it was laid out again.
++ *
++ * \param unit_len_ctx  length conversion context
++ * \param box           the box, its new style on it
++ */
++void layout_borders_restyled(const struct css_unit_ctx *unit_len_ctx,
++		struct box *box);
++
+ /**
+  * Work a box's descendant bbox out again after a new transform or filter
+  * that lays nothing out, and those of the boxes around it as far as they

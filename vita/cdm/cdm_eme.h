@@ -27,8 +27,16 @@ extern "C" {
 /** Whether the user's Widevine module file is there. */
 bool vita_cdm_widevine_available(void);
 
-/** Create a CDM instance (a MediaKeys); 0 when it could not be made. */
-int vita_cdm_media_keys_new(void);
+/**
+ * Begin to make a CDM instance (a MediaKeys), loading the module first if
+ * this is the first: it may take seconds, on the module's own thread, and
+ * poll's OP event for *op says how it went. 0 when it could not be begun.
+ */
+int vita_cdm_media_keys_new(bool persistent_state, uint32_t *op);
+/**
+ * Let an instance go, whatever was asked of it: from here on no call knows
+ * its handle. The module's side goes on the module's thread.
+ */
 void vita_cdm_media_keys_free(int mk);
 
 struct vita_cdm_message {
@@ -69,6 +77,7 @@ struct vita_cdm_result {
 	bool has_expiration;
 	double expiration;	/* cdm::Time, seconds; 0 when none */
 	bool not_found;		/* load: the CDM has no such session */
+	uint32_t status;	/* policy: the cdm::KeyStatus a key would have */
 };
 
 void vita_cdm_result_free(struct vita_cdm_result *r);
@@ -111,6 +120,8 @@ uint32_t vita_cdm_start_update(int mk, const char *sid, uint32_t sid_len,
 uint32_t vita_cdm_start_close(int mk, const char *sid, uint32_t sid_len);
 uint32_t vita_cdm_start_set_server_certificate(int mk, const uint8_t *cert,
 					       uint32_t cert_len);
+/** The status a key would have if it asked for this cdm::HdcpVersion. */
+uint32_t vita_cdm_start_policy(int mk, uint32_t hdcp);
 uint32_t vita_cdm_start_load(int mk, const char *sid, uint32_t sid_len);
 uint32_t vita_cdm_start_remove(int mk, const char *sid, uint32_t sid_len);
 
@@ -146,8 +157,9 @@ struct vita_cdm_frame {
 bool vita_cdm_video_open(int mk, const struct media_track_info *info,
 			 char *why, size_t why_len);
 /**
- * Decrypt and decode one video sample. Returns 1 with out filled, 0 when
- * the decoder needs more data (out untouched), -1 on failure.
+ * Decrypt and decode one video sample, or decode one that is clear when
+ * crypt is NULL. Returns 1 with out filled, 0 when the decoder needs more
+ * data (out untouched), -1 on failure.
  * data == NULL with size == 0 drains the decoder.
  */
 int vita_cdm_video_decode(int mk, const struct media_crypt *crypt,

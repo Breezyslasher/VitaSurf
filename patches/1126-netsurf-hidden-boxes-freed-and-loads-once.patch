@@ -1,0 +1,480 @@
+diff --git a/content/handlers/html/box_construct.c b/content/handlers/html/box_construct.c
+index 6cce687..a431f7a 100644
+--- a/content/handlers/html/box_construct.c
++++ b/content/handlers/html/box_construct.c
+@@ -842,6 +842,9 @@ static bool box_counts_are(const struct box_counts *k, int quote_depth,
+ 	return true;
+ }
+ 
++/** What the copies of the counters came to, in bytes (VitaSurf). */
++static unsigned box_counts_made;
++
+ /** The counters as they are now, to keep with a box of the tree in bctx:
+  * the same copy as the last while they have not changed. */
+ static struct box_counts *box_counts_now(html_content *c, void *bctx)
+@@ -857,6 +860,7 @@ static struct box_counts *box_counts_now(html_content *c, void *bctx)
+ 	k = talloc_size(bctx, sizeof(*k) + c->n_counters * sizeof(k->e[0]));
+ 	if (k == NULL)
+ 		return NULL;
++	box_counts_made += sizeof(*k) + c->n_counters * sizeof(k->e[0]);
+ 	k->quote_depth = c->quote_depth;
+ 	k->n = c->n_counters;
+ 	for (i = 0; i < k->n; i++) {
+@@ -5903,6 +5907,178 @@ static bool box_hide_inline(html_content *c, struct box *box)
+ 	return true;
+ }
+ 
++/** Free a box subtree taken out of the tree, and add up the text left
++ * behind in the tree's context, which goes only with the whole tree. */
++static void rebuild_free(struct box *b, unsigned *left)
++{
++	struct box *next;
++
++	for (; b != NULL; b = next) {
++		next = b->next;
++		if (b->children != NULL)
++			rebuild_free(b->children, left);
++		if (b->list_marker != NULL)
++			rebuild_free(b->list_marker, left);
++		if (b->text != NULL)
++			*left += (unsigned) b->length + 16;
++		talloc_free(b);
++	}
++}
++
++/** Move the objects whose boxes are inside b off the document's list. */
++static struct content_html_object *rebuild_take_objects(html_content *c,
++		const struct box *b)
++{
++	struct content_html_object *o, **link = &c->object_list, *taken = NULL;
++
++	while ((o = *link) != NULL) {
++		if (o->box != NULL && box_within(o->box, b)) {
++			*link = o->next;
++			o->next = taken;
++			taken = o;
++			if (c->num_objects > 0)
++				c->num_objects--;
++		} else {
++			link = &o->next;
++		}
++	}
++	return taken;
++}
++
++/* how many runs of boxes that are out may keep their pictures: those of a
++ * menu opened and closed are not decoded again each time */
++#define BOXES_OUT_PICTURES 256
++
++/* what box_hide_element took out: nothing in the tree or the document
++ * points at it, but what is restyling may still */
++static void boxes_out_add(html_content *c, const dom_node *of,
++		struct box *box)
++{
++	struct html_box_out *grown;
++	unsigned n;
++
++	if (c->boxes_out_n == c->boxes_out_alloc) {
++		n = c->boxes_out_alloc != 0 ? c->boxes_out_alloc * 2 : 32;
++		grown = realloc(c->boxes_out, n * sizeof(*grown));
++		if (grown == NULL) {
++			/* they go with the tree */
++			c->rebuilt_left += 1024;
++			return;
++		}
++		c->boxes_out = grown;
++		c->boxes_out_alloc = n;
++	}
++	c->boxes_out[c->boxes_out_n].first = box;
++	c->boxes_out[c->boxes_out_n++].of = of;
++}
++
++/** The first of the run a box is in, when it is out of the tree. */
++static struct box *box_out_first(const html_content *c, struct box *b)
++{
++	while (b->parent != NULL)
++		b = b->parent;
++	if (b == c->layout)
++		return NULL;
++	while (b->prev != NULL)
++		b = b->prev;
++	return b;
++}
++
++/* a run with an object of the document's, and one with an object on its way,
++ * for html_boxes_out_free alone: no box out of the tree is split */
++#define OUT_PICTURE MULTICOL_PIECES
++#define OUT_WAITS ANCHORED
++
++/** Take the objects of a run that is out off the document's list. */
++static struct content_html_object *boxes_out_objects(html_content *c,
++		const struct box *first)
++{
++	struct content_html_object *all = NULL, *some, *o;
++
++	for (; first != NULL; first = first->next) {
++		some = rebuild_take_objects(c, first);
++		if (some == NULL)
++			continue;
++		for (o = some; o->next != NULL; o = o->next)
++			;
++		o->next = all;
++		all = some;
++	}
++	return all;
++}
++
++/** Whether a box from b on, or in one, has a picture. */
++static bool boxes_have_picture(const struct box *b)
++{
++	for (; b != NULL; b = b->next) {
++		if (b->object != NULL || b->background != NULL ||
++				boxes_have_picture(b->children) ||
++				boxes_have_picture(b->list_marker))
++			return true;
++	}
++	return false;
++}
++
++/** The objects of the boxes an element had when it was hidden, for the ones
++ * it gets now; NULL when there are none. */
++static struct content_html_object *boxes_out_pictures(html_content *c,
++		const dom_node *n)
++{
++	unsigned i;
++
++	for (i = c->boxes_out_n; i-- > 0; ) {
++		const struct box *first = c->boxes_out[i].first;
++
++		if (c->boxes_out[i].of == n)
++			return (first->flags & OUT_PICTURE) != 0 ||
++					boxes_have_picture(first) ?
++					boxes_out_objects(c, first) : NULL;
++	}
++	return NULL;
++}
++
++/* exported interface documented in html/box_construct.h */
++void html_boxes_out_free(html_content *c)
++{
++	struct content_html_object *o;
++	struct box *b;
++	unsigned i, kept = 0, pictures = 0;
++
++	if (c->boxes_out_n == 0)
++		return;
++	for (i = 0; i < c->boxes_out_n; i++)
++		c->boxes_out[i].first->flags &= ~(OUT_PICTURE | OUT_WAITS);
++	for (o = c->object_list; o != NULL; o = o->next) {
++		b = o->box != NULL ? box_out_first(c, o->box) : NULL;
++		if (b == NULL)
++			continue;
++		b->flags |= OUT_PICTURE;
++		/* its load is still to be told of */
++		if (o->content != NULL && content_get_status(o->content) !=
++				CONTENT_STATUS_DONE)
++			b->flags |= OUT_WAITS;
++	}
++	for (i = 0; i < c->boxes_out_n; i++)
++		if (c->boxes_out[i].first->flags & OUT_PICTURE)
++			pictures++;
++	for (i = 0; i < c->boxes_out_n; i++) {
++		struct box *first = c->boxes_out[i].first;
++
++		if ((first->flags & OUT_WAITS) != 0 ||
++				((first->flags & OUT_PICTURE) != 0 &&
++				 pictures <= BOXES_OUT_PICTURES)) {
++			c->boxes_out[kept++] = c->boxes_out[i];
++			continue;
++		}
++		if (first->flags & OUT_PICTURE) {
++			pictures--;
++			html_object_free_list(c, boxes_out_objects(c, first));
++		}
++		rebuild_free(first, &c->rebuilt_left);
++	}
++	c->boxes_out_n = kept;
++}
++
+ /** Why box_hide_element last refused, for the log (VitaSurf). */
+ static const char *hide_why = "";
+ 
+@@ -6004,13 +6180,18 @@ static bool box_hide_element(html_content *c, struct box *box)
+ static bool box_take_out(html_content *c, struct box *box)
+ {
+ 	const struct box *pb = box->parent;
++	dom_node *n;
+ 
+ 	if (pb != NULL && pb->type == BOX_TABLE_CELL && pb->node == NULL &&
+ 			box->prev == NULL && box->next == NULL) {
+ 		hide_why = "the cell made around it goes with it";
+ 		return false;
+ 	}
+-	return box_hide_element(c, box);
++	n = box->node;
++	if (!box_hide_element(c, box))
++		return false;
++	boxes_out_add(c, n, box);
++	return true;
+ }
+ 
+ /* ------------------------------------------------------------------------ */
+@@ -6519,43 +6700,6 @@ static bool rebuild_root_ok(html_content *c, dom_node *e, struct box *b,
+ 	return show_place(c, e, pb, next_box);
+ }
+ 
+-/** Free a box subtree taken out of the tree, and add up the text left
+- * behind in the tree's context, which goes only with the whole tree. */
+-static void rebuild_free(struct box *b, unsigned *left)
+-{
+-	struct box *next;
+-
+-	for (; b != NULL; b = next) {
+-		next = b->next;
+-		if (b->children != NULL)
+-			rebuild_free(b->children, left);
+-		if (b->list_marker != NULL)
+-			rebuild_free(b->list_marker, left);
+-		*left += (unsigned) b->length + 16;
+-		talloc_free(b);
+-	}
+-}
+-
+-/** Move the objects whose boxes are inside b off the document's list. */
+-static struct content_html_object *rebuild_take_objects(html_content *c,
+-		const struct box *b)
+-{
+-	struct content_html_object *o, **link = &c->object_list, *taken = NULL;
+-
+-	while ((o = *link) != NULL) {
+-		if (o->box != NULL && box_within(o->box, b)) {
+-			*link = o->next;
+-			o->next = taken;
+-			taken = o;
+-			if (c->num_objects > 0)
+-				c->num_objects--;
+-		} else {
+-			link = &o->next;
+-		}
+-	}
+-	return taken;
+-}
+-
+ /** An element as the log names it, <TAG.first-class> (VitaSurf). */
+ static void rebuild_label(dom_node *n, char *buf, size_t size)
+ {
+@@ -6585,20 +6729,31 @@ static void rebuild_label(dom_node *n, char *buf, size_t size)
+ }
+ 
+ /** Build an element's boxes from the counters kept with its old one, if
+- * they were (VitaSurf). */
++ * they were, and with the pictures those it was hidden with have
++ * (VitaSurf): fetched again, if only from the cache, they had no size until
++ * the main loop had come to them. */
+ static bool rebuild_show(html_content *c, dom_node *e,
+ 		const css_select_results *styles, const struct box_counts *at)
+ {
++	struct content_html_object *objects = NULL;
+ 	struct box_counts_aside aside;
++	unsigned made = box_counts_made;
+ 	bool built;
+ 
+-	if (at == NULL)
+-		return box_show_element(c, e, styles);
+-	box_counts_go(c, at, &aside);
++	/* unless a block round it is being built, with its own */
++	if (c->reuse_slots == NULL)
++		objects = boxes_out_pictures(c, e);
++	if (objects != NULL)
++		html_object_reuse_begin(c, objects);
++	if (at != NULL)
++		box_counts_go(c, at, &aside);
+ 	built = box_show_element(c, e, styles);
+-	box_counts_back(c, &aside);
+-	/* the copies of the counters its boxes keep */
+-	c->rebuilt_left += 512;
++	if (at != NULL)
++		box_counts_back(c, &aside);
++	/* the copies of the counters its boxes keep, which outlive them */
++	c->rebuilt_left += box_counts_made - made;
++	if (objects != NULL)
++		html_object_free_list(c, html_object_reuse_end(c));
+ 	return built;
+ }
+ 
+@@ -7830,8 +7985,8 @@ static bool restyle_shown_again(html_content *c, dom_node *n,
+ 	if (box == c->layout || at == NULL || after == NULL ||
+ 			!box_hide_element(c, box))
+ 		return false;
++	boxes_out_add(c, n, box);
+ 	c->restyle_built = true;
+-	c->rebuilt_left += 1024;
+ 	ok = rebuild_show(c, n, fresh, at) && box_for_node(n) != NULL &&
+ 			rebuild_ends_as(c, n, box_for_node(n), at, after);
+ 	restyle_why = why;
+diff --git a/content/handlers/html/box_construct.h b/content/handlers/html/box_construct.h
+index de2e913..c010ff2 100644
+--- a/content/handlers/html/box_construct.h
++++ b/content/handlers/html/box_construct.h
+@@ -249,6 +249,13 @@ bool box_child_build(struct html_content *c, struct dom_node *e,
+ 		bool children_ok, enum box_restyle *result,
+ 		struct dom_node **done, unsigned *n_done, unsigned max_done);
+ 
++/**
++ * Free the boxes taken out of the tree in place, but for the last few with
++ * pictures and those whose pictures are still on their way (VitaSurf). For
++ * the start of a restyle, when nothing holds one.
++ */
++void html_boxes_out_free(struct html_content *c);
++
+ /**
+  * Build again the boxes around a text node whose text a script changed,
+  * or an element whose children it changed: those of the nearest block
+diff --git a/content/handlers/html/css.c b/content/handlers/html/css.c
+index fcfa8d0..68c4d7d 100644
+--- a/content/handlers/html/css.c
++++ b/content/handlers/html/css.c
+@@ -718,6 +718,7 @@ static bool html_css_restyle_changed(html_content *c, css_select_ctx *old,
+ 		return false;
+ 	}
+ 	why = NULL;
++	html_boxes_out_free(c);
+ 	budget = budget_start = html_restyle_budget(c);
+ 	res = box_restyle_keyed(c, keys, n_keys, 1500, &budget, &matched,
+ 			&visited);
+diff --git a/content/handlers/html/html.c b/content/handlers/html/html.c
+index ad33d30..f15e890 100644
+--- a/content/handlers/html/html.c
++++ b/content/handlers/html/html.c
+@@ -2172,6 +2172,7 @@ static void html_provisional_drop(html_content *htmlc)
+ 
+ 	talloc_free(htmlc->bctx);
+ 	htmlc->bctx = NULL;
++	htmlc->boxes_out_n = 0;
+ 	htmlc->layout = NULL;
+ 	htmlc->unit_len_ctx.root_style = NULL;
+ 	htmlc->pinned_boxes = 0;
+@@ -3631,6 +3632,7 @@ nserror html_relayout(html_content *htmlc)
+ 	/* iframes and framesets live in the box tree's talloc context */
+ 	talloc_free(htmlc->bctx);
+ 	htmlc->bctx = NULL;
++	htmlc->boxes_out_n = 0;
+ 	htmlc->layout = NULL;
+ 	htmlc->rebuilt_left = 0;
+ 	/* the root style went with it; the new root sets it again */
+@@ -3849,6 +3851,9 @@ static void html_free_layout(html_content *htmlc)
+ 		 */
+ 		talloc_free(htmlc->bctx);
+ 	}
++	free(htmlc->boxes_out);
++	htmlc->boxes_out = NULL;
++	htmlc->boxes_out_n = htmlc->boxes_out_alloc = 0;
+ }
+ 
+ /**
+@@ -7594,6 +7599,7 @@ static void html_dynamic_restyle(html_content *c, enum nscss_dynamic which,
+ 	 * page had been for any change of colour a state made */
+ 	struct html_region area = { 0 }, *area_was;
+ 
++	html_boxes_out_free(c);
+ 	area_was = html_restyle_area_begin(&area);
+ 
+ 	if (c->layout == NULL || c->bctx == NULL || c->reflowing ||
+@@ -10325,6 +10331,7 @@ bool html_restyle_attrs(html_content *c,
+ {
+ 	bool ok;
+ 
++	html_boxes_out_free(c);
+ 	ho_memo_clear();
+ 	ho_memo.on = true;
+ 	if (++ho_round == 0) {
+diff --git a/content/handlers/html/object.c b/content/handlers/html/object.c
+index 65c712f..335559b 100644
+--- a/content/handlers/html/object.c
++++ b/content/handlers/html/object.c
+@@ -336,6 +336,8 @@ html_object_nobox_callback(hlcache_handle *object,
+  * asks for the same picture again, so an element hears of each address
+  * once (a hash of the last it heard of is kept on it).
+  */
++static void loose_told(dom_node *img);
++
+ static dom_string *img_event_key;
+ 
+ static void html_object_img_event(html_content *c,
+@@ -377,6 +379,7 @@ static void html_object_img_event(html_content *c,
+ 		return;
+ 	dom_node_set_user_data(box->node, img_event_key, (void *) h, NULL,
+ 			&old);
++	loose_told(box->node);
+ 	html_element_event_soon(c, box->node, load);
+ }
+ 
+@@ -453,6 +456,8 @@ void html_loose_image_ask(html_content *c, dom_node *img, bool given)
+ 	l = (struct html_loose_image *) html_loose_image(img);
+ 	if (l != NULL && l->state == LOOSE_QUEUED && l->c == c) {
+ 		l->given |= given;
++		if (given)
++			l->told = false;
+ 		return;
+ 	}
+ 	if (l != NULL)
+@@ -474,6 +479,16 @@ void html_loose_image_ask(html_content *c, dom_node *img, bool given)
+ 	c->loose_images = l;
+ }
+ 
++/** An element is told of its picture by its box. */
++static void loose_told(dom_node *img)
++{
++	struct html_loose_image *l =
++			(struct html_loose_image *) html_loose_image(img);
++
++	if (l != NULL)
++		l->told = true;
++}
++
+ /** One has its picture, or will not have it: its event, and its element is
+  * its own from here on. */
+ static void loose_end(struct html_loose_image *l, bool load)
+@@ -501,7 +516,10 @@ static void loose_end(struct html_loose_image *l, bool load)
+ 			c->loose_held--;
+ 		}
+ 	}
+-	html_element_event_soon(c, node, load);
++	/* asked for before it had a box, and hidden once that had it: told
++	 * already, and it was told twice */
++	if (!l->told)
++		html_element_event_soon(c, node, load);
+ 	/* the last reference may be this one, and take l with it */
+ 	dom_node_unref(node);
+ }
+diff --git a/content/handlers/html/object.h b/content/handlers/html/object.h
+index 0bc524d..7fe85a4 100644
+--- a/content/handlers/html/object.h
++++ b/content/handlers/html/object.h
+@@ -107,6 +107,8 @@ struct html_loose_image {
+ 	} state;
+ 	int width, height;	/**< natural, once done */
+ 	bool given;		/**< its source was given by script */
++	bool told;		/**< its element has heard from the
++				 * picture's box since it was asked for */
+ };
+ 
+ /**
+diff --git a/content/handlers/html/private.h b/content/handlers/html/private.h
+index 7b605f8..352cb91 100644
+--- a/content/handlers/html/private.h
++++ b/content/handlers/html/private.h
+@@ -452,6 +452,13 @@ typedef struct html_content {
+ 	 * (VitaSurf, box_rebuild_content); the whole tree is built again
+ 	 * past a limit, which lets them go. */
+ 	unsigned rebuilt_left;
++	/** Boxes taken out of the tree and not freed yet, the oldest first,
++	 * the first of each run of siblings (VitaSurf, html_boxes_out_free) */
++	struct html_box_out {
++		struct box *first;
++		const struct dom_node *of;	/**< its element, to compare */
++	} *boxes_out;
++	unsigned boxes_out_n, boxes_out_alloc;
+ 
+ 	/**
+ 	 * Fixed boxes met during a redraw, drawn where their stacking

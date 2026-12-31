@@ -26,6 +26,8 @@ var INIT_TYPES=['cenc','keyids'];
 /* a CDM instance's key statuses, as cdm::KeyStatus has them */
 var KEYSTATUS=['usable','internal-error','expired','output-restricted',
  'output-downscaled','status-pending','released'];
+/* MediaKeysPolicy's versions in cdm::HdcpVersion's order, none first */
+var HDCP=['','1.0','1.1','1.2','1.3','1.4','2.0','2.1','2.2','2.3'];
 function widevineOn(){
  return typeof NV.__vitaCdmAvailable==='function'&&NV.__vitaCdmAvailable();}
 function cdmFail(r){
@@ -212,17 +214,16 @@ function supportedConfig(c,ks){
  /* Clear Key has no distinctive identifier, and keeps nothing */
  if(c.distinctiveIdentifier==='required')return null;
  if(ks!==WIDEVINE&&c.persistentState==='required')return null;
- if(ks===WIDEVINE){
-  if(c.persistentState==='optional')acc.persistentState='optional';
-  else if(c.persistentState==='required')acc.persistentState='required';
-  else acc.persistentState='not-allowed';}
+ /* Widevine keeps its own state unless the page refuses it, and what is
+    granted says so: 'optional' is no answer the specification has */
+ if(ks===WIDEVINE&&c.persistentState!=='not-allowed')
+  acc.persistentState='required';
+ /* every session type asked for, or the configuration is not supported */
  var types=c.sessionTypes||['temporary'];
- var allowed=ks===WIDEVINE?['temporary','persistent-license']:['temporary'];
- var got=types.filter(function(t){return allowed.indexOf(t)>=0;});
- if(acc.persistentState==='not-allowed')
-  got=got.filter(function(t){return t==='temporary';});
- if(!got.length)return null;
- acc.sessionTypes=got;
+ for(var i=0;i<types.length;i++)
+  if(types[i]!=='temporary'&&!(types[i]==='persistent-license'&&
+     acc.persistentState==='required'))return null;
+ acc.sessionTypes=types.slice();
  if(!c.videoCapabilities.length&&!c.audioCapabilities.length)return null;
  if(c.videoCapabilities.length){
   acc.videoCapabilities=supportedCaps(c.videoCapabilities,'video',ks);
@@ -281,15 +282,18 @@ members(MediaKeySystemAccess.prototype,{
    var k=Object.create(MediaKeys.prototype),st={is:{MediaKeys:1},ks:a.ks,
     config:a.config,keys:new Map(),els:new Set(),sessions:new Set(),
     poll:0,ops:{}};
-   if(a.ks===WIDEVINE){
-    if(typeof NV.__vitaCdmCreate!=='function')
-     throw ex('NotSupportedError','Widevine is not available here.');
-    st.cdm=NV.__vitaCdmCreate();
-    if(!(st.cdm>0))
-     throw ex('NotSupportedError','Widevine could not be initialised.');
-   }
    S.set(k,st);
-   return k;});}});
+   if(a.ks!==WIDEVINE)return k;
+   /* the module is loaded and its instance made on its own thread; the
+      instance goes when `hold` is collected, with these MediaKeys */
+   var made=typeof NV.__vitaCdmCreate==='function'?
+    NV.__vitaCdmCreate(a.config.persistentState!=='not-allowed'):null;
+   if(!made)throw ex('NotSupportedError','Widevine could not be initialised.');
+   st.hold=made;
+   st.cdm=made.id;
+   return new Promise(function(resolve,reject){
+    st.ops[made.op]={kind:'create',mk:k,resolve:resolve,reject:reject};
+    ensurePoll(st);});});}});
 
 /* ---- MediaKeys ---- */
 var MediaKeys=iface('MediaKeys',Object.prototype);
@@ -313,10 +317,24 @@ members(MediaKeys.prototype,{
   k.sessions.add(s);
   if(k.ks===WIDEVINE){ensurePoll(k);}
   return s;},
- getStatusForPolicy:function(){
+ getStatusForPolicy:function(policy){
   var me=this;
   return attempt(function(){
-   self(me,'MediaKeys');
+   var k=self(me,'MediaKeys');
+   if(policy!==undefined&&policy!==null&&typeof policy!=='object'&&
+      typeof policy!=='function')throw fail('MediaKeys','getStatusForPolicy',
+    "The provided value is not of type 'MediaKeysPolicy'.");
+   var v=policy===undefined||policy===null?undefined:policy.minHdcpVersion;
+   if(k.ks===WIDEVINE){
+    /* the module answers, of the console's own screen */
+    var n=HDCP.indexOf(v===undefined?'':String(v));
+    if(n<0)throw fail('MediaKeys','getStatusForPolicy','Invalid HDCP version.');
+    return new Promise(function(resolve,reject){
+     var op=NV.__vitaCdmPolicy(k.cdm,n);
+     if(!op){reject(ex('NotSupportedError',
+      'Widevine did not accept the policy request.'));return;}
+     k.ops[op]={kind:'policy',resolve:resolve,reject:reject};
+     ensurePoll(k);});}
    throw ex('NotSupportedError','Policy checks are not supported by this key system.');});},
  setServerCertificate:function(serverCertificate){
   var me=this,args=arguments.length;
@@ -376,6 +394,12 @@ function handleCdmEvent(k,r){
   if(op.kind==='cert'){
    op.resolve(true);
    return;}
+  if(op.kind==='create'){
+   op.resolve(op.mk);
+   return;}
+  if(op.kind==='policy'){
+   op.resolve(KEYSTATUS[r.status]||'internal-error');
+   return;}
   if(op.kind==='generate'){
    var gs=op.s,gst=gs?S.get(gs):null;
    if(!gst||gst.closed){op.reject(ex('InvalidStateError','The session is closed.'));return;}
@@ -434,12 +458,13 @@ function handleCdmEvent(k,r){
   if(st.closing||st.closed)return;
   var q=cdmKeyList(r.keys);
   st.kids=q.kids;
-  setStatuses(s,s,q.list);
+  setStatuses(s,st,q.list);
  }else if(r.event===3){
   if(st.closing||st.closed)return;
   setCdmExpiration(st,r);
  }else if(r.event===4){
-  if(!st.closed)sessionClose(s,st,'closed-by-cdm');
+  /* as Chrome says of a module that closes one itself */
+  if(!st.closed)sessionClose(s,st,'closed-by-application');
  }}
 function pollWidevine(k){
  if(k.ks!==WIDEVINE||typeof NV.__vitaCdmPoll!=='function')return;
@@ -454,12 +479,20 @@ function hasOps(k){
 function stopPollIfIdle(k){
  if(k.ks===WIDEVINE&&k.poll&&!k.sessions.size&&!hasOps(k)){
   clearInterval(k.poll);k.poll=0;}}
+/* what the module has to say, asked every 20 ms while an operation waits
+   for its answer and every 250 ms while there is only a session open */
 function ensurePoll(k){
- if(k.poll||typeof NV.__vitaCdmPoll!=='function')return;
+ if(typeof NV.__vitaCdmPoll!=='function')return;
+ if(k.poll){
+  if(k.quick||!hasOps(k))return;
+  clearInterval(k.poll);k.poll=0;}
+ k.quick=hasOps(k);
  k.poll=setInterval(function(){
   if(!k.sessions.size&&!hasOps(k)){
    clearInterval(k.poll);k.poll=0;return;}
-  pollWidevine(k);},250);}
+  pollWidevine(k);
+  if(k.poll&&hasOps(k)!==k.quick){
+   clearInterval(k.poll);k.poll=0;ensurePoll(k);}},k.quick?20:250);}
 
 /* every usable key, to each element that holds these MediaKeys */
 function pushKeys(k,only){
@@ -565,7 +598,7 @@ members(MediaKeySession.prototype,{
      if(!op){reject(ex('NotSupportedError',
       'Widevine did not accept the session request.'));return;}
      s.requested=true;
-     k.ops[op]={kind:'generate',s:s,resolve:resolve,reject:reject};
+     k.ops[op]={kind:'generate',s:me,resolve:resolve,reject:reject};
      ensurePoll(k);
     });}
    var kids=type==='cenc'?kidsOfCenc(data):kidsOfKeyids(data);
@@ -598,7 +631,7 @@ members(MediaKeySession.prototype,{
       throw ex('NotSupportedError','Loading a saved session is not supported here.');
      var op=NV.__vitaCdmLoad(k.cdm,String(sessionId));
      if(!op)throw ex('NotSupportedError','Loading a saved session failed to start.');
-     k.ops[op]={kind:'load',s:s,resolve:resolve,reject:reject};
+     k.ops[op]={kind:'load',s:me,resolve:resolve,reject:reject};
      ensurePoll(k);
      return;}
     throw fail('MediaKeySession','load','The session type is not persistent.');
@@ -623,7 +656,7 @@ members(MediaKeySession.prototype,{
      var op=NV.__vitaCdmUpdate(k.cdm,s.id,u.buffer);
      if(!op){reject(ex('NotSupportedError',
       'Widevine did not accept the licence response.'));return;}
-     k.ops[op]={kind:'update',s:s,resolve:resolve,reject:reject};
+     k.ops[op]={kind:'update',s:me,resolve:resolve,reject:reject};
      ensurePoll(k);
     });}
    var set=null;
@@ -670,7 +703,7 @@ members(MediaKeySession.prototype,{
       sessionClose(me,s,'closed-by-application');
       resolve(undefined);
       return;}
-     k.ops[op]={kind:'close',s:s,resolve:resolve,reject:function(){
+     k.ops[op]={kind:'close',s:me,resolve:resolve,reject:function(){
       sessionClose(me,s,'closed-by-application');
       resolve(undefined);}};
      ensurePoll(k);
@@ -696,7 +729,7 @@ members(MediaKeySession.prototype,{
      var op=NV.__vitaCdmRemove(k.cdm,s.id);
      if(!op)throw ex('NotSupportedError',"Failed to execute 'remove' on "+
       "'MediaKeySession': Not supported for this key system.");
-     k.ops[op]={kind:'remove',s:s,resolve:resolve,reject:reject};
+     k.ops[op]={kind:'remove',s:me,resolve:resolve,reject:reject};
      ensurePoll(k);
      return;}
     var list=s.kids.map(function(h){

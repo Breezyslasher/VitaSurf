@@ -1,0 +1,79 @@
+diff --git a/content/handlers/html/html.c b/content/handlers/html/html.c
+index f15e890..381d58a 100644
+--- a/content/handlers/html/html.c
++++ b/content/handlers/html/html.c
+@@ -2005,6 +2005,9 @@ static void html_svg_forget(html_content *c)
+ 	c->svg_stale_outer = false;
+ }
+ 
++/** how far outside the window still counts as in view, in pixels */
++#define HTML_ANIM_NEAR 64
++
+ static void html_svg_refresh(void *p);
+ static bool html_animation_seen(html_content *c, dom_node *n,
+ 		const struct rect *view);
+@@ -2057,10 +2060,10 @@ static void html_svg_refresh(void *p)
+ 	if (!c->svg_stale_outer && now - c->svg_away_ms < 1000 &&
+ 			c->bw != NULL && browser_window_view_rect(c->bw,
+ 				&c->base, &x, &y, &w, &h)) {
+-		view.x0 = x - 64;
+-		view.y0 = y - 64;
+-		view.x1 = x + w + 64;
+-		view.y1 = y + h + 64;
++		view.x0 = x - HTML_ANIM_NEAR;
++		view.y0 = y - HTML_ANIM_NEAR;
++		view.x1 = x + w + HTML_ANIM_NEAR;
++		view.y1 = y + h + HTML_ANIM_NEAR;
+ 		all = false;
+ 	} else {
+ 		c->svg_away_ms = now;
+@@ -7126,7 +7129,7 @@ void html_animation_frame(html_content *c, dom_node *const *nodes, unsigned n)
+ static bool html_animation_seen(html_content *c, dom_node *n,
+ 		const struct rect *view)
+ {
+-	struct box *box = box_for_node(n), *b;
++	struct box *box = box_for_node(n), *b, *fixed = NULL;
+ 	struct rect area = { 1, 1, 0, 0 };
+ 
+ 	if (box == NULL) {
+@@ -7156,9 +7159,27 @@ static bool html_animation_seen(html_content *c, dom_node *n,
+ 	}
+ 	for (b = box; b != NULL; b = b->parent)
+ 		if (b->style != NULL && css_computed_position(b->style) ==
+-				CSS_POSITION_FIXED)
+-			return true;
++				CSS_POSITION_FIXED && !(b->flags & ANCHORED))
++			fixed = b;
+ 	html_animation_area_of(c, box, &area);
++	/* what is in a fixed box goes with the window, and is where it was
++	 * last drawn, or for the page's start (VitaSurf). All of it had
++	 * counted as in view, and a page that fixes its body while a dialog
++	 * is open, as cnn.com does for its cookies, had what fades in far
++	 * down it selected again every frame */
++	if (fixed != NULL && area.x0 < area.x1) {
++		bool drawn = fixed->sticky_dx != 0 || fixed->sticky_dy != 0;
++		int dx = view->x0 + HTML_ANIM_NEAR - (drawn ? c->view_x : 0);
++		int dy = view->y0 + HTML_ANIM_NEAR - (drawn ? c->view_y : 0);
++
++		/* a transform above holds it instead of the window */
++		if (html_turned_above(c, fixed) != NULL)
++			return true;
++		area.x0 += dx;
++		area.x1 += dx;
++		area.y0 += dy;
++		area.y1 += dy;
++	}
+ 	/* one laid out to nothing may have a transform or a size to come */
+ 	return area.x0 >= area.x1 || (area.x0 < view->x1 &&
+ 			area.x1 > view->x0 && area.y0 < view->y1 &&
+@@ -7202,7 +7223,9 @@ static void html_animation_tick(void *p)
+ 		c->anim_away_ms = now;
+ 	} else if (c->bw != NULL && browser_window_view_rect(c->bw, &c->base,
+ 			&x, &y, &w, &h)) {
+-		struct rect view = { x - 64, y - 64, x + w + 64, y + h + 64 };
++		struct rect view = { x - HTML_ANIM_NEAR, y - HTML_ANIM_NEAR,
++				x + w + HTML_ANIM_NEAR,
++				y + h + HTML_ANIM_NEAR };
+ 
+ 		/* those out of view after the rest, and only noted */
+ 		for (i = 0; i < n; i++) {

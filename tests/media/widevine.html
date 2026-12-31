@@ -1,0 +1,135 @@
+<!DOCTYPE html><meta charset="utf-8"><title>Widevine sessions</title>
+<body><video id=v></video>
+<script>
+/* What a page is told of a content decryption module's sessions
+   (vita/js/eme.js, vita/cdm/cdm_eme.cpp), with the stand-in module of
+   tests/cdm/eme-cdm.cpp: widevine-test.sh runs it. Expected values are the
+   Encrypted Media Extensions specification's. */
+function t(label, got, want) {
+  console.log('wv: ' + label + (got === want ? ' PASS' : ' FAIL ' + got + ' want ' + want));
+}
+function wait(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+/* a promise that never settles fails its own step and no other */
+function soon(p, what) {
+  return Promise.race([p, wait(4000).then(function () { throw new Error(what + ' never settled'); })]);
+}
+function name(p) { return soon(p, 'it').then(function (v) { return 'resolved ' + v; }, function (e) { return e.name; }); }
+function text(b) { return new TextDecoder().decode(b); }
+var KID = new Uint8Array(16).fill(0xaa);
+function licence(then) {
+  var l = new Uint8Array(then ? 33 : 32).fill(0xaa);
+  l.fill(1, 16, 32);
+  if (then) l[32] = then.charCodeAt(0);
+  return l;
+}
+var CAPS = [{ contentType: 'video/mp4; codecs="avc1.4d401e"' }];
+function ask(more) {
+  return navigator.requestMediaKeySystemAccess('com.widevine.alpha',
+    [Object.assign({ initDataTypes: ['cenc'], videoCapabilities: CAPS }, more)]);
+}
+function listen(s) {
+  s.log = [];
+  s.addEventListener('message', function (e) { s.log.push(e.messageType + ':' + text(e.message)); });
+  s.addEventListener('keystatuseschange', function () {
+    s.log.push('keys:' + Array.from(s.keyStatuses.values()).join());
+  });
+  return s;
+}
+var INIT = new TextEncoder().encode('init data');
+var mk;
+var steps = {
+  'access': async function () {
+    var c = (await ask()).getConfiguration();
+    t('persistent state is decided', /^(required|not-allowed)$/.test(c.persistentState), true);
+    t('persistent state refused', (await ask({ persistentState: 'not-allowed' })).getConfiguration().persistentState, 'not-allowed');
+    t('persistent sessions', (await ask({ persistentState: 'required', sessionTypes: ['persistent-license'] })).getConfiguration().sessionTypes.join(), 'persistent-license');
+    t('persistent sessions with no state', await name(ask({ persistentState: 'not-allowed', sessionTypes: ['temporary', 'persistent-license'] })), 'NotSupportedError');
+    t('hardware robustness', await name(ask({ videoCapabilities: [{ contentType: CAPS[0].contentType, robustness: 'HW_SECURE_ALL' }] })), 'NotSupportedError');
+  },
+  'media capabilities': async function () {
+    var video = { contentType: CAPS[0].contentType, width: 640, height: 360, bitrate: 1e6, framerate: 25 };
+    var r = await navigator.mediaCapabilities.decodingInfo({ type: 'media-source', video: video,
+      keySystemConfiguration: { keySystem: 'com.widevine.alpha', initDataType: 'cenc', video: { robustness: 'SW_SECURE_CRYPTO' } } });
+    t('decodingInfo of protected video', r.supported, true);
+    t('its key system access', r.keySystemAccess && r.keySystemAccess.keySystem, 'com.widevine.alpha');
+    t('what it grants', r.keySystemAccess && r.keySystemAccess.getConfiguration().videoCapabilities[0].robustness, 'SW_SECURE_CRYPTO');
+    r = await navigator.mediaCapabilities.decodingInfo({ type: 'media-source', video: video,
+      keySystemConfiguration: { keySystem: 'com.widevine.alpha', video: { robustness: 'HW_SECURE_ALL' } } });
+    t('decodingInfo of hardware robustness', r.supported + ' ' + r.keySystemAccess, 'false null');
+    r = await navigator.mediaCapabilities.decodingInfo({ type: 'media-source', video: video });
+    t('decodingInfo of clear video', r.supported + ' ' + r.keySystemAccess, 'true null');
+  },
+  'media keys': async function () {
+    var p = (await ask({ persistentState: 'required', sessionTypes: ['temporary', 'persistent-license'] })).createMediaKeys();
+    mk = await soon(p, 'createMediaKeys');
+    t('a MediaKeys', mk instanceof MediaKeys, true);
+    t('a server certificate', await name(mk.setServerCertificate(new Uint8Array([1, 2]))), 'resolved true');
+    t('one refused', await name(mk.setServerCertificate(new Uint8Array([9]))), 'TypeError');
+    t('a policy met', await name(mk.getStatusForPolicy({})), 'resolved usable');
+    t('one not met', await name(mk.getStatusForPolicy({ minHdcpVersion: '2.2' })), 'resolved output-restricted');
+    t('one unknown', await name(mk.getStatusForPolicy({ minHdcpVersion: '9' })), 'TypeError');
+  },
+  'a licence': async function () {
+    var s = listen(mk.createSession());
+    await soon(s.generateRequest('cenc', INIT), 'generateRequest');
+    await wait(100);
+    t('the licence request', s.log.join('|'), 'license-request:init data');
+    t('the session id', /^session-/.test(s.sessionId), true);
+    t('a bad licence', await name(s.update(new Uint8Array(3))), 'TypeError');
+    s.log = [];
+    await soon(s.update(licence()), 'update');
+    await wait(100);
+    t('its keys', s.log.join('|'), 'keys:usable');
+    t('the key', s.keyStatuses.get(KID), 'usable');
+    await soon(s.close(), 'close');
+    t('closed', await soon(s.closed, 'closed'), 'closed-by-application');
+    t('no keys once closed', s.keyStatuses.size, 0);
+  },
+  'a renewal': async function () {
+    var s = listen(mk.createSession());
+    await soon(s.generateRequest('cenc', INIT), 'generateRequest');
+    await soon(s.update(licence('r')), 'update');
+    s.log = [];
+    await wait(900);
+    t('the renewal and the expired key', s.log.join('|').replace('keys:usable|', ''), 'license-renewal:renew|keys:expired');
+    t('the key expired', s.keyStatuses.get(KID), 'expired');
+    t('the expiry', s.expiration, 2000000000000);
+    await soon(s.close(), 'close');
+  },
+  'closed by the module': async function () {
+    var s = listen(mk.createSession());
+    await soon(s.generateRequest('cenc', INIT), 'generateRequest');
+    await soon(s.update(licence('c')), 'update');
+    t('closed by the module', /^(internal-error|closed-by-application|release-acknowledged|hardware-context-reset|resource-evicted)$/
+      .test(await soon(s.closed, 'closed')), true);
+  },
+  'a saved licence': async function () {
+    var s = listen(mk.createSession('persistent-license'));
+    t('one that is not there', await name(s.load('nothing')), 'resolved false');
+    s = listen(mk.createSession('persistent-license'));
+    t('one that is', await name(s.load('saved')), 'resolved true');
+    await wait(500);
+    t('its keys', Array.from(s.keyStatuses.values()).join(), 'usable');
+    s.log = [];
+    await soon(s.remove(), 'remove');
+    await wait(500);
+    t('released', s.log.indexOf('license-release:release') >= 0 && s.log.indexOf('keys:released') >= 0, true);
+    await soon(s.close(), 'close');
+  },
+  'media keys let go': async function () {
+    /* made and dropped: the module's instances go with them, not at the
+       browser's end (widevine-test.sh counts them) */
+    mk = null;
+    for (var i = 0; i < 3; i++)
+      await soon((await ask({ persistentState: 'not-allowed' })).createMediaKeys(), 'createMediaKeys');
+    await wait(200);
+    t('three more made', true, true);
+  }
+};
+(async function () {
+  for (var k in steps) {
+    try { await steps[k](); } catch (e) { t(k, String(e), 'no exception'); }
+  }
+  console.log('wv: done');
+})();
+</script>

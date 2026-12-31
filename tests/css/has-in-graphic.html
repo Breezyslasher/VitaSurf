@@ -1,0 +1,21 @@
+<!doctype html><title>:has() of what is in a graphic</title>
+<!-- What a script puts into or takes out of an inline <svg> answers a :has()
+     around it, as anything else does (VitaSurf): the graphic was made again
+     alone, and the element around it kept its style. -->
+<style>.l:has(.h) { opacity: .5; }</style>
+<b class="l" id="a"><svg width="20" height="12"><g id="g"><rect width="20" height="12"/></g></svg></b>
+<b class="l" id="b"><svg width="20" height="12"><g id="g2" class="h"><rect width="20" height="12"/></g></svg></b>
+<b class="l" id="c"><svg width="20" height="12" style="display: none"><g id="g3"><rect width="20" height="12"/></g></svg></b>
+<script>
+function $(i) { return document.getElementById(i); }
+function ok(name, got, want) { console.log((got === want ? 'PASS ' : 'FAIL ') + name + (got === want ? '' : ': ' + got + ', not ' + want)); }
+function g() { var x = document.createElementNS('http://www.w3.org/2000/svg', 'g'); x.setAttribute('class', 'h'); return x; }
+function opacity(i) { return getComputedStyle($(i)).opacity; }
+var steps = [
+	function () { ok('before', opacity('a') + ' ' + opacity('b') + ' ' + opacity('c'), '1 0.5 1'); $('g').appendChild(g()); },
+	function () { ok('put into a graphic', opacity('a'), '0.5'); $('g2').remove(); },
+	function () { ok('taken out of one', opacity('b'), '1'); $('g3').appendChild(g()); },
+	function () { ok('put into one that is not drawn', opacity('c'), '0.5'); }
+];
+addEventListener('load', function () { steps.forEach(function (f, i) { setTimeout(f, 200 + i * 250); }); });
+</script>

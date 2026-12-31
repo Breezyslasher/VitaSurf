@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>What many changes at once under a :has() cost</title>
+<style>
+.h:has(.late) { padding-left: 1px; }
+.h:has(.later) { margin-left: 1px; }
+.h:has(.latest) { color: green; }
+</style></head><body>
+<script>
+/* A batch of changes asked every element above each of them its :has()
+ * again, and each walks all that is in the element. The time is held against
+ * that of one change under the same elements. */
+var at = document.body, i;
+for (i = 0; i < 12; i++) {
+	at = at.appendChild(document.createElement('div'));
+	at.className = 'h';
+}
+for (i = 0; i < 700; i++)
+	at.appendChild(document.createElement('b')).textContent = 'b ';
+document.body.offsetWidth;
+function timed(n, to) {
+	var t = performance.now();
+	for (var i = 0; i < n; i++)
+		at.children[i].className = to;
+	at.offsetWidth;
+	return performance.now() - t;
+}
+setTimeout(function () {
+	/* each once: past a budget of its own, a read is answered from the
+	 * layout before */
+	var one = timed(1, 'late') + timed(1, ''), all = timed(300, 'late');
+	timed(300, '');
+	var on = getComputedStyle(at).paddingLeft;
+	at.children[699].className = 'late';
+	console.log((on === '0px' && getComputedStyle(at).paddingLeft === '1px' ?
+			'PASS' : 'FAIL') + ' the :has() answers');
+	console.log((all < 10 * one ? 'PASS' : 'FAIL') + ' 300 changes at once: ' +
+			all.toFixed(1) + ' ms, two of one: ' + one.toFixed(1));
+}, 100);
+</script></body></html>

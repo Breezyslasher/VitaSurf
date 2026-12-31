@@ -239,162 +239,26 @@ bool vita_gamepad_read(unsigned int *buttons, int axes[4])
 	return ok;
 }
 
-/* A content decryption module (vita/cdm/cdm_eme.cpp): there is none here,
- * as on a Vita without one, so a page is told that its key system is not
- * supported and none of the rest is reached. */
-static bool no_cdm(struct vita_cdm_result *out)
+/* Where vita/cdm/cdm_eme.cpp looks for the user's module: there is none
+ * but the stand-in a test puts there (tests/media/widevine-test.sh). */
+const char *harness_cdm_path(const char *name)
 {
-	memset(out, 0, sizeof(*out));
-	return false;
+	static char paths[3][4096];
+	char *p = paths[name[0] == '\0' ? 0 : strcmp(name, "/store") == 0 ? 1 : 2];
+	char whole[128];
+
+	snprintf(whole, sizeof whole, "ux0:data/VitaSurf/cdm%s", name);
+	return harness_map(whole, p, sizeof paths[0]);
 }
-
-bool vita_cdm_widevine_available(void) { return false; }
-int vita_cdm_media_keys_new(void) { return 0; }
-void vita_cdm_media_keys_free(int mk) { (void)mk; }
-void vita_cdm_result_free(struct vita_cdm_result *r) { (void)r; }
-void vita_cdm_free(void *p) { free(p); }
-
-bool vita_cdm_generate(int mk, bool persistent_license,
-		       const char *init_type, const uint8_t *init,
-		       uint32_t init_len, struct vita_cdm_result *out)
+/* its log (cdm_log.c), written by the main loop on the Vita */
+void cdm_log(const char *fmt, ...)
 {
-	(void)mk; (void)persistent_license; (void)init_type; (void)init;
-	(void)init_len;
-	return no_cdm(out);
-}
+	va_list ap;
 
-bool vita_cdm_update(int mk, const char *sid, uint32_t sid_len,
-		     const uint8_t *response, uint32_t response_len,
-		     struct vita_cdm_result *out)
-{
-	(void)mk; (void)sid; (void)sid_len; (void)response; (void)response_len;
-	return no_cdm(out);
-}
-
-bool vita_cdm_close(int mk, const char *sid, uint32_t sid_len,
-		    struct vita_cdm_result *out)
-{
-	(void)mk; (void)sid; (void)sid_len;
-	return no_cdm(out);
-}
-
-bool vita_cdm_load(int mk, const char *sid, uint32_t sid_len,
-		   struct vita_cdm_result *out)
-{
-	(void)mk; (void)sid; (void)sid_len;
-	return no_cdm(out);
-}
-
-bool vita_cdm_remove(int mk, const char *sid, uint32_t sid_len,
-		     struct vita_cdm_result *out)
-{
-	(void)mk; (void)sid; (void)sid_len;
-	return no_cdm(out);
-}
-
-bool vita_cdm_set_server_certificate(int mk, const uint8_t *cert,
-				     uint32_t cert_len,
-				     struct vita_cdm_result *out)
-{
-	(void)mk; (void)cert; (void)cert_len;
-	return no_cdm(out);
-}
-
-bool vita_cdm_poll(int mk, struct vita_cdm_result *out)
-{
-	(void)mk;
-	return no_cdm(out);
-}
-
-uint32_t vita_cdm_start_generate(int mk, bool persistent_license,
-				 const char *init_type, const uint8_t *init,
-				 uint32_t init_len)
-{
-	(void)mk; (void)persistent_license; (void)init_type; (void)init;
-	(void)init_len;
-	return 0;
-}
-
-uint32_t vita_cdm_start_update(int mk, const char *sid, uint32_t sid_len,
-			       const uint8_t *response,
-			       uint32_t response_len)
-{
-	(void)mk; (void)sid; (void)sid_len; (void)response;
-	(void)response_len;
-	return 0;
-}
-
-uint32_t vita_cdm_start_close(int mk, const char *sid, uint32_t sid_len)
-{
-	(void)mk; (void)sid; (void)sid_len;
-	return 0;
-}
-
-uint32_t vita_cdm_start_set_server_certificate(int mk, const uint8_t *cert,
-					       uint32_t cert_len)
-{
-	(void)mk; (void)cert; (void)cert_len;
-	return 0;
-}
-
-uint32_t vita_cdm_start_load(int mk, const char *sid, uint32_t sid_len)
-{
-	(void)mk; (void)sid; (void)sid_len;
-	return 0;
-}
-
-uint32_t vita_cdm_start_remove(int mk, const char *sid, uint32_t sid_len)
-{
-	(void)mk; (void)sid; (void)sid_len;
-	return 0;
-}
-
-bool vita_cdm_key_usable(int mk, const uint8_t kid[16])
-{
-	(void)mk; (void)kid;
-	return false;
-}
-
-bool vita_cdm_video_open(int mk, const struct media_track_info *info,
-			 char *why, size_t why_len)
-{
-	(void)mk; (void)info;
-	if (why != NULL && why_len > 0)
-		snprintf(why, why_len, "no Widevine module");
-	return false;
-}
-
-int vita_cdm_video_decode(int mk, const struct media_crypt *crypt,
-			  const uint8_t *data, uint32_t size,
-			  const uint8_t *iv, uint32_t iv_size,
-			  const uint8_t *subs, uint32_t n_subs,
-			  int64_t timestamp, struct vita_cdm_frame *out)
-{
-	(void)mk; (void)crypt; (void)data; (void)size; (void)iv;
-	(void)iv_size; (void)subs; (void)n_subs; (void)timestamp;
-	if (out != NULL)
-		memset(out, 0, sizeof(*out));
-	return -1;
-}
-
-void vita_cdm_video_reset(int mk) { (void)mk; }
-void vita_cdm_video_close(int mk) { (void)mk; }
-void vita_cdm_frame_free(struct vita_cdm_frame *f)
-{
-	if (f != NULL) {
-		free(f->data);
-		memset(f, 0, sizeof(*f));
-	}
-}
-
-bool vita_cdm_decrypt(int mk, const struct media_crypt *crypt, uint8_t *data,
-		      uint32_t size, const uint8_t *iv, uint32_t iv_size,
-		      const uint8_t *subs, uint32_t n_subs, int64_t timestamp,
-		      uint8_t **out, uint32_t *out_len)
-{
-	(void)mk; (void)crypt; (void)data; (void)size; (void)iv; (void)iv_size;
-	(void)subs; (void)n_subs; (void)timestamp;
-	*out = NULL;
-	*out_len = 0;
-	return false;
+	if (getenv("HARNESS_VERBOSE") == NULL)
+		return;
+	va_start(ap, fmt);
+	vfprintf(stderr, fmt, ap);
+	va_end(ap);
+	fputc('\n', stderr);
 }

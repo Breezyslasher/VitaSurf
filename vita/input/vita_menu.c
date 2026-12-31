@@ -28,12 +28,12 @@
 
 #include "utils/errors.h"
 #include "utils/nsoption.h"
-/* the load timeline the Log screen draws its waterfall from */
 #include "utils/utils.h"
 #include "utils/nsurl.h"
 #include "netsurf/types.h"
 #include "netsurf/browser_window.h"
 #include "content/urldb.h"
+#include "content/fetchers/about/files.h"
 #include "desktop/browser_private.h"
 #include "netsurf/url_db.h"
 #include "netsurf/cookie_db.h"
@@ -46,6 +46,7 @@
 #include "vita_autofill.h"
 #include "vita_logins.h"
 #include "vita_menu.h"
+#include "vita_logview.h"
 #include "vita_picker.h"
 #include "vita_sitetest.h"
 #include "vita_settings.h"
@@ -106,6 +107,7 @@ enum item {
 	ITEM_CLEAR_COOKIES,
 	ITEM_SITE_TEST,
 	ITEM_LOG,
+	ITEM_LOG_OTHER,		/* the log's text, or the page load again */
 	ITEM_DUMP_LAYOUT,
 	ITEM_QUIT,
 	ITEM_CLOSE,
@@ -131,7 +133,9 @@ enum view {
 	VIEW_DOWNLOADS,
 	VIEW_WINDOWS,
 	VIEW_LOGINS,             /* the logins kept for sites */
-	VIEW_FILES,              /* vita_picker.c's, for a page */
+	VIEW_LOG,                /* vita_logview.c's */
+	VIEW_BROWSE,             /* the console's files, by vita_picker.c */
+	VIEW_FILES,              /* and a page's to choose from */
 	VIEW_SUGGEST             /* what a field's <datalist> offers */
 };
 
@@ -275,46 +279,7 @@ static int bookmark_find(const char *url)
 }
 
 /* ------------------------------------------------------------------------ */
-/* Generated pages                                                          */
-
-static void html_escape(FILE *f, const char *s)
-{
-	for (; *s != '\0'; s++) {
-		switch (*s) {
-		case '&': fputs("&amp;", f); break;
-		case '<': fputs("&lt;", f); break;
-		case '>': fputs("&gt;", f); break;
-		case '"': fputs("&quot;", f); break;
-		default: fputc(*s, f); break;
-		}
-	}
-}
-
-static void page_head(FILE *f, const char *title)
-{
-	/*
-	 * The bookmarks, history and downloads pages are written by the
-	 * browser, so they follow its own dark mode setting rather than
-	 * waiting for a site to be asked (VitaSurf). They stayed light
-	 * when everything else went dark.
-	 */
-	fprintf(f, "<!DOCTYPE html>\n<html><head><meta charset=\"utf-8\">\n"
-		"<title>%s</title>\n<style>\n"
-		"body{font-family:sans-serif;margin:16px;background:#f4f4f4;color:#222}\n"
-		"h1{font-size:22px}\nli{margin:6px 0}\n"
-		".u{color:#777;font-size:13px}\n.t{color:#777;font-size:13px}\n"
-		"@media (prefers-color-scheme: dark){\n"
-		"body{background:#1b1b1b;color:#e8e8e8}\n"
-		"a{color:#79b8ff}\na:visited{color:#c8a2ff}\n"
-		".u,.t{color:#a0a0a0}\n}\n"
-		"</style></head><body>\n<h1>%s</h1>\n", title, title);
-}
-
-static void page_foot(FILE *f)
-{
-	fputs("<p><a href=\"file:///resources/vitasurf.html\">Home page</a></p>\n"
-	      "</body></html>\n", f);
-}
+/* The lists                                                                */
 
 struct visited {
 	nsurl *url;
@@ -396,283 +361,6 @@ static void history_load(void)
 				title : nsurl_access(history[i].url));
 	}
 }
-
-/* ------------------------------------------------------------------------ */
-
-/* ------------------------------------------------------------------------ */
-/* The Log screen                                                            */
-
-/** How much of the log's tail the page shows. */
-#define LOG_TAIL_BYTES 24000
-
-/** The colour of a waterfall bar, by what the fetch came to. */
-static const char *fetch_colour(const struct vitasurf_fetch *f, bool pale)
-{
-	switch (f->state) {
-	case VITASURF_FETCH_ERROR:
-		return pale ? "#e7a49c" : "#c0392b";
-	case VITASURF_FETCH_ABORTED:
-		return pale ? "#c9c9c9" : "#8a8a8a";
-	case VITASURF_FETCH_RUNNING:
-		return pale ? "#f0cf94" : "#d98a00";
-	case VITASURF_FETCH_DONE:
-	default:
-		if (f->status >= 400) {
-			return pale ? "#e7a49c" : "#c0392b";
-		}
-		return pale ? "#a9c4ea" : "#2f6fd0";
-	}
-}
-
-
-/**
- * Draw the last page load as a waterfall.
- *
- * One row a fetch: the url, then a track in which the bar starts where
- * the request went out and ends where the last byte arrived, so the
- * shape of the load is the shape of the picture. The pale part of a bar
- * is the wait before the first header, which is the part a slow server
- * owns; the solid part is the transfer, which is the part the network
- * owns.
- *
- * The bars are spacer and bar elements side by side rather than boxes
- * positioned over a track, because plain inline-blocks are the thing
- * most certain to lay out the same here as anywhere.
- */
-static void write_waterfall(FILE *f)
-{
-	unsigned int count = vitasurf_timeline_count();
-	unsigned int seen = vitasurf_timeline_seen();
-	unsigned int span = vitasurf_timeline_span();
-	unsigned int total_bytes = 0;
-	unsigned int i;
-
-	fputs("<h2>Last page load</h2>\n", f);
-	{
-		/*
-		 * Which page these figures belong to: the one that was on
-		 * screen when the Log screen was asked for, since opening
-		 * it starts a load of its own that clears the timeline.
-		 */
-		struct gui_window *gw = vita_input_window();
-		nsurl *url = NULL;
-
-		if (gw != NULL && browser_window_get_url(gw->bw, false,
-				&url) == NSERROR_OK && url != NULL) {
-			fputs("<p class=\"n\">", f);
-			html_escape(f, nsurl_access(url));
-			fputs("</p>\n", f);
-			nsurl_unref(url);
-		}
-	}
-	if (count == 0) {
-		fputs("<p class=\"u\">No fetches recorded yet. Load a page, "
-		      "then open this screen again.</p>\n", f);
-		return;
-	}
-
-	for (i = 0; i < count; i++) {
-		total_bytes += vitasurf_timeline_get(i)->bytes;
-	}
-	if (span == 0) {
-		span = 1;
-	}
-
-	fprintf(f, "<p class=\"u\">%u fetches%s, %u KB, %u.%01u s from the "
-		"first request to the last byte.</p>\n",
-		seen,
-		seen > count ? " (only the first are timed)" : "",
-		total_bytes / 1024, span / 1000, (span % 1000) / 100);
-
-	fputs("<div class=\"wf\">\n", f);
-	for (i = 0; i < count; i++) {
-		const struct vitasurf_fetch *fe = vitasurf_timeline_get(i);
-		/* a fetch still running is drawn as far as the load got */
-		unsigned int end = fe->state != VITASURF_FETCH_RUNNING ?
-				fe->end_ms : span;
-		unsigned int head = fe->had_header ? fe->header_ms : end;
-		unsigned int lead, wait, body;
-
-		if (end < fe->start_ms) {
-			end = fe->start_ms;
-		}
-		if (head < fe->start_ms || head > end) {
-			head = end;
-		}
-
-		/* in hundredths of the track, so a short fetch still shows */
-		lead = fe->start_ms * 100 / span;
-		wait = (head - fe->start_ms) * 100 / span;
-		body = (end - head) * 100 / span;
-		if (wait + body == 0) {
-			body = 1;
-		}
-		if (lead > 99) {
-			lead = 99;
-		}
-
-		fputs("<div class=\"r\"><div class=\"n\">", f);
-		/*
-		 * Not everything the engine fetches is a request over the
-		 * network: an inline <style> and a bundled file go through
-		 * the same path and would otherwise be a row of scheme
-		 * noise in a list meant to be read at a glance.
-		 */
-		if (strncmp(fe->url, "x-ns-css:", 9) == 0) {
-			fprintf(f, "inline stylesheet %s", fe->url + 9);
-		} else if (strncmp(fe->url, "resource:", 9) == 0) {
-			fprintf(f, "bundled %s", fe->url + 9);
-		} else {
-			html_escape(f, fe->url);
-		}
-		fputs("</div><div class=\"t\">", f);
-		fprintf(f, "<span style=\"width:%u%%\"></span>", lead);
-		if (wait > 0) {
-			fprintf(f, "<span style=\"width:%u%%;background:%s\">"
-				"</span>", wait, fetch_colour(fe, true));
-		}
-		if (body > 0) {
-			fprintf(f, "<span style=\"width:%u%%;background:%s\">"
-				"</span>", body, fetch_colour(fe, false));
-		}
-		fputs("</div><div class=\"m\">", f);
-		fprintf(f, "%u ms", end - fe->start_ms);
-		if (fe->bytes >= 1024) {
-			fprintf(f, " &middot; %u KB", fe->bytes / 1024);
-		} else if (fe->bytes > 0) {
-			fprintf(f, " &middot; %u B", fe->bytes);
-		}
-		if (fe->status > 0) {
-			fprintf(f, " &middot; %d", fe->status);
-		}
-		switch (fe->state) {
-		case VITASURF_FETCH_ERROR:
-			fputs(" &middot; failed", f);
-			break;
-		case VITASURF_FETCH_ABORTED:
-			fputs(" &middot; abandoned", f);
-			break;
-		case VITASURF_FETCH_RUNNING:
-			fputs(" &middot; still running", f);
-			break;
-		default:
-			break;
-		}
-		fputs("</div></div>\n", f);
-	}
-	fputs("</div>\n", f);
-}
-
-
-/**
- * Copy the tail of the log file into the page.
- *
- * The whole log is too much to lay out on a handheld, and the end is
- * the part worth reading, so the last few thousand bytes go in from the
- * first line break after the cut.
- */
-static void write_log_tail(FILE *f)
-{
-	FILE *in;
-	long size, from;
-	char *buf;
-	size_t got;
-
-	fputs("<h2>Log</h2>\n", f);
-	/* the log is buffered, so the last moment of it is not on the
-	 * card yet and the screen would end short of what just happened */
-	vita_log_flush();
-	in = fopen(VITASURF_LOG_PATH, "rb");
-	if (in == NULL) {
-		fputs("<p class=\"u\">The log could not be opened.</p>\n", f);
-		return;
-	}
-	if (fseek(in, 0, SEEK_END) != 0 || (size = ftell(in)) < 0) {
-		fclose(in);
-		fputs("<p class=\"u\">The log could not be read.</p>\n", f);
-		return;
-	}
-
-	from = size > LOG_TAIL_BYTES ? size - LOG_TAIL_BYTES : 0;
-	if (fseek(in, from, SEEK_SET) != 0) {
-		fclose(in);
-		fputs("<p class=\"u\">The log could not be read.</p>\n", f);
-		return;
-	}
-
-	buf = malloc(LOG_TAIL_BYTES + 1);
-	if (buf == NULL) {
-		fclose(in);
-		fputs("<p class=\"u\">No room to read the log.</p>\n", f);
-		return;
-	}
-	got = fread(buf, 1, LOG_TAIL_BYTES, in);
-	fclose(in);
-	buf[got] = '\0';
-
-	fprintf(f, "<p class=\"u\">%s of ux0:data/VitaSurf/log.txt "
-		"(%u KB in all).</p>\n",
-		from > 0 ? "The tail" : "All", (unsigned) (size / 1024));
-
-	fputs("<pre>", f);
-	{
-		const char *p = buf;
-
-		if (from > 0) {
-			const char *nl = strchr(buf, '\n');
-
-			/* start at a whole line, not mid-word */
-			if (nl != NULL) {
-				p = nl + 1;
-			}
-		}
-		html_escape(f, p);
-	}
-	fputs("</pre>\n", f);
-	free(buf);
-}
-
-
-/**
- * Write the Log screen: what the last page load spent its time on, and
- * what the log has to say about it.
- *
- * A report from the device used to mean copying log.txt off the memory
- * card, and nothing at all showed where a slow page's seconds went.
- */
-static bool write_log_page(void)
-{
-	FILE *f = fopen(VITASURF_LOG_PAGE, "w");
-
-	if (f == NULL) {
-		vita_log("menu: cannot write %s", VITASURF_LOG_PAGE);
-		return false;
-	}
-
-	page_head(f, "Log");
-	fputs("<style>\n"
-	      ".wf{font-size:12px}\n"
-	      ".r{margin:0 0 6px 0}\n"
-	      ".n{word-break:break-all;color:#333}\n"
-	      ".t{height:10px;background:#e3e3e3;font-size:0;line-height:0}\n"
-	      ".t span{display:inline-block;height:10px;vertical-align:top}\n"
-	      ".m{color:#777;font-size:12px}\n"
-	      "pre{white-space:pre-wrap;word-break:break-all;font-size:12px;"
-	      "background:#fff;padding:8px}\n"
-	      "@media (prefers-color-scheme: dark){\n"
-	      ".n{color:#ddd}\n.t{background:#3a3a3a}\n"
-	      ".m{color:#a0a0a0}\npre{background:#111}\n}\n"
-	      "</style>\n", f);
-
-	write_waterfall(f);
-	write_log_tail(f);
-
-	page_foot(f);
-	fclose(f);
-
-	return true;
-}
-
 
 struct download {
 	char name[256];
@@ -996,6 +684,7 @@ static int list_length(void)
 			;
 		}
 		return n;
+	case VIEW_BROWSE:
 	case VIEW_FILES:
 		return vita_picker_length();
 	case VIEW_SUGGEST:
@@ -1009,6 +698,9 @@ static int page_count(void)
 {
 	int n = list_length();
 
+	if (view == VIEW_LOG) {
+		return vita_logview_pages();
+	}
 	return n > 0 ? (n + LIST_ROWS - 1) / LIST_ROWS : 1;
 }
 
@@ -1051,10 +743,39 @@ static void files_done(bool ok)
 static void files_back(void)
 {
 	if (vita_picker_up()) {
-		show(VIEW_FILES);
+		show(view);
+	} else if (view == VIEW_BROWSE) {
+		vita_picker_finish(false);
+		show(VIEW_MAIN);
 	} else {
 		files_done(false);
 	}
+}
+
+/** Show a file of the console's in the page's place. */
+static void go_file(const char *path)
+{
+	struct gui_window *gw = vita_input_window();
+	nsurl *url = NULL;
+
+	if (gw == NULL || fetch_about_files_address(path, &url) !=
+			NSERROR_OK) {
+		vita_log("menu: no address for %s", path);
+		return;
+	}
+	browser_window_navigate(gw->bw, url, NULL, BW_NAVIGATE_HISTORY,
+				NULL, NULL, NULL);
+	nsurl_unref(url);
+}
+
+/** Show the log screen's page load, or its text from the end. */
+static void open_log(enum vita_logview which)
+{
+	vita_logview_open(which);
+	view = VIEW_LOG;
+	page = which == VITA_LOGVIEW_TEXT ? vita_logview_pages() - 1 : 0;
+	selected = 0;
+	update_labels();
 }
 
 static void open_entry(int i)
@@ -1062,13 +783,23 @@ static void open_entry(int i)
 	const char *url = NULL;
 	char *copy;
 
-	if (view == VIEW_FILES) {
+	if (view == VIEW_FILES || view == VIEW_BROWSE) {
 		switch (vita_picker_choose(i)) {
 		case VITA_PICKER_DONE:
+			if (view == VIEW_BROWSE) {
+				char path[800];
+				bool any = vita_picker_file(path, sizeof(path));
+
+				vita_menu_close();
+				if (any) {
+					go_file(path);
+				}
+				break;
+			}
 			files_done(true);
 			break;
 		case VITA_PICKER_FOLDER:
-			show(VIEW_FILES);
+			show(view);
 			break;
 		default:
 			update_labels();
@@ -1097,15 +828,45 @@ static void open_entry(int i)
 	} else if (view == VIEW_LOGINS) {
 		forget_prompt(i);
 		return;
+	} else if (view == VIEW_DOWNLOADS) {
+		char path[520];
+
+		snprintf(path, sizeof(path), "%s/%s", VITASURF_DOWNLOADS_DIR,
+			 downloads[i].name);
+		vita_menu_close();
+		go_file(path);
+		return;
 	}
 	if (url == NULL) {
-		return;  /* a download is only listed */
+		return;
 	}
 	copy = strdup(url);
 	vita_menu_close();
 	if (copy != NULL) {
 		go(copy);
 		free(copy);
+	}
+}
+
+/** What Back and Cancel do. */
+static void go_back(void)
+{
+	switch (view) {
+	case VIEW_FILES:
+	case VIEW_BROWSE:
+		files_back();
+		break;
+	case VIEW_MAIN:
+	case VIEW_SUGGEST:
+		vita_menu_close();
+		break;
+	case VIEW_LOG:
+		vita_logview_hide();
+		show(VIEW_TOOLS);
+		break;
+	default:
+		show(VIEW_MAIN);
+		break;
 	}
 }
 
@@ -1158,13 +919,7 @@ static void activate(enum item item, int entry)
 		show(VIEW_TOOLS);
 		break;
 	case ITEM_BACK:
-		if (view == VIEW_FILES) {
-			files_back();
-		} else if (view == VIEW_SUGGEST) {
-			vita_menu_close();
-		} else {
-			show(VIEW_MAIN);
-		}
+		go_back();
 		break;
 	case ITEM_GIVE_FILES:
 		files_done(true);
@@ -1214,9 +969,8 @@ static void activate(enum item item, int entry)
 		open_entry(entry);
 		break;
 	case ITEM_FILES:
-		/* the browser's own page, about:files (patch 0321) */
-		vita_menu_close();
-		go("about:files");
+		vita_picker_browse();
+		show(VIEW_BROWSE);
 		break;
 	case ITEM_VIDEOS:
 		vita_menu_close();
@@ -1260,10 +1014,11 @@ static void activate(enum item item, int entry)
 		}
 		break;
 	case ITEM_LOG:
-		vita_menu_close();
-		if (write_log_page()) {
-			go(VITASURF_LOG_URL);
-		}
+		open_log(VITA_LOGVIEW_LOAD);
+		break;
+	case ITEM_LOG_OTHER:
+		open_log(vita_logview_which() == VITA_LOGVIEW_TEXT ?
+			 VITA_LOGVIEW_LOAD : VITA_LOGVIEW_TEXT);
 		break;
 	case ITEM_DUMP_LAYOUT:
 		/* the log is the only way a page that comes out wrong on
@@ -1457,6 +1212,10 @@ static void item_label(enum item item, char *buf, size_t len)
 	case ITEM_LOG:
 		snprintf(buf, len, "Log");
 		break;
+	case ITEM_LOG_OTHER:
+		snprintf(buf, len, "%s", vita_logview_which() ==
+			 VITA_LOGVIEW_TEXT ? "Page load" : "Log text");
+		break;
 	case ITEM_DUMP_LAYOUT:
 		snprintf(buf, len, "Page layout to log");
 		break;
@@ -1523,13 +1282,25 @@ static void lay_out(void)
 		n = (int)(sizeof(tools_items) / sizeof(tools_items[0]));
 		break;
 	default:
-		columns = view == VIEW_WINDOWS || (view == VIEW_FILES &&
+		columns = view == VIEW_WINDOWS || view == VIEW_LOG ||
+			(view == VIEW_FILES &&
 			vita_picker_several(&chosen)) ? 4 : 3;
 		for (i = 0; i < LIST_ROWS &&
 		     page * LIST_ROWS + i < list_length(); i++) {
 			add_slot(ITEM_ENTRY, page * LIST_ROWS + i, 0, i, 1);
 		}
 		add_slot(ITEM_BACK, 0, 0, LIST_ROWS, columns);
+		if (view == VIEW_LOG) {
+			add_slot(ITEM_LOG_OTHER, 0, 1, LIST_ROWS, columns);
+			if (page > 0) {
+				add_slot(ITEM_PREVIOUS, 0, 2, LIST_ROWS,
+					 columns);
+			}
+			if (page + 1 < page_count()) {
+				add_slot(ITEM_NEXT, 0, 3, LIST_ROWS, columns);
+			}
+			return;
+		}
 		if (view == VIEW_WINDOWS) {
 			add_slot(ITEM_NEW_WINDOW, 0, 1, LIST_ROWS, columns);
 			if (list_length() > 1) {
@@ -1579,7 +1350,7 @@ static void shorten(char *out, size_t len, const char *text)
 
 static void entry_label(int i, char *buf, size_t len)
 {
-	if (view == VIEW_FILES) {
+	if (view == VIEW_FILES || view == VIEW_BROWSE) {
 		vita_picker_label(i, buf, len);
 		return;
 	}
@@ -1647,7 +1418,9 @@ static void heading_label(char *buf, size_t len)
 		"Bookmarks", "History", "Downloads", "Windows", "Saved logins"
 	};
 
-	if (view == VIEW_FILES) {
+	if (view == VIEW_LOG) {
+		vita_logview_heading(page, buf, len);
+	} else if (view == VIEW_FILES || view == VIEW_BROWSE) {
 		size_t n;
 
 		vita_picker_heading(buf, len);
@@ -1676,7 +1449,7 @@ static void heading_label(char *buf, size_t len)
 /** Put the current view on the screen; the selected button is marked. */
 static void update_labels(void)
 {
-	char label[96];
+	char label[128];
 	int i;
 
 	lay_out();
@@ -1700,6 +1473,9 @@ static void update_labels(void)
 				      slots[i].w, slots[i].h);
 		fbtk_set_text(rows[i], label);
 		fbtk_set_mapping(rows[i], true);
+	}
+	if (view == VIEW_LOG) {
+		vita_logview_show(page);
 	}
 	/* the window clears what a button left behind */
 	fbtk_request_redraw(menu);
@@ -1776,6 +1552,14 @@ static bool build(void)
 						  MENU_PITCH - MENU_PAD,
 						  row, row_text,
 						  row_click, (void *)(intptr_t)i);
+	}
+
+	if (!vita_logview_build(menu, MENU_PAD, MENU_HEADER,
+				MENU_WIDTH - 2 * MENU_PAD,
+				LIST_ROWS * MENU_PITCH)) {
+		fbtk_destroy_widget(menu);
+		menu = NULL;
+		return false;
 	}
 
 	fbtk_set_zorder(menu, INT_MIN);
@@ -2120,6 +1904,11 @@ void vita_menu_close(void)
 			files_done(false);	/* which comes back here */
 			return;
 		}
+		if (view == VIEW_BROWSE) {
+			vita_picker_finish(false);
+		} else if (view == VIEW_LOG) {
+			vita_logview_hide();
+		}
 		history_free();
 		menu_open = false;
 		vita_surface_hold_progress(false);
@@ -2198,10 +1987,18 @@ bool vita_menu_key(enum nsfb_key_code_e key, bool down)
 	}
 	switch (key) {
 	case VITA_KEY_UP:
-		move_selection(0, -1);
+		if (view == VIEW_LOG) {
+			turn_page(-1);
+		} else {
+			move_selection(0, -1);
+		}
 		return true;
 	case VITA_KEY_DOWN:
-		move_selection(0, 1);
+		if (view == VIEW_LOG) {
+			turn_page(1);
+		} else {
+			move_selection(0, 1);
+		}
 		return true;
 	case VITA_KEY_LEFT:
 		move_selection(-1, 0);
@@ -2219,13 +2016,7 @@ bool vita_menu_key(enum nsfb_key_code_e key, bool down)
 		activate(slots[selected].item, slots[selected].entry);
 		return true;
 	case VITA_KEY_CANCEL:
-		if (view == VIEW_FILES) {
-			files_back();
-		} else if (view != VIEW_MAIN && view != VIEW_SUGGEST) {
-			show(VIEW_MAIN);
-		} else {
-			vita_menu_close();
-		}
+		go_back();
 		return true;
 	case VITA_KEY_START:
 		vita_menu_close();

@@ -47,10 +47,13 @@
 
 extern fbtk_widget_t *fbtk;
 
-#define SET_WIDTH      900
-#define SET_HEADER     36
-#define SET_TAB_H      34
-#define SET_ROW_H      32
+/* sized for a finger, as the menu's: a category longer than a page of rows
+ * has its others on the next */
+#define SET_WIDTH      920
+#define SET_HEADER     56
+#define SET_TAB_H      58
+#define SET_ROW_H      64
+#define SET_ROWS       4
 #define SET_ABOUT_H    22
 #define SET_ABOUT_ROWS 4
 #define SET_PAD        8
@@ -261,24 +264,29 @@ static const struct setting_info settings[SET_COUNT] = {
 		"test a great deal." },
 };
 
-/* room for any category's settings, and a row more to go back; the rows made
- * are as many as the longest category needs (count_rows), as a fixed number
- * had left the last settings of one that grew past it out of reach */
-#define SET_ROWS_MAX (SET_COUNT + 1)
+/* the buttons under the settings */
+enum nav {
+	NAV_BACK,
+	NAV_PREVIOUS,
+	NAV_NEXT,
+	NAV_COUNT
+};
 
 static fbtk_widget_t *window;
+static fbtk_widget_t *heading;
 static fbtk_widget_t *tabs[CAT_COUNT];
-static fbtk_widget_t *rows[SET_ROWS_MAX];
-static bool row_shown[SET_ROWS_MAX];
+static fbtk_widget_t *rows[SET_ROWS];
+static fbtk_widget_t *navs[NAV_COUNT];
 static fbtk_widget_t *about[SET_ABOUT_ROWS];
 static bool open_now;
 static enum category category;
-static int selected;
 /* the settings of the category shown, in their order, and how many */
-static enum setting shown[SET_ROWS_MAX];
+static enum setting shown[SET_COUNT];
 static int nshown;
-/* the rows this screen has */
-static int nrows;
+/* the page of them on the screen */
+static int page;
+/* which of them is chosen, or past them nshown and one of enum nav */
+static int selected;
 /* the first press of "Get the Widevine module" asks; the second starts */
 static bool fetch_armed;
 
@@ -380,17 +388,17 @@ static void change(enum setting s)
 /* ------------------------------------------------------------------------ */
 /* Widgets                                                                  */
 
-/** The rows the longest category needs, the one to go back with it. */
-static int count_rows(void)
+static int page_count(void)
 {
-	int in[CAT_COUNT] = { 0 };
-	int s, most = 0;
+	return nshown > 0 ? (nshown + SET_ROWS - 1) / SET_ROWS : 1;
+}
 
-	for (s = 0; s < SET_COUNT; s++) {
-		if (++in[settings[s].category] > most)
-			most = in[settings[s].category];
-	}
-	return most + 1;
+/** Choose one, with the page it is on. */
+static void choose(int which)
+{
+	selected = which;
+	if (which < nshown)
+		page = which / SET_ROWS;
 }
 
 static void choose_category(enum category c)
@@ -403,6 +411,7 @@ static void choose_category(enum category c)
 		if (settings[s].category == c)
 			shown[nshown++] = (enum setting)s;
 	}
+	page = 0;
 	selected = 0;
 }
 
@@ -435,15 +444,35 @@ static void make_again(void *unused)
 	}
 }
 
-static void activate(int row)
+static bool nav_shown(int nav)
 {
-	if (row < 0 || row > nshown)
+	return nav == NAV_BACK || (nav == NAV_PREVIOUS && page > 0) ||
+			(nav == NAV_NEXT && page + 1 < page_count());
+}
+
+static void nav_press(int nav)
+{
+	if (!nav_shown(nav))
 		return;
-	selected = row;
-	if (row == nshown) {
+	if (nav == NAV_BACK) {
 		back_to_menu();
 		return;
 	}
+	page += nav == NAV_NEXT ? 1 : -1;
+	/* the button may be gone from the page come to */
+	selected = nav_shown(nav) ? nshown + nav : page * SET_ROWS;
+	update();
+}
+
+static void activate(int row)
+{
+	if (row >= nshown) {
+		nav_press(row - nshown);
+		return;
+	}
+	if (row < 0)
+		return;
+	choose(row);
 	if (shown[row] == SET_CDM_FETCH) {
 		if (cdm_fetch_running() || fetch_armed) {
 			fetch_armed = false;
@@ -468,7 +497,17 @@ static int row_click(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 	(void)widget;
 	if (cbi->event->type != NSFB_EVENT_KEY_UP)
 		return 0;
-	activate((int)(intptr_t)cbi->context);
+	if (page * SET_ROWS + (int)(intptr_t)cbi->context < nshown)
+		activate(page * SET_ROWS + (int)(intptr_t)cbi->context);
+	return 1;
+}
+
+static int nav_click(fbtk_widget_t *widget, fbtk_callback_info *cbi)
+{
+	(void)widget;
+	if (cbi->event->type != NSFB_EVENT_KEY_UP)
+		return 0;
+	nav_press((int)(intptr_t)cbi->context);
 	return 1;
 }
 
@@ -542,6 +581,18 @@ static void set_about(const char *text)
 	}
 }
 
+/** A button in the colours of the chosen one, or of the rest. */
+static void button_colours(fbtk_widget_t *button, bool chosen)
+{
+	bool dark = nsoption_bool(prefer_dark_mode);
+
+	if (chosen)
+		fbtk_set_colours(button, COLOUR_SELECTED, COLOUR_SELECTED_TEXT);
+	else
+		fbtk_set_colours(button, dark ? COLOUR_DARK_ROW : COLOUR_ROW,
+				 dark ? COLOUR_DARK_ROW_TEXT : COLOUR_ROW_TEXT);
+}
+
 static void update(void)
 {
 	char text[128];
@@ -562,20 +613,26 @@ static void update(void)
 				 dark ? COLOUR_DARK_TAB : COLOUR_TAB,
 				 COLOUR_HEAD_TEXT);
 	}
-	for (i = 0; i < nrows; i++) {
-		if (i == selected)
-			fbtk_set_colours(rows[i], COLOUR_SELECTED,
-					 COLOUR_SELECTED_TEXT);
-		else
-			fbtk_set_colours(rows[i], dark ? COLOUR_DARK_ROW :
-					 COLOUR_ROW, dark ?
-					 COLOUR_DARK_ROW_TEXT :
-					 COLOUR_ROW_TEXT);
-		if (i < nshown && shown[i] == SET_CDM_FETCH) {
+	if (page_count() > 1)
+		snprintf(text, sizeof(text), "Settings: %s, page %d of %d",
+			 category_names[category], page + 1, page_count());
+	else
+		snprintf(text, sizeof(text), "Settings: %s",
+			 category_names[category]);
+	fbtk_set_text(heading, text);
+	if (selected >= nshown || shown[selected] != SET_CDM_FETCH)
+		fetch_armed = false;
+	for (i = 0; i < SET_ROWS; i++) {
+		int at = page * SET_ROWS + i;
+
+		/* a page with fewer settings shows no empty bars */
+		fbtk_set_mapping(rows[i], at < nshown);
+		if (at >= nshown)
+			continue;
+		button_colours(rows[i], at == selected);
+		if (shown[at] == SET_CDM_FETCH) {
 			char label[112], about_unused[8];
 
-			if (i != selected)
-				fetch_armed = false;
 			if (fetch_armed)
 				snprintf(label, sizeof(label), "Press %s again "
 					 "to download 1.2 GB from Google",
@@ -585,8 +642,8 @@ static void update(void)
 							about_unused,
 							sizeof(about_unused));
 			snprintf(text, sizeof(text), "%s", label);
-		} else if (i < nshown) {
-			enum setting s = shown[i];
+		} else {
+			enum setting s = shown[at];
 			bool v = value_of(s);
 
 			if (v != value_running(s))
@@ -597,17 +654,12 @@ static void update(void)
 			else
 				snprintf(text, sizeof(text), "%s: %s",
 					 settings[s].name, v ? "on" : "off");
-		} else if (i == nshown) {
-			snprintf(text, sizeof(text), "Back to the menu");
-		} else {
-			text[0] = '\0';
 		}
 		fbtk_set_text(rows[i], text);
-		/* a category with fewer settings shows no empty bars */
-		if (row_shown[i] != (i <= nshown)) {
-			row_shown[i] = i <= nshown;
-			fbtk_set_mapping(rows[i], row_shown[i]);
-		}
+	}
+	for (i = 0; i < NAV_COUNT; i++) {
+		button_colours(navs[i], selected == nshown + i);
+		fbtk_set_mapping(navs[i], nav_shown(i));
 	}
 	if (selected < nshown && shown[selected] == SET_CDM_FETCH) {
 		char label_unused[112];
@@ -627,73 +679,77 @@ static void update(void)
 			 VITA_CONFIRM_NAME, VITA_CANCEL_NAME);
 	}
 	set_about(about_text);
+	/* what a button gone or a shorter one left behind is cleared */
+	fbtk_request_redraw(window);
 }
 
 static bool build(void)
 {
 	int rw = fbtk_get_width(fbtk);
 	int rh = fbtk_get_height(fbtk);
-	int height, y;
-	int x = (rw - SET_WIDTH) / 2;
-	int tab_w = (SET_WIDTH - 2 * SET_PAD) / CAT_COUNT;
+	int height = SET_HEADER + SET_TAB_H + SET_ROWS * SET_ROW_H +
+		SET_ABOUT_ROWS * SET_ABOUT_H + SET_ROW_H + SET_PAD;
+	int x = (rw - SET_WIDTH) / 2, y = (rh - height) / 2;
+	int tab_w = (SET_WIDTH - SET_PAD) / CAT_COUNT;
+	int nav_w = (SET_WIDTH - SET_PAD) / NAV_COUNT;
 	int top;
 	bool dark = nsoption_bool(prefer_dark_mode);
 	colour bg = dark ? COLOUR_DARK_BG : COLOUR_BG;
 	colour row = dark ? COLOUR_DARK_ROW : COLOUR_ROW;
 	colour row_text = dark ? COLOUR_DARK_ROW_TEXT : COLOUR_ROW_TEXT;
 	colour tab = dark ? COLOUR_DARK_TAB : COLOUR_TAB;
-	fbtk_widget_t *w;
+	static const char *const nav_names[NAV_COUNT] = {
+		"Back", "Previous", "Next"
+	};
 	int i;
 
 	if (window != NULL)
 		return true;
-	nrows = count_rows();
-	height = SET_HEADER + SET_TAB_H + nrows * SET_ROW_H + SET_PAD +
-		SET_ABOUT_ROWS * SET_ABOUT_H + SET_PAD;
-	y = (rh - height) / 2;
-	if (y < 0)
-		y = 0;
-	window = fbtk_create_window(fbtk, x, y, SET_WIDTH, height, bg);
+	window = fbtk_create_window(fbtk, x, y > 0 ? y : 0, SET_WIDTH, height,
+				    bg);
 	if (window == NULL)
 		return false;
 
-	w = fbtk_create_text(window, SET_PAD, SET_PAD, SET_WIDTH - 2 * SET_PAD,
-			     SET_HEADER - SET_PAD, bg, COLOUR_HEAD_TEXT,
-			     false);
-	{
-		char head[64];
-
-		snprintf(head, sizeof(head), "Settings   (Left/Right: "
-			 "category, %s: back)", VITA_CANCEL_NAME);
-		fbtk_set_text(w, head);
-	}
-
+	heading = fbtk_create_text(window, SET_PAD, SET_PAD,
+				   SET_WIDTH - 2 * SET_PAD,
+				   SET_HEADER - 2 * SET_PAD, bg,
+				   COLOUR_HEAD_TEXT, false);
 	top = SET_HEADER;
 	for (i = 0; i < CAT_COUNT; i++) {
 		tabs[i] = fbtk_create_text_button(window,
 						  SET_PAD + i * tab_w, top,
-						  tab_w - 4, SET_TAB_H - 4,
+						  tab_w - SET_PAD,
+						  SET_TAB_H - SET_PAD,
 						  tab, COLOUR_HEAD_TEXT,
 						  tab_click,
 						  (void *)(intptr_t)i);
 	}
 	top += SET_TAB_H;
-	for (i = 0; i < nrows; i++) {
+	for (i = 0; i < SET_ROWS; i++) {
 		rows[i] = fbtk_create_text_button(window, SET_PAD,
 						  top + i * SET_ROW_H,
 						  SET_WIDTH - 2 * SET_PAD,
-						  SET_ROW_H - 4, row, row_text,
-						  row_click,
+						  SET_ROW_H - SET_PAD, row,
+						  row_text, row_click,
 						  (void *)(intptr_t)i);
-		row_shown[i] = true;
 	}
-	top += nrows * SET_ROW_H + SET_PAD;
+	top += SET_ROWS * SET_ROW_H;
 	for (i = 0; i < SET_ABOUT_ROWS; i++) {
 		about[i] = fbtk_create_text(window, SET_PAD,
 					    top + i * SET_ABOUT_H,
 					    SET_WIDTH - 2 * SET_PAD,
 					    SET_ABOUT_H, bg, COLOUR_HEAD_TEXT,
 					    false);
+	}
+	top += SET_ABOUT_ROWS * SET_ABOUT_H + SET_PAD;
+	for (i = 0; i < NAV_COUNT; i++) {
+		navs[i] = fbtk_create_text_button(window,
+						  SET_PAD + i * nav_w, top,
+						  nav_w - SET_PAD,
+						  SET_ROW_H - SET_PAD, row,
+						  row_text, nav_click,
+						  (void *)(intptr_t)i);
+		fbtk_set_text(navs[i], nav_names[i]);
 	}
 	fbtk_set_zorder(window, INT_MIN);
 	fbtk_set_mapping(window, false);
@@ -751,20 +807,45 @@ bool vita_settings_key(enum nsfb_key_code_e key, bool down)
 		return true;
 	switch (key) {
 	case VITA_KEY_UP:
-		selected = (selected + nshown) % (nshown + 1);
+		if (selected >= nshown) {
+			/* up from the buttons to the last of the page */
+			selected = (page + 1) * SET_ROWS;
+			if (selected > nshown)
+				selected = nshown;
+			choose(selected - 1);
+		} else if (selected > 0) {
+			choose(selected - 1);
+		} else {
+			selected = nshown + NAV_BACK;
+		}
 		update();
 		break;
 	case VITA_KEY_DOWN:
-		selected = (selected + 1) % (nshown + 1);
+		choose(selected >= nshown ? 0 : selected + 1);
 		update();
 		break;
 	case VITA_KEY_LEFT:
+	case VITA_KEY_RIGHT:
+		if (selected >= nshown) {
+			int by = key == VITA_KEY_RIGHT ? 1 : -1;
+			int to = selected - nshown + by;
+
+			while (to >= 0 && to < NAV_COUNT && !nav_shown(to))
+				to += by;
+			if (to >= 0 && to < NAV_COUNT)
+				selected = nshown + to;
+			update();
+			break;
+		}
+		choose_category((enum category)((category + CAT_COUNT +
+				(key == VITA_KEY_RIGHT ? 1 : -1)) % CAT_COUNT));
+		update();
+		break;
 	case VITA_KEY_L:
 		choose_category((enum category)((category + CAT_COUNT - 1) %
 						CAT_COUNT));
 		update();
 		break;
-	case VITA_KEY_RIGHT:
 	case VITA_KEY_R:
 		choose_category((enum category)((category + 1) % CAT_COUNT));
 		update();

@@ -1,0 +1,516 @@
+diff --git a/content/handlers/html/html.c b/content/handlers/html/html.c
+index deba4c4..9a034d1 100644
+--- a/content/handlers/html/html.c
++++ b/content/handlers/html/html.c
+@@ -5647,30 +5647,6 @@ static bool dynamic_sheet_ready(struct hlcache_handle *h)
+ 	return h != NULL && content_get_status(h) == CONTENT_STATUS_DONE;
+ }
+ 
+-/** Which states the document's sheets ask of an element's ancestors. */
+-static uint32_t dynamic_ancestor_bits(html_content *c)
+-{
+-	uint32_t bits = 0, i;
+-
+-	for (i = 0; i < c->stylesheet_count; i++) {
+-		struct hlcache_handle *h = c->stylesheets[i].sheet;
+-		struct nscss_import *imports;
+-		uint32_t n = 0, j;
+-
+-		if (!dynamic_sheet_ready(h))
+-			continue;
+-		bits |= css_stylesheet_dynamic_ancestor(
+-				nscss_get_stylesheet(h));
+-		imports = nscss_get_imports(h, &n);
+-		for (j = 0; j < n; j++) {
+-			if (dynamic_sheet_ready(imports[j].c))
+-				bits |= css_stylesheet_dynamic_ancestor(
+-					nscss_get_stylesheet(imports[j].c));
+-		}
+-	}
+-	return bits;
+-}
+-
+ /** What the relayouts an animation asked for took (VitaSurf) */
+ static unsigned html_anim_relayout_ms;
+ 
+@@ -7175,117 +7151,229 @@ static void html_animation_tick(void *p)
+ 		html_animation_schedule(c);
+ }
+ 
+-/** Whether an element has one of a sheet's keys for a state. */
+-static bool dynamic_sheet_keyed(const css_stylesheet *sheet, uint32_t bit,
+-		dom_string *name, dom_string *id, lwc_string **classes,
+-		uint32_t n_classes, bool *any)
++/** What the state changes that laid the page out again were (VitaSurf) */
++static struct {
++	unsigned changes, rebuilds, restyled, subtrees, keyed, deferred;
++	unsigned reflows;
++} dynamic_stats;
++
++static enum box_restyle html_restyle_siblings(html_content *c, dom_node *n,
++		bool deep, unsigned *budget);
++
++/*
++ * How many elements a change of state may restyle before the layout is
++ * rebuilt instead, and how close to the element an ancestor has to be for
++ * all that is under it to be restyled when a sheet asks for that of any
++ * element (":hover *": the root is always hovered).
++ */
++#define DYNAMIC_BUDGET 600
++#define DYNAMIC_SUBTREE_DEPTH 6
++
++/** The most elements a change of state is asked of: the chains of the element
++ * that had it and of the one that has it. */
++#define DYNAMIC_CHAIN 128
++
++/** One element of those chains. */
++struct dynamic_at {
++	dom_node *node;
++	bool changed;		/**< its state is another now */
++	bool all, beside;	/**< all that is under it, or beside it, is to
++				 * be selected again */
++	bool in;		/**< it is in what the rule looked at now has
++				 * been given already */
++	int parent;		/**< its parent's place, or -1 */
++	unsigned depth;		/**< how far above what the state is of */
++	dom_string *name, *id;
++	lwc_string **classes;
++	uint32_t n_classes;
++	css_dynamic_key *keys;	/**< what is, of what is under it */
++	uint32_t n_keys, alloc;
++};
++
++/** Whether an element has a key. */
++static bool dynamic_has(const struct dynamic_at *at, const css_dynamic_key *key)
+ {
+-	const css_dynamic_key *keys;
+-	uint32_t n, i, j;
++	uint32_t i;
++	bool eq;
+ 
+-	css_stylesheet_dynamic_keys(sheet, bit, &keys, &n, any);
+-	if (*any)
+-		return true;
+-	for (i = 0; i < n; i++) {
+-		switch (keys[i].kind) {
+-		case CSS_DYNAMIC_KEY_ID:
+-			if (id != NULL &&
+-			    dom_string_caseless_lwc_isequal(id, keys[i].name))
++	switch (key->kind) {
++	case CSS_DYNAMIC_KEY_ID:
++		return at->id != NULL &&
++			dom_string_caseless_lwc_isequal(at->id, key->name);
++	case CSS_DYNAMIC_KEY_CLASS:
++		for (i = 0; i < at->n_classes; i++) {
++			eq = false;
++			if (lwc_string_caseless_isequal(at->classes[i],
++					key->name, &eq) == lwc_error_ok && eq)
+ 				return true;
+-			break;
+-		case CSS_DYNAMIC_KEY_CLASS:
+-			for (j = 0; j < n_classes; j++) {
+-				bool eq = false;
+-				if (lwc_string_caseless_isequal(classes[j],
+-						keys[i].name, &eq) ==
+-						lwc_error_ok && eq)
+-					return true;
+-			}
+-			break;
+-		default:
+-			if (name != NULL &&
+-			    dom_string_caseless_lwc_isequal(name, keys[i].name))
+-				return true;
+-			break;
+ 		}
++		return false;
++	case CSS_DYNAMIC_KEY_ATTRIBUTE:
++	{
++		/* a shadow tree's sheet names its host by one */
++		dom_string *name = NULL;
++		bool has = true;
++
++		if (dom_string_create_interned((const uint8_t *)
++				lwc_string_data(key->name),
++				lwc_string_length(key->name), &name) !=
++				DOM_NO_ERR)
++			return true;
++		if (dom_element_has_attribute((dom_element *) at->node, name,
++				&has) != DOM_NO_ERR)
++			has = true;
++		dom_string_unref(name);
++		return has;
++	}
++	default:
++		return at->name != NULL &&
++			dom_string_caseless_lwc_isequal(at->name, key->name);
+ 	}
+-	return false;
+ }
+ 
+-/*
+- * Whether a change of state on an element can restyle what is under it
+- * (VitaSurf): only if some sheet has an ancestor compound asking for the
+- * state that the element could match. GitHub's sheets ask ".Box-row:hover
+- * .Link--muted" and the like, which set the sheet's bit, and every
+- * pointer move restyled the subtree under each of the six nearest
+- * ancestors of what it crossed: past the budget, that became a rebuild
+- * of the whole page, two seconds each on the Vita. Now an ancestor's
+- * subtree is restyled only if it has the class, id or name a sheet asks
+- * for with the state.
++/** Have what is under an element and has a key selected again; false for want
++ * of memory. */
++static bool dynamic_want(struct dynamic_at *at, const css_dynamic_key *key)
++{
++	uint32_t i;
++
++	for (i = 0; i < at->n_keys; i++)
++		if (at->keys[i].kind == key->kind &&
++				at->keys[i].name == key->name)
++			return true;
++	if (at->n_keys == at->alloc) {
++		uint32_t want = at->alloc ? at->alloc * 2 : 16;
++		css_dynamic_key *k = realloc(at->keys, want * sizeof(*k));
++
++		if (k == NULL)
++			return false;
++		at->keys = k;
++		at->alloc = want;
++	}
++	at->keys[at->n_keys++] = *key;
++	return true;
++}
++
++/**
++ * Note what one sheet's rules style for the change besides the elements it is
++ * of (VitaSurf): under the highest that a rule may ask, which holds all that
++ * those under it may give. False for want of memory.
+  */
+-static bool dynamic_keyed(html_content *c, dom_node *n, uint32_t bit)
++static bool dynamic_sheet_wants(const css_stylesheet *sheet, uint32_t bit,
++		struct dynamic_at *at, int n_at)
+ {
+-	dom_string *name = NULL, *id = NULL;
+-	lwc_string **classes = NULL;
+-	uint32_t n_classes = 0, i, k;
+-	bool hit = false, any = false;
++	const css_state_reach *r;
++	uint32_t n, i;
++	int k;
+ 
+-	if (dom_node_get_node_name(n, &name) != DOM_NO_ERR)
+-		name = NULL;
+-	if (dom_element_get_attribute(n, corestring_dom_id, &id) !=
+-			DOM_NO_ERR)
+-		id = NULL;
+-	if (dom_element_get_classes((dom_element *) n, &classes,
+-			&n_classes) != DOM_NO_ERR) {
+-		classes = NULL;
+-		n_classes = 0;
++	if (css_stylesheet_state_reach(sheet, bit, &r, &n) != CSS_OK)
++		return false;
++	for (i = 0; i < n; i++) {
++		for (k = 0; k < n_at; k++) {
++			struct dynamic_at *e = &at[k];
++
++			e->in = e->parent >= 0 && at[e->parent].in;
++			if (e->in || !e->changed || (r[i].from.name != NULL &&
++					!dynamic_has(e, &r[i].from)))
++				continue;
++			if (r[i].to.name == NULL) {
++				/* a rule for anything under anything
++				 * (":focus-within *") is seen to near what
++				 * the state is of alone: the root is always
++				 * among them */
++				if (r[i].from.name == NULL && e->depth >=
++						DYNAMIC_SUBTREE_DEPTH)
++					continue;
++				if (r[i].beside)
++					e->beside = true;
++				else
++					e->all = e->in = true;
++				continue;
++			}
++			/* its siblings are under its parent */
++			e->in = true;
++			if (r[i].beside && e->parent >= 0)
++				e = &at[e->parent];
++			if (!dynamic_want(e, &r[i].to))
++				return false;
++		}
+ 	}
++	return true;
++}
++
++/**
++ * Select again what the document's rules style for a change of state besides
++ * the elements it is of (VitaSurf).
++ *
++ * All that was under each of the six nearest that had a class a sheet asks
++ * about was, or that had not, where one sheet asked in an :is(): on Apple
++ * Music a focus given to what is right in its body went past the budget and
++ * had the page built again, 5.5 s of the Vita for two. What was further up
++ * than six kept its old style, and so did a sibling: "input:focus ~ label".
++ *
++ * \param at  the elements, each after its parent
++ */
++static enum box_restyle html_dynamic_reach(html_content *c, uint32_t bit,
++		struct dynamic_at *at, int n_at, unsigned *budget)
++{
++	enum box_restyle result = BOX_RESTYLE_SAME, r;
++	uint32_t i, k, n = 0;
++	int e;
+ 
+-	for (i = 0; i < c->stylesheet_count && !hit; i++) {
++	for (i = 0; i < c->stylesheet_count; i++) {
+ 		struct hlcache_handle *h = c->stylesheets[i].sheet;
+ 		struct nscss_import *imports;
+-		uint32_t ni = 0;
+ 
+ 		if (!dynamic_sheet_ready(h))
+ 			continue;
+-		hit = dynamic_sheet_keyed(nscss_get_stylesheet(h), bit, name,
+-				id, classes, n_classes, &any);
+-		imports = nscss_get_imports(h, &ni);
+-		for (k = 0; k < ni && !hit; k++) {
+-			if (dynamic_sheet_ready(imports[k].c))
+-				hit = dynamic_sheet_keyed(nscss_get_stylesheet(
+-						imports[k].c), bit, name, id,
+-						classes, n_classes, &any);
++		if (!dynamic_sheet_wants(nscss_get_stylesheet(h), bit, at,
++				n_at))
++			return BOX_RESTYLE_LAYOUT;
++		imports = nscss_get_imports(h, &n);
++		for (k = 0; k < n; k++)
++			if (dynamic_sheet_ready(imports[k].c) &&
++					!dynamic_sheet_wants(
++					nscss_get_stylesheet(imports[k].c),
++					bit, at, n_at))
++				return BOX_RESTYLE_LAYOUT;
++	}
++	/* a state is no name in the filters kept for what is under them */
++	box_restyle_keep_data(true);
++	for (e = 0; e < n_at && result != BOX_RESTYLE_LAYOUT; e++) {
++		if (at[e].all) {
++			dynamic_stats.subtrees++;
++			r = box_restyle(c, at[e].node, true, budget);
++		} else if (at[e].n_keys > 0) {
++			dynamic_stats.keyed++;
++			r = box_restyle_keyed_under(c, at[e].node, at[e].keys,
++					at[e].n_keys, false, budget);
++		} else {
++			r = BOX_RESTYLE_SAME;
++		}
++		if (r > result)
++			result = r;
++		if (at[e].beside && result != BOX_RESTYLE_LAYOUT) {
++			r = html_restyle_siblings(c, at[e].node, true, budget);
++			if (r > result)
++				result = r;
+ 		}
+ 	}
+-
+-	for (i = 0; i < n_classes; i++)
+-		lwc_string_unref(classes[i]);
+-	if (name != NULL)
+-		dom_string_unref(name);
+-	if (id != NULL)
+-		dom_string_unref(id);
+-	return hit;
++	box_restyle_keep_data(false);
++	return result;
+ }
+ 
+-/** What the state changes that laid the page out again were (VitaSurf) */
+-static struct {
+-	unsigned changes, rebuilds, restyled, subtrees, skipped, deferred;
+-	unsigned reflows;
+-} dynamic_stats;
+-
+ /* exported interface documented in html/private.h */
+ void html_dynamic_report(void)
+ {
+ 	if (dynamic_stats.changes == 0)
+ 		return;
+ 	vita_log("hover: %u changes of state restyled %u elements, %u "
+-		 "subtrees under an ancestor and %u ancestors passed over "
+-		 "as no sheet asks about them; %u laid the page out again "
++		 "subtrees whole and by their rules' subjects what is under "
++		 "%u; %u laid the page out again "
+ 		 "without rebuilding it, %u rebuilt it at once and %u "
+ 		 "waited for the pointer to rest to rebuild it",
+ 		 dynamic_stats.changes, dynamic_stats.restyled,
+-		 dynamic_stats.subtrees, dynamic_stats.skipped,
++		 dynamic_stats.subtrees, dynamic_stats.keyed,
+ 		 dynamic_stats.reflows,
+ 		 dynamic_stats.rebuilds, dynamic_stats.deferred);
+ 	memset(&dynamic_stats, 0, sizeof(dynamic_stats));
+@@ -7303,16 +7391,6 @@ static bool dynamic_in(dom_node *n, dom_node **chain, unsigned count)
+ 	return false;
+ }
+ 
+-/*
+- * How many elements a change of state may restyle before the layout is
+- * rebuilt instead, and how close to the element an ancestor has to be
+- * for its whole subtree to be restyled when a sheet asks for that
+- * (".menu:hover .submenu" -- the menu is rarely far above what the
+- * pointer is on, and the root always is).
+- */
+-#define DYNAMIC_BUDGET 600
+-#define DYNAMIC_SUBTREE_DEPTH 6
+-
+ /** The page a node is in, or NULL if its document is no page's. */
+ static html_content *html_content_of_node(dom_node *n)
+ {
+@@ -7327,6 +7405,74 @@ static html_content *html_content_of_node(dom_node *n)
+ 	return c;
+ }
+ 
++/**
++ * Add an element and its ancestors to those a change of state is of, those
++ * not there yet, the highest first.
++ *
++ * \param at     the elements
++ * \param n_at   how many there are
++ * \param list   the element and its ancestors, the element first
++ * \param other  the ones of the other element, that had the state or has it
++ * \return how many there are now
++ */
++static int dynamic_chain_add(struct dynamic_at *at, int n_at,
++		dom_node **list, unsigned count, dom_node **other,
++		unsigned other_n)
++{
++	int parent = -1, k;
++	unsigned i;
++
++	for (i = count; i-- > 0; ) {
++		bool changed = i == 0 || !dynamic_in(list[i], other, other_n);
++
++		for (k = 0; k < n_at && at[k].node != list[i]; k++)
++			;
++		if (k == n_at) {
++			struct dynamic_at *e;
++
++			if (n_at == DYNAMIC_CHAIN)
++				break;
++			e = &at[n_at++];
++			e->node = list[i];
++			e->depth = i;
++			e->parent = parent;
++		} else if (i < at[k].depth) {
++			at[k].depth = i;
++		}
++		if (changed && !at[k].changed) {
++			at[k].changed = true;
++			if (dom_node_get_node_name(list[i], &at[k].name) !=
++					DOM_NO_ERR)
++				at[k].name = NULL;
++			if (dom_element_get_attribute(list[i],
++					corestring_dom_id, &at[k].id) !=
++					DOM_NO_ERR)
++				at[k].id = NULL;
++			if (dom_element_get_classes((dom_element *) list[i],
++					&at[k].classes, &at[k].n_classes) !=
++					DOM_NO_ERR) {
++				at[k].classes = NULL;
++				at[k].n_classes = 0;
++			}
++		}
++		parent = k;
++	}
++	return n_at;
++}
++
++static void dynamic_at_free(struct dynamic_at *at)
++{
++	uint32_t i;
++
++	for (i = 0; i < at->n_classes; i++)
++		lwc_string_unref(at->classes[i]);
++	if (at->name != NULL)
++		dom_string_unref(at->name);
++	if (at->id != NULL)
++		dom_string_unref(at->id);
++	free(at->keys);
++}
++
+ /**
+  * Restyle what a change of state reaches in one page.
+  *
+@@ -7339,10 +7485,10 @@ static void html_dynamic_restyle(html_content *c, enum nscss_dynamic which,
+ 		dom_node **old, unsigned n_old,
+ 		dom_node **chain, unsigned n_new)
+ {
+-	unsigned i, budget = DYNAMIC_BUDGET;
++	unsigned budget = DYNAMIC_BUDGET;
+ 	enum box_restyle result = BOX_RESTYLE_SAME, r;
+-	bool subtree_wanted, sub;
+-	int pass;
++	struct dynamic_at *at = NULL;
++	int n_at = 0, k;
+ 	/* what took a new style, to be drawn again (VitaSurf): the whole
+ 	 * page had been for any change of colour a state made */
+ 	struct html_region area = { 0 }, *area_was;
+@@ -7356,41 +7502,35 @@ static void html_dynamic_restyle(html_content *c, enum nscss_dynamic which,
+ 		goto out;
+ 	}
+ 
+-	subtree_wanted = (dynamic_ancestor_bits(c) & dynamic_bit(which)) != 0;
+-
+ 	/*
+ 	 * An element whose state changed is in one chain and not the
+ 	 * other; the ends change too, whichever chain they share, since
+ 	 * :focus and :target ask about the element itself. Ancestors
+ 	 * first, so each is selected against its parent's new style.
+ 	 */
+-	for (pass = 0; pass < 2 && result != BOX_RESTYLE_LAYOUT; pass++) {
+-		dom_node **list = pass == 0 ? old : chain;
+-		dom_node **other = pass == 0 ? chain : old;
+-		unsigned count = pass == 0 ? n_old : n_new;
+-		unsigned other_n = pass == 0 ? n_new : n_old;
+-
+-		for (i = count; i-- > 0 && result != BOX_RESTYLE_LAYOUT; ) {
+-			bool end = (i == 0);
+-
+-			if (!end && dynamic_in(list[i], other, other_n))
+-				continue;
+-			if (pass == 1 && dynamic_in(list[i], old, n_old) &&
+-					!end)
+-				continue;
+-			sub = subtree_wanted && i < DYNAMIC_SUBTREE_DEPTH;
+-			if (sub && !dynamic_keyed(c, list[i],
+-					dynamic_bit(which))) {
+-				sub = false;
+-				dynamic_stats.skipped++;
+-			} else if (sub) {
+-				dynamic_stats.subtrees++;
+-			}
+-			r = box_restyle(c, list[i], sub, &budget);
+-			if (r > result)
+-				result = r;
+-		}
++	at = calloc(DYNAMIC_CHAIN, sizeof(*at));
++	if (at == NULL) {
++		result = BOX_RESTYLE_LAYOUT;
++	} else {
++		n_at = dynamic_chain_add(at, 0, old, n_old, chain, n_new);
++		n_at = dynamic_chain_add(at, n_at, chain, n_new, old, n_old);
++	}
++	for (k = 0; k < n_at && result != BOX_RESTYLE_LAYOUT; k++) {
++		if (!at[k].changed)
++			continue;
++		r = box_restyle(c, at[k].node, false, &budget);
++		if (r > result)
++			result = r;
++	}
++	if (result != BOX_RESTYLE_LAYOUT) {
++		r = html_dynamic_reach(c, dynamic_bit(which), at, n_at,
++				&budget);
++		if (r > result)
++			result = r;
+ 	}
++	for (k = 0; k < n_at; k++)
++		dynamic_at_free(&at[k]);
++	free(at);
+ 	dynamic_stats.changes++;
+ 	dynamic_stats.restyled += DYNAMIC_BUDGET - budget;
+ 

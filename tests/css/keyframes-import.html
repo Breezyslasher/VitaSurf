@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Keyframes from imported sheets</title>
+<style id="one">
+@import url("data:text/css,%40keyframes a{from,to{width:11px}} %40keyframes b{from,to{width:12px}} %40keyframes d{from,to{width:15px}}");
+@import url("data:text/css,%40import url('data:text/css,%2540keyframes e%7Bfrom,to%7Bwidth:16px%7D%7D'); %40keyframes d{from,to{width:14px}}");
+@keyframes b { from, to { width: 13px } }
+div { width: 50px; animation: 100s infinite both; }
+#a { animation-name: a } #b { animation-name: b } #c { animation-name: c } #d { animation-name: d } #e { animation-name: e }
+</style></head>
+<body><div id="a"></div><div id="b"></div><div id="c"></div><div id="d"></div><div id="e"></div>
+<script>
+/* A sheet's own @keyframes come after those of what it imports, and of its
+ * imports the last with the name is the one. */
+var fails = 0;
+function is(id, want, what) {
+	var got = getComputedStyle(document.getElementById(id)).width;
+	if (got === want) return;
+	fails++;
+	console.log('FAIL ' + what + ': ' + got + ', not ' + want);
+}
+setTimeout(function () {
+	is('a', '11px', 'imported');
+	is('b', '13px', 'the own over the imported');
+	is('c', '50px', 'none');
+	is('d', '14px', 'the later import');
+	is('e', '16px', 'an import of an import');
+	var s = document.getElementById('one').sheet;
+	s.insertRule('@keyframes c { from, to { width: 17px } }', s.cssRules.length);
+	is('c', '17px', 'put in later');
+	s.deleteRule(2);
+	/* its imports are asked for again, being in the text written again */
+	setTimeout(function () {
+		is('b', '12px', 'the imported once the own is gone');
+		is('c', '17px', 'the one put in, still');
+		console.log(fails ? 'FAIL ' + fails + ' animations' : 'PASS keyframes of imported sheets');
+	}, 500);
+}, 700);
+</script></body></html>

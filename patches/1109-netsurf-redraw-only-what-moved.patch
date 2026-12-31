@@ -1,0 +1,1125 @@
+diff --git a/content/handlers/html/box.h b/content/handlers/html/box.h
+index 8684def..8101784 100644
+--- a/content/handlers/html/box.h
++++ b/content/handlers/html/box.h
+@@ -163,6 +163,8 @@ typedef enum {
+ 				 * columns (VitaSurf): see layout_math.h */
+ 	, IS_METER = 1 << 28	/* a progress or meter element, whose bar is
+ 				 * drawn from its attributes (VitaSurf) */
++	, RESTYLED = INT_MIN	/* given a new style, until a layout has
++				 * compared it (VitaSurf) */
+ 	, FIELDSET = 1 << 30	/* a fieldset, which floats and margins do
+ 				 * not cross the edges of (VitaSurf) */
+ } box_flags;
+diff --git a/content/handlers/html/box_construct.c b/content/handlers/html/box_construct.c
+index 8bd6b1f..75c7ccb 100644
+--- a/content/handlers/html/box_construct.c
++++ b/content/handlers/html/box_construct.c
+@@ -5844,6 +5844,8 @@ static bool box_hide_inline(html_content *c, struct box *box)
+ 		if (b == last)
+ 			break;
+ 	}
++	/* where it was is drawn again */
++	html_rebuilt_area_note(c, box);
+ 	for (b = box; ; b = b->next) {
+ 		hide_note_scroll(b);
+ 		hide_unlink_gadget(b);
+@@ -5955,6 +5957,8 @@ static bool box_hide_element(html_content *c, struct box *box)
+ 				"field";
+ 		return false;
+ 	}
++	/* where it was is drawn again */
++	html_rebuilt_area_note(c, box);
+ 	hide_note_scroll(box);
+ 	hide_unlink_gadget(box);
+ 	if (box->children != NULL)
+@@ -8079,6 +8083,8 @@ static enum box_restyle restyle_element(html_content *c, dom_node *n,
+ 		html_restyle_area_before(c, box);
+ 	else
+ 		html_rebuilt_area_note(c, box);
++	/* where it paints once laid out is for that layout to say */
++	box->flags |= RESTYLED;
+ 	/* the element's own box, then what it owns */
+ 	restyle_remap_one(c, box, old, fresh);
+ 	if (box->list_marker != NULL)
+diff --git a/content/handlers/html/html.c b/content/handlers/html/html.c
+index 30113d8..7a0a1ec 100644
+--- a/content/handlers/html/html.c
++++ b/content/handlers/html/html.c
+@@ -3309,9 +3309,8 @@ static void html_reformat(struct content *c, int width, int height)
+ 	html_viewport_media(htmlc, width, height);
+ 
+ 	htmlc->reflowing = true;
+-	/* the whole page is drawn again after it (VitaSurf) */
+-	htmlc->rebuilt_area.x0 = htmlc->rebuilt_area.x1 = 0;
+-
++	/* what draws again after it has taken these (VitaSurf) */
++	htmlc->rebuilt.n = 0;
+ 
+ 	htmlc->unit_len_ctx.viewport_width = css_unit_device2css_px(
+ 			INTTOFIX(width), htmlc->unit_len_ctx.device_dpi);
+@@ -3697,6 +3696,11 @@ void html_redraw_a_box(hlcache_handle *h, struct box *box)
+ }
+ 
+ 
++static void html_animation_area_of(html_content *c, struct box *box,
++		struct rect *area);
++static struct box *html_turned_above(html_content *c, struct box *b);
++static void html_box_painted_out(struct box *b, struct rect *area);
++
+ /** Draw again where the marks are. */
+ static void html_marks_redraw(html_content *html)
+ {
+@@ -3744,13 +3748,47 @@ void html_set_marks(html_content *html, struct rect *marks, int n)
+ 
+ void html__redraw_a_box(struct html_content *html, struct box *box)
+ {
++	html_redraw_scrolled(html, box, 0, 0);
++}
++
++/* exported interface documented in html/private.h */
++void html_redraw_scrolled(struct html_content *html, struct box *box,
++		int dx, int dy)
++{
++	struct rect out = { 1, 1, 0, 0 };
+ 	int x, y;
++	float m[8];
+ 
++	/* a transform of its own, or above it, paints it elsewhere: what
++	 * scrolled in a turned box was drawn again where it would be
++	 * without (VitaSurf) */
++	if (html_turned_above(html, box) != NULL || (box->style != NULL &&
++			box_transform(&html->unit_len_ctx, box, m, &x, &y))) {
++		struct rect at = { 1, 1, 0, 0 };
++
++		html_animation_area_of(html, box, &at);
++		if (at.x0 < at.x1)
++			content__request_redraw((struct content *) html,
++					at.x0, at.y0, at.x1 - at.x0,
++					at.y1 - at.y0);
++		return;
++	}
+ 	box_coords(box, &x, &y);
+ 
+ 	content__request_redraw((struct content *)html, x, y,
+ 			box->padding[LEFT] + box->width + box->padding[RIGHT],
+ 			box->padding[TOP] + box->height + box->padding[BOTTOM]);
++
++	/* a positioned box in what scrolled may show outside it, and has
++	 * moved with it */
++	if (dx == 0 && dy == 0)
++		return;
++	html_box_painted_out(box, &out);
++	if (out.x0 < out.x1)
++		content__request_redraw((struct content *) html,
++				out.x0 + min(dx, 0), out.y0 + min(dy, 0),
++				out.x1 - out.x0 + abs(dx),
++				out.y1 - out.y0 + abs(dy));
+ }
+ 
+ static void html_destroy_frameset(struct content_html_frames *frameset)
+@@ -5636,6 +5674,81 @@ static uint32_t dynamic_ancestor_bits(html_content *c)
+ /** What the relayouts an animation asked for took (VitaSurf) */
+ static unsigned html_anim_relayout_ms;
+ 
++/* what drawing a rectangle costs besides its pixels, in pixels: each walks
++ * the page's boxes again, some 30 ms on the Vita, where a thousand pixels
++ * are about 0.9 */
++#define HTML_REGION_COST 32000
++
++static int64_t html_rect_px(const struct rect *r)
++{
++	return (int64_t) (r->x1 - r->x0) * (r->y1 - r->y0);
++}
++
++/** what one rectangle round both would draw that neither has */
++static int64_t html_rect_waste(const struct rect *a, const struct rect *b,
++		struct rect *u)
++{
++	u->x0 = min(a->x0, b->x0);
++	u->y0 = min(a->y0, b->y0);
++	u->x1 = max(a->x1, b->x1);
++	u->y1 = max(a->y1, b->y1);
++	return html_rect_px(u) - html_rect_px(a) - html_rect_px(b);
++}
++
++/* exported interface documented in html/private.h */
++void html_region_add(struct html_region *g, const struct rect *r)
++{
++	struct rect in = *r, u;
++	int i, best;
++	int64_t least;
++
++	if (in.x0 >= in.x1 || in.y0 >= in.y1)
++		return;
++again:
++	best = -1;
++	least = 0;
++	for (i = 0; i < g->n; i++) {
++		int64_t w = html_rect_waste(&g->r[i], &in, &u);
++
++		if (best < 0 || w < least) {
++			best = i;
++			least = w;
++		}
++	}
++	if (best >= 0 && (least <= HTML_REGION_COST ||
++			g->n == HTML_REGION_MAX)) {
++		/* the two as one, which others may now go with */
++		html_rect_waste(&g->r[best], &in, &u);
++		g->r[best] = g->r[--g->n];
++		in = u;
++		goto again;
++	}
++	g->r[g->n++] = in;
++}
++
++static void html_region_join(struct html_region *g, struct html_region *from)
++{
++	int i;
++
++	for (i = 0; i < from->n; i++)
++		html_region_add(g, &from->r[i]);
++	from->n = 0;
++}
++
++/** Have what a region covers drawn again, and empty it. */
++static void html_region_redraw(html_content *c, struct html_region *g)
++{
++	int i, n = g->n;
++
++	g->n = 0;
++	for (i = 0; i < n; i++)
++		content__request_redraw(&c->base, g->r[i].x0, g->r[i].y0,
++				g->r[i].x1 - g->r[i].x0,
++				g->r[i].y1 - g->r[i].y0);
++}
++
++static bool html_reflow_compared(html_content *c);
++
+ /** What the last layout without a rebuild took (VitaSurf) */
+ static unsigned html_reflow_ms_last;
+ 
+@@ -5678,7 +5791,7 @@ static bool html_reflow_now(html_content *c)
+ 
+ 		content_broadcast(&c->base, CONTENT_MSG_GETDIMS, &dims);
+ 		html_reformat(&c->base, (int) w, (int) h);
+-	} else {
++	} else if (!html_reflow_compared(c)) {
+ 		content__reformat(&c->base, false, c->base.available_width,
+ 				c->base.available_height);
+ 	}
+@@ -5701,14 +5814,9 @@ static const char *html_partial_why = "";
+  * 485 times in the native harness, each read laying out the whole page
+  * first, 60 to 95 ms each on the Vita in build 832's log.
+  */
+-static void html_animation_area_of(html_content *c, struct box *box,
+-		struct rect *area);
+-static void html_area_add(struct rect *area, int x0, int y0, int x1,
+-		int y1);
+-static struct box *html_turned_above(html_content *c, struct box *b);
+ /* the area a batch of restyles has to draw again, while it gathers it
+  * (VitaSurf) */
+-static struct rect *html_restyle_area;
++static struct html_region *html_restyle_area;
+ 
+ /*
+  * What a box laid out alone changed (VitaSurf): each box under it, with
+@@ -5772,10 +5880,19 @@ static void partial_shot_of(html_content *c, const struct box *b,
+ 		b->padding[BOTTOM] * 7 + b->padding[LEFT] * 13 +
+ 		b->border[TOP].width * 17 + b->border[RIGHT].width * 19 +
+ 		b->border[BOTTOM].width * 23 + b->border[LEFT].width * 29;
+-	s->paint.x0 = x + b->descendant_x0 - 2;
+-	s->paint.y0 = y + b->descendant_y0 - 2;
+-	s->paint.x1 = x + b->descendant_x1 + 2;
+-	s->paint.y1 = y + b->descendant_y1 + 2;
++	/* a scrollbar is as long as what it scrolls, and made as the box is
++	 * first drawn with one */
++	if (b->style != NULL && (css_computed_overflow_y(b->style) !=
++				CSS_OVERFLOW_VISIBLE ||
++			css_computed_overflow_x(b->style) !=
++				CSS_OVERFLOW_VISIBLE))
++		s->pad += 1 + b->descendant_x0 * 31 + b->descendant_y0 * 37 +
++			b->descendant_x1 * 41 + b->descendant_y1 * 43 +
++			(b->scroll_x != NULL ? 47 : 0);
++	s->paint.x0 = x + b->descendant_x0 - 4;
++	s->paint.y0 = y + b->descendant_y0 - 4;
++	s->paint.x1 = x + b->descendant_x1 + 4;
++	s->paint.y1 = y + b->descendant_y1 + 4;
+ }
+ 
+ static void partial_take(html_content *c, struct partial_snap *sn,
+@@ -5809,6 +5926,8 @@ static void partial_take(html_content *c, struct partial_snap *sn,
+ 		}
+ 		sn->e[me].turn = turn;
+ 		sn->e[me].seen = false;
++		if (b->list_marker != NULL)
++			partial_take(c, sn, b->list_marker, turn, false);
+ 		if (b->children != NULL) {
+ 			int t = turn;
+ 
+@@ -5859,17 +5978,24 @@ static int partial_find(const struct partial_snap *sn, const struct box *b)
+ 	return -1;
+ }
+ 
+-static void partial_area_add(struct rect *area, const struct rect *r)
++/** Whether a table's cells share their borders, which one of them draws
++ * for its neighbours. */
++static bool partial_shared_borders(const struct box *b)
+ {
+-	html_area_add(area, r->x0, r->y0, r->x1, r->y1);
++	return b->type == BOX_TABLE && b->style != NULL &&
++		css_computed_border_collapse(b->style) ==
++			CSS_BORDER_COLLAPSE_COLLAPSE;
+ }
+ 
+ /* what changed under b, compared with the snapshot, into area; the
+- * outermost transformed box above, as now laid out, is turn */
+-static void partial_compare(html_content *c, struct partial_snap *sn,
+-		const struct box *b, const struct box *turn,
+-		struct rect *area, bool siblings)
++ * outermost transformed box above, as now laid out, is turn. Returns
++ * whether anything did. */
++static bool partial_compare(html_content *c, struct partial_snap *sn,
++		struct box *b, const struct box *turn,
++		struct html_region *area, bool siblings)
+ {
++	bool any = false;
++
+ 	for (; b != NULL; b = siblings ? b->next : NULL) {
+ 		struct partial_shot now;
+ 		int i = partial_find(sn, b);
+@@ -5890,12 +6016,22 @@ static void partial_compare(html_content *c, struct partial_snap *sn,
+ 			changed |= (was->turned || now.turned) &&
+ 				memcmp(&was->paint, &now.paint,
+ 					sizeof(now.paint)) != 0;
++			/* a new style may paint past what its box takes up:
++			 * where it did was noted as it got it */
++			if (b->flags & RESTYLED) {
++				struct rect at = { 1, 1, 0, 0 };
++
++				b->flags &= ~RESTYLED;
++				html_animation_area_of(c, b, &at);
++				html_region_add(area, &at);
++				any = true;
++			}
+ 			if (changed) {
+ 				if (was->turn >= 0)
+-					partial_area_add(area,
++					html_region_add(area,
+ 						&sn->e[was->turn].paint);
+ 				else
+-					partial_area_add(area, &was->paint);
++					html_region_add(area, &was->paint);
+ 			}
+ 		} else {
+ 			changed = true;
+@@ -5905,21 +6041,34 @@ static void partial_compare(html_content *c, struct partial_snap *sn,
+ 				struct partial_shot t;
+ 
+ 				partial_shot_of(c, turn, &t);
+-				partial_area_add(area, &t.paint);
++				html_region_add(area, &t.paint);
+ 			} else {
+-				partial_area_add(area, &now.paint);
++				html_region_add(area, &now.paint);
+ 			}
+-			/* all under it is drawn with it */
+-			continue;
++			/* most under it is drawn with it, but not a float or
++			 * a positioned box that reaches out of it */
++			any = true;
+ 		}
++		if (b->list_marker != NULL && partial_compare(c, sn,
++				b->list_marker, turn, area, false))
++			any = true;
+ 		if (b->children != NULL) {
+ 			const struct box *t = turn;
+ 
+ 			if (t == NULL && now.turned)
+ 				t = b;
+-			partial_compare(c, sn, b->children, t, area, true);
++			if (partial_compare(c, sn, b->children, t, area,
++					true)) {
++				any = true;
++				if (i >= 0 && partial_shared_borders(b)) {
++					html_region_add(area,
++						&sn->e[i].paint);
++					html_region_add(area, &now.paint);
++				}
++			}
+ 		}
+ 	}
++	return any;
+ }
+ 
+ static bool html_reflow_partial(html_content *c, struct box *box,
+@@ -5931,7 +6080,7 @@ static bool html_reflow_partial(html_content *c, struct box *box,
+ 	uint64_t t0 = 0, t1 = 0;
+ 	unsigned sel_end;
+ 	bool ok, sel_ok;
+-	struct rect area = { 1, 1, 0, 0 };
++	struct html_region area = { 0 };
+ 	int was_w = base->width, was_h = base->height;
+ 	struct partial_snap snap = { NULL, 0, 0, NULL, 0, false };
+ 	bool whole = true;
+@@ -5965,9 +6114,7 @@ static bool html_reflow_partial(html_content *c, struct box *box,
+ 	/* what it painted before, to draw again (VitaSurf): a box built
+ 	 * again has no place yet, and what its old boxes painted was noted
+ 	 * as they went (html_rebuilt_area_note) */
+-	if (c->rebuilt_area.x0 < c->rebuilt_area.x1)
+-		area = c->rebuilt_area;
+-	c->rebuilt_area.x0 = c->rebuilt_area.x1 = 0;
++	html_region_join(&area, &c->rebuilt);
+ 	/* and what is under it, to find what moved; under a transform
+ 	 * outside it, or with too many boxes, the whole box */
+ 	whole = box->width == UNKNOWN_WIDTH ||
+@@ -5977,8 +6124,12 @@ static bool html_reflow_partial(html_content *c, struct box *box,
+ 		partial_take(c, &snap, box, -1, false);
+ 		whole = snap.failed || !partial_hash(&snap);
+ 	}
+-	if (whole && box->width != UNKNOWN_WIDTH)
+-		html_animation_area_of(c, box, &area);
++	if (whole && box->width != UNKNOWN_WIDTH) {
++		struct rect all = { 1, 1, 0, 0 };
++
++		html_animation_area_of(c, box, &all);
++		html_region_add(&area, &all);
++	}
+ 	base->locked = true;
+ 	c->reflowing = true;
+ 	ok = layout_absolute_again(c, box);
+@@ -6044,25 +6195,24 @@ static bool html_reflow_partial(html_content *c, struct box *box,
+ 		/* and what was there that is not now */
+ 		for (i = 0; i < snap.n; i++) {
+ 			if (snap.e[i].box != NULL && !snap.e[i].seen)
+-				partial_area_add(&area, &snap.e[i].paint);
++				html_region_add(&area, &snap.e[i].paint);
+ 		}
+ 	}
+ 	free(snap.e);
+ 	free(snap.hash);
+ 	/* the batch's own: what took a style that only paints */
+-	if (html_restyle_area != NULL &&
+-			html_restyle_area->x0 < html_restyle_area->x1) {
+-		partial_area_add(&area, html_restyle_area);
+-		html_restyle_area->x0 = html_restyle_area->x1 = 0;
+-	}
++	if (html_restyle_area != NULL)
++		html_region_join(&area, html_restyle_area);
+ 	if (base->width == was_w && base->height == was_h) {
+-		if (whole)
+-			html_animation_area_of(c, box, &area);
++		if (whole) {
++			struct rect all = { 1, 1, 0, 0 };
++
++			html_animation_area_of(c, box, &all);
++			html_region_add(&area, &all);
++		}
+ 		data.background = true;
+ 		content_broadcast(base, CONTENT_MSG_REFORMAT, &data);
+-		if (area.x0 < area.x1)
+-			content__request_redraw(base, area.x0, area.y0,
+-					area.x1 - area.x0, area.y1 - area.y0);
++		html_region_redraw(c, &area);
+ 		return true;
+ 	}
+ 	data.background = false;
+@@ -6070,6 +6220,78 @@ static bool html_reflow_partial(html_content *c, struct box *box,
+ 	return true;
+ }
+ 
++/**
++ * Lay the whole page out and draw again only what that changed (VitaSurf),
++ * each box compared with where it was, as html_reflow_partial() does for
++ * one box. The whole window was drawn again for any such layout, 300 to
++ * 440 ms on the Vita: youtube.com's watch page had 83 of them in 160 s of
++ * a video, which stood still for want of the time to ask for more of it.
++ * Only while a batch gathers what its restyles paint, as what only paints
++ * is not in where the boxes are.
++ *
++ * \return false if it was not laid out: the caller is to have it drawn whole
++ */
++static bool html_reflow_compared(html_content *c)
++{
++	struct content *base = &c->base;
++	struct partial_snap snap = { NULL, 0, 0, NULL, 0, false };
++	struct html_region area = { 0 };
++	struct box *layout = c->layout, *b;
++	int was_w = base->width, was_h = base->height, i;
++	static int off = -1;
++
++	if (off < 0)
++		off = getenv("VITASURF_NO_PARTIAL_LAYOUT") != NULL;
++	if (off || html_restyle_area == NULL || !c->had_initial_layout ||
++			c->anchored_any || c->n_mc_pieces > 0 || base->locked ||
++			/* the window still goes to its fragment by it */
++			(c->bw != NULL && c->bw->frag_id != NULL &&
++			 !c->bw->frag_left) ||
++			(base->status != CONTENT_STATUS_READY &&
++			 base->status != CONTENT_STATUS_DONE))
++		return false;
++	/* a picture behind the page is placed by the page's size */
++	for (b = layout; b != NULL; b = b->children) {
++		if (b->background != NULL || b->background_more != NULL)
++			return false;
++		if (b != layout && b->children != NULL && b->next != NULL)
++			break;
++	}
++	partial_take(c, &snap, layout, -1, false);
++	if (snap.failed || !partial_hash(&snap)) {
++		free(snap.e);
++		return false;
++	}
++	/* what boxes that are gone had painted: the layout forgets it */
++	html_region_join(&area, &c->rebuilt);
++	content__reformat(base, true, base->available_width,
++			base->available_height);
++	if (c->layout != layout || base->width != was_w) {
++		content__request_redraw(base, 0, 0, max(base->width, was_w),
++				max(base->height, was_h));
++	} else {
++		partial_compare(c, &snap, layout, NULL, &area, false);
++		for (i = 0; i < snap.n; i++) {
++			if (snap.e[i].box != NULL && !snap.e[i].seen)
++				html_region_add(&area, &snap.e[i].paint);
++		}
++		html_region_join(&area, html_restyle_area);
++		if (base->height != was_h) {
++			/* the page ends elsewhere */
++			struct rect end = { 0, min(base->height, was_h),
++				base->width, max(base->height, was_h) };
++
++			html_region_add(&area, &end);
++			if (c->bw != NULL)
++				browser_window_update_extent(c->bw);
++		}
++		html_region_redraw(c, &area);
++	}
++	free(snap.e);
++	free(snap.hash);
++	return true;
++}
++
+ /**
+  * Whether a box was absolutely positioned by the last layout, still is,
+  * and has a static position that nothing in it moves: a flex or grid
+@@ -6627,7 +6849,7 @@ static struct box *html_turned_above(html_content *c, struct box *b)
+ }
+ 
+ /** Where a box and its descendants were laid out to paint, with a
+- * pixel's margin each way, in content coordinates (VitaSurf). */
++ * few pixels' margin each way, in content coordinates (VitaSurf). */
+ static void html_box_painted(struct box *b, struct rect *area)
+ {
+ 	int x, y;
+@@ -6637,8 +6859,26 @@ static void html_box_painted(struct box *b, struct rect *area)
+ 	if (b->width == UNKNOWN_WIDTH)
+ 		return;
+ 	box_coords(b, &x, &y);
+-	html_area_add(area, x + b->descendant_x0 - 2, y + b->descendant_y0 - 2,
+-			x + b->descendant_x1 + 2, y + b->descendant_y1 + 2);
++	html_area_add(area, x + b->descendant_x0 - 4, y + b->descendant_y0 - 4,
++			x + b->descendant_x1 + 4, y + b->descendant_y1 + 4);
++}
++
++/** Add where the floats and the positioned boxes under a box paint: each is
++ * in the bbox of what it is placed by, which may be outside (VitaSurf). */
++static void html_box_painted_out(struct box *b, struct rect *area)
++{
++	struct box *k;
++
++	for (k = b->children; k != NULL; k = k->next) {
++		if (k->float_container != NULL || (k->style != NULL && (
++				css_computed_position(k->style) ==
++					CSS_POSITION_ABSOLUTE ||
++				css_computed_position(k->style) ==
++					CSS_POSITION_FIXED)))
++			html_box_painted(k, area);
++		if (k->children != NULL)
++			html_box_painted_out(k, area);
++	}
+ }
+ 
+ /**
+@@ -6657,17 +6897,37 @@ static void html_animation_area_of(html_content *c, struct box *box,
+ 	struct box *t = html_turned_above(c, box);
+ 	struct box *b;
+ 
++	/* a fixed box in it goes by the window or by it, as it has a
++	 * transform or not, and paints outside it either way */
++	if (box->flags & FIXED_INSIDE)
++		html_area_add(area, 0, 0, max(c->base.width, c->viewport_w),
++				max(c->base.height, c->viewport_h));
+ 	if (t != NULL) {
+ 		html_box_painted(t, area);
+ 		return;
+ 	}
+ 	html_box_painted(box, area);
++	html_box_painted_out(box, area);
+ 	if (box->type == BOX_INLINE && box->inline_end != NULL)
+ 		for (b = box->next; b != NULL; b = b->next) {
+ 			html_box_painted(b, area);
++			html_box_painted_out(b, area);
+ 			if (b == box->inline_end)
+ 				break;
+ 		}
++	/* one cut in two by a block in it goes on elsewhere under what
++	 * holds it */
++	if (box->type == BOX_INLINE && box->parent != NULL &&
++			(box->flags & IS_REPLACED) == 0 &&
++			box->object == NULL && box->gadget == NULL &&
++			(box->inline_end == NULL ||
++			 box->inline_end->parent != box->parent)) {
++		b = box->parent->type == BOX_INLINE_CONTAINER &&
++				box->parent->parent != NULL ?
++				box->parent->parent : box->parent;
++		html_box_painted(b, area);
++		html_box_painted_out(b, area);
++	}
+ }
+ 
+ /* exported function documented in html/private.h */
+@@ -6679,34 +6939,27 @@ void html_rebuilt_area_note(html_content *c, struct box *box)
+ 	if (box->width == UNKNOWN_WIDTH)
+ 		return;
+ 	html_animation_area_of(c, box, &area);
+-	if (area.x0 >= area.x1)
+-		return;
+-	if (c->rebuilt_area.x0 >= c->rebuilt_area.x1)
+-		c->rebuilt_area = area;
+-	else
+-		html_area_add(&c->rebuilt_area, area.x0, area.y0, area.x1,
+-				area.y1);
++	html_region_add(&c->rebuilt, &area);
+ }
+ 
+ static void html_animation_area(html_content *c, dom_node *n,
+-		struct rect *area)
++		struct html_region *area)
+ {
+ 	struct box *box = NULL;
++	struct rect at = { 1, 1, 0, 0 };
+ 
+ 	if (dom_node_get_user_data(n, corestring_dom___ns_key_box_node_data,
+ 			(void *) &box) != DOM_NO_ERR || box == NULL)
+ 		return;
+-	html_animation_area_of(c, box, area);
++	html_animation_area_of(c, box, &at);
++	html_region_add(area, &at);
+ }
+ 
+ 
+-/** Whether the box being restyled had a filter (VitaSurf). */
+-static bool html_restyle_filtered;
+-
+ /* exported interface documented in html/private.h */
+-struct rect *html_restyle_area_begin(struct rect *area)
++struct html_region *html_restyle_area_begin(struct html_region *area)
+ {
+-	struct rect *was = html_restyle_area;
++	struct html_region *was = html_restyle_area;
+ 
+ 	html_restyle_area = area;
+ 	return was;
+@@ -6715,20 +6968,27 @@ struct rect *html_restyle_area_begin(struct rect *area)
+ /* exported interface documented in html/private.h */
+ void html_restyle_area_before(html_content *c, struct box *box)
+ {
+-	html_restyle_filtered = box->filter != NULL;
+ 	/* where it paints now, its old transform included */
+-	if (html_restyle_area != NULL)
+-		html_animation_area_of(c, box, html_restyle_area);
++	if (html_restyle_area != NULL) {
++		struct rect area = { 1, 1, 0, 0 };
++
++		html_animation_area_of(c, box, &area);
++		html_region_add(html_restyle_area, &area);
++	}
+ }
+ 
+ /* exported interface documented in html/private.h */
+ void html_restyle_area_note(html_content *c, struct box *box)
+ {
+-	/* a new transform's is worked out as its style is put on */
+-	if (html_restyle_filtered || box->filter != NULL)
+-		layout_bbox_restyled(&c->unit_len_ctx, box);
+-	if (html_restyle_area != NULL)
+-		html_animation_area_of(c, box, html_restyle_area);
++	/* a filter, a shadow or an outline may reach further now, or less;
++	 * a new transform's is worked out as its style is put on */
++	layout_bbox_restyled(&c->unit_len_ctx, box);
++	if (html_restyle_area != NULL) {
++		struct rect area = { 1, 1, 0, 0 };
++
++		html_animation_area_of(c, box, &area);
++		html_region_add(html_restyle_area, &area);
++	}
+ }
+ 
+ /* exported interface documented in html/private.h */
+@@ -6736,7 +6996,7 @@ void html_animation_frame(html_content *c, dom_node *const *nodes, unsigned n)
+ {
+ 	unsigned i, budget = 600;
+ 	enum box_restyle result = BOX_RESTYLE_SAME, r;
+-	struct rect area = { 1, 1, 0, 0 }, *area_was;
++	struct html_region area = { 0 }, *area_was;
+ 	bool restyling = c->anim_restyling;
+ 
+ 	js_styles_moved();
+@@ -6758,7 +7018,6 @@ void html_animation_frame(html_content *c, dom_node *const *nodes, unsigned n)
+ 	/* the relayout selects the rest */
+ 	for (; i < n; i++)
+ 		html_animation_note(c, nodes[i]);
+-	html_restyle_area_begin(area_was);
+ 	c->anim_restyling = restyling;
+ 
+ 	if (result == BOX_RESTYLE_REFLOW && !html_reflow_now(c)) {
+@@ -6770,6 +7029,9 @@ void html_animation_frame(html_content *c, dom_node *const *nodes, unsigned n)
+ 			c->dynamic_reflow_pending = true;
+ 			guit->misc->schedule(20, html_dynamic_reflow, c);
+ 		}
++		/* what only paints is not for that layout to find */
++		html_restyle_area_begin(area_was);
++		html_region_redraw(c, &area);
+ 		return;
+ 	}
+ 	if (result == BOX_RESTYLE_LAYOUT && c->restyle_built)
+@@ -6785,10 +7047,9 @@ void html_animation_frame(html_content *c, dom_node *const *nodes, unsigned n)
+ 		}
+ 	} else if (result == BOX_RESTYLE_REFLOW) {
+ 		html_anim_stats.reflows++;
+-	} else if (result == BOX_RESTYLE_PAINT && area.x0 < area.x1) {
+-		content__request_redraw(&c->base, area.x0, area.y0,
+-				area.x1 - area.x0, area.y1 - area.y0);
+ 	}
++	html_restyle_area_begin(area_was);
++	html_region_redraw(c, &area);
+ }
+ 
+ /** Whether an element is anywhere near what is shown of its page. */
+@@ -7084,7 +7345,7 @@ static void html_dynamic_restyle(html_content *c, enum nscss_dynamic which,
+ 	int pass;
+ 	/* what took a new style, to be drawn again (VitaSurf): the whole
+ 	 * page had been for any change of colour a state made */
+-	struct rect area = { 1, 1, 0, 0 }, *area_was;
++	struct html_region area = { 0 }, *area_was;
+ 
+ 	area_was = html_restyle_area_begin(&area);
+ 
+@@ -7198,9 +7459,8 @@ static void html_dynamic_restyle(html_content *c, enum nscss_dynamic which,
+ 			c->dynamic_relayout_resting = false;
+ 			guit->misc->schedule(0, html_dynamic_relayout, c);
+ 		}
+-	} else if (result == BOX_RESTYLE_PAINT && area.x0 < area.x1) {
+-		content__request_redraw(&c->base, area.x0, area.y0,
+-				area.x1 - area.x0, area.y1 - area.y0);
++	} else if (area.n > 0) {
++		html_region_redraw(c, &area);
+ 	} else if (result == BOX_RESTYLE_PAINT) {
+ 		content__request_redraw(&c->base, 0, 0,
+ 				c->base.width, c->base.height);
+@@ -9749,23 +10009,24 @@ static bool html_restyle_attrs_batch(html_content *c,
+  * said for what.
+  */
+ static void html_restyle_large_note(html_content *c,
+-		const struct rect *area, const struct html_attr_change *changes,
+-		unsigned n)
++		const struct html_region *area,
++		const struct html_attr_change *changes, unsigned n)
+ {
+ 	static uint64_t last;
+ 	static unsigned since;
+ 	uint64_t now;
+-	int w, h;
++	int64_t px = 0;
++	unsigned i;
++	struct rect all = { 0, 0, c->base.width, c->base.height };
++	const struct rect *big = &all;
+ 	dom_string *tag = NULL;
+ 
+-	if (area->x0 >= area->x1) {
+-		w = c->base.width;
+-		h = c->base.height;
+-	} else {
+-		w = area->x1 - area->x0;
+-		h = area->y1 - area->y0;
++	for (i = 0; i < (unsigned) area->n; i++) {
++		px += html_rect_px(&area->r[i]);
++		if (i == 0 || html_rect_px(&area->r[i]) > html_rect_px(big))
++			big = &area->r[i];
+ 	}
+-	if ((int64_t) w * h < 300000 || n == 0)
++	if ((area->n == 0 ? html_rect_px(&all) : px) < 300000 || n == 0)
+ 		return;
+ 	since++;
+ 	nsu_getmonotonic_ms(&now);
+@@ -9777,8 +10038,7 @@ static void html_restyle_large_note(html_content *c,
+ 	vita_log("restyle: %u batches of changes that only paint drew again "
+ 			"300 kpixels or more since the last such line, this one "
+ 			"%dx%d at %d,%d for %s on <%s> (change 1 of %u)", since,
+-			w, h, area->x0 < area->x1 ? area->x0 : 0,
+-			area->x0 < area->x1 ? area->y0 : 0,
++			big->x1 - big->x0, big->y1 - big->y0, big->x0, big->y0,
+ 			changes[0].name != NULL ?
+ 			dom_string_data(changes[0].name) : "content",
+ 			tag != NULL ? dom_string_data(tag) : "?", n);
+@@ -9819,7 +10079,7 @@ static bool html_restyle_attrs_batch(html_content *c,
+ 	 * drawn again; build 1025's log had youtube.com's whole screen
+ 	 * drawn again four times a second with its bottom sheet open,
+ 	 * its video's overlay with it, half the main thread */
+-	struct rect area = { 1, 1, 0, 0 }, *area_was;
++	struct html_region area = { 0 }, *area_was;
+ 	bool frames = false;
+ 	/* the one absolutely positioned box every change that lays the
+ 	 * page out again is inside, if there is one (VitaSurf) */
+@@ -10981,14 +11241,12 @@ content_done:
+ 		html_reflow_now(c);
+ 	html_restyle_area_begin(area_was);
+ 	if (res == BOX_RESTYLE_PAINT) {
+-		if (area.x0 >= area.x1)
++		html_restyle_large_note(c, &area, changes, n);
++		if (area.n == 0)
+ 			content__request_redraw(&c->base, 0, 0,
+ 					c->base.width, c->base.height);
+-		else
+-			content__request_redraw(&c->base, area.x0, area.y0,
+-					area.x1 - area.x0, area.y1 - area.y0);
+-		html_restyle_large_note(c, &area, changes, n);
+ 	}
++	html_region_redraw(c, &area);
+ 	if (res != BOX_RESTYLE_LAYOUT && why_len > 0)
+ 		html_restyle_summary(changes, n, budget_start - budget,
+ 				res == BOX_RESTYLE_REFLOW ?
+diff --git a/content/handlers/html/interaction.c b/content/handlers/html/interaction.c
+index 79a67b7..6ddd1a9 100644
+--- a/content/handlers/html/interaction.c
++++ b/content/handlers/html/interaction.c
+@@ -3120,9 +3120,11 @@ void html_overflow_scroll_callback(void *client_data,
+ 	union content_msg_data msg_data;
+ 	html_drag_type drag_type;
+ 	union html_drag_owner drag_owner;
++	int moved;
+ 
+ 	switch(scrollbar_data->msg) {
+ 	case SCROLLBAR_MSG_MOVED:
++		moved = scrollbar_data->scroll_offset - data->last_offset;
+ 		/* its element hears a scroll event when it moved, not when
+ 		 * only its extents changed; a layout holding it to a shorter
+ 		 * content moves it too, and only queues the event (VitaSurf) */
+@@ -3138,8 +3140,11 @@ void html_overflow_scroll_callback(void *client_data,
+ 			break;
+ 		}
+ 
+-		html__redraw_a_box(html, box);
+-
++		html_redraw_scrolled(html, box,
++				scrollbar_data->scrollbar == box->scroll_x ?
++					moved : 0,
++				scrollbar_data->scrollbar == box->scroll_y ?
++					moved : 0);
+ 
+ 		/* a box placed against an anchor in what scrolled goes
+ 		 * with it (VitaSurf) */
+diff --git a/content/handlers/html/layout.c b/content/handlers/html/layout.c
+index dd32874..6fc0c08 100644
+--- a/content/handlers/html/layout.c
++++ b/content/handlers/html/layout.c
+@@ -12128,6 +12128,10 @@ static void layout_descendant_bbox_shallow(const css_unit_ctx *unit_len_ctx,
+ 			if (child->type == BOX_FLOAT_LEFT ||
+ 					child->type == BOX_FLOAT_RIGHT)
+ 				continue;
++			/* built since the last layout: the next one's */
++			if (child->width == UNKNOWN_WIDTH ||
++					child->height == AUTO)
++				continue;
+ 			if (child->type == BOX_INLINE_END)
+ 				layout_calculate_descendant_bboxes(
+ 						unit_len_ctx, child);
+diff --git a/content/handlers/html/private.h b/content/handlers/html/private.h
+index 429bbca..bc122e3 100644
+--- a/content/handlers/html/private.h
++++ b/content/handlers/html/private.h
+@@ -98,6 +98,18 @@ struct html_kept_scroll {
+ 	int x, y;
+ };
+ 
++/** the most rectangles an html_region keeps apart */
++#define HTML_REGION_MAX 6
++
++/**
++ * What is to be drawn again (VitaSurf): rectangles, kept apart where one
++ * round two of them would draw much that neither has. Empty while n is 0.
++ */
++struct html_region {
++	int n;
++	struct rect r[HTML_REGION_MAX];
++};
++
+ typedef struct html_content {
+ 	struct content base;
+ 
+@@ -250,8 +262,8 @@ typedef struct html_content {
+ 	bool restyle_built;
+ 	/** where the boxes a restyle built again in place had painted,
+ 	 * for a layout of the box alone to draw again with where the new
+-	 * ones paint (VitaSurf); empty while x0 >= x1 */
+-	struct rect rebuilt_area;
++	 * ones paint (VitaSurf); empty while it has no rectangle */
++	struct html_region rebuilt;
+ 	/** an iframe's box was built in place (VitaSurf): its window is
+ 	 * made, or tied to it, once the tree is laid out (html_reformat) */
+ 	bool iframes_unplaced;
+@@ -640,6 +652,16 @@ extern bool html_redraw_debug;
+  */
+ void html__redraw_a_box(html_content *htmlc, struct box *box);
+ 
++/**
++ * Draw again a box whose content was scrolled, and the positioned boxes in
++ * it that show outside it, where they were and are (VitaSurf).
++ *
++ * \param dx  how far what is in it was to the right of where it is now
++ * \param dy  and how far below it
++ */
++void html_redraw_scrolled(struct html_content *html, struct box *box,
++		int dx, int dy);
++
+ /**
+  * Let go of the filtered copies of pictures kept for the next redraw
+  * (VitaSurf, redraw.c), as a page goes.
+@@ -1188,15 +1210,18 @@ void html_restyle_area_before(struct html_content *c, struct box *box);
+ /**
+  * Note where a box about to be built again in place, or laid out again
+  * for a new style, paints, as it was last laid out (VitaSurf), for
+- * html_reflow_partial() to draw again.
++ * the layout after it to draw again.
+  */
+ void html_rebuilt_area_note(struct html_content *c, struct box *box);
+ 
++/** Add a rectangle to a region, an empty one adding nothing (VitaSurf). */
++void html_region_add(struct html_region *g, const struct rect *r);
++
+ /**
+  * Gather into \a area, or stop gathering with NULL, giving back what
+  * was being gathered into before, for the caller to put back.
+  */
+-struct rect *html_restyle_area_begin(struct rect *area);
++struct html_region *html_restyle_area_begin(struct html_region *area);
+ 
+ /**
+  * Select elements again where what moves on them has it now, and draw what
+diff --git a/frontends/framebuffer/gui.c b/frontends/framebuffer/gui.c
+index 75c172a..6042427 100644
+--- a/frontends/framebuffer/gui.c
++++ b/frontends/framebuffer/gui.c
+@@ -89,6 +89,25 @@ struct gui_window *window_list = NULL;
+ /* images a browser widget remembers to draw again (VitaSurf) */
+ #define FB_IMAGES_WAITING_MAX 32
+ 
++/* what drawing an area costs besides its pixels, in pixels: each walks the
++ * page's boxes again, some 30 ms on the Vita, where a thousand pixels are
++ * about 0.9 */
++#define FB_AREA_COST 32000
++
++/** the most areas a frame draws apart */
++#define FB_REDRAW_AREAS 8
++
++/**
++ * The areas queued since the last frame, apart (VitaSurf): redraw_box is
++ * the one rectangle round them all, which a change at the head of a page
++ * and one at its foot made the whole window. n is -1 while only that one
++ * is known.
++ */
++struct fb_redraw_areas {
++	int n;
++	struct rect r[FB_REDRAW_AREAS];
++};
++
+ struct browser_widget_s {
+ 	struct browser_window *bw; /**< The browser window connected to this gui window */
+ 	int scrollx, scrolly; /**< scroll offsets. */
+@@ -98,6 +117,7 @@ struct browser_widget_s {
+ 			       * needs to redraw the browser widget.
+ 			       */
+ 	bbox_t redraw_box; /**< Area requiring redraw. */
++	struct fb_redraw_areas areas; /**< and what of it, apart (VitaSurf) */
+ 	bool pan_required; /**< flag indicating the foreground loop
+ 			    * needs to pan the window.
+ 			    */
+@@ -156,12 +176,43 @@ static nserror fb_warn_user(const char *warning, const char *detail)
+ 	return NSERROR_OK;
+ }
+ 
++static int fb_merge_areas(struct rect *a, int n, long apart);
++
++/** Add an area to those queued, clipped to the window (VitaSurf). */
++static void
++fb_areas_add(struct fbtk_widget_s *widget, struct browser_widget_s *bwidget,
++	     int x0, int y0, int x1, int y1)
++{
++	struct fb_redraw_areas *a = &bwidget->areas;
++	nsfb_bbox_t box = { x0, y0, x1, y1 };
++
++	if (!bwidget->redraw_required) {
++		a->n = 0;
++	}
++	if (a->n < 0 || !fbtk_clip_to_widget(widget, &box)) {
++		return;
++	}
++	if (a->n == FB_REDRAW_AREAS) {
++		a->n = fb_merge_areas(a->r, a->n, FB_AREA_COST);
++	}
++	if (a->n == FB_REDRAW_AREAS) {
++		/* too many to keep apart */
++		a->n = -1;
++		return;
++	}
++	a->r[a->n].x0 = box.x0;
++	a->r[a->n].y0 = box.y0;
++	a->r[a->n].x1 = box.x1;
++	a->r[a->n++].y1 = box.y1;
++}
++
+ /* queue a redraw operation, co-ordinates are relative to the window */
+ static void
+ fb_queue_redraw(struct fbtk_widget_s *widget, int x0, int y0, int x1, int y1)
+ {
+ 	struct browser_widget_s *bwidget = fbtk_get_userpw(widget);
+ 
++	fb_areas_add(widget, bwidget, x0, y0, x1, y1);
+ 	bwidget->redraw_box.x0 = min(bwidget->redraw_box.x0, x0);
+ 	bwidget->redraw_box.y0 = min(bwidget->redraw_box.y0, y0);
+ 	bwidget->redraw_box.x1 = max(bwidget->redraw_box.x1, x1);
+@@ -295,12 +346,12 @@ static long fb_area(const struct rect *r)
+ }
+ 
+ /**
+- * Merge areas that touch or overlap into their unions, where a union
+- * covers no more than the two areas apart (VitaSurf): a header and a
++ * Merge areas into their unions, where a union covers no more than the two
++ * areas apart, and what an area costs besides (VitaSurf): a header and a
+  * sidebar that meet at a corner stay two, since their union would be
+  * most of the screen. Returns how many areas are left.
+  */
+-static int fb_merge_areas(struct rect *a, int n)
++static int fb_merge_areas(struct rect *a, int n, long apart)
+ {
+ 	bool merged = true;
+ 	int i, j;
+@@ -311,15 +362,16 @@ static int fb_merge_areas(struct rect *a, int n)
+ 			for (j = i + 1; j < n && !merged; j++) {
+ 				struct rect u;
+ 
+-				if (a[i].x0 > a[j].x1 || a[j].x0 > a[i].x1 ||
+-				    a[i].y0 > a[j].y1 || a[j].y0 > a[i].y1)
++				if (apart == 0 && (a[i].x0 > a[j].x1 ||
++				    a[j].x0 > a[i].x1 ||
++				    a[i].y0 > a[j].y1 || a[j].y0 > a[i].y1))
+ 					continue;
+ 				u.x0 = a[i].x0 < a[j].x0 ? a[i].x0 : a[j].x0;
+ 				u.y0 = a[i].y0 < a[j].y0 ? a[i].y0 : a[j].y0;
+ 				u.x1 = a[i].x1 > a[j].x1 ? a[i].x1 : a[j].x1;
+ 				u.y1 = a[i].y1 > a[j].y1 ? a[i].y1 : a[j].y1;
+ 				if (fb_area(&u) > fb_area(&a[i]) +
+-						fb_area(&a[j]))
++						fb_area(&a[j]) + apart)
+ 					continue;
+ 				a[i] = u;
+ 				a[j] = a[--n];
+@@ -406,6 +458,7 @@ fb_images_draw_waiting(fbtk_widget_t *widget,
+ 	int height = fbtk_get_height(widget);
+ 	nsfb_bbox_t queued = bwidget->redraw_box;
+ 	bool queued_required = bwidget->redraw_required;
++	struct fb_redraw_areas queued_areas = bwidget->areas;
+ 	uint64_t t0 = vitasurf_clock_us();
+ 	bool drew = false;
+ 
+@@ -446,6 +499,7 @@ fb_images_draw_waiting(fbtk_widget_t *widget,
+ 	/* fb_redraw cleared these */
+ 	bwidget->redraw_box = queued;
+ 	bwidget->redraw_required = queued_required;
++	bwidget->areas = queued_areas;
+ }
+ 
+ /**
+@@ -511,6 +565,11 @@ fb_pan(fbtk_widget_t *widget,
+ 	NSLOG(netsurf, DEEPDEBUG, "panning %d, %d",
+ 			bwidget->panx, bwidget->pany);
+ 
++	/* what was queued is one box from here, there and where it moves */
++	if (stale_queued) {
++		bwidget->areas.n = -1;
++	}
++
+ 	x = fbtk_get_absx(widget);
+ 	y = fbtk_get_absy(widget);
+ 	view.x0 = x;
+@@ -746,6 +805,7 @@ fb_pan(fbtk_widget_t *widget,
+ 	if (pinned_n > 0) {
+ 		nsfb_bbox_t queued = bwidget->redraw_box;
+ 		bool queued_required = bwidget->redraw_required;
++		struct fb_redraw_areas queued_areas = bwidget->areas;
+ 		struct rect areas[FB_PINNED_MAX];
+ 		int n_areas = 0;
+ #ifdef __vita__
+@@ -811,7 +871,7 @@ fb_pan(fbtk_widget_t *widget,
+ 		 * header is five pinned boxes, nested sticky and fixed ones,
+ 		 * and each step of a scroll drew the same rows five times,
+ 		 * some 75 ms a step on the Vita */
+-		n_areas = fb_merge_areas(areas, n_areas);
++		n_areas = fb_merge_areas(areas, n_areas, 0);
+ 		for (i = 0; i < n_areas; i++) {
+ 			bwidget->redraw_box.x0 = areas[i].x0;
+ 			bwidget->redraw_box.y0 = areas[i].y0;
+@@ -825,6 +885,7 @@ fb_pan(fbtk_widget_t *widget,
+ 		/* fb_redraw cleared these: the strip is still to draw */
+ 		bwidget->redraw_box = queued;
+ 		bwidget->redraw_required = queued_required;
++		bwidget->areas = queued_areas;
+ #ifdef __vita__
+ 		fb_pinned_us += vita_now_us() - pinned_t0;
+ #endif
+@@ -1403,6 +1464,34 @@ fb_redraw(fbtk_widget_t *widget,
+ 	bwidget->redraw_required = false;
+ }
+ 
++/**
++ * Draw what is queued: its areas apart where that is less than the one box
++ * round them (VitaSurf). youtube.com's watch page had some 80 redraws of
++ * the whole window in 160 s of a video, 300 to 440 ms each.
++ */
++static void
++fb_redraw_queued(fbtk_widget_t *widget, struct browser_widget_s *bwidget,
++		 struct browser_window *bw)
++{
++	struct fb_redraw_areas a = bwidget->areas;
++	int i;
++
++	if (a.n > 1) {
++		a.n = fb_merge_areas(a.r, a.n, FB_AREA_COST);
++	}
++	if (a.n <= 1) {
++		fb_redraw(widget, bwidget, bw);
++		return;
++	}
++	for (i = 0; i < a.n; i++) {
++		bwidget->redraw_box.x0 = a.r[i].x0;
++		bwidget->redraw_box.y0 = a.r[i].y0;
++		bwidget->redraw_box.x1 = a.r[i].x1;
++		bwidget->redraw_box.y1 = a.r[i].y1;
++		fb_redraw(widget, bwidget, bw);
++	}
++}
++
+ #ifdef __vita__
+ /**
+  * The page's scroll thumb (VitaSurf): thin, over the page's right edge,
+@@ -1464,7 +1553,7 @@ fb_browser_window_redraw(fbtk_widget_t *widget, fbtk_callback_info *cbi)
+ #endif
+ 
+ 	if (bwidget->redraw_required) {
+-		fb_redraw(widget, bwidget, gw->bw);
++		fb_redraw_queued(widget, bwidget, gw->bw);
+ 	} else if (!bwidget->images_flush) {
+ 		bwidget->redraw_box.x0 = 0;
+ 		bwidget->redraw_box.y0 = 0;

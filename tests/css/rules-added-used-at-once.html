@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Rules a script adds and uses at once</title>
+<style id="s">b { color: rgb(0, 0, 1); display: inline-block; width: 10px; height: 5px }</style>
+<style id="s2">i { color: rgb(0, 0, 1) }</style>
+</head><body>
+<section id="sec">
+<div id="d0"><b id="b0"></b></div><div id="d1"><b id="b1"></b></div><div id="d2"><b id="b2"></b></div>
+<div id="d3"><input id="f3"><b id="b3"></b></div><div id="d4"><b id="b4"></b></div>
+</section>
+<script>
+/* A rule a script writes into a STYLE styles the page at once. What is
+ * changed next, in the same script, reaches as far as it says: a style read
+ * and a box laid out before that change are not given again after it. */
+var fails = 0, i;
+function $(id) { return document.getElementById(id); }
+function is(what, got, want) {
+	if (String(got) === want) return;
+	if (fails++ < 12) console.log('FAIL ' + what + ': ' + got + ', not ' + want);
+}
+function colours() {
+	var r = [];
+	for (var i = 0; i < 5; i++)
+		r.push(getComputedStyle($('b' + i)).color.replace(/^rgb\(\d+, \d+, |\)$/g, ''));
+	return r.join(' ');
+}
+function widths() {
+	var r = [];
+	for (var i = 0; i < 5; i++) r.push($('b' + i).offsetWidth);
+	return r.join(' ');
+}
+function all(what, c, w) {
+	is(what + ', colours', colours(), c);
+	is(what + ', widths', widths(), w);
+	is(what + ', colours again', colours(), c);
+}
+var rules = [
+	'.m + div b { color: rgb(0, 0, 2); width: 20px }',
+	'.n ~ div b { color: rgb(0, 0, 3); width: 30px }',
+	'section:has(.o) b { color: rgb(0, 0, 4); width: 40px }',
+	'.p b { color: rgb(0, 0, 5); width: 50px }',
+	'[data-q="1"] b { color: rgb(0, 0, 6); width: 60px }',
+	'div:focus-within + div b { color: rgb(0, 0, 7); width: 70px }',
+	'section > :nth-child(4 of .r) b { color: rgb(0, 0, 8); width: 80px }'
+];
+function go(when) {
+	all(when + ' before', '1 1 1 1 1', '10 10 10 10 10');
+	$('d1').className = 'm';
+	all(when + ' one beside', '1 1 2 1 1', '10 10 20 10 10');
+	$('d1').className = 'n';
+	all(when + ' all beside', '1 1 3 3 3', '10 10 30 30 30');
+	$('d1').className = 'o';
+	all(when + ' a :has() above', '4 4 4 4 4', '40 40 40 40 40');
+	$('d1').className = 'p';
+	all(when + ' under it', '1 5 1 1 1', '10 50 10 10 10');
+	$('d1').className = '';
+	$('d0').setAttribute('data-q', '1');
+	all(when + ' an attribute', '6 1 1 1 1', '60 10 10 10 10');
+	$('d0').removeAttribute('data-q');
+	$('f3').focus();
+	all(when + ' the focus', '1 1 1 1 7', '10 10 10 10 70');
+	$('f3').blur();
+	all(when + ' after', '1 1 1 1 1', '10 10 10 10 10');
+}
+onload = function () {
+	document.body.offsetWidth;
+	colours();
+	/* a STYLE's text changed */
+	$('s').textContent += rules.join('\n');
+	go('text changed');
+	setTimeout(function () {
+		go('read since');
+		/* the same rules by insertRule, in a sheet that had none */
+		$('s').textContent = 'b { color: rgb(0, 0, 1); display: inline-block; width: 10px; height: 5px }';
+		setTimeout(function () {
+			all('rules gone', '1 1 1 1 1', '10 10 10 10 10');
+			$('d1').className = 'm';
+			all('rules gone and a class', '1 1 1 1 1', '10 10 10 10 10');
+			$('d1').className = '';
+			rules.forEach(function (r) { $('s2').sheet.insertRule(r, $('s2').sheet.cssRules.length); });
+			go('inserted');
+			/* and a new STYLE */
+			$('s2').remove();
+			var s = document.createElement('style');
+			s.textContent = rules.join('\n');
+			document.head.appendChild(s);
+			go('a new one');
+			/* gone again, and what it reached with it */
+			s.remove();
+			$('d1').className = 'n';
+			all('removed', '1 1 1 1 1', '10 10 10 10 10');
+			console.log(fails ? 'FAIL ' + fails + ' in all' : 'PASS rules added and used at once');
+		}, 50);
+	}, 50);
+};
+</script></body></html>

@@ -1,0 +1,85 @@
+diff --git a/include/dom/core/node.h b/include/dom/core/node.h
+index 17be178..19ee177 100644
+--- a/include/dom/core/node.h
++++ b/include/dom/core/node.h
+@@ -364,6 +364,13 @@ dom_string *dom_node_vita_local_name(struct dom_node *node);
+  */
+ void dom_vita_set_generations(uint32_t *any, uint32_t *tree, uint32_t *id);
+ 
++/**
++ * Stop counting changes, and count them again (VitaSurf): between the two,
++ * a document is made and let go that nothing kept by the counters is about,
++ * as a picture's is. The calls nest.
++ */
++void dom_vita_count_changes(bool on);
++
+ /**
+  * The client's `tree` counter as it stands (VitaSurf), for a cache that
+  * holds while no node has gone in, out or moved: NetSurf's count of an
+diff --git a/src/core/node.c b/src/core/node.c
+index e5de15a..0d31e2c 100644
+--- a/src/core/node.c
++++ b/src/core/node.c
+@@ -1297,6 +1297,17 @@ static uint32_t *vita_gen_any, *vita_gen_tree, *vita_gen_id;
+ 
+ static uint32_t *vita_gen_id_gain;
+ 
++/* how many have asked for no counting */
++static unsigned vita_uncounted;
++
++void dom_vita_count_changes(bool on)
++{
++	if (!on)
++		vita_uncounted++;
++	else if (vita_uncounted > 0)
++		vita_uncounted--;
++}
++
+ void dom_vita_set_id_gain_generation(uint32_t *gain)
+ {
+ 	vita_gen_id_gain = gain;
+@@ -1316,6 +1327,8 @@ static uint32_t vita_id_log_n;
+ 
+ void _dom_vita_id_gained(const dom_node_internal *n, dom_string *id)
+ {
++	if (vita_uncounted != 0)
++		return;
+ 	if (id == NULL) {
+ 		/* any at all, for all that is known */
+ 		vita_id_log_n += VITA_ID_LOG + 1;
+@@ -1420,7 +1433,7 @@ void _dom_vita_named_attr(dom_node_internal *n, dom_string *name)
+ {
+ 	unsigned kinds;
+ 
+-	if (vita_named_gained == NULL || n == NULL ||
++	if (vita_named_gained == NULL || n == NULL || vita_uncounted != 0 ||
+ 			n->type != DOM_ELEMENT_NODE)
+ 		return;
+ 	if (name != NULL) {
+@@ -1461,7 +1474,7 @@ static void _dom_vita_note_id_gain(dom_node_internal *first,
+ 	unsigned seen = 0, kinds = 0;
+ 	bool id = false;
+ 
+-	if (vita_gen_id_gain == NULL)
++	if (vita_gen_id_gain == NULL || vita_uncounted != 0)
+ 		return;
+ 	for (root = first; root != NULL; root = root->next) {
+ 		n = root;
+@@ -1552,6 +1565,8 @@ void _dom_vita_attr_changed(dom_string *name)
+ 	uint32_t now = vita_gen_any != NULL ? *vita_gen_any : ++vita_attr_local;
+ 	unsigned b;
+ 
++	if (vita_uncounted != 0)
++		return;
+ 	if (name == NULL) {
+ 		for (b = 0; b < DOM_VITA_ATTR_BUCKETS; b++)
+ 			vita_attr_gens[b] = now;
+@@ -1572,6 +1587,8 @@ bool _dom_vita_any_generation(uint32_t *any)
+ 
+ void _dom_vita_changed(bool tree, bool id)
+ {
++	if (vita_uncounted != 0)
++		return;
+ 	if (vita_gen_any != NULL)
+ 		(*vita_gen_any)++;
+ 	if (tree && vita_gen_tree != NULL)

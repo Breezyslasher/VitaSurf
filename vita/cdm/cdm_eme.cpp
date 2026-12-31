@@ -44,8 +44,17 @@ extern "C" {
 }
 #include "api/content_decryption_module.h"
 
-#define WIDEVINE_MODULE_PATH "ux0:data/VitaSurf/cdm/libwidevinecdm.so"
-#define WIDEVINE_STORE_PATH  "ux0:data/VitaSurf/cdm/store"
+/* the test harness gives ux0: a directory of its own (tests/harness/stubs.c) */
+#ifdef VITASURF_CDM_HARNESS
+extern "C" const char *harness_cdm_path(const char *name);
+#define CDM_PATH(name) harness_cdm_path(name)
+#else
+#define CDM_PATH(name) "ux0:data/VitaSurf/cdm" name
+#endif
+
+#define WIDEVINE_DIR	     CDM_PATH("")
+#define WIDEVINE_MODULE_PATH CDM_PATH("/libwidevinecdm.so")
+#define WIDEVINE_STORE_PATH  CDM_PATH("/store")
 
 namespace {
 
@@ -191,9 +200,9 @@ struct EmeModule {
 
 bool module_open(EmeModule *m, const char *path)
 {
+#if defined(__arm__)
 	char err[160];
 
-#if defined(__arm__)
 	m->elf = elf_load(path, glibc_shim_resolve, NULL, err, sizeof(err));
 	if (m->elf == NULL) {
 		cdm_log("cdm: %s was not loaded: %s", path, err);
@@ -346,8 +355,7 @@ struct EmeSession {
 	uint32_t reported_expiry_gen;
 	bool has_expiration;
 	double expiration;	/* cdm::Time, seconds; 0 for none */
-	bool closed;
-	bool closed_reported;
+	bool closed;		/* gone once poll has said so */
 	EmeSession *next;
 };
 
@@ -378,7 +386,9 @@ enum {
 	EME_OP_REMOVE,
 	EME_OP_GENERATE,
 	EME_OP_UPDATE,
-	EME_OP_CLOSE
+	EME_OP_CLOSE,
+	EME_OP_CREATE,
+	EME_OP_POLICY
 };
 
 struct EmeOp {
@@ -402,7 +412,8 @@ struct EmeInstance {
 	cdm::ContentDecryptionModule_11 *cdm;
 	void *host10, *host11;
 	int cdm_version;
-	bool init_done, init_ok;
+	bool persistent_state;	/* the page lets it keep state */
+	uint32_t create_promise;	/* the operation that makes it */
 	bool video_ready;
 	int video_w, video_h;
 	EmeSession *sessions;
@@ -426,26 +437,34 @@ struct EmeService {
 	EmeLock lock;
 	EmeTask *tasks;
 	EmeInstance *instances;
+	EmeInstance *gone;	/* what is left of those let go */
 	int next_handle;
-	bool ready, failed;
+	bool failed;
 };
 
 EmeService *eme_service;
 
 /* ---- task loop -------------------------------------------------------- */
 
-void post_task(EmeService *s, void (*fn)(void *), void *arg, int64_t due)
+/* false, and arg still the caller's, when it will not be run */
+bool post_task(EmeService *s, void (*fn)(void *), void *arg, int64_t due)
 {
 	EmeTask *t = (EmeTask *)malloc(sizeof(*t));
 	EmeTask **at;
 
 	if (t == NULL) {
-		return;
+		return false;
 	}
 	t->fn = fn;
 	t->arg = arg;
 	t->due = due;
 	eme_lock(&s->lock);
+	if (s->failed) {
+		/* the module could not be loaded: nothing runs tasks */
+		eme_unlock(&s->lock);
+		free(t);
+		return false;
+	}
 	for (at = &s->tasks; *at != NULL && (*at)->due <= due;
 	     at = &(*at)->next)
 		;
@@ -453,6 +472,7 @@ void post_task(EmeService *s, void (*fn)(void *), void *arg, int64_t due)
 	*at = t;
 	eme_wake(&s->lock);
 	eme_unlock(&s->lock);
+	return true;
 }
 
 /* ---- sessions and waits (service lock held by callers) ---------------- */
@@ -515,6 +535,40 @@ EmeSession *find_session_locked(EmeInstance *inst, const char *sid,
 	return s;
 }
 
+void free_session(EmeSession *s)
+{
+	free_keys(s->keys, s->n_keys);
+	free_messages(s->msg_head);
+	free(s->id);
+	free(s);
+}
+
+void reject_op_locked(EmeOp *op, uint32_t exception, uint32_t code,
+		      const char *msg, uint32_t n);
+
+/* a session that has closed, once the page has been told */
+void drop_session_locked(EmeInstance *inst, EmeSession *s)
+{
+	EmeSession **at;
+	EmeOp *op;
+
+	for (op = inst->ops; op != NULL; op = op->next) {
+		if (op->sess != s)
+			continue;
+		op->sess = NULL;
+		/* closed before it had a licence request to give */
+		if (op->kind == EME_OP_GENERATE)
+			reject_op_locked(op, 2, 0, "the session closed", 18);
+	}
+	for (at = &inst->sessions; *at != NULL; at = &(*at)->next) {
+		if (*at == s) {
+			*at = s->next;
+			free_session(s);
+			return;
+		}
+	}
+}
+
 EmeWait *find_wait_locked(EmeInstance *inst, uint32_t promise_id)
 {
 	EmeWait *w;
@@ -571,6 +625,21 @@ struct OpTimerArg {
 };
 void op_update_timeout(void *p);
 
+/* the operation that made the instance, answered once */
+void finish_create_locked(EmeInstance *inst, bool ok, const char *why)
+{
+	EmeOp *op = find_op_locked(inst, inst->create_promise);
+
+	if (op == NULL || op->done)
+		return;
+	if (ok) {
+		op->res.ok = true;
+		op->done = true;
+	} else {
+		reject_op_locked(op, 1, 0, why, (uint32_t)strlen(why));
+	}
+}
+
 class EmeHost10;
 class EmeHost11;
 
@@ -578,11 +647,39 @@ class EmeFile : public cdm::FileIO {
 public:
 	EmeFile(EmeService *svc, cdm::FileIOClient *client) :
 		svc_(svc), client_(client), path_{0}, open_(false), data_(NULL),
-		size_(0), status_(cdm::FileIOClient::Status::kError) {}
+		size_(0), status_(cdm::FileIOClient::Status::kError),
+		answers_(0), closed_(false) {}
 	void Open(const char *name, uint32_t size) override;
 	void Read() override;
 	void Write(const uint8_t *data, uint32_t size) override;
-	void Close() override { this->~EmeFile(); free(this); }
+	/* it goes once no answer to the module is on its way through the
+	 * tasks: the module may close it before one comes, and its client is
+	 * not there to be told then */
+	void Close() override
+	{
+		closed_ = true;
+		if (answers_ == 0) {
+			this->~EmeFile();
+			free(this);
+		}
+	}
+	/* an answer has come up: whether the client is still to be told */
+	bool answering()
+	{
+		answers_--;
+		if (!closed_)
+			return true;
+		Close();
+		return false;
+	}
+	void answer(void (*fn)(void *), void *arg)
+	{
+		answers_++;
+		if (!post_task(svc_, fn, arg, 0)) {
+			answers_--;
+			free(arg);
+		}
+	}
 	EmeService *svc_;
 	cdm::FileIOClient *client_;
 	char path_[300];
@@ -590,6 +687,8 @@ public:
 	uint8_t *data_;
 	uint32_t size_;
 	cdm::FileIOClient::Status status_;
+	unsigned int answers_;
+	bool closed_;
 };
 
 struct FileOpenArg {
@@ -610,20 +709,24 @@ struct FileWriteArg {
 void file_open_done(void *p)
 {
 	FileOpenArg *a = (FileOpenArg *)p;
-	a->file->client_->OnOpenComplete(a->status);
+	if (a->file->answering())
+		a->file->client_->OnOpenComplete(a->status);
 	free(a);
 }
 void file_read_done(void *p)
 {
 	FileReadArg *a = (FileReadArg *)p;
-	a->file->client_->OnReadComplete(a->status, a->data, a->size);
+	if (a->file->answering())
+		a->file->client_->OnReadComplete(a->status, a->data,
+						 a->size);
 	free(a->data);
 	free(a);
 }
 void file_write_done(void *p)
 {
 	FileWriteArg *a = (FileWriteArg *)p;
-	a->file->client_->OnWriteComplete(a->status);
+	if (a->file->answering())
+		a->file->client_->OnWriteComplete(a->status);
 	free(a);
 }
 
@@ -651,7 +754,7 @@ void EmeFile::Open(const char *name, uint32_t size)
 	if (a != NULL) {
 		a->file = this;
 		a->status = status_;
-		post_task(svc_, file_open_done, a, 0);
+		answer(file_open_done, a);
 	}
 }
 
@@ -688,7 +791,10 @@ void EmeFile::Read()
 		a->size = size_;
 		a->status = status_;
 		data_ = NULL;
-		post_task(svc_, file_read_done, a, 0);
+		answer(file_read_done, a);
+	} else {
+		free(data_);
+		data_ = NULL;
 	}
 }
 
@@ -723,7 +829,7 @@ void EmeFile::Write(const uint8_t *data, uint32_t size)
 	if (a != NULL) {
 		a->file = this;
 		a->status = status_;
-		post_task(svc_, file_write_done, a, 0);
+		answer(file_write_done, a);
 	}
 }
 
@@ -748,8 +854,8 @@ void EmeFile::Write(const uint8_t *data, uint32_t size)
 	}                                                                    \
 	void OnInitialized(bool success) override {                         \
 		eme_lock(&inst_->svc->lock);                       \
-		inst_->init_done = true;                                     \
-		inst_->init_ok = success;                                    \
+		finish_create_locked(inst_, success,                         \
+			"Widevine refused to initialise");                   \
 		eme_wake(&inst_->svc->lock);                   \
 		eme_unlock(&inst_->svc->lock);                     \
 		cdm_log("cdm: Widevine instance %s",                         \
@@ -757,8 +863,14 @@ void EmeFile::Write(const uint8_t *data, uint32_t size)
 	}                                                                    \
 	void OnResolveKeyStatusPromise(uint32_t id,                          \
 				       cdm::KeyStatus status) override {     \
-		cdm_log("cdm: Widevine key status promise %u: %u",           \
-			(unsigned)id, (unsigned)status);                     \
+		eme_lock(&inst_->svc->lock);                                 \
+		EmeOp *op = find_op_locked(inst_, id);                       \
+		if (op != NULL && op->kind == EME_OP_POLICY && !op->done) {  \
+			op->res.ok = true;                                   \
+			op->res.status = (uint32_t)status;                   \
+			op->done = true;                                     \
+		}                                                            \
+		eme_unlock(&inst_->svc->lock);                               \
 	}                                                                    \
 	void OnResolveNewSessionPromise(uint32_t id, const char *sid,        \
 					uint32_t n) override {               \
@@ -832,6 +944,7 @@ void EmeFile::Write(const uint8_t *data, uint32_t size)
 		eme_unlock(&inst_->svc->lock);                     \
 	}                                                                    \
 	void OnResolvePromise(uint32_t id) override {                       \
+		struct OpTimerArg *grace = NULL;                             \
 		eme_lock(&inst_->svc->lock);                       \
 		EmeWait *w = find_wait_locked(inst_, id);                    \
 		if (w != NULL)                                               \
@@ -855,9 +968,7 @@ void EmeFile::Write(const uint8_t *data, uint32_t size)
 					if (a != NULL) {                     \
 						a->inst = inst_;             \
 						a->promise_id = id;          \
-						post_task(inst_->svc,       \
-							  op_update_timeout, \
-							  a, now_ms() + 500); \
+						grace = a;                   \
 					} else {                             \
 						finalize_update_op_locked(op); \
 					}                                    \
@@ -866,6 +977,14 @@ void EmeFile::Write(const uint8_t *data, uint32_t size)
 		}                                                            \
 		eme_wake(&inst_->svc->lock);                   \
 		eme_unlock(&inst_->svc->lock);                     \
+		if (grace != NULL &&                                         \
+		    !post_task(inst_->svc, op_update_timeout, grace,         \
+			       now_ms() + 500)) {                            \
+			free(grace);                                         \
+			eme_lock(&inst_->svc->lock);                         \
+			finalize_update_op_locked(find_op_locked(inst_, id)); \
+			eme_unlock(&inst_->svc->lock);                       \
+		}                                                            \
 	}                                                                    \
 	void OnRejectPromise(uint32_t id, cdm::Exception e,                  \
 			     uint32_t code, const char *msg,                 \
@@ -995,7 +1114,6 @@ void EmeFile::Write(const uint8_t *data, uint32_t size)
 		EmeSession *sess = find_session_locked(inst_, sid, sn, false); \
 		if (sess != NULL) {                                          \
 			sess->closed = true;                                 \
-			sess->closed_reported = false;                       \
 		}                                                            \
 		eme_wake(&inst_->svc->lock);                   \
 		eme_unlock(&inst_->svc->lock);                     \
@@ -1089,7 +1207,8 @@ void post_simple(EmeInstance *inst, int what)
 		return;
 	a->inst = inst;
 	a->what = what;
-	post_task(inst->svc, simple_done, a, 0);
+	if (!post_task(inst->svc, simple_done, a, 0))
+		free(a);
 }
 
 void timer_done(void *p)
@@ -1109,8 +1228,9 @@ void host_set_timer(EmeInstance *inst, int64_t delay_ms, void *context)
 		return;
 	a->inst = inst;
 	a->ctx = context;
-	post_task(inst->svc, timer_done, a,
-		  now_ms() + (delay_ms > 0 ? delay_ms : 0));
+	if (!post_task(inst->svc, timer_done, a,
+		       now_ms() + (delay_ms > 0 ? delay_ms : 0)))
+		free(a);
 }
 
 void *get_host(int version, void *user)
@@ -1138,6 +1258,33 @@ void *get_host(int version, void *user)
 
 /* ---- service thread --------------------------------------------------- */
 
+/* no module: what was asked meanwhile is refused, and what is asked from
+ * here on is refused as it is asked (post_task) */
+void service_failed(EmeService *s)
+{
+	static const char why[] = "the Widevine module could not be loaded";
+	EmeInstance *inst;
+	EmeTask *t;
+	EmeOp *op;
+
+	eme_lock(&s->lock);
+	s->failed = true;
+	for (inst = s->instances; inst != NULL; inst = inst->next)
+		for (op = inst->ops; op != NULL; op = op->next)
+			reject_op_locked(op, 1, 0, why, sizeof(why) - 1);
+	t = s->tasks;
+	s->tasks = NULL;
+	eme_unlock(&s->lock);
+	/* each finds that there is no module, and frees what it was given */
+	while (t != NULL) {
+		EmeTask *next = t->next;
+
+		t->fn(t->arg);
+		free(t);
+		t = next;
+	}
+}
+
 void *service_main(void *arg)
 {
 	EmeService *s = (EmeService *)arg;
@@ -1146,13 +1293,10 @@ void *service_main(void *arg)
 	elf_thread_enter();
 	sceKernelDelayThread(10000);
 #endif
-	mkdir("ux0:data/VitaSurf/cdm", 0777);
+	mkdir(WIDEVINE_DIR, 0777);
 	mkdir(WIDEVINE_STORE_PATH, 0777);
 	if (!module_open(&s->module, WIDEVINE_MODULE_PATH)) {
-		eme_lock(&s->lock);
-		s->failed = true;
-		eme_wake(&s->lock);
-		eme_unlock(&s->lock);
+		service_failed(s);
 		return NULL;
 	}
 	if (s->module.init) {
@@ -1162,10 +1306,6 @@ void *service_main(void *arg)
 	if (s->module.version) {
 		cdm_log("cdm: Widevine version %s", s->module.version());
 	}
-	eme_lock(&s->lock);
-	s->ready = true;
-	eme_wake(&s->lock);
-	eme_unlock(&s->lock);
 	for (;;) {
 		EmeTask *t;
 		int64_t now;
@@ -1195,6 +1335,9 @@ void *service_main(void *arg)
 	return NULL;
 }
 
+/* the service, its thread begun and the module being loaded on it: the
+ * page's thread does not wait, as it writes the log the loader waits for
+ * (cdm_log_settle) */
 EmeService *get_service(void)
 {
 	EmeService *s;
@@ -1202,13 +1345,8 @@ EmeService *get_service(void)
 	pthread_attr_t attr;
 	int r;
 
-	if (eme_service != NULL) {
-		if (eme_service->ready)
-			return eme_service;
-		if (!eme_service->failed)
-			return NULL;
-		return NULL;
-	}
+	if (eme_service != NULL)
+		return eme_service->failed ? NULL : eme_service;
 	s = (EmeService *)calloc(1, sizeof(*s));
 	if (s == NULL)
 		return NULL;
@@ -1228,11 +1366,7 @@ EmeService *get_service(void)
 		return NULL;
 	}
 	pthread_detach(th);
-	eme_lock(&s->lock);
-	while (!s->ready && !s->failed)
-		wait_until(&s->lock, now_ms() + 60000);
-	eme_unlock(&s->lock);
-	return s->ready ? s : NULL;
+	return s;
 }
 
 EmeInstance *find_instance(EmeService *s, int mk)
@@ -1261,7 +1395,8 @@ void task_create_instance(void *p)
 	void *obj = NULL;
 	int v;
 
-	for (v = 11; v >= 10 && obj == NULL; v--) {
+	for (v = 11; v >= 10 && obj == NULL && inst->svc->module.create != NULL;
+	     v--) {
 		cdm_log("cdm: asking Widevine for interface %d", v);
 		obj = inst->svc->module.create(v, "com.widevine.alpha", 18,
 					       get_host, inst);
@@ -1272,15 +1407,57 @@ void task_create_instance(void *p)
 	free(a);
 	if (obj == NULL) {
 		eme_lock(&inst->svc->lock);
-		inst->init_done = true;
-		inst->init_ok = false;
-		eme_wake(&inst->svc->lock);
+		finish_create_locked(inst, false,
+				     "Widevine made no instance");
 		eme_unlock(&inst->svc->lock);
 		return;
 	}
 	inst->cdm = (cdm::ContentDecryptionModule_11 *)obj;
 	cdm_log("cdm: Widevine interface %d made", inst->cdm_version);
-	inst->cdm->Initialize(false, true, false);
+	inst->cdm->Initialize(false, inst->persistent_state, false);
+}
+
+void task_create_timeout(void *p)
+{
+	CreateInstArg *a = (CreateInstArg *)p;
+	EmeInstance *inst = a->inst;
+
+	free(a);
+	eme_lock(&inst->svc->lock);
+	finish_create_locked(inst, false, "Widevine did not initialise");
+	eme_unlock(&inst->svc->lock);
+}
+
+/*
+ * The instance has left the service's list, so nothing asks more of it.
+ * Its own block, some 100 bytes, stays: a timer or an answer of the module's may be
+ * waiting among the tasks still, and finds that cdm is NULL.
+ */
+void task_destroy_instance(void *p)
+{
+	EmeInstance *inst = (EmeInstance *)p;
+	EmeSession *sess;
+	EmeOp *op;
+
+	if (inst->cdm != NULL) {
+		inst->cdm->Destroy();
+		inst->cdm = NULL;
+		inst->video_ready = false;
+	}
+	eme_lock(&inst->svc->lock);
+	while ((op = inst->ops) != NULL) {
+		inst->ops = op->next;
+		vita_cdm_result_free(&op->res);
+		free(op);
+	}
+	while ((sess = inst->sessions) != NULL) {
+		inst->sessions = sess->next;
+		free_session(sess);
+	}
+	inst->next = inst->svc->gone;
+	inst->svc->gone = inst;
+	eme_unlock(&inst->svc->lock);
+	cdm_log("cdm: a Widevine instance has gone");
 }
 
 struct GenArg {
@@ -1322,6 +1499,25 @@ void task_load(void *p)
 					  a->sid, a->sid_len);
 	}
 	free(a->sid);
+	free(a);
+}
+
+struct PolicyArg {
+	EmeInstance *inst;
+	uint32_t promise_id;
+	uint32_t hdcp;
+};
+
+void task_policy(void *p)
+{
+	PolicyArg *a = (PolicyArg *)p;
+
+	if (a->inst->cdm != NULL) {
+		cdm::Policy policy;
+
+		policy.min_hdcp_version = (cdm::HdcpVersion)a->hdcp;
+		a->inst->cdm->GetStatusForPolicy(a->promise_id, policy);
+	}
 	free(a);
 }
 
@@ -1959,8 +2155,10 @@ void task_video_decode(void *p)
 	if (d->inst->cdm == NULL || !d->inst->video_ready)
 		goto done;
 	if (d->data != NULL) {
-		if (d->crypt == NULL || d->size == 0)
+		if (d->size == 0)
 			goto done;
+	}
+	if (d->data != NULL && d->crypt != NULL) {
 		if (d->iv_size == 0 && d->crypt->const_iv_size != 0) {
 			iv = d->crypt->const_iv;
 			iv_size = d->crypt->const_iv_size;
@@ -1994,8 +2192,13 @@ void task_video_decode(void *p)
 	}
 	memset(&in, 0, sizeof(in));
 	if (d->data != NULL) {
+		/* a clear sample has no more than this */
 		in.data = d->data;
 		in.data_size = d->size;
+		in.encryption_scheme = cdm::EncryptionScheme::kUnencrypted;
+		in.timestamp = d->timestamp;
+	}
+	if (d->data != NULL && d->crypt != NULL) {
 		in.encryption_scheme =
 			(cdm::EncryptionScheme)cdm_video_scheme(d->crypt);
 		in.key_id = d->crypt->kid;
@@ -2007,7 +2210,6 @@ void task_video_decode(void *p)
 		in.pattern.crypt_byte_block = d->crypt->crypt ?
 			d->crypt->crypt : 1;
 		in.pattern.skip_byte_block = d->crypt->skip;
-		in.timestamp = d->timestamp;
 	}
 	st = d->inst->cdm->DecryptAndDecodeFrame(in, &vf);
 	if (st == cdm::kSuccess) {
@@ -2068,7 +2270,7 @@ uint8_t *copy_bytes(const uint8_t *p, uint32_t n)
 
 void take_messages_locked(EmeSession *sess, struct vita_cdm_result *out)
 {
-	EmeMessage *m = sess->msg_head;
+	EmeMessage *all = sess->msg_head, *m = all;
 	uint32_t count = sess->n_msgs, i = 0;
 
 	sess->msg_head = sess->msg_tail = NULL;
@@ -2089,15 +2291,7 @@ void take_messages_locked(EmeSession *sess, struct vita_cdm_result *out)
 		}
 		out->n_messages = i;
 	}
-	free_messages(sess->msg_head);
-	/* m may have been advanced; the list is detached, free it */
-	while (m != NULL) {
-		EmeMessage *n = m->next;
-
-		free(m->data);
-		free(m);
-		m = n;
-	}
+	free_messages(all);
 }
 
 void take_keys_locked(EmeSession *sess, struct vita_cdm_result *out)
@@ -2206,6 +2400,17 @@ EmeOp *new_op(EmeInstance *inst, int kind, uint32_t *opid,
 	return op;
 }
 
+/* an operation whose task could not be posted: the page hears so */
+void refuse_op(EmeInstance *inst, uint32_t promise_id)
+{
+	static const char why[] = "out of memory";
+
+	eme_lock(&inst->svc->lock);
+	reject_op_locked(find_op_locked(inst, promise_id), 2, 0, why,
+			 sizeof(why) - 1);
+	eme_unlock(&inst->svc->lock);
+}
+
 } /* namespace */
 
 /* ---- C API ------------------------------------------------------------ */
@@ -2219,58 +2424,77 @@ bool vita_cdm_widevine_available(void)
 	return stat(WIDEVINE_MODULE_PATH, &st) == 0 && st.st_size > 0;
 }
 
-int vita_cdm_media_keys_new(void)
+int vita_cdm_media_keys_new(bool persistent_state, uint32_t *op)
 {
 	EmeService *s = get_service();
 	EmeInstance *inst;
-	CreateInstArg *arg;
+	CreateInstArg *arg, *late;
 	int handle;
 
+	*op = 0;
 	if (s == NULL)
 		return 0;
 	inst = (EmeInstance *)calloc(1, sizeof(*inst));
-	if (inst == NULL)
-		return 0;
+	arg = (CreateInstArg *)malloc(sizeof(*arg));
+	late = (CreateInstArg *)malloc(sizeof(*late));
+	if (inst == NULL || arg == NULL || late == NULL)
+		goto none;
 	inst->svc = s;
 	inst->next_promise = 1000;
+	inst->persistent_state = persistent_state;
+	if (new_op(inst, EME_OP_CREATE, op, &inst->create_promise) == NULL)
+		goto none;
+	arg->inst = inst;
+	late->inst = inst;
 	eme_lock(&s->lock);
 	handle = ++s->next_handle;
 	inst->handle = handle;
 	inst->next = s->instances;
 	s->instances = inst;
 	eme_unlock(&s->lock);
-	arg = (CreateInstArg *)malloc(sizeof(*arg));
-	if (arg == NULL) {
-		return 0;
-	}
-	arg->inst = inst;
-	post_task(s, task_create_instance, arg, 0);
-	eme_lock(&s->lock);
-	{
-		int64_t until = now_ms() + 60000;
-
-		while (!inst->init_done && now_ms() < until) {
-			wait_until(&s->lock, until);
-		}
-	}
-	if (!inst->init_done || !inst->init_ok) {
+	if (!post_task(s, task_create_instance, arg, 0)) {
+		free(arg);
+		free(late);
+		eme_lock(&s->lock);
+		finish_create_locked(inst, false,
+				     "Widevine could not be asked");
 		eme_unlock(&s->lock);
-		cdm_log("cdm: Widevine instance could not be made");
-		return 0;
+		return handle;
 	}
-	eme_unlock(&s->lock);
+	/* a module that never answers is given up */
+	if (!post_task(s, task_create_timeout, late, now_ms() + 60000))
+		free(late);
 	return handle;
+none:
+	free(inst);
+	free(arg);
+	free(late);
+	return 0;
 }
 
 void vita_cdm_media_keys_free(int mk)
 {
 	EmeService *s = eme_service;
+	EmeInstance **at, *inst;
 
-	(void)mk;
-	(void)s;
-	/* The service outlives the page; keeping the instance until the
-	 * process exits is harmless, and avoids a module callback racing
-	 * Destroy(). */
+	if (s == NULL || mk <= 0)
+		return;
+	eme_lock(&s->lock);
+	for (at = &s->instances; *at != NULL && (*at)->handle != mk;
+	     at = &(*at)->next)
+		;
+	inst = *at;
+	if (inst != NULL)
+		*at = inst->next;
+	eme_unlock(&s->lock);
+	/* after what was asked of it before; Destroy() is the module's
+	 * thread's to call, as every call is */
+	if (inst == NULL || post_task(s, task_destroy_instance, inst, 0))
+		return;
+	if (s->failed)
+		task_destroy_instance(inst);	/* no module was in it */
+	else
+		cdm_log("cdm: a Widevine instance could not be let go");
 }
 
 void vita_cdm_result_free(struct vita_cdm_result *r)
@@ -2863,6 +3087,8 @@ bool vita_cdm_key_usable(int mk, const uint8_t kid[16])
 	     sess = sess->next) {
 		uint32_t i;
 
+		if (sess->closed)
+			continue;
 		for (i = 0; i < sess->n_keys; i++) {
 			if (sess->keys[i].kid_len == 16 &&
 			    memcmp(sess->keys[i].kid, kid, 16) == 0 &&
@@ -2918,7 +3144,11 @@ uint32_t vita_cdm_start_generate(int mk, bool persistent_license,
 		cdm::kTemporary;
 	arg->type = type;
 	arg->len = init_len;
-	post_task(s, task_generate, arg, 0);
+	if (!post_task(s, task_generate, arg, 0)) {
+		free(arg->data);
+		free(arg);
+		refuse_op(inst, promise_id);
+	}
 	return opid;
 }
 
@@ -2967,7 +3197,12 @@ uint32_t vita_cdm_start_update(int mk, const char *sid, uint32_t sid_len,
 	eme_unlock(&s->lock);
 	arg->inst = inst;
 	arg->promise_id = promise_id;
-	post_task(s, task_update, arg, 0);
+	if (!post_task(s, task_update, arg, 0)) {
+		free(arg->sid);
+		free(arg->data);
+		free(arg);
+		refuse_op(inst, promise_id);
+	}
 	return opid;
 }
 
@@ -3002,7 +3237,11 @@ uint32_t vita_cdm_start_close(int mk, const char *sid, uint32_t sid_len)
 	}
 	arg->inst = inst;
 	arg->promise_id = promise_id;
-	post_task(s, task_close, arg, 0);
+	if (!post_task(s, task_close, arg, 0)) {
+		free(arg->sid);
+		free(arg);
+		refuse_op(inst, promise_id);
+	}
 	return opid;
 }
 
@@ -3037,7 +3276,38 @@ uint32_t vita_cdm_start_set_server_certificate(int mk, const uint8_t *cert,
 	arg->inst = inst;
 	arg->promise_id = promise_id;
 	arg->len = cert_len;
-	post_task(s, task_set_cert, arg, 0);
+	if (!post_task(s, task_set_cert, arg, 0)) {
+		free(arg->data);
+		free(arg);
+		refuse_op(inst, promise_id);
+	}
+	return opid;
+}
+
+uint32_t vita_cdm_start_policy(int mk, uint32_t hdcp)
+{
+	EmeService *s = eme_service;
+	EmeInstance *inst;
+	PolicyArg *arg;
+	uint32_t opid = 0, promise_id = 0;
+
+	if (s == NULL || hdcp > (uint32_t)cdm::kHdcpVersion2_3 ||
+	    (inst = find_instance(s, mk)) == NULL)
+		return 0;
+	arg = (PolicyArg *)malloc(sizeof(*arg));
+	if (arg == NULL)
+		return 0;
+	if (new_op(inst, EME_OP_POLICY, &opid, &promise_id) == NULL) {
+		free(arg);
+		return 0;
+	}
+	arg->inst = inst;
+	arg->promise_id = promise_id;
+	arg->hdcp = hdcp;
+	if (!post_task(s, task_policy, arg, 0)) {
+		free(arg);
+		refuse_op(inst, promise_id);
+	}
 	return opid;
 }
 
@@ -3072,7 +3342,11 @@ uint32_t vita_cdm_start_load(int mk, const char *sid, uint32_t sid_len)
 	}
 	arg->inst = inst;
 	arg->promise_id = promise_id;
-	post_task(s, task_load, arg, 0);
+	if (!post_task(s, task_load, arg, 0)) {
+		free(arg->sid);
+		free(arg);
+		refuse_op(inst, promise_id);
+	}
 	return opid;
 }
 
@@ -3107,7 +3381,11 @@ uint32_t vita_cdm_start_remove(int mk, const char *sid, uint32_t sid_len)
 	}
 	arg->inst = inst;
 	arg->promise_id = promise_id;
-	post_task(s, task_remove, arg, 0);
+	if (!post_task(s, task_remove, arg, 0)) {
+		free(arg->sid);
+		free(arg);
+		refuse_op(inst, promise_id);
+	}
 	return opid;
 }
 
@@ -3154,15 +3432,12 @@ bool vita_cdm_poll(int mk, struct vita_cdm_result *out)
 			return true;
 		}
 		if (sess->closed) {
-			if (!sess->closed_reported) {
-				sess->closed_reported = true;
-				out->ok = true;
-				out->event = VITA_CDM_EVENT_CLOSED;
-				put_session_id(sess, out);
-				eme_unlock(&s->lock);
-				return true;
-			}
-			continue;
+			out->ok = true;
+			out->event = VITA_CDM_EVENT_CLOSED;
+			put_session_id(sess, out);
+			drop_session_locked(inst, sess);
+			eme_unlock(&s->lock);
+			return true;
 		}
 		if (sess->keys_gen != sess->reported_keys_gen) {
 			sess->reported_keys_gen = sess->keys_gen;
@@ -3224,7 +3499,12 @@ bool vita_cdm_video_open(int mk, const struct media_track_info *info,
 	a.scheme = cdm_video_scheme(&info->crypt);
 	a.width = info->width;
 	a.height = info->height;
-	post_task(s, task_video_init, &a, 0);
+	if (!post_task(s, task_video_init, &a, 0)) {
+		free(cfg);
+		if (why != NULL)
+			snprintf(why, why_len, "out of memory");
+		return false;
+	}
 	eme_lock(&s->lock);
 	while (!a.done)
 		wait_until(&s->lock, now_ms() + 1000);
@@ -3267,7 +3547,8 @@ int vita_cdm_video_decode(int mk, const struct media_crypt *crypt,
 	d.subs = subs;
 	d.n_subs = n_subs;
 	d.timestamp = timestamp;
-	post_task(s, task_video_decode, &d, 0);
+	if (!post_task(s, task_video_decode, &d, 0))
+		return -1;
 	eme_lock(&s->lock);
 	while (!d.done)
 		wait_until(&s->lock, now_ms() + 1000);
@@ -3287,7 +3568,8 @@ void vita_cdm_video_reset(int mk)
 		return;
 	memset(&a, 0, sizeof(a));
 	a.inst = inst;
-	post_task(s, task_video_reset, &a, 0);
+	if (!post_task(s, task_video_reset, &a, 0))
+		return;
 	eme_lock(&s->lock);
 	while (!a.done)
 		wait_until(&s->lock, now_ms() + 1000);
@@ -3305,7 +3587,8 @@ void vita_cdm_video_close(int mk)
 	memset(&a, 0, sizeof(a));
 	a.inst = inst;
 	a.close = true;
-	post_task(s, task_video_reset, &a, 0);
+	if (!post_task(s, task_video_reset, &a, 0))
+		return;
 	eme_lock(&s->lock);
 	while (!a.done)
 		wait_until(&s->lock, now_ms() + 1000);
@@ -3346,7 +3629,8 @@ bool vita_cdm_decrypt(int mk, const struct media_crypt *crypt,
 	arg.subs = subs;
 	arg.n_subs = n_subs;
 	arg.timestamp = timestamp;
-	post_task(s, task_decrypt, &arg, 0);
+	if (!post_task(s, task_decrypt, &arg, 0))
+		return false;
 	eme_lock(&s->lock);
 	while (!arg.done)
 		wait_until(&s->lock, now_ms() + 1000);

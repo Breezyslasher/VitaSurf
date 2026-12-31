@@ -1,0 +1,47 @@
+diff --git a/include/libcss/select.h b/include/libcss/select.h
+index c2b4e93..7b6b41f 100644
+--- a/include/libcss/select.h
++++ b/include/libcss/select.h
+@@ -663,6 +663,13 @@ css_error css_select_style(css_select_ctx *ctx, void *node,
+  */
+ void css_select_share_forget(void);
+ 
++/**
++ * Set by a selection that reads where an animation, a transition or a
++ * script's own effect is, and so is right for now alone (VitaSurf). The client
++ * clears it.
++ */
++extern bool css_select_animated;
++
+ /** Add a variable's name to a filter of them (VitaSurf). */
+ void css_select_vars_add(uint32_t vars[4], lwc_string *name);
+ 
+diff --git a/src/select/select.c b/src/select/select.c
+index d86a3ef..81aa8b2 100644
+--- a/src/select/select.c
++++ b/src/select/select.c
+@@ -325,6 +325,8 @@ unsigned int css_select_us_match;
+ unsigned int css_select_us_deferred;
+ unsigned int css_select_us_finish;
+ unsigned int css_select_shared;
++/* exported interface documented in libcss/select.h */
++bool css_select_animated;
+ /*
+  * Siblings looked at for a style to share, and why they were turned
+  * down (VitaSurf): tainted by a rule that looked at something a sibling
+@@ -1407,6 +1409,7 @@ static css_error anim_run(css_select_ctx *ctx, css_select_state *state,
+ 	if (state->handler->node_animation_time != NULL)
+ 		state->handler->node_animation_time(state->pw, state->node,
+ 				state->current_pseudo, name, &timing, &elapsed);
++	css_select_animated = true;
+ 	if (state->node_data != NULL)
+ 		state->node_data->flags |= CSS_NODE_FLAGS_ANIMATED;
+ 	if (isnan(elapsed))
+@@ -1543,6 +1546,7 @@ static css_error apply_animations(css_select_ctx *ctx, css_select_state *state,
+ 			const css_rule_keyframes *kf =
+ 					anim_first_rule(effects[i].sheet);
+ 
++			css_select_animated = true;
+ 			if (state->node_data != NULL)
+ 				state->node_data->flags |=
+ 						CSS_NODE_FLAGS_ANIMATED;

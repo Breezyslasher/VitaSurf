@@ -1,0 +1,105 @@
+diff --git a/include/dom/core/document.h b/include/dom/core/document.h
+index b7ab8a0..6b99b8d 100644
+--- a/include/dom/core/document.h
++++ b/include/dom/core/document.h
+@@ -482,4 +482,10 @@ static inline dom_exception dom_document_set_quirks_mode(
+  */
+ uint32_t dom_document_owned_nodes(dom_document *doc);
+ 
++/**
++ * How many <base> elements a document has ever had for its own (VitaSurf), in
++ * its tree or not: with none, no address need look for one.
++ */
++uint32_t dom_document_bases(dom_document *doc);
++
+ #endif
+diff --git a/src/core/document.c b/src/core/document.c
+index 509e6c0..c11f7a7 100644
+--- a/src/core/document.c
++++ b/src/core/document.c
+@@ -133,6 +133,7 @@ dom_exception _dom_document_initialise(dom_document *doc,
+ 
+ 	doc->nodelists = NULL;
+ 	doc->owned_nodes = 0;
++	doc->bases = 0;
+ 
+ 	err = _dom_node_initialise(&doc->base, doc, DOM_DOCUMENT_NODE,
+ 			name, NULL, NULL, NULL);
+@@ -1580,6 +1581,12 @@ void dom_document_quiet_mutations(struct dom_document *doc, int delta)
+ }
+ 
+ /* exported interface documented in dom/core/document.h */
++uint32_t dom_document_bases(dom_document *doc)
++{
++	return doc != NULL ? doc->bases : 0;
++}
++
++/* exported interface documented in include/dom/core/document.h */
+ uint32_t dom_document_owned_nodes(dom_document *doc)
+ {
+ 	return doc != NULL ? doc->owned_nodes : 0;
+diff --git a/src/core/document.h b/src/core/document.h
+index a30783f..fa85ff0 100644
+--- a/src/core/document.h
++++ b/src/core/document.h
+@@ -52,6 +52,9 @@ struct dom_document {
+ 
+ 	uint32_t owned_nodes;	/**< nodes alive it owns (VitaSurf) */
+ 
++	uint32_t bases;		/**< <base> elements made in it or adopted
++				 * by it, those gone since too (VitaSurf) */
++
+ 	dom_string *id_name;		/**< The ID attribute's name */
+ 
+ 	dom_string *class_string;	/**< The string "class". */
+diff --git a/src/core/node.c b/src/core/node.c
+index 3ddc5a0..74a4aa8 100644
+--- a/src/core/node.c
++++ b/src/core/node.c
+@@ -11,6 +11,7 @@
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
++#include <strings.h>
+ 
+ #include <dom/core/attr.h>
+ #include <dom/core/text.h>
+@@ -783,6 +784,11 @@ static void adopt_one(dom_node_internal *n, void *pw)
+ 			n->owner->owned_nodes--;
+ 		n->owner = to;
+ 		to->owned_nodes++;
++		if (n->type == DOM_ELEMENT_NODE && n->name != NULL &&
++				dom_string_byte_length(n->name) == 4 &&
++				strncasecmp(dom_string_data(n->name), "base",
++					4) == 0)
++			to->bases++;
+ 		if (pending)
+ 			list_append(&to->pending_nodes, &n->pending_list);
+ 	}
+diff --git a/src/html/html_base_element.c b/src/html/html_base_element.c
+index f322f5b..2957e24 100644
+--- a/src/html/html_base_element.c
++++ b/src/html/html_base_element.c
+@@ -56,6 +56,7 @@ dom_exception _dom_html_base_element_initialise(
+ 		struct dom_html_element_create_params *params,
+ 		struct dom_html_base_element *ele)
+ {
++	((struct dom_document *) params->doc)->bases++;
+ 	return _dom_html_element_initialise(params, &ele->base);
+ }
+ 
+@@ -132,10 +133,14 @@ dom_exception _dom_html_base_element_copy_internal(
+ {
+ 	dom_exception err;
+ 
++	struct dom_document *doc = ((dom_node_internal *) old)->owner;
++
+ 	err = dom_html_element_copy_internal(old, new);
+ 	if (err != DOM_NO_ERR) {
+ 		return err;
+ 	}
++	if (doc != NULL)
++		doc->bases++;
+ 
+ 	return DOM_NO_ERR;
+ }

@@ -14,10 +14,21 @@ out=$({
 	sleep 5
 	echo QUIT
 } | timeout 30 "$bin" --enable_javascript=1 2>&1)
-# the area invalidated after each step: X Y WIDTH HEIGHT
+# the area invalidated after each step, every piece of it that was asked
+# for together: X Y WIDTH HEIGHT, or ALL
 area() {
-	echo "$out" | sed -n "/STEP $1\$/,/STEP/p" |
-		grep -m1 'INVALIDATE_AREA' | sed -E 's/.* X (-?[0-9]+) Y (-?[0-9]+) WIDTH ([0-9]+) HEIGHT ([0-9]+).*/\1 \2 \3 \4/'
+	echo "$out" | sed -n "/STEP $1\$/,/STEP/p" | awk '
+		/INVALIDATE_AREA/ {
+			if (/ALL/) { all = 1; next }
+			for (i = 1; i < NF; i++) v[$i] = $(i + 1)
+			x = v["X"] + 0; y = v["Y"] + 0
+			r = x + v["WIDTH"]; b = y + v["HEIGHT"]
+			if (!n++) { x0 = x; y0 = y; x1 = r; y1 = b }
+			if (x < x0) x0 = x; if (y < y0) y0 = y
+			if (r > x1) x1 = r; if (b > y1) y1 = b
+		}
+		END { if (all) print "ALL"
+			else if (n) print x0, y0, x1 - x0, y1 - y0 }'
 }
 # want STEP X0 Y0 X1 Y1 [MAXH]: the area covers X0,Y0-X1,Y1, is not the
 # whole page and, given MAXH, is no taller than that
