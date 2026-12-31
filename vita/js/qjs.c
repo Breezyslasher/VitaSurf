@@ -371,6 +371,10 @@ struct doc_timing {
 	struct fetch_times times;	/**< on the network */
 };
 
+/* the most attributes written between two style reads that what was selected
+   for the first is kept over */
+#define STYLE_MEMO_WRITES 8
+
 struct jsthread {
 	/** the busy sampling's phase when script was entered (VitaSurf) */
 	const char *phase_was;
@@ -750,6 +754,12 @@ struct jsthread {
 	uint32_t style_memo_n;
 	uint32_t style_memo_dom_gen, style_memo_motion_gen, style_memo_css_gen, style_memo_entry_gen;
 	uint32_t style_memo_states; /**< nscss_dynamic_moves then */
+	/* attributes written since, each reaching no further than what is
+	 * under its element (VitaSurf; style_memo_keep), and the vita_dom_gen
+	 * they account for */
+	struct html_attr_change style_memo_writes[STYLE_MEMO_WRITES];
+	unsigned style_memo_writes_n;
+	uint32_t style_memo_track_gen;
 	uint32_t style_memo_containers; /**< the page's container_moves */
 	css_fixed style_memo_view[2]; /**< its viewport, for vw and vh */
 	/* what changes_inside() said at a vita_dom_gen */
@@ -3644,24 +3654,68 @@ void js_control_state_changed(jsthread *thread, struct dom_node *node,
 	}
 }
 
-/* what one attribute's write adds to vita_dom_gen: libdom's and ours */
+/* what one attribute's write adds to vita_dom_gen: libdom's and ours, and
+ * for one the element did not have its value put into it */
 #define ATTR_WRITE_GENS 2
+
+/* let go of the writes style_memo_keep has noted */
+static void style_memo_writes_clear(jsthread *thread)
+{
+	while (thread->style_memo_writes_n > 0) {
+		struct html_attr_change *c = &thread->style_memo_writes[
+				--thread->style_memo_writes_n];
+
+		dom_node_unref(c->node);
+		dom_string_unref(c->name);
+		if (c->old != NULL)
+			dom_string_unref(c->old);
+	}
+}
 
 /*
  * An attribute was written, vita_dom_gen having been gen before: styles
  * selected for elements without a good box stay good if it shows nowhere
  * and nothing else has moved since (a listener the write called), as while
  * another change waits for its restyle every style read selects by itself
- * (VitaSurf).
+ * (VitaSurf). One that does show is noted, for the next read to let go of
+ * what is under its element alone (style_memo_catch_up): Apple Music's
+ * script reads the line height of each of some 280 titles and writes on it,
+ * and each read had selected all that is above the title again, 7 s of its
+ * load on the Vita.
  */
-static void style_memo_keep(jsthread *thread, dom_string *key, uint32_t gen)
+static void style_memo_keep(jsthread *thread, struct dom_node *node,
+			    dom_string *key, dom_string *old, uint32_t gen)
 {
-	if (thread != NULL && thread->style_memo_dom_gen == gen &&
-	    vita_dom_gen - gen <= ATTR_WRITE_GENS &&
-	    attr_shows_nowhere(dom_string_data(key),
-			       dom_string_byte_length(key))) {
-		thread->style_memo_dom_gen = vita_dom_gen;
+	struct html_attr_change *c;
+	unsigned i;
+
+	if (thread == NULL || thread->style_memo_n == 0 ||
+	    thread->style_memo_track_gen != gen ||
+	    vita_dom_gen - gen > ATTR_WRITE_GENS + (old == NULL)) {
+		return;
 	}
+	if (vita_dom_gen == gen)
+		return;
+	if (node != NULL && !attr_shows_nowhere(dom_string_data(key),
+				dom_string_byte_length(key))) {
+		for (i = 0; i < thread->style_memo_writes_n; i++) {
+			c = &thread->style_memo_writes[i];
+			if (c->node == node &&
+			    dom_string_isequal(c->name, key))
+				break;
+		}
+		if (i == STYLE_MEMO_WRITES)
+			return;
+		if (i == thread->style_memo_writes_n) {
+			c = &thread->style_memo_writes[i];
+			memset(c, 0, sizeof(*c));
+			c->node = dom_node_ref(node);
+			c->name = dom_string_ref(key);
+			c->old = old != NULL ? dom_string_ref(old) : NULL;
+			thread->style_memo_writes_n++;
+		}
+	}
+	thread->style_memo_track_gen = vita_dom_gen;
 }
 
 /* mark_dirty for setAttributeNS and removeAttributeNS (VitaSurf): an
@@ -5289,7 +5343,6 @@ static JSValue node_set_attr_prop(JSContext *ctx, JSValueConst this_val,
 				  const char *name, JSValueConst val)
 {
 	C_WHERE;
-	vita_dom_gen++;
 	struct dom_node *node = this_element(ctx, this_val);
 	const char *s = JS_ToCString(ctx, val);
 	dom_string *key = to_dom_string(name);
@@ -5298,6 +5351,7 @@ static JSValue node_set_attr_prop(JSContext *ctx, JSValueConst this_val,
 	if (node != NULL && key != NULL && dv != NULL) {
 		dom_string *old = NULL;
 		jsthread *th = JS_GetContextOpaque(ctx);
+		uint32_t gen = vita_dom_gen;
 		bool same, heard;
 
 		dom_element_get_attribute(node, key, &old);
@@ -5307,6 +5361,7 @@ static JSValue node_set_attr_prop(JSContext *ctx, JSValueConst this_val,
 			attr_stamp_touch(node);
 			mark_attr_dirty(ctx, node, key, old);
 		}
+		style_memo_keep(th, same ? NULL : node, key, old, gen);
 		heard = ce_hears(th, node, name);
 		if (!heard && (th == NULL || !th->watch_mutations)) {
 			if (old != NULL) dom_string_unref(old);
@@ -5846,7 +5901,8 @@ static JSValue node_set_attribute(JSContext *ctx, JSValueConst this_val,
 			attr_stamp_touch(node);
 			mark_attr_dirty(ctx, node, key, old);
 		}
-		style_memo_keep(th, key, gen);
+		/* the value it had already is no change */
+		style_memo_keep(th, same ? NULL : node, key, old, gen);
 		heard = ce_hears(th, node, name);
 		if (!heard && (th == NULL || !th->watch_mutations)) {
 			if (old != NULL) dom_string_unref(old);
@@ -5930,7 +5986,8 @@ static JSValue node_remove_attribute(JSContext *ctx, JSValueConst this_val,
 		if (had) {
 			attr_stamp_touch(node);
 			mark_attr_dirty(ctx, node, key, old);
-			style_memo_keep(JS_GetContextOpaque(ctx), key, gen);
+			style_memo_keep(JS_GetContextOpaque(ctx), node, key,
+					old, gen);
 		}
 		/* removing an attribute that was not there changes nothing,
 		 * and nothing is what an observer should see */
@@ -15367,7 +15424,7 @@ static void end_script(jsthread *thread)
 	thread->aborting = false;
 	/* what was selected is only memory once the page has changed; else
 	 * the next script may ask for the same (VitaSurf) */
-	if (thread->style_memo_dom_gen != vita_dom_gen)
+	if (thread->style_memo_track_gen != vita_dom_gen)
 		style_memo_free(thread);
 	if (thread->dom_dirty) {
 		schedule_relayout(thread, RELAYOUT_DELAY_MS);
@@ -15433,6 +15490,10 @@ static void relayout_forget(jsthread *thread)
 	thread->tree_dirty = false;
 	thread->tree_why[0] = '\0';
 	attr_journal_clear(thread);
+	/* and with the states that waited for it (VitaSurf): made has let go
+	 * of those whose boxes are new */
+	if (thread->htmlc != NULL && !thread->closed)
+		html_dynamic_catch_up(thread->htmlc, false);
 }
 
 static void slot_pass(jsthread *thread);
@@ -15605,7 +15666,7 @@ static void relayout_callback(void *p)
 		unsigned n = thread->attr_n, ms;
 
 		if (n == 0) {
-			thread->dom_dirty = false;
+			relayout_forget(thread);
 			return;
 		}
 		t0 = now_ms();
@@ -24445,6 +24506,7 @@ static void style_memo_free(jsthread *thread)
 		style_memo_let_go(&thread->style_memo[i]);
 	}
 	thread->style_memo_n = 0;
+	style_memo_writes_clear(thread);
 	if (thread->style_memo_slots != NULL) {
 		memset(thread->style_memo_slots, 0, STYLE_MEMO_SLOTS *
 		       sizeof(thread->style_memo_slots[0]));
@@ -24540,6 +24602,60 @@ static bool style_memo_holds(jsthread *thread)
 	return true;
 }
 
+/*
+ * Let go of what was selected for the elements whose attributes were written
+ * since, and for those under them, and keep the rest (VitaSurf). False when
+ * something else has changed, or a write may reach further.
+ */
+static bool style_memo_catch_up(jsthread *thread)
+{
+	html_content *htmlc = thread->htmlc;
+	uint32_t i, kept = 0;
+
+	if (thread->style_memo_dom_gen == vita_dom_gen)
+		return true;
+	if (thread->style_memo_track_gen != vita_dom_gen ||
+	    !html_changes_stay_inside(htmlc, thread->style_memo_writes,
+				      thread->style_memo_writes_n)) {
+		return false;
+	}
+	for (i = 0; i < thread->style_memo_n; i++) {
+		struct style_memo *m = &thread->style_memo[i];
+		struct dom_node *n = dom_node_ref(m->node), *up;
+		bool under = false;
+		unsigned j;
+
+		while (n != NULL && !under) {
+			for (j = 0; j < thread->style_memo_writes_n && !under;
+			     j++)
+				under = thread->style_memo_writes[j].node == n;
+			up = under ? NULL : tree_up(n);
+			dom_node_unref(n);
+			n = up;
+		}
+		if (under)
+			style_memo_let_go(m);
+		else
+			thread->style_memo[kept++] = *m;
+	}
+	if (kept != thread->style_memo_n) {
+		thread->style_memo_n = kept;
+		memset(thread->style_memo_slots, 0, STYLE_MEMO_SLOTS *
+		       sizeof(thread->style_memo_slots[0]));
+		for (i = 0; i < kept; i++) {
+			uint32_t h = style_memo_hash(
+					thread->style_memo[i].node);
+
+			while (thread->style_memo_slots[h] != 0)
+				h = (h + 1) & (STYLE_MEMO_SLOTS - 1);
+			thread->style_memo_slots[h] = (uint16_t)(i + 1);
+		}
+	}
+	thread->style_memo_dom_gen = vita_dom_gen;
+	style_memo_writes_clear(thread);
+	return true;
+}
+
 /* Drop what was kept if anything it was selected from has changed,
  * and make room for a whole chain. False when there is no memo. */
 static bool style_memo_check(jsthread *thread)
@@ -24569,7 +24685,7 @@ static bool style_memo_check(jsthread *thread)
 				CONTENT_STATUS_DONE)
 			done++;
 	}
-	if (thread->style_memo_dom_gen != vita_dom_gen ||
+	if (!style_memo_catch_up(thread) ||
 	    thread->style_memo_states != nscss_dynamic_moves ||
 	    thread->style_memo_containers != htmlc->container_moves ||
 	    thread->style_memo_view[0] !=
@@ -24587,6 +24703,7 @@ static bool style_memo_check(jsthread *thread)
 	     !style_memo_holds(thread))) {
 		style_memo_free(thread);
 		thread->style_memo_dom_gen = vita_dom_gen;
+		thread->style_memo_track_gen = vita_dom_gen;
 		thread->style_memo_states = nscss_dynamic_moves;
 		thread->style_memo_containers = htmlc->container_moves;
 		thread->style_memo_view[0] =
@@ -28447,6 +28564,20 @@ static JSValue win_vita_parsed_templates(JSContext *ctx,
 	return JS_NewUint32(ctx, dom_hubbub_templates);
 }
 
+/* a change of state by script, put on the boxes with what the script has
+ * changed when that is on its way there (VitaSurf); one for the user's input
+ * shows at once */
+static void set_dynamic(jsthread *thread, enum nscss_dynamic which,
+			struct dom_node *node, bool visible)
+{
+	html_content *htmlc = thread->htmlc;
+
+	htmlc->dynamic_put_off = thread->dom_dirty && thread->entry_safe &&
+			!thread->relayout_off;
+	html_set_dynamic(htmlc, which, node, visible);
+	htmlc->dynamic_put_off = false;
+}
+
 /* __vitaSetTarget(element or null): what :target is from here on */
 static JSValue win_vita_set_target(JSContext *ctx, JSValueConst this_val,
 				   int argc, JSValueConst *argv)
@@ -28457,9 +28588,8 @@ static JSValue win_vita_set_target(JSContext *ctx, JSValueConst this_val,
 	(void)this_val;
 	if (thread != NULL && thread->htmlc != NULL && argc > 0) {
 		thread->htmlc->target_scripted = true;
-		html_set_dynamic(thread->htmlc, NSCSS_TARGET,
-				 JS_IsNull(argv[0]) ? NULL :
-				 JS_GetOpaque(argv[0], node_class_id), false);
+		set_dynamic(thread, NSCSS_TARGET, JS_IsNull(argv[0]) ? NULL :
+			    JS_GetOpaque(argv[0], node_class_id), false);
 	}
 	return JS_UNDEFINED;
 }
@@ -28481,8 +28611,8 @@ static JSValue win_vita_set_focus(JSContext *ctx, JSValueConst this_val,
 			return JS_UNDEFINED;
 		}
 	}
-	html_set_dynamic(thread->htmlc, NSCSS_FOCUS, node,
-			 argc > 1 && JS_ToBool(ctx, argv[1]) > 0);
+	set_dynamic(thread, NSCSS_FOCUS, node,
+		    argc > 1 && JS_ToBool(ctx, argv[1]) > 0);
 	/* :focus matches elsewhere now, for styles kept for reads */
 	vita_dom_gen++;
 	return JS_UNDEFINED;

@@ -158,6 +158,12 @@ What `select_without_box` selected is kept (`style_memo`) until something it was
 
 A new thing a selection can read that changes without `vita_dom_gen` must be added to `style_memo_check`.
 
+A write of an attribute lets go only of what was selected under the element written, when it can reach no further (`style_memo_catch_up`; up to `STYLE_MEMO_WRITES` elements between two reads). Apple Music reads the line height of some 280 titles and writes a class on each between: 194 samples of 4 ms, now 16 (`tests/css/style-reads-between-writes.html`).
+
+### Every sheet a style may come from
+
+Ask `html_sheet_next` for the sheets when asking what a change reaches, never `c->stylesheets` alone. A STYLE whose text a script changed is read again by the main loop; until then its rules are in a sheet that only a selection context has (`early_cache`, `early_owned`, `parked_sheets`, or the one it replaces in `retired_sheets`). Those were not asked, so a class set in the script that added the rule was said to reach no sibling, no `:has()` and nothing under it, and boxes and styles from before it were given again (`tests/css/rules-added-used-at-once.html`: 32 wrong answers).
+
 An SVG in a page that animates is written out and parsed anew each frame. That document is the picture's alone, so nothing in it counts as a change (`dom_vita_count_changes`, patch 1122); each frame had let go of everything kept by the counters.
 
 Known: a style read after a container is resized, before the layout that follows, still answers `@container` for the old size.

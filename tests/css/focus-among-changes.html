@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<title>Focus moved among changes the page has yet to show</title>
+<style>
+input { outline: 0; border: 1px solid rgb(0, 0, 0); }
+input:focus { border-color: rgb(1, 2, 3); }
+.box:focus-within { color: rgb(4, 5, 6); }
+.box:focus-within .in { width: 50px; }
+.in { width: 100px; height: 5px; }
+.box:has(input:focus) + p { color: rgb(7, 8, 9); }
+</style>
+<div id="a" class="box"><input id="ia"><div class="in"></div></div><p id="pa">a</p>
+<div id="b" class="box"><input id="ib"><div class="in"></div></div><p id="pb">b</p>
+<div id="big"></div>
+<script>
+/* A page that opens a part of itself and puts the focus somewhere has the
+ * part built once, with the rest of what it changed, not at the focus. */
+var fails = 0;
+function is(what, got, want) {
+	if (String(got) === String(want)) return;
+	fails++;
+	console.log("FAIL " + what + ": got " + got + ", want " + want);
+}
+var $ = document.getElementById.bind(document);
+var css = function (id, p) { return getComputedStyle($(id))[p]; };
+function look(on, off, when) {
+	is(when + " active", document.activeElement.id, "i" + on);
+	is(when + " :focus", css("i" + on, "borderTopColor"), "rgb(1, 2, 3)");
+	is(when + " not :focus", css("i" + off, "borderTopColor"), "rgb(0, 0, 0)");
+	is(when + " within", css(on, "color"), "rgb(4, 5, 6)");
+	is(when + " not within", css(off, "color"), "rgb(0, 0, 0)");
+	is(when + " :has", css("p" + on, "color"), "rgb(7, 8, 9)");
+	is(when + " not :has", css("p" + off, "color"), "rgb(0, 0, 0)");
+	is(when + " width", $(on).querySelector(".in").offsetWidth, 50);
+	is(when + " other width", $(off).querySelector(".in").offsetWidth, 100);
+}
+var h = "";
+for (var i = 0; i < 1500; i++)
+	h += "<div><span>part " + i + "</span> <b>of it</b></div>";
+$("big").innerHTML = h;
+onload = function () {
+	document.body.offsetWidth;
+	/* one move, with a change waiting on each side of it */
+	$("big").style.display = "none";
+	$("ia").focus();
+	$("a").title = "x";
+	look("a", "b", "one move");
+	/* two moves before anything is asked for */
+	$("big").style.display = "block";
+	$("ib").focus();
+	$("big").className = "y";
+	$("ia").focus();
+	$("ib").focus();
+	look("b", "a", "three moves");
+	/* the element focused goes, in the same script */
+	$("big").style.display = "none";
+	$("ib").focus();
+	$("ib").blur();
+	is("blurred", document.activeElement.tagName, "BODY");
+	is("blurred style", css("ib", "borderTopColor"), "rgb(0, 0, 0)");
+	is("blurred within", css("b", "color"), "rgb(0, 0, 0)");
+	$("big").style.display = "block";
+	$("ia").focus();
+	setTimeout(function () {
+		look("a", "b", "later");
+		/* and many of them, which built the part each time */
+		var t = performance.now();
+		for (var i = 0; i < 40; i++) {
+			$("big").style.display = i % 2 ? "block" : "none";
+			$(i % 2 ? "ia" : "ib").focus({ preventScroll: true });
+		}
+		look("a", "b", "many");
+		t = Math.round(performance.now() - t);
+		if (t > 120) {
+			fails++;
+			console.log("FAIL took " + t + " ms");
+		}
+		if (!fails)
+			console.log("PASS focus moved among changes (" + t +
+				" ms)");
+	}, 200);
+};
+</script>

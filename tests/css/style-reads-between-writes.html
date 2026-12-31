@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Styles read between writes on other elements</title>
+<style id="s">
+.t { line-height: 20px; }
+.t.big { line-height: 40px; }
+.up .t { color: rgb(1, 1, 1); }
+.mark + div .t { color: rgb(2, 2, 2); }
+section:has(.gone) .t { color: rgb(3, 3, 3); }
+[data-k="a"] .t { letter-spacing: 3px; }
+</style></head><body>
+<script>
+/* Each element's style is read with writes on others between: what is not
+ * under what was written is as it was, and what is, or what a rule for
+ * siblings or a :has() reaches, is not. */
+var fails = 0, i, h = '<section id="sec">';
+for (i = 0; i < 150; i++) h += '<div id="d' + i + '"><p><b class="t" id="t' + i + '">x</b></p></div>';
+h += '</section>';
+var at = document.body;
+for (i = 0; i < 40; i++) at = at.appendChild(document.createElement('div'));
+at.innerHTML = h;
+document.body.appendChild(document.createElement('i')).id = 'last';
+function $(id) { return document.getElementById(id); }
+function cs(i) { return getComputedStyle($('t' + i)); }
+function is(got, want, what) {
+	if (String(got) === want) return;
+	if (fails++ < 6) console.log('FAIL ' + what + ': ' + got + ', not ' + want);
+}
+document.body.offsetWidth;
+setTimeout(function () {
+	var css = '', t;
+	for (i = 0; i < 300; i++) css += '.r' + i % 30 + ' .q > div:not(.z' + i + ') { margin: 1px }\n';
+	$('s').textContent += css;
+	document.body.offsetWidth;
+	/* new content far off, so that the boxes are behind for all that follows */
+	for (i = 0; i < 40; i++) $('last').appendChild(document.createElement('u')).textContent = i;
+	t = performance.now();
+	for (i = 0; i < 150; i++) {
+		is(cs(i).lineHeight, '20px', 'title ' + i);
+		$('t' + i).className = i % 3 ? 't big' : 't';
+		$('d' + i).style.marginTop = i + 'px';
+	}
+	t = performance.now() - t;
+	for (i = 0; i < 150; i++) is(cs(i).lineHeight, i % 3 ? '40px' : '20px', 'title ' + i + ' written on');
+	$('d5').className = 'up';
+	is(cs(5).color + cs(6).color, 'rgb(1, 1, 1)rgb(0, 0, 0)', 'a class above one');
+	$('d7').className = 'mark';
+	is(cs(7).color + cs(8).color + cs(9).color, 'rgb(0, 0, 0)rgb(2, 2, 2)rgb(0, 0, 0)', 'one beside');
+	$('d5').className = '';
+	$('d7').className = '';
+	is(cs(5).color + cs(8).color, 'rgb(0, 0, 0)rgb(0, 0, 0)', 'both taken off');
+	$('d100').className = 'gone';
+	is(cs(3).color + cs(120).color, 'rgb(3, 3, 3)rgb(3, 3, 3)', 'a :has() above all');
+	$('d100').className = '';
+	is(cs(3).color, 'rgb(0, 0, 0)', 'and not');
+	$('d9').setAttribute('data-k', 'a');
+	is(cs(9).letterSpacing + cs(10).letterSpacing, '3pxnormal', 'an attribute');
+	$('sec').style.color = 'rgb(9, 9, 9)';
+	is(cs(3).color, 'rgb(9, 9, 9)', 'a style above all');
+	for (i = 0; i < 12; i++) $('d' + i).style.color = 'rgb(0, 0, ' + i + ')';
+	for (i = 0; i < 12; i++) is(cs(i).color, 'rgb(0, 0, ' + i + ')', 'twelve written, ' + i);
+	$('d20').style.color = 'rgb(7, 7, 7)';
+	$('d20').style.color = 'rgb(9, 9, 9)';
+	is(cs(20).color + cs(21).color, 'rgb(9, 9, 9)rgb(9, 9, 9)', 'one written twice');
+	$('d21').appendChild($('t22'));
+	$('d21').style.color = 'rgb(6, 6, 6)';
+	is(cs(22).color, 'rgb(6, 6, 6)', 'one moved under it');
+	console.log(fails ? 'FAIL ' + fails + ' styles' : 'PASS styles read between writes (' + t.toFixed(0) + ' ms)');
+}, 100);
+</script></body></html>
